@@ -1,0 +1,13 @@
+{
+  "name": "deepcore-creator-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Estúdio local de produção de vídeos Roblox Dev e trailers do DeepCore com agentes de IA.",
+  "scripts": {
+    "start": "node server.js",
+    "check": "node --check server.js && node --check studio-ui.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

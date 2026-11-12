@@ -1,0 +1,15 @@
+# Gravações, renderizações, transcrições e projetos gerados
+workspace/
+# Dependências e caches
+node_modules/
+__pycache__/
+*.pyc
+# Segredos e configurações pessoais
+.env
+.env.*
+!.env.example
+# Ruído de IDE e sistema
+.DS_Store
+Thumbs.db
+.vscode/
+*.log
