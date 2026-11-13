@@ -1,0 +1,37 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for Creative Studio desktop shell and local backend WebView",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*/*",
+      "http://localhost:*/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:window:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "core:window:allow-set-title",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-minimize",
+    "core:window:allow-set-focus",
+    "allow-get-startup-status",
+    "allow-retry-startup",
+    "allow-get-desktop-info",
+    "allow-reveal-in-explorer",
+    "allow-open-logs-folder",
+    "allow-open-external-url",
+    "allow-pick-folder-dialog",
+    "allow-pick-file-dialog",
+    "allow-save-file-dialog",
+    "allow-open-file-default",
+    "allow-copy-file-to-path",
+    "allow-restart-backend"
+  ]
+}

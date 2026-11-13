@@ -7,14 +7,131 @@ const { spawn, spawnSync } = require('node:child_process');
 
 let cachedCapabilities = null;
 
+const ALLOWED_BARE_COMMANDS = new Set([
+  'ffmpeg',
+  'ffprobe',
+  'python',
+  'python3',
+  'node',
+  'blender',
+  'hyperframes',
+  'npx'
+]);
+
+const ALLOWED_EXE_BASENAMES = new Set([
+  'ffmpeg',
+  'ffmpeg.exe',
+  'ffprobe',
+  'ffprobe.exe',
+  'python',
+  'python.exe',
+  'python3',
+  'python3.exe',
+  'pythonw.exe',
+  'node',
+  'node.exe',
+  'blender',
+  'blender.exe',
+  'hyperframes',
+  'hyperframes.exe',
+  'hyperframes.cmd',
+  'npx',
+  'npx.cmd',
+  'creative-studio-mcp',
+  'creative-studio-mcp.exe',
+  'obs64',
+  'obs64.exe',
+  'explorer.exe',
+  'powershell.exe'
+]);
+
+function getRepoRoot() {
+  return path.resolve(__dirname, '..', '..');
+}
+
+function getRuntimeDir() {
+  if (process.env.CREATIVE_STUDIO_RUNTIME_DIR) {
+    const p = path.resolve(process.env.CREATIVE_STUDIO_RUNTIME_DIR);
+    if (fs.existsSync(p)) return p;
+  }
+  const repoRoot = getRepoRoot();
+  if (path.basename(repoRoot).toLowerCase() === 'backend') {
+    const parent = path.resolve(repoRoot, '..');
+    if (
+      fs.existsSync(path.join(parent, 'manifest.json')) ||
+      fs.existsSync(path.join(parent, 'node', 'node.exe')) ||
+      fs.existsSync(path.join(parent, 'ffmpeg', 'ffmpeg.exe'))
+    ) {
+      return parent;
+    }
+  }
+  if (process.env.CREATIVE_STUDIO_INSTALL_DIR) {
+    const candidate = path.join(path.resolve(process.env.CREATIVE_STUDIO_INSTALL_DIR), 'runtime');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function getInstallDir() {
+  if (process.env.CREATIVE_STUDIO_INSTALL_DIR) {
+    return path.resolve(process.env.CREATIVE_STUDIO_INSTALL_DIR);
+  }
+  const rt = getRuntimeDir();
+  if (rt) return path.dirname(rt);
+  return getRepoRoot();
+}
+
+function getAppDataDir() {
+  if (process.env.CREATIVE_STUDIO_APPDATA_DIR && process.env.CREATIVE_STUDIO_APPDATA_DIR.trim()) {
+    return path.resolve(process.env.CREATIVE_STUDIO_APPDATA_DIR.trim());
+  }
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return path.join(localAppData, 'CreativeStudio');
+  }
+  return path.join(os.homedir(), '.local', 'share', 'CreativeStudio');
+}
+
+function getDesktopConfigDir() {
+  return path.join(getAppDataDir(), 'config');
+}
+
+function getDesktopSettingsPath() {
+  return path.join(getDesktopConfigDir(), 'desktop-settings.json');
+}
+
+function readDesktopSettingsSafe() {
+  try {
+    const file = getDesktopSettingsPath();
+    if (!fs.existsSync(file)) return {};
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isExistingFile(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false;
+  try {
+    return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function whereBinary(cmd) {
   const checker = process.platform === 'win32' ? 'where' : 'which';
-  const res = spawnSync(checker, [cmd], { encoding: 'utf8', timeout: 2500, windowsHide: true });
-  if (res.status !== 0 || !res.stdout) return [];
-  return res.stdout
-    .split(/\r?\n/)
-    .map(s => s.trim())
-    .filter(Boolean);
+  try {
+    const res = spawnSync(checker, [cmd], { encoding: 'utf8', timeout: 2500, windowsHide: true });
+    if (res.status !== 0 || !res.stdout) return [];
+    return res.stdout
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(s => s && isExistingFile(s));
+  } catch {
+    return [];
+  }
 }
 
 function findFilesRecursive(baseDir, targetName, maxDepth = 4, currentDepth = 0) {
@@ -37,11 +154,98 @@ function findFilesRecursive(baseDir, targetName, maxDepth = 4, currentDepth = 0)
   return results;
 }
 
-function discoverFfmpegCandidates() {
-  const candidates = [];
-  const envFfmpeg = process.env.CREATIVE_STUDIO_FFMPEG_PATH;
-  if (envFfmpeg && fs.existsSync(envFfmpeg)) candidates.push(envFfmpeg);
+function resolveTieredCandidates(tierList) {
+  const allCandidates = [];
+  for (const tier of tierList) {
+    for (const candidate of tier.candidates || []) {
+      if (!candidate || typeof candidate !== 'string') continue;
+      const resolved = path.resolve(candidate);
+      if (!allCandidates.some(x => x.path.toLowerCase() === resolved.toLowerCase())) {
+        allCandidates.push({ path: resolved, sourceTier: tier.tier, expectedPath: tier.expectedPath || resolved });
+      }
+      if (isExistingFile(resolved)) {
+        return {
+          path: resolved,
+          sourceTier: tier.tier,
+          expectedPath: tier.expectedPath || resolved,
+          candidates: allCandidates
+        };
+      }
+    }
+  }
+  const fallbackExpected = tierList[0]?.expectedPath || tierList[0]?.candidates?.[0] || null;
+  return {
+    path: null,
+    sourceTier: 'none',
+    expectedPath: fallbackExpected ? path.resolve(fallbackExpected) : null,
+    candidates: allCandidates
+  };
+}
 
+function resolveNodeBinary() {
+  const runtimeDir = getRuntimeDir();
+  const appDataDir = getAppDataDir();
+  const settings = readDesktopSettingsSafe();
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const bundledExpected = runtimeDir
+    ? path.join(runtimeDir, 'node', `node${ext}`)
+    : path.join(getInstallDir(), 'runtime', 'node', `node${ext}`);
+  const managedCandidate = path.join(appDataDir, 'tools', 'node', `node${ext}`);
+  const configured = settings.externalToolPaths?.node || '';
+  const envNode = process.env.CREATIVE_STUDIO_NODE || '';
+
+  const systemCandidates = [];
+  if (process.execPath && /node(\.exe)?$/i.test(path.basename(process.execPath)) && isExistingFile(process.execPath)) {
+    // If process.execPath IS the bundled runtime node, classify as bundled cleanly
+    if (runtimeDir && path.resolve(process.execPath).toLowerCase() === path.resolve(bundledExpected).toLowerCase()) {
+      // handled in bundled tier below
+    } else {
+      systemCandidates.push(process.execPath);
+    }
+  }
+  systemCandidates.push(...whereBinary('node'));
+  if (process.platform === 'win32') {
+    systemCandidates.push('C:\\Program Files\\nodejs\\node.exe');
+  }
+
+  const res = resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: bundledExpected,
+      candidates: [
+        runtimeDir ? path.join(runtimeDir, 'node', `node${ext}`) : null,
+        path.join(getInstallDir(), 'runtime', 'node', `node${ext}`)
+      ].filter(Boolean)
+    },
+    {
+      tier: 'managed',
+      expectedPath: managedCandidate,
+      candidates: [managedCandidate, path.join(appDataDir, 'tools', `node${ext}`)]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [configured, envNode].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: systemCandidates
+    }
+  ]);
+
+  let version = null;
+  if (res.path) {
+    if (path.resolve(res.path).toLowerCase() === path.resolve(process.execPath).toLowerCase()) {
+      version = process.version;
+    } else {
+      const v = spawnSync(res.path, ['-v'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      if (v.status === 0) version = (v.stdout || '').trim();
+    }
+  }
+  return { ...res, version, arch: process.arch };
+}
+
+function discoverSystemFfmpegCandidates() {
+  const candidates = [];
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const wingetPkgDir = path.join(localAppData, 'Microsoft', 'WinGet', 'Packages');
 
@@ -57,7 +261,7 @@ function discoverFfmpegCandidates() {
   }
 
   const wingetLink = path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe');
-  if (fs.existsSync(wingetLink)) candidates.push(wingetLink);
+  if (isExistingFile(wingetLink)) candidates.push(wingetLink);
 
   candidates.push(...whereBinary('ffmpeg'));
 
@@ -82,14 +286,134 @@ function discoverFfmpegCandidates() {
   return [...new Set(candidates)];
 }
 
-function inspectFfmpegBinary(ffmpegPath) {
-  if (!ffmpegPath || !fs.existsSync(ffmpegPath)) return null;
+function resolveFfmpegBinary() {
+  const runtimeDir = getRuntimeDir();
+  const appDataDir = getAppDataDir();
+  const settings = readDesktopSettingsSafe();
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const bundledExpected = runtimeDir
+    ? path.join(runtimeDir, 'ffmpeg', `ffmpeg${ext}`)
+    : path.join(getInstallDir(), 'runtime', 'ffmpeg', `ffmpeg${ext}`);
+
+  return resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: bundledExpected,
+      candidates: [
+        runtimeDir ? path.join(runtimeDir, 'ffmpeg', `ffmpeg${ext}`) : null,
+        runtimeDir ? path.join(runtimeDir, 'ffmpeg', 'bin', `ffmpeg${ext}`) : null,
+        path.join(getInstallDir(), 'runtime', 'ffmpeg', `ffmpeg${ext}`)
+      ].filter(Boolean)
+    },
+    {
+      tier: 'managed',
+      expectedPath: path.join(appDataDir, 'tools', 'ffmpeg', `ffmpeg${ext}`),
+      candidates: [
+        path.join(appDataDir, 'tools', 'ffmpeg', `ffmpeg${ext}`),
+        path.join(appDataDir, 'tools', 'ffmpeg', 'bin', `ffmpeg${ext}`),
+        path.join(appDataDir, 'tools', `ffmpeg${ext}`)
+      ]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [
+        settings.externalToolPaths?.ffmpeg,
+        process.env.CREATIVE_STUDIO_FFMPEG_PATH,
+        process.env.CREATIVE_STUDIO_FFMPEG
+      ].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: discoverSystemFfmpegCandidates()
+    }
+  ]);
+}
+
+function resolveFfprobeBinary(preferredFfmpegPath = null) {
+  const runtimeDir = getRuntimeDir();
+  const appDataDir = getAppDataDir();
+  const settings = readDesktopSettingsSafe();
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const bundledExpected = runtimeDir
+    ? path.join(runtimeDir, 'ffmpeg', `ffprobe${ext}`)
+    : path.join(getInstallDir(), 'runtime', 'ffmpeg', `ffprobe${ext}`);
+  const siblingProbe = preferredFfmpegPath ? path.join(path.dirname(preferredFfmpegPath), `ffprobe${ext}`) : null;
+
+  return resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: bundledExpected,
+      candidates: [
+        runtimeDir ? path.join(runtimeDir, 'ffmpeg', `ffprobe${ext}`) : null,
+        runtimeDir ? path.join(runtimeDir, 'ffmpeg', 'bin', `ffprobe${ext}`) : null,
+        path.join(getInstallDir(), 'runtime', 'ffmpeg', `ffprobe${ext}`)
+      ].filter(Boolean)
+    },
+    {
+      tier: 'managed',
+      expectedPath: path.join(appDataDir, 'tools', 'ffmpeg', `ffprobe${ext}`),
+      candidates: [
+        path.join(appDataDir, 'tools', 'ffmpeg', `ffprobe${ext}`),
+        path.join(appDataDir, 'tools', 'ffmpeg', 'bin', `ffprobe${ext}`),
+        path.join(appDataDir, 'tools', `ffprobe${ext}`)
+      ]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [
+        settings.externalToolPaths?.ffprobe,
+        process.env.CREATIVE_STUDIO_FFPROBE_PATH,
+        process.env.CREATIVE_STUDIO_FFPROBE
+      ].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: [siblingProbe, ...whereBinary('ffprobe')].filter(Boolean)
+    }
+  ]);
+}
+
+function probeNvencFunctional(ffmpegPath) {
+  if (!isExistingFile(ffmpegPath)) {
+    return { supportedInBuild: false, functional: false, error: 'FFmpeg não encontrado' };
+  }
+  try {
+    const encodersRes = spawnSync(ffmpegPath, ['-hide_banner', '-encoders'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true
+    });
+    const hasEncoder = /\bh264_nvenc\b/.test(encodersRes.stdout || '');
+    if (!hasEncoder) {
+      return { supportedInBuild: false, functional: false, error: 'Encoder h264_nvenc ausente nesta compilação do FFmpeg' };
+    }
+    const nvTest = spawnSync(
+      ffmpegPath,
+      ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.1', '-frames:v', '1', '-c:v', 'h264_nvenc', '-f', 'null', '-'],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }
+    );
+    return {
+      supportedInBuild: true,
+      functional: nvTest.status === 0,
+      error: nvTest.status === 0 ? null : String(nvTest.stderr || 'Falha no teste de 1 frame NVENC').trim().slice(0, 300)
+    };
+  } catch (err) {
+    return { supportedInBuild: false, functional: false, error: err.message };
+  }
+}
+
+function inspectFfmpegBinary(ffmpegPath, sourceTier = 'system_discovered') {
+  if (!isExistingFile(ffmpegPath)) return null;
   const dir = path.dirname(ffmpegPath);
   const ext = process.platform === 'win32' ? '.exe' : '';
   const siblingProbe = path.join(dir, 'ffprobe' + ext);
-  const ffprobePath = fs.existsSync(siblingProbe)
+  const probeResolution = resolveFfprobeBinary(ffmpegPath);
+  const ffprobePath = isExistingFile(siblingProbe)
     ? siblingProbe
-    : whereBinary('ffprobe')[0] || null;
+    : probeResolution.path || whereBinary('ffprobe')[0] || null;
+  const ffprobeTier = isExistingFile(siblingProbe)
+    ? sourceTier
+    : probeResolution.sourceTier || (ffprobePath ? 'system_discovered' : 'none');
 
   const verRes = spawnSync(ffmpegPath, ['-version'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
   if (verRes.status !== 0) return null;
@@ -110,6 +434,9 @@ function inspectFfmpegBinary(ffmpegPath) {
     xfade: hasFilter('xfade'),
     acrossfade: hasFilter('acrossfade'),
     sidechaincompress: hasFilter('sidechaincompress'),
+    loudnorm: hasFilter('loudnorm'),
+    atempo: hasFilter('atempo'),
+    alimiter: hasFilter('alimiter'),
     ebur128: hasFilter('ebur128'),
     silencedetect: hasFilter('silencedetect'),
     blackdetect: hasFilter('blackdetect'),
@@ -118,18 +445,21 @@ function inspectFfmpegBinary(ffmpegPath) {
   };
 
   let nvencWorking = false;
+  let nvencError = null;
   if (hasEncoder('h264_nvenc')) {
     const nvTest = spawnSync(
       ffmpegPath,
-      ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.1', '-c:v', 'h264_nvenc', '-f', 'null', '-'],
-      { encoding: 'utf8', timeout: 4000, windowsHide: true }
+      ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.1', '-frames:v', '1', '-c:v', 'h264_nvenc', '-f', 'null', '-'],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }
     );
     nvencWorking = nvTest.status === 0;
+    if (!nvencWorking) nvencError = String(nvTest.stderr || '').trim().slice(0, 260) || 'NVENC runtime indisponível';
   }
 
   const encoders = {
     h264_nvenc: hasEncoder('h264_nvenc'),
     h264_nvenc_functional: nvencWorking,
+    nvencError,
     hevc_nvenc: hasEncoder('hevc_nvenc'),
     av1_nvenc: hasEncoder('av1_nvenc'),
     libx264: hasEncoder('libx264'),
@@ -140,6 +470,7 @@ function inspectFfmpegBinary(ffmpegPath) {
   if (ffprobePath) score += 50;
   if (filters.drawtext) score += 30;
   if (filters.subtitles || filters.ass) score += 30;
+  if (filters.loudnorm && filters.atempo && filters.alimiter) score += 20;
   if (filters.xfade) score += 15;
   if (filters.sidechaincompress) score += 15;
   if (filters.ebur128 && filters.silencedetect && filters.blackdetect) score += 20;
@@ -149,6 +480,8 @@ function inspectFfmpegBinary(ffmpegPath) {
   return {
     ffmpegPath,
     ffprobePath,
+    ffprobeTier,
+    sourceTier,
     version: versionLine,
     filters,
     encoders,
@@ -157,76 +490,412 @@ function inspectFfmpegBinary(ffmpegPath) {
   };
 }
 
-function discoverPythonInfo() {
-  const projectRoot = path.resolve(__dirname, '..', '..');
-  const venvCandidates = [
-    process.env.CREATIVE_STUDIO_PYTHON,
-    path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
-    path.join(projectRoot, '.venv', 'bin', 'python')
-  ].filter(p => p && fs.existsSync(p));
-  const candidates = [...venvCandidates, ...whereBinary('python'), ...whereBinary('py')];
-  const pyPath = candidates.find(p => !/WindowsApps/i.test(p)) || candidates[0] || null;
-  if (!pyPath) return { available: false, path: null, fasterWhisper: false, scenedetect: false };
+function resolvePythonBinary() {
+  const runtimeDir = getRuntimeDir();
+  const appDataDir = getAppDataDir();
+  const repoRoot = getRepoRoot();
+  const settings = readDesktopSettingsSafe();
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const bundledExpected = runtimeDir
+    ? path.join(runtimeDir, 'python', `python${ext}`)
+    : path.join(getInstallDir(), 'runtime', 'python', `python${ext}`);
 
-  const checkMod = mod => {
-    const r = spawnSync(pyPath, ['-c', `import ${mod}; print("OK")`], { encoding: 'utf8', timeout: 20000, windowsHide: true });
-    return r.status === 0 && /OK/.test(r.stdout || '');
-  };
+  const sysCandidates = [
+    path.join(repoRoot, '.venv', 'Scripts', 'python.exe'),
+    path.join(repoRoot, '.venv', 'bin', 'python'),
+    ...whereBinary('python'),
+    ...whereBinary('py')
+  ];
+  const filteredSystem = [
+    ...sysCandidates.filter(p => p && !/WindowsApps/i.test(p)),
+    ...sysCandidates.filter(p => p && /WindowsApps/i.test(p))
+  ];
+
+  return resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: bundledExpected,
+      candidates: [
+        runtimeDir ? path.join(runtimeDir, 'python', `python${ext}`) : null,
+        path.join(getInstallDir(), 'runtime', 'python', `python${ext}`)
+      ].filter(Boolean)
+    },
+    {
+      tier: 'managed',
+      expectedPath: path.join(appDataDir, 'tools', 'python', `python${ext}`),
+      candidates: [
+        path.join(appDataDir, 'tools', 'python', `python${ext}`),
+        path.join(appDataDir, 'tools', '.venv', 'Scripts', 'python.exe')
+      ]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [
+        settings.externalToolPaths?.python,
+        process.env.CREATIVE_STUDIO_PYTHON
+      ].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: filteredSystem
+    }
+  ]);
+}
+
+function inspectPythonBinary(pyResolution) {
+  const pyPath = pyResolution?.path || null;
+  if (!pyPath) {
+    return {
+      available: false,
+      path: null,
+      sourceTier: 'none',
+      expectedPath: pyResolution?.expectedPath || null,
+      version: null,
+      fasterWhisper: false,
+      fasterWhisperVersion: null,
+      ctranslate2: false,
+      ctranslate2Version: null,
+      scenedetect: false,
+      cudaDeviceCount: 0,
+      cudaRuntimeReady: false,
+      recommendedDevice: 'cpu',
+      recommendedComputeType: 'int8',
+      cpuFallbackReady: false,
+      vadAssetPresent: false
+    };
+  }
+
+  const scriptPath = path.join(getRepoRoot(), 'transcribe_json.py');
+  let probe = null;
+  if (isExistingFile(scriptPath)) {
+    const r = spawnSync(pyPath, [scriptPath, '--check-only'], {
+      encoding: 'utf8',
+      timeout: 20000,
+      windowsHide: true,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+    });
+    if (r.stdout) {
+      try {
+        probe = JSON.parse(r.stdout.trim().split(/\r?\n/).pop());
+      } catch {}
+    }
+  }
+
+  if (!probe) {
+    const r = spawnSync(
+      pyPath,
+      [
+        '-c',
+        'import json, sys; out={"pythonVersion": sys.version.split()[0], "fasterWhisperAvailable": False, "ctranslate2Available": False}; ' +
+          'exec("try:\\n import faster_whisper; out[\'fasterWhisperAvailable\']=True; out[\'fasterWhisperVersion\']=getattr(faster_whisper,\'__version__\',None)\\nexcept Exception: pass"); ' +
+          'exec("try:\\n import ctranslate2; out[\'ctranslate2Available\']=True; out[\'ctranslate2Version\']=getattr(ctranslate2,\'__version__\',None)\\nexcept Exception: pass"); ' +
+          'print(json.dumps(out))'
+      ],
+      { encoding: 'utf8', timeout: 20000, windowsHide: true }
+    );
+    if (r.stdout) {
+      try {
+        probe = JSON.parse(r.stdout.trim());
+      } catch {}
+    }
+  }
+
+  let scenedetect = false;
+  try {
+    const sr = spawnSync(pyPath, ['-c', 'import scenedetect; print("OK")'], {
+      encoding: 'utf8',
+      timeout: 8000,
+      windowsHide: true
+    });
+    scenedetect = sr.status === 0 && /OK/.test(sr.stdout || '');
+  } catch {}
 
   return {
     available: true,
     path: pyPath,
-    fasterWhisper: checkMod('faster_whisper'),
-    scenedetect: checkMod('scenedetect')
+    sourceTier: pyResolution.sourceTier,
+    expectedPath: pyResolution.expectedPath,
+    version: probe?.pythonVersion || null,
+    fasterWhisper: Boolean(probe?.fasterWhisperAvailable),
+    fasterWhisperVersion: probe?.fasterWhisperVersion || null,
+    ctranslate2: Boolean(probe?.ctranslate2Available),
+    ctranslate2Version: probe?.ctranslate2Version || null,
+    scenedetect,
+    avAvailable: Boolean(probe?.avAvailable),
+    numpyAvailable: Boolean(probe?.numpyAvailable),
+    onnxruntimeAvailable: Boolean(probe?.onnxruntimeAvailable),
+    vadAssetPresent: Boolean(probe?.vadAssetPresent),
+    cudaDeviceCount: Number(probe?.cudaDeviceCount) || 0,
+    cudaRuntimeReady: Boolean(probe?.cudaRuntimeReady),
+    cudaDetail: probe?.cudaDetail || null,
+    recommendedDevice: probe?.recommendedDevice || 'cpu',
+    recommendedComputeType: probe?.recommendedComputeType || 'int8',
+    cpuFallbackReady: Boolean(probe?.cpuFallbackReady),
+    probeError: probe?.error || null
   };
 }
 
+function resolveMcpLauncherBinary() {
+  const installDir = getInstallDir();
+  const runtimeDir = getRuntimeDir();
+  const appDataDir = getAppDataDir();
+  const repoRoot = getRepoRoot();
+  const settings = readDesktopSettingsSafe();
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const exeName = `creative-studio-mcp${ext}`;
+
+  const res = resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: path.join(installDir, exeName),
+      candidates: [
+        path.join(installDir, exeName),
+        runtimeDir ? path.join(path.dirname(runtimeDir), exeName) : null,
+        runtimeDir ? path.join(runtimeDir, exeName) : null
+      ].filter(Boolean)
+    },
+    {
+      tier: 'managed',
+      expectedPath: path.join(appDataDir, 'tools', exeName),
+      candidates: [path.join(appDataDir, 'tools', exeName)]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [
+        settings.externalToolPaths?.mcpLauncher,
+        process.env.CREATIVE_STUDIO_MCP_LAUNCHER
+      ].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: [
+        path.join(repoRoot, 'build-runtime', exeName),
+        path.join(repoRoot, 'src-tauri', 'target', 'release', exeName),
+        path.join(repoRoot, 'src-tauri', 'target', 'debug', exeName),
+        ...whereBinary('creative-studio-mcp')
+      ]
+    }
+  ]);
+
+  return {
+    ...res,
+    stdioScriptPath: path.join(repoRoot, 'src', 'mcp', 'stdio.js')
+  };
+}
+
+function getWhisperModelDirectories() {
+  const appDataDir = getAppDataDir();
+  const runtimeDir = getRuntimeDir();
+  const appDataModelsDir = process.env.CREATIVE_STUDIO_WHISPER_MODELS_DIR
+    ? path.resolve(process.env.CREATIVE_STUDIO_WHISPER_MODELS_DIR)
+    : path.join(appDataDir, 'models', 'whisper');
+
+  const hfHome = process.env.HF_HOME || path.join(os.homedir(), '.cache', 'huggingface');
+  const hfHubDir = process.env.HF_HUB_CACHE
+    ? path.resolve(process.env.HF_HUB_CACHE)
+    : path.join(hfHome, 'hub');
+
+  const bundledModelsDir = runtimeDir ? path.join(runtimeDir, 'models', 'whisper') : null;
+
+  return {
+    appDataModelsDir,
+    hfHubDir,
+    bundledModelsDir
+  };
+}
+
+function resolveWhisperModelsDir() {
+  return getWhisperModelDirectories().appDataModelsDir;
+}
+
 function discoverBlender() {
-  const fromPath = whereBinary('blender')[0];
-  if (fromPath) return { available: true, path: fromPath };
+  const appDataDir = getAppDataDir();
+  const settings = readDesktopSettingsSafe();
   const bfDir = 'C:\\Program Files\\Blender Foundation';
-  const found = findFilesRecursive(bfDir, 'blender.exe', 3);
-  if (found.length) return { available: true, path: found[found.length - 1] };
-  return { available: false, path: null };
+  const systemFinds = [
+    ...whereBinary('blender'),
+    ...(fs.existsSync(bfDir) ? findFilesRecursive(bfDir, 'blender.exe', 3).reverse() : [])
+  ];
+
+  const res = resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: path.join(getInstallDir(), 'runtime', 'blender', 'blender.exe'),
+      candidates: []
+    },
+    {
+      tier: 'managed',
+      expectedPath: path.join(appDataDir, 'tools', 'blender', 'blender.exe'),
+      candidates: [path.join(appDataDir, 'tools', 'blender', 'blender.exe')]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [
+        settings.blenderPath,
+        settings.externalToolPaths?.blender,
+        process.env.CREATIVE_STUDIO_BLENDER_PATH
+      ].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: systemFinds
+    }
+  ]);
+
+  return {
+    available: Boolean(res.path),
+    path: res.path,
+    sourceTier: res.sourceTier,
+    expectedPath: res.expectedPath
+  };
+}
+
+function discoverObsStudio() {
+  const appDataDir = getAppDataDir();
+  const settings = readDesktopSettingsSafe();
+  const wsConfigured = Boolean(process.env.OBS_PASSWORD || process.env.OBS_NO_AUTH === '1' || process.env.OBS_WS_URL);
+
+  const res = resolveTieredCandidates([
+    {
+      tier: 'bundled',
+      expectedPath: path.join(getInstallDir(), 'runtime', 'obs', 'obs64.exe'),
+      candidates: []
+    },
+    {
+      tier: 'managed',
+      expectedPath: path.join(appDataDir, 'tools', 'obs', 'obs64.exe'),
+      candidates: [path.join(appDataDir, 'tools', 'obs', 'obs64.exe')]
+    },
+    {
+      tier: 'external_configured',
+      candidates: [
+        settings.obsPath,
+        settings.externalToolPaths?.obs,
+        process.env.CREATIVE_STUDIO_OBS_PATH
+      ].filter(Boolean)
+    },
+    {
+      tier: 'system_discovered',
+      candidates: [
+        ...whereBinary('obs64'),
+        'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe',
+        'C:\\Program Files (x86)\\obs-studio\\bin\\64bit\\obs64.exe'
+      ]
+    }
+  ]);
+
+  return {
+    available: Boolean(res.path || wsConfigured),
+    installed: Boolean(res.path),
+    configured: wsConfigured,
+    path: res.path,
+    sourceTier: res.sourceTier !== 'none' ? res.sourceTier : (wsConfigured ? 'external_configured' : 'none'),
+    expectedPath: res.expectedPath,
+    wsUrl: process.env.OBS_WS_URL || 'ws://127.0.0.1:4455'
+  };
+}
+
+function detectWebView2() {
+  if (process.platform !== 'win32') {
+    return { available: false, version: null, registryKey: null, sourceTier: 'none' };
+  }
+  const keys = [
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKLM\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKCU\\SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+  ];
+  for (const key of keys) {
+    try {
+      const r = spawnSync('reg', ['query', key, '/v', 'pv'], {
+        encoding: 'utf8',
+        timeout: 2500,
+        windowsHide: true
+      });
+      if (r.status === 0 && r.stdout) {
+        const m = /\bpv\s+REG_SZ\s+([^\r\n]+)/i.exec(r.stdout);
+        const ver = m ? m[1].trim() : null;
+        if (ver && ver !== '0.0.0.0') {
+          return { available: true, version: ver, registryKey: key, sourceTier: 'system_discovered' };
+        }
+      }
+    } catch {}
+  }
+  return { available: false, version: null, registryKey: null, sourceTier: 'none' };
+}
+
+function invalidateToolCache() {
+  cachedCapabilities = null;
 }
 
 function getToolCapabilities(forceRefresh = false) {
   if (cachedCapabilities && !forceRefresh) return cachedCapabilities;
 
-  const candidates = discoverFfmpegCandidates();
-  const inspected = candidates.map(inspectFfmpegBinary).filter(Boolean).sort((a, b) => b.score - a.score);
-  const bestFfmpeg = inspected[0] || {
-    ffmpegPath: null,
-    ffprobePath: whereBinary('ffprobe')[0] || null,
-    version: null,
-    filters: {},
-    encoders: {},
-    preferredVideoEncoder: 'libx264',
-    score: 0
-  };
+  const nodeInfo = resolveNodeBinary();
+  const ffResolution = resolveFfmpegBinary();
 
-  // If best ffmpeg didn't have a sibling ffprobe, look for any ffprobe on the system
+  let bestFfmpeg = null;
+  if (ffResolution.path && ['bundled', 'managed', 'external_configured'].includes(ffResolution.sourceTier)) {
+    bestFfmpeg = inspectFfmpegBinary(ffResolution.path, ffResolution.sourceTier);
+  }
+  if (!bestFfmpeg) {
+    const sysCandidates = discoverSystemFfmpegCandidates();
+    const inspected = sysCandidates
+      .map(c => inspectFfmpegBinary(c, 'system_discovered'))
+      .filter(Boolean)
+      .sort((a, b) => b.score - a.score);
+    bestFfmpeg = inspected[0] || {
+      ffmpegPath: null,
+      ffprobePath: resolveFfprobeBinary(null).path || whereBinary('ffprobe')[0] || null,
+      ffprobeTier: 'none',
+      sourceTier: 'none',
+      version: null,
+      filters: {},
+      encoders: {},
+      preferredVideoEncoder: 'libx264',
+      score: 0
+    };
+  }
+
   if (bestFfmpeg.ffmpegPath && !bestFfmpeg.ffprobePath) {
-    for (const item of inspected) {
-      if (item.ffprobePath) {
-        bestFfmpeg.ffprobePath = item.ffprobePath;
-        break;
-      }
+    const probeRes = resolveFfprobeBinary(bestFfmpeg.ffmpegPath);
+    if (probeRes.path) {
+      bestFfmpeg.ffprobePath = probeRes.path;
+      bestFfmpeg.ffprobeTier = probeRes.sourceTier;
     }
   }
 
-  const python = discoverPythonInfo();
+  let ffprobeVersion = null;
+  if (bestFfmpeg.ffprobePath) {
+    try {
+      const pr = spawnSync(bestFfmpeg.ffprobePath, ['-version'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+      if (pr.status === 0) ffprobeVersion = (pr.stdout || '').split(/\r?\n/)[0] || null;
+    } catch {}
+  }
+
+  const pythonResolution = resolvePythonBinary();
+  const python = inspectPythonBinary(pythonResolution);
   const blender = discoverBlender();
+  const obs = discoverObsStudio();
+  const mcpLauncher = resolveMcpLauncherBinary();
+  const webview2 = detectWebView2();
   const npxPaths = whereBinary('npx');
   const hyperframesPaths = whereBinary('hyperframes');
 
   cachedCapabilities = {
-    node: process.version,
+    node: nodeInfo.version || process.version,
+    nodePath: nodeInfo.path || process.execPath,
+    nodeTier: nodeInfo.sourceTier,
     platform: process.platform,
     arch: process.arch,
+    runtimeDir: getRuntimeDir(),
+    installDir: getInstallDir(),
+    appDataDir: getAppDataDir(),
+    whisperModelsDir: resolveWhisperModelsDir(),
     ffmpeg: {
       available: Boolean(bestFfmpeg.ffmpegPath),
       path: bestFfmpeg.ffmpegPath,
+      expectedPath: ffResolution.expectedPath,
+      sourceTier: bestFfmpeg.sourceTier,
       version: bestFfmpeg.version,
       filters: bestFfmpeg.filters,
       encoders: bestFfmpeg.encoders,
@@ -234,7 +903,10 @@ function getToolCapabilities(forceRefresh = false) {
     },
     ffprobe: {
       available: Boolean(bestFfmpeg.ffprobePath),
-      path: bestFfmpeg.ffprobePath
+      path: bestFfmpeg.ffprobePath,
+      expectedPath: resolveFfprobeBinary(bestFfmpeg.ffmpegPath).expectedPath,
+      sourceTier: bestFfmpeg.ffprobeTier || (bestFfmpeg.ffprobePath ? 'system_discovered' : 'none'),
+      version: ffprobeVersion
     },
     python,
     hyperframes: {
@@ -243,24 +915,43 @@ function getToolCapabilities(forceRefresh = false) {
       npxPath: npxPaths[0] || null
     },
     blender,
-    obs: {
-      configured: Boolean(process.env.OBS_PASSWORD || process.env.OBS_NO_AUTH === '1' || process.env.OBS_WS_URL),
-      wsUrl: process.env.OBS_WS_URL || 'ws://127.0.0.1:4455'
-    }
+    obs,
+    mcpLauncher,
+    webview2
   };
 
   return cachedCapabilities;
+}
+
+function discoverToolchain(forceRefresh = false) {
+  return getToolCapabilities(forceRefresh);
 }
 
 function killProcessTree(proc) {
   if (!proc || !proc.pid) return;
   try {
     if (process.platform === 'win32') {
-      spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 });
+      const r = spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 });
+      if (r.status !== 0) {
+        try { proc.kill('SIGKILL'); } catch {}
+      }
     } else {
       proc.kill('SIGKILL');
     }
   } catch {}
+}
+
+function isAllowedExecutable(execFile) {
+  if (!execFile || typeof execFile !== 'string') return false;
+  if (/[\0\r\n]/.test(execFile)) return false;
+  const base = path.basename(execFile).toLowerCase();
+  if (ALLOWED_EXE_BASENAMES.has(base)) return true;
+  // Also allow binaries explicitly inside our runtime, install, or appdata tools dirs
+  const resolved = path.resolve(execFile).toLowerCase();
+  const safeRoots = [getRuntimeDir(), getInstallDir(), path.join(getAppDataDir(), 'tools'), getRepoRoot()]
+    .filter(Boolean)
+    .map(r => path.resolve(r).toLowerCase() + path.sep);
+  return safeRoots.some(root => resolved.startsWith(root)) && isExistingFile(execFile);
 }
 
 function runExecutable(executable, args = [], opts = {}) {
@@ -271,18 +962,34 @@ function runExecutable(executable, args = [], opts = {}) {
   const onLog = opts.log || null;
   const signal = opts.signal || null;
 
-  let execFile = executable;
+  if (!executable || typeof executable !== 'string') {
+    return Promise.reject(new Error('Executável inválido ou não especificado'));
+  }
+
+  let execFile = executable.trim();
   let finalArgs = args.map(a => String(a));
 
   const caps = getToolCapabilities();
-  if (executable === 'ffmpeg' && caps.ffmpeg.path) execFile = caps.ffmpeg.path;
-  if (executable === 'ffprobe' && caps.ffprobe.path) execFile = caps.ffprobe.path;
+  if (execFile === 'ffmpeg' && caps.ffmpeg.path) execFile = caps.ffmpeg.path;
+  else if (execFile === 'ffprobe' && caps.ffprobe.path) execFile = caps.ffprobe.path;
+  else if ((execFile === 'python' || execFile === 'python3') && caps.python.path) execFile = caps.python.path;
+  else if (execFile === 'node' && caps.nodePath) execFile = caps.nodePath;
+  else if (execFile === 'blender' && caps.blender.path) execFile = caps.blender.path;
+  else if (execFile === 'hyperframes' && caps.hyperframes.directBinary) execFile = caps.hyperframes.directBinary;
+  else if (ALLOWED_BARE_COMMANDS.has(execFile)) {
+    const found = whereBinary(execFile)[0];
+    if (found) execFile = found;
+  }
+
+  if (!isAllowedExecutable(execFile) && !ALLOWED_BARE_COMMANDS.has(execFile)) {
+    return Promise.reject(new Error(`Executável não permitido na allowlist: ${path.basename(execFile)}`));
+  }
 
   if (process.platform === 'win32' && /\.(cmd|bat|ps1)$/i.test(execFile)) {
     const psQuote = v => "'" + String(v).replace(/'/g, "''") + "'";
-    const psScript = `$ErrorActionPreference='Stop'; & ${psQuote(execFile)} ${finalArgs.map(psQuote).join(' ')}; exit $LASTEXITCODE`;
+    const psScript = `$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; & ${psQuote(execFile)} ${finalArgs.map(psQuote).join(' ')}; exit $LASTEXITCODE`;
     execFile = 'powershell.exe';
-    finalArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(psScript, 'utf16le').toString('base64')];
+    finalArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', Buffer.from(psScript, 'utf16le').toString('base64')];
   }
 
   if (onLog) {
@@ -297,7 +1004,7 @@ function runExecutable(executable, args = [], opts = {}) {
     const proc = spawn(execFile, finalArgs, {
       cwd,
       env: { ...process.env, ...(opts.env || {}) },
-      windowsHide: true,
+      windowsHide: opts.windowsHide !== undefined ? opts.windowsHide : true,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -384,6 +1091,28 @@ function runExecutable(executable, args = [], opts = {}) {
 }
 
 module.exports = {
+  getRepoRoot,
+  getInstallDir,
+  getRuntimeDir,
+  getAppDataDir,
+  getDesktopConfigDir,
+  getDesktopSettingsPath,
+  readDesktopSettingsSafe,
+  resolveNodeBinary,
+  resolveFfmpegBinary,
+  resolveFfprobeBinary,
+  resolvePythonBinary,
+  resolveMcpLauncherBinary,
+  resolveWhisperModelsDir,
+  getWhisperModelDirectories,
+  inspectFfmpegBinary,
+  inspectPythonBinary,
+  probeNvencFunctional,
+  discoverBlender,
+  discoverObsStudio,
+  detectWebView2,
+  discoverToolchain,
+  invalidateToolCache,
   getToolCapabilities,
   runExecutable,
   killProcessTree

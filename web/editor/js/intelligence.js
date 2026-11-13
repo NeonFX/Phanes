@@ -1,296 +1,1895 @@
-// Abas "Inteligência de Mídia" e "Produção por Agente" da biblioteca.
-// Mostram os mesmos dados que os agentes MCP externos consultam; nenhuma IA roda aqui.
-import { state, on, emit, h, toast, api, fmtDur, mediaUrl, commit, select, setPlayhead, mediaByName, snapFrame } from './store.js';
-import { icon } from './icons.js';
-import { openModal } from './ui.js';
+import {
+  state,
+  on,
+  h,
+  toast,
+  api,
+  apiUrl,
+  fmtTime,
+  fmtDur,
+  fmtBytes,
+  fps,
+  copyText,
+  mediaUrl,
+  thumbUrl,
+  commit,
+  select,
+  setPlayhead,
+  mediaByName,
+  snapFrame,
+  openDesktopSettings,
+  desktopOpenPath,
+  desktopOpenFile,
+  cleanUiErrorMessage,
+} from './store.js';
 
-const intel = { projectId: null, overview: null, segments: null, detail: null, media: '', filter: 'all', query: '', loading: false, error: null };
-const agent = { projectId: null, status: null, plan: null, qa: null, history: null, error: null };
-let timer = null;
+const EDITORIAL_TAGS = [
+  { id: 'hook', label: 'Hook', tone: 'hook' },
+  { id: 'highlight', label: 'Destaque', tone: 'highlight' },
+  { id: 'b-roll', label: 'B-Roll', tone: 'broll' },
+  { id: 'dead_air', label: 'Silêncio', tone: 'silence' },
+  { id: 'filler', label: 'Enchimento', tone: 'filler' },
+  { id: 'review', label: 'Revisar', tone: 'review' },
+];
 
-const redraw = () => emit('library-tab');
-const tc = t => { const m = Math.floor(t / 60); return `${m}:${(t - m * 60).toFixed(1).padStart(4, '0')}`; };
-const frameUrl = (media, t, w = 200) => `/api/projects/${encodeURIComponent(state.projectId)}/intelligence/frame?media=${encodeURIComponent(media)}&t=${t}&w=${w}`;
-const ago = iso => {
-  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-  return s < 60 ? 'agora' : s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
+const INTEL_FILTERS = [
+  { id: 'all', label: 'Todos' },
+  { id: 'speech', label: 'Fala' },
+  { id: 'silence', label: 'Silêncio' },
+  { id: 'highlight', label: 'Destaque' },
+  { id: 'hook', label: 'Hook' },
+  { id: 'b-roll', label: 'B-Roll' },
+  { id: 'review', label: 'Revisar' },
+];
+
+const AGENT_TABS = [
+  { id: 'overview', label: 'Visão Geral' },
+  { id: 'plan', label: 'Plano' },
+  { id: 'activity', label: 'Atividade' },
+  { id: 'qa', label: 'Revisão QA' },
+  { id: 'exports', label: 'Exportações' },
+];
+
+const TYPE_META = {
+  speech: { label: 'Fala', cls: 'is-speech' },
+  visual: { label: 'Cena', cls: 'is-visual' },
+  pause: { label: 'Silêncio', cls: 'is-pause' },
+  audio: { label: 'Áudio', cls: 'is-audio' },
+  image: { label: 'Foto', cls: 'is-image' },
+  custom: { label: 'Trecho', cls: 'is-highlight' },
 };
 
-/* ------------------------------------------------------------------ navegação */
+const PHASE_LABELS = {
+  idle: 'Aguardando início',
+  empty: 'Sem mídia',
+  analyzing: 'Analisando mídia',
+  needs_analysis: 'Aguardando análise',
+  needs_plan: 'Aguardando plano',
+  needs_apply: 'Aguardando montagem',
+  needs_review: 'Aguardando revisão',
+  needs_export: 'Pronto para exportar',
+  exported: 'Exportado',
+  discovery: 'Análise de mídia',
+  analysis: 'Análise de mídia',
+  planning: 'Planejamento criativo',
+  editing: 'Montagem na timeline',
+  qa: 'Revisão de qualidade',
+  rendering: 'Renderização final',
+  ready: 'Pronto para entrega',
+  done: 'Concluído',
+};
 
-/** Leva o player ao instante da timeline que usa este trecho da mídia; se não estiver na timeline, abre a origem. */
-function goToSource(mediaName, time, endTime = null) {
-  const clips = (state.timeline?.clips || []).filter(c => c.mediaName === mediaName && !c.speedRamp);
-  for (const c of clips) {
-    const speed = c.speed || 1;
-    const srcOut = c.inPoint + c.duration * speed;
-    if (time >= c.inPoint - 0.02 && time < srcOut) {
-      select(c.id);
-      setPlayhead(snapFrame(c.start + (time - c.inPoint) / speed));
-      return;
+const TOOL_CATEGORY_RULES = [
+  { re: /^(timeline|clip|track|edit|cut|split)/i, id: 'timeline', label: 'Timeline', cls: 'cat-timeline' },
+  { re: /^(media|import|asset|project_media)/i, id: 'media', label: 'Mídia', cls: 'cat-media' },
+  { re: /^(intel|intelligence|transcri|analy[sz]|segment|tag)/i, id: 'intel', label: 'Inteligência', cls: 'cat-intel' },
+  { re: /^(render|export|job|encode)/i, id: 'render', label: 'Render', cls: 'cat-render' },
+  { re: /^(qa|review|audit|inspect)/i, id: 'qa', label: 'QA', cls: 'cat-qa' },
+  { re: /^(motion|effect|caption|subtitle|transition|text)/i, id: 'motion', label: 'Motion', cls: 'cat-motion' },
+  { re: /^(plan|creative|beat|script)/i, id: 'plan', label: 'Plano', cls: 'cat-plan' },
+];
+
+const TOOL_LABEL_MAP = {
+  creative_plan_create: 'Criar plano criativo',
+  creative_plan_update: 'Atualizar plano criativo',
+  intelligence_analyze: 'Analisar mídias do projeto',
+  intelligence_annotate: 'Atualizar tags editoriais',
+  timeline_apply: 'Aplicar edição na timeline',
+  timeline_add_clip: 'Adicionar clipe à timeline',
+  qa_review: 'Executar revisão QA',
+  render_start: 'Iniciar renderização',
+  export_video: 'Exportar vídeo final',
+};
+
+const intel = {
+  projectId: null,
+  selectedMedia: 'all',
+  filter: 'all',
+  query: '',
+  overview: null,
+  segments: [],
+  segmentsTruncated: false,
+  mediaCache: new Map(),
+  expandedSegs: new Set(),
+  tagMenuSegId: null,
+  transcriptOpen: false,
+  loading: false,
+  busy: false,
+  error: null,
+  pollTimer: null,
+};
+
+const agent = {
+  projectId: null,
+  subTab: 'overview',
+  status: null,
+  plans: [],
+  activePlan: null,
+  jobs: [],
+  expandedActivity: new Set(),
+  loading: false,
+  runningQa: false,
+  error: null,
+  pollTimer: null,
+};
+
+let panelExpanded = false;
+let intelHost = null;
+let agentHost = null;
+let intelRefs = null;
+let listenersMounted = false;
+let intelLoadSeq = 0;
+let agentLoadSeq = 0;
+
+function svgIcon(paths, size = 14) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el.setAttribute('width', String(size));
+  el.setAttribute('height', String(size));
+  el.setAttribute('viewBox', '0 0 24 24');
+  el.setAttribute('fill', 'none');
+  el.setAttribute('stroke', 'currentColor');
+  el.setAttribute('stroke-width', '2');
+  el.setAttribute('stroke-linecap', 'round');
+  el.setAttribute('stroke-linejoin', 'round');
+  el.setAttribute('aria-hidden', 'true');
+  el.innerHTML = paths;
+  return el;
+}
+
+const SVG = {
+  expand: '<polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>',
+  collapse: '<polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/>',
+  search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  play: '<polygon points="5 3 19 12 5 21 5 3"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  film: '<rect x="2" y="2" width="20" height="20" rx="2"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  chevronDown: '<polyline points="6 9 12 15 18 9"/>',
+  chevronRight: '<polyline points="9 18 15 12 9 6"/>',
+  tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>',
+  spark: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+};
+
+// replaceChildren converte null em texto "null"; filtra nós vazios antes de inserir.
+function setKids(el, ...nodes) {
+  el.replaceChildren(...nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false));
+}
+
+function pidPath() {
+  return encodeURIComponent(state.projectId || '');
+}
+
+function projectMedias() {
+  return Array.isArray(state.medias) ? state.medias : [];
+}
+
+function cleanError(err) {
+  return cleanUiErrorMessage(err, 'Ocorreu um erro inesperado na operação.');
+}
+
+function setPanelExpanded(next) {
+  panelExpanded = Boolean(next);
+  document.querySelector('.library')?.classList.toggle('expanded', panelExpanded);
+  document.querySelectorAll('.intel-expand-btn').forEach((btn) => {
+    setKids(btn, 
+      svgIcon(panelExpanded ? SVG.collapse : SVG.expand, 13),
+      h('span', {}, panelExpanded ? 'Recolher painel' : 'Expandir painel'),
+    );
+    btn.setAttribute('aria-expanded', String(panelExpanded));
+    btn.title = panelExpanded ? 'Recolher painel lateral' : 'Expandir painel lateral';
+  });
+}
+
+function makeExpandButton() {
+  return h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn sm intel-expand-btn',
+      'aria-expanded': String(panelExpanded),
+      title: panelExpanded ? 'Recolher painel lateral' : 'Expandir painel lateral',
+      onclick: () => setPanelExpanded(!panelExpanded),
+    },
+    svgIcon(panelExpanded ? SVG.collapse : SVG.expand, 13),
+    h('span', {}, panelExpanded ? 'Recolher painel' : 'Expandir painel'),
+  );
+}
+
+function clearPoll(which) {
+  if (which === 'intel' && intel.pollTimer) {
+    clearTimeout(intel.pollTimer);
+    intel.pollTimer = null;
+  }
+  if (which === 'agent' && agent.pollTimer) {
+    clearTimeout(agent.pollTimer);
+    agent.pollTimer = null;
+  }
+}
+
+function syncProjectCaches() {
+  const pid = state.projectId || null;
+  if (intel.projectId !== pid) {
+    clearPoll('intel');
+    intel.projectId = pid;
+    intel.selectedMedia = 'all';
+    intel.filter = 'all';
+    intel.query = '';
+    intel.overview = null;
+    intel.segments = [];
+    intel.segmentsTruncated = false;
+    intel.mediaCache.clear();
+    intel.expandedSegs.clear();
+    intel.tagMenuSegId = null;
+    intel.error = null;
+    setPanelExpanded(false);
+  }
+  if (agent.projectId !== pid) {
+    clearPoll('agent');
+    agent.projectId = pid;
+    agent.subTab = 'overview';
+    agent.status = null;
+    agent.plans = [];
+    agent.activePlan = null;
+    agent.jobs = [];
+    agent.expandedActivity.clear();
+    agent.error = null;
+  }
+}
+
+function fmtTc(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  return fmtTime(s, fps());
+}
+
+function fmtRelTime(iso) {
+  if (!iso) return '';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 10) return 'agora';
+  if (diffSec < 60) return `${diffSec}s atrás`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m atrás`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h atrás`;
+  return new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+}
+
+function segHasTag(seg, tagId) {
+  const tags = Array.isArray(seg?.tags) ? seg.tags : [];
+  return tags.some((t) => String(t).toLowerCase() === tagId.toLowerCase());
+}
+
+function resolveSegmentThumbUrl(seg) {
+  const pid = pidPath();
+  if (!pid || !seg?.media) return null;
+  const m = mediaByName(seg.media);
+  if (m?.kind === 'audio' || seg.kind === 'audio') return null;
+  if (m?.kind === 'image' || seg.kind === 'image') return mediaUrl(seg.media, true);
+  if (Number.isFinite(Number(seg?.start))) {
+    const mid = Number(seg.start) + Math.min(Number(seg.duration) || 0, 1.5) * 0.35;
+    return apiUrl(`/projects/${pid}/intelligence/frame?media=${encodeURIComponent(seg.media)}&t=${mid.toFixed(2)}&w=320`);
+  }
+  return m ? thumbUrl(seg.media) : null;
+}
+
+function resolveFrameThumbUrl(mediaName, frame) {
+  const pid = pidPath();
+  if (!pid || !mediaName) return null;
+  const t = Number(frame?.time ?? frame?.t ?? frame?.start ?? 0);
+  if (Number.isFinite(t)) {
+    return apiUrl(`/projects/${pid}/intelligence/frame?media=${encodeURIComponent(mediaName)}&t=${t.toFixed(2)}&w=240`);
+  }
+  return thumbUrl(mediaName);
+}
+
+function seekToMediaTime(mediaName, mediaTime) {
+  const t = Math.max(0, Number(mediaTime) || 0);
+  const clips = state.timeline?.clips || [];
+  let timelinePos = null;
+  for (const clip of clips) {
+    if ((clip.mediaName || clip.media) !== mediaName) continue;
+    const inPt = Number(clip.inPoint ?? 0);
+    const speed = Math.max(0.1, Number(clip.speed) || 1);
+    const dur = Number(clip.duration ?? 0);
+    const outPt = Number(clip.outPoint ?? inPt + dur * speed);
+    if (t >= inPt - 0.15 && t <= outPt + 0.15) {
+      timelinePos = Number(clip.start || 0) + Math.max(0, t - inPt) / speed;
+      break;
     }
   }
-  previewSource(mediaName, time, endTime);
+  const target = timelinePos !== null ? timelinePos : t;
+  setPlayhead(snapFrame(target));
 }
 
-function previewSource(mediaName, time, endTime) {
-  const m = mediaByName(mediaName);
-  if (!m) return toast('Mídia não encontrada no projeto', true);
-  let body;
-  if (m.kind === 'image') body = h('img', { src: mediaUrl(mediaName, false), style: { maxWidth: '100%', borderRadius: '6px' } });
-  else {
-    body = h(m.kind === 'audio' ? 'audio' : 'video', { src: mediaUrl(mediaName), controls: true, autoplay: true, style: { width: '100%', maxHeight: '60vh', borderRadius: '6px', background: '#000' } });
-    body.addEventListener('loadedmetadata', () => { body.currentTime = time; }, { once: true });
-    if (endTime) body.addEventListener('timeupdate', () => { if (body.currentTime >= endTime) body.pause(); });
+async function addSegmentToTimeline(seg) {
+  if (!seg?.media || !state.timeline) return;
+  const mediaItem = mediaByName(seg.media);
+  const dur = Math.max(0.2, Number(seg.duration ?? (Number(seg.end) - Number(seg.start))) || 1);
+  const srcIn = Math.max(0, Number(seg.start) || 0);
+  const isAudio = mediaItem?.kind === 'audio' || seg.kind === 'audio';
+  const isImage = mediaItem?.kind === 'image' || seg.kind === 'image';
+  const tracks = state.timeline.tracks || [];
+  const ops = [];
+
+  let track = isAudio
+    ? tracks.find((t) => t.type === 'audio' && !t.locked)
+    : (isImage
+        ? (tracks.find((t) => t.type === 'overlay' && !t.locked) || tracks.find((t) => t.type === 'video' && !t.locked))
+        : (tracks.find((t) => t.role === 'main' && !t.locked) || tracks.find((t) => t.type === 'video' && !t.locked)));
+
+  if (!track) {
+    const type = isAudio ? 'audio' : isImage ? 'overlay' : 'video';
+    const trackId = `${type[0]}${Date.now().toString(36)}`;
+    ops.push({ type: 'addTrack', trackId, trackType: type, name: isAudio ? 'Áudio' : isImage ? 'Sobreposição' : 'Vídeo' });
+    track = { id: trackId };
   }
-  const modal = openModal({
-    title: `${m.displayName || m.name} · ${tc(time)}${endTime ? ` – ${tc(endTime)}` : ''}`,
-    width: '720px',
-    body: [body, h('div', { class: 'note' }, 'Este trecho ainda não está na timeline: a prévia mostra a gravação original.')],
-    onClose: () => body.pause?.()
+
+  const startAt = snapFrame(Math.max(0, Number(state.playhead) || 0));
+  ops.push({
+    type: 'addClip',
+    trackId: track.id,
+    mediaName: seg.media,
+    label: seg.text ? seg.text.slice(0, 48) : (mediaItem?.displayName || seg.media),
+    start: startAt,
+    duration: dur,
+    inPoint: isImage ? 0 : srcIn,
   });
-  return modal;
-}
 
-function addSegment(seg) {
-  const m = mediaByName(seg.media);
-  if (!m) return;
-  const audioOnly = m.kind === 'audio';
-  commit({ type: 'addMedia', mediaName: seg.media, trackId: audioOnly ? 'a1' : 'v1', start: snapFrame(state.playhead), inPoint: seg.start, duration: m.kind === 'image' ? 3 : Math.max(0.1, seg.duration) }, 'Segmento adicionado');
-}
-
-/* ------------------------------------------------------------------ dados */
-
-async function loadIntel(force = false) {
-  if (!state.projectId || intel.loading) return;
-  if (intel.projectId !== state.projectId) Object.assign(intel, { projectId: state.projectId, overview: null, segments: null, detail: null, media: '', filter: 'all', query: '' });
-  else if ((intel.overview || intel.error) && !force) return;
-  intel.loading = true;
   try {
-    const pid = encodeURIComponent(state.projectId);
-    intel.overview = await api(`/projects/${pid}/intelligence`);
-    const q = new URLSearchParams({ limit: '120' });
-    if (intel.media) q.set('media', intel.media);
-    if (intel.query) q.set('query', intel.query);
-    if (intel.filter === 'speech') q.set('kind', 'speech');
-    else if (intel.filter === 'visual') q.set('kind', 'visual,image');
-    else if (intel.filter === 'tagged') q.set('tagged', '1');
-    intel.segments = await api(`/projects/${pid}/intelligence/segments?${q}`);
-    const rec = intel.media && intel.overview.medias.find(m => m.mediaName === intel.media);
-    intel.detail = rec && rec.analysis !== 'missing' ? await api(`/projects/${pid}/intelligence/media?media=${encodeURIComponent(intel.media)}`).catch(() => null) : null;
+    const before = new Set((state.timeline.clips || []).map((c) => c.id));
+    const tl = await commit(ops, `Adicionar trecho (${seg.media})`);
+    const added = tl?.clips?.find((c) => !before.has(c.id));
+    if (added) select(added.id);
+    toast(`Trecho adicionado em ${fmtTc(startAt)}`);
+  } catch (err) {
+    toast(cleanError(err), 'err');
+  }
+}
+
+/* ============================================================================
+ * 1. INTELIGÊNCIA DE MÍDIA
+ * ========================================================================== */
+
+function segmentMatchesFilter(seg, filterId) {
+  if (!seg) return false;
+  switch (filterId) {
+    case 'all':
+      return true;
+    case 'speech':
+      return seg.kind === 'speech';
+    case 'silence':
+      return seg.kind === 'pause' || segHasTag(seg, 'dead_air') || segHasTag(seg, 'silence');
+    case 'highlight':
+      return segHasTag(seg, 'highlight') || segHasTag(seg, 'destaque') || Number(seg.rating) >= 4;
+    case 'hook':
+      return segHasTag(seg, 'hook');
+    case 'b-roll':
+      return segHasTag(seg, 'b-roll') || segHasTag(seg, 'broll');
+    case 'review':
+      return segHasTag(seg, 'review') || segHasTag(seg, 'revisar') || (Array.isArray(seg.issues) && seg.issues.length > 0);
+    default:
+      return true;
+  }
+}
+
+function segmentMatchesQuery(seg, q) {
+  const needle = String(q || '').trim().toLowerCase();
+  if (!needle) return true;
+  const hay = [
+    seg.text,
+    seg.description,
+    seg.media,
+    seg.role,
+    seg.narrative,
+    seg.suggestedAction,
+    fmtTc(seg.start),
+    ...(Array.isArray(seg.tags) ? seg.tags : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(needle);
+}
+
+function computeIntelCounts(segs) {
+  const filterCounts = {};
+  for (const f of INTEL_FILTERS) {
+    filterCounts[f.id] = segs.filter((s) => segmentMatchesFilter(s, f.id)).length;
+  }
+  return {
+    total: segs.length,
+    speech: filterCounts.speech || 0,
+    silence: filterCounts.silence || 0,
+    highlight: filterCounts.highlight || 0,
+    filterCounts,
+  };
+}
+
+function resolveIntelStatusInfo() {
+  const ov = intel.overview;
+  const mediaList = projectMedias();
+  if (intel.loading && !ov) return { cls: 'is-idle', label: 'Carregando…' };
+  if (!mediaList.length) return { cls: 'is-idle', label: 'Sem mídia' };
+  if (ov?.running) return { cls: 'is-running', label: 'Analisando…' };
+  if (intel.selectedMedia !== 'all') {
+    const item = ov?.media?.find((m) => m.name === intel.selectedMedia);
+    if (item?.status === 'error' || item?.error) return { cls: 'is-error', label: 'Erro' };
+    if (item?.status === 'ready') return { cls: 'is-ready', label: 'Pronta' };
+    if (item?.status === 'running') return { cls: 'is-running', label: 'Analisando…' };
+    return { cls: 'is-idle', label: 'Não analisada' };
+  }
+  if (ov?.error && !ov?.analyzedMedia) return { cls: 'is-error', label: 'Erro' };
+  if (ov?.status === 'error') return { cls: 'is-error', label: 'Erro' };
+  if (ov?.status === 'ready' || (ov?.analyzedMedia > 0 && ov?.analyzedMedia >= (ov?.totalMedia || mediaList.length))) {
+    return { cls: 'is-ready', label: 'Pronta' };
+  }
+  if (ov?.analyzedMedia > 0) return { cls: 'is-partial', label: 'Parcial' };
+  return { cls: 'is-idle', label: 'Não analisada' };
+}
+
+function highlightTextFragment(text, query) {
+  const raw = String(text || '');
+  const q = String(query || '').trim();
+  const frag = document.createDocumentFragment();
+  if (!q) {
+    frag.appendChild(document.createTextNode(raw));
+    return frag;
+  }
+  const lower = raw.toLowerCase();
+  const qLower = q.toLowerCase();
+  let pos = 0;
+  let idx = lower.indexOf(qLower, pos);
+  while (idx !== -1) {
+    if (idx > pos) frag.appendChild(document.createTextNode(raw.slice(pos, idx)));
+    frag.appendChild(h('mark', { class: 'intel-hl' }, raw.slice(idx, idx + q.length)));
+    pos = idx + q.length;
+    idx = lower.indexOf(qLower, pos);
+  }
+  if (pos < raw.length) frag.appendChild(document.createTextNode(raw.slice(pos)));
+  return frag;
+}
+
+function fullTextForSegment(seg) {
+  if (seg.text) {
+    const detail = intel.mediaCache.get(seg.media);
+    const utt = detail?.utterances?.find((u) => Math.abs(Number(u.start) - Number(seg.start)) < 0.25 && String(u.text || '').length >= String(seg.text).length);
+    return utt?.text || seg.text;
+  }
+  if (seg.description) return seg.description;
+  if (seg.kind === 'pause') {
+    const durStr = fmtDur(seg.duration || 0);
+    const hint = seg.suggestedAction ? ` · Sugestão: ${seg.suggestedAction}` : '';
+    return `Silêncio de ${durStr}${hint}`;
+  }
+  return seg.role || 'Segmento detectado';
+}
+
+function getStoryboardFrames() {
+  if (intel.selectedMedia === 'all') return [];
+  const mediaItem = mediaByName(intel.selectedMedia);
+  if (mediaItem && mediaItem.kind !== 'video') return [];
+  const detail = intel.mediaCache.get(intel.selectedMedia);
+  const rawFrames = Array.isArray(detail?.frames) && detail.frames.length
+    ? detail.frames
+    : (Array.isArray(detail?.scenes) ? detail.scenes.map((sc) => ({ time: sc.start })) : []);
+  if (rawFrames.length) {
+    const maxFrames = 14;
+    const step = Math.max(1, Math.ceil(rawFrames.length / maxFrames));
+    const sampled = [];
+    for (let i = 0; i < rawFrames.length; i += step) {
+      const f = rawFrames[i];
+      const t = Number(f?.time ?? f?.t ?? f?.start ?? 0);
+      sampled.push({ time: t, thumbUrl: resolveFrameThumbUrl(intel.selectedMedia, f) });
+    }
+    return sampled;
+  }
+  return intel.segments
+    .filter((s) => s.media === intel.selectedMedia && s.kind !== 'pause')
+    .slice(0, 12)
+    .map((s) => ({ time: Number(s.start) || 0, thumbUrl: resolveSegmentThumbUrl(s) }));
+}
+
+function collectTranscriptEntries() {
+  const list = [];
+  if (intel.selectedMedia !== 'all') {
+    const detail = intel.mediaCache.get(intel.selectedMedia);
+    const utts = Array.isArray(detail?.utterances) ? detail.utterances : [];
+    if (utts.length) {
+      for (const u of utts) {
+        const text = String(u.text || '').trim();
+        if (text) list.push({ media: intel.selectedMedia, start: Number(u.start) || 0, end: Number(u.end) || 0, text });
+      }
+      return list;
+    }
+  }
+  for (const s of intel.segments) {
+    if (s.kind !== 'speech' || !s.text) continue;
+    const detail = intel.mediaCache.get(s.media);
+    const matched = detail?.utterances?.find((u) => Math.abs(Number(u.start) - Number(s.start)) < 0.25);
+    const text = String(matched?.text || s.text || '').trim();
+    if (text) list.push({ media: s.media, start: Number(s.start) || 0, end: Number(s.end) || 0, text });
+  }
+  return list;
+}
+
+async function loadIntel(silent = false) {
+  syncProjectCaches();
+  const pid = state.projectId;
+  if (!pid) return;
+  const seq = ++intelLoadSeq;
+  if (!silent) {
+    intel.loading = true;
     intel.error = null;
-  } catch (err) { intel.error = err.message; }
-  intel.loading = false;
-  redraw();
+    renderIntelView();
+  }
+  try {
+    const base = `/projects/${pidPath()}/intelligence`;
+    const ov = await api(base);
+    if (seq !== intelLoadSeq) return;
+    intel.overview = ov;
+
+    const mediaFilter = intel.selectedMedia !== 'all' ? `&media=${encodeURIComponent(intel.selectedMedia)}` : '';
+    const allSegs = [];
+    let offset = 0;
+    let truncated = false;
+    for (let page = 0; page < 3; page++) {
+      const res = await api(`${base}/segments?pauses=1&limit=200&offset=${offset}${mediaFilter}`);
+      if (seq !== intelLoadSeq) return;
+      const batch = Array.isArray(res?.segments) ? res.segments : [];
+      allSegs.push(...batch);
+      if (res?.nextOffset == null || batch.length === 0) {
+        truncated = false;
+        break;
+      }
+      offset = res.nextOffset;
+      truncated = true;
+    }
+    intel.segments = allSegs;
+    intel.segmentsTruncated = truncated;
+
+    if (intel.selectedMedia !== 'all') {
+      const mediaDetail = await api(`${base}/media?media=${encodeURIComponent(intel.selectedMedia)}`).catch(() => null);
+      if (seq !== intelLoadSeq) return;
+      if (mediaDetail) intel.mediaCache.set(intel.selectedMedia, mediaDetail);
+    }
+
+    intel.loading = false;
+    intel.error = null;
+    if (ov?.running) {
+      clearPoll('intel');
+      intel.pollTimer = setTimeout(() => loadIntel(true), 2000);
+    } else {
+      clearPoll('intel');
+    }
+  } catch (err) {
+    if (seq !== intelLoadSeq) return;
+    intel.loading = false;
+    intel.error = cleanError(err);
+    clearPoll('intel');
+  }
+  renderIntelView();
 }
 
-async function loadAgent() {
-  if (!state.projectId) return;
-  if (agent.projectId !== state.projectId) Object.assign(agent, { projectId: state.projectId, status: null, plan: null, qa: null, history: null });
+async function startIntelAnalysis() {
+  if (!state.projectId || intel.busy) return;
+  const targetAll = intel.selectedMedia === 'all';
+  const statusInfo = resolveIntelStatusInfo();
+  const force = statusInfo.cls === 'is-ready' || statusInfo.cls === 'is-partial';
+  intel.busy = true;
+  intel.error = null;
+  renderIntelView();
   try {
-    const pid = encodeURIComponent(state.projectId);
-    const status = await api(`/projects/${pid}/production?activity=30`);
-    const active = status.plans.find(p => p.active);
-    const planChanged = active && (!agent.plan || agent.plan.id !== active.id || agent.plan.revision !== active.revision || agent.plan.status !== active.status);
-    if (planChanged) agent.plan = await api(`/projects/${pid}/plans/${encodeURIComponent(active.id)}`).catch(() => null);
-    if (!active) agent.plan = null;
-    const report = status.review.lastReport;
-    if (report && agent.qa?.analyzedAt !== report.analyzedAt) agent.qa = await api(`/projects/${pid}/qa`).catch(() => null);
-    if (!report) agent.qa = null;
-    if (agent.status?.timeline.revision !== status.timeline.revision || !agent.history) agent.history = (await api(`/projects/${pid}/timeline/history`).catch(() => ({ revisions: [] }))).revisions || [];
-    agent.status = status;
-    agent.error = null;
-  } catch (err) { agent.error = err.message; }
-  redraw();
-}
-
-async function analyze() {
-  try {
-    await api(`/projects/${encodeURIComponent(state.projectId)}/intelligence/analyze`, { json: {} });
+    await api(`/projects/${pidPath()}/intelligence/analyze`, {
+      method: 'POST',
+      json: {
+        ...(targetAll ? {} : { mediaNames: [intel.selectedMedia] }),
+        force,
+        transcribe: true,
+        client: 'web-ui',
+      },
+    });
+    toast(targetAll ? 'Análise de mídia iniciada' : `Analisando ${intel.selectedMedia}`);
     await loadIntel(true);
-  } catch (err) { toast(err.message, true); }
+  } catch (err) {
+    intel.error = cleanError(err);
+    toast(intel.error, true);
+  } finally {
+    intel.busy = false;
+    renderIntelView();
+  }
 }
 
-function tick() {
+async function cancelIntelAnalysis() {
   if (!state.projectId) return;
-  if (state.libraryTab === 'agent') loadAgent();
-  else if (state.libraryTab === 'intel' && (intel.overview?.status === 'running' || (intel.error && !intel.overview))) loadIntel(true);
+  try {
+    await api(`/projects/${pidPath()}/intelligence/analyze`, { method: 'DELETE' });
+    toast('Análise cancelada');
+    await loadIntel(true);
+  } catch (err) {
+    toast(cleanError(err), true);
+  }
 }
 
-/* ------------------------------------------------------------------ Inteligência de Mídia */
+async function toggleSegmentTag(seg, tagId) {
+  if (!state.projectId || !seg?.id) {
+    toast('Este trecho não possui ID persistido para receber tags.', true);
+    return;
+  }
+  const prevTags = Array.isArray(seg.tags) ? [...seg.tags] : [];
+  const exists = prevTags.some((t) => String(t).toLowerCase() === tagId.toLowerCase());
+  const nextTags = exists
+    ? prevTags.filter((t) => String(t).toLowerCase() !== tagId.toLowerCase())
+    : [...prevTags, tagId];
+  seg.tags = nextTags;
+  renderIntelDynamic();
+  try {
+    await api(`/projects/${pidPath()}/intelligence/tags`, {
+      method: 'POST',
+      json: { segments: [{ id: seg.id, tags: nextTags }] },
+    });
+  } catch (err) {
+    seg.tags = prevTags;
+    renderIntelDynamic();
+    toast(cleanError(err), true);
+  }
+}
 
-const head = (title, ...actions) => h('div', { class: 'lib-head' }, h('b', {}, title), actions);
-const chip = (label, on, onclick) => h('button', { class: 'chip' + (on ? ' on' : ''), onclick }, label);
+function buildIntelThumb(seg) {
+  const thumb = resolveSegmentThumbUrl(seg);
+  const wrap = h('div', {
+    class: 'intel-seg-thumb',
+    title: 'Ir para este trecho',
+    onclick: () => seekToMediaTime(seg.media, seg.start),
+  });
+  if (thumb) {
+    const img = h('img', {
+      src: thumb,
+      alt: seg.media || 'Preview do trecho',
+      loading: 'lazy',
+      onerror: () => {
+        img.remove();
+        wrap.prepend(h('div', { class: 'intel-thumb-empty' }, svgIcon(SVG.film, 16)));
+      },
+    });
+    wrap.appendChild(img);
+  } else {
+    wrap.appendChild(h('div', { class: 'intel-thumb-empty' }, svgIcon(SVG.film, 16)));
+  }
+  wrap.appendChild(h('span', { class: 'intel-seg-dur' }, fmtDur(seg.duration ?? Math.max(0, (seg.end || 0) - (seg.start || 0)))));
+  return wrap;
+}
 
-function segmentRow(s) {
-  const m = mediaByName(s.media);
-  const kindLabel = { speech: 'Fala', visual: 'Imagem', audio: 'Áudio', image: 'Foto', custom: 'Trecho', pause: 'Pausa' }[s.kind] || s.kind;
-  const thumbT = s.kind === 'image' ? 0 : s.start + s.duration / 2;
-  return h('div', { class: 'seg-row', title: 'Clique para ir a este momento', onclick: () => goToSource(s.media, s.start, s.end) },
-    m && m.kind !== 'audio' ? h('img', { class: 'seg-th', loading: 'lazy', src: frameUrl(s.media, thumbT.toFixed(2), 160) }) : h('div', { class: 'seg-th ph', html: icon('audio', 16) }),
-    h('div', { class: 'seg-main' },
-      h('div', { class: 'seg-meta' }, h('span', { class: `seg-kind k-${s.kind}` }, kindLabel), s.kind === 'image' ? null : h('span', {}, `${tc(s.start)} – ${tc(s.end)}`), intel.media ? null : h('span', { class: 'faint seg-file' }, m?.displayName || s.media)),
-      s.text ? h('div', { class: 'seg-text' }, s.text) : s.description ? h('div', { class: 'seg-text' }, s.description) : h('div', { class: 'seg-text faint' }, (s.hints || []).map(x => ({ 'b-roll-candidate': 'candidato a B-roll', 'has-ambient-audio': 'som ambiente', 'music-like': 'música', 'still-image': 'imagem estática', 'a-roll': 'fala em vídeo', 'voice-over': 'narração' }[x] || x)).join(' · ') || '—'),
-      (s.tags?.length || s.role || s.issues?.length) ? h('div', { class: 'seg-tags' },
-        s.role ? h('span', { class: 'tagc role' }, s.role) : null,
-        (s.tags || []).map(t => h('span', { class: 'tagc' }, t)),
-        (s.issues || []).map(t => h('span', { class: 'tagc warn' }, { black_frames: 'quadros pretos', static_image: 'imagem estática', audio_clipping: 'áudio saturado', low_transcript_confidence: 'fala incerta', speech_mostly_silent: 'quase sem som' }[t] || t))) : null),
-    s.kind === 'pause' ? null : h('button', { class: 'ib', title: 'Adicionar este trecho no playhead', html: icon('plus', 14), onclick: ev => { ev.stopPropagation(); addSegment(s); } }));
+function buildSegmentCard(seg) {
+  const typeInfo = TYPE_META[seg.kind] || { label: seg.kind || 'Trecho', cls: 'is-visual' };
+  const isExpanded = intel.expandedSegs.has(seg.id);
+  const fullText = fullTextForSegment(seg);
+  const canExpand = fullText.length > 105;
+  const menuOpen = intel.tagMenuSegId === seg.id;
+  const segTags = Array.isArray(seg.tags) ? seg.tags : [];
+
+  const textNode = h('div', {
+    class: `intel-seg-text${canExpand ? ' is-clamped' : ''}${isExpanded ? ' is-expanded' : ''}`,
+    title: canExpand ? (isExpanded ? 'Recolher texto' : 'Clique para ver texto completo') : undefined,
+    onclick: canExpand
+      ? () => {
+          if (intel.expandedSegs.has(seg.id)) intel.expandedSegs.delete(seg.id);
+          else intel.expandedSegs.add(seg.id);
+          renderIntelDynamic();
+        }
+      : undefined,
+  });
+  textNode.appendChild(highlightTextFragment(fullText, intel.query));
+
+  const tagsRow = h('div', { class: 'intel-tags-row' });
+  for (const tagRaw of segTags) {
+    const meta = EDITORIAL_TAGS.find((t) => t.id === String(tagRaw).toLowerCase());
+    const tone = meta ? meta.tone : 'custom';
+    const label = meta ? meta.label : tagRaw;
+    tagsRow.appendChild(
+      h(
+        'span',
+        { class: `intel-tag-pill tone-${tone}` },
+        h('span', {}, label),
+        seg.id
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'intel-tag-remove',
+                title: `Remover tag ${label}`,
+                onclick: (e) => {
+                  e.stopPropagation();
+                  toggleSegmentTag(seg, String(tagRaw));
+                },
+              },
+              '×',
+            )
+          : null,
+      ),
+    );
+  }
+  if (seg.id) {
+    tagsRow.appendChild(
+      h(
+        'button',
+        {
+          type: 'button',
+          class: `intel-tag-add-btn${menuOpen ? ' on' : ''}`,
+          onclick: (e) => {
+            e.stopPropagation();
+            intel.tagMenuSegId = menuOpen ? null : seg.id;
+            renderIntelDynamic();
+          },
+        },
+        svgIcon(SVG.tag, 11),
+        h('span', {}, '+ Tag'),
+      ),
+    );
+  }
+
+  let tagMenu = null;
+  if (menuOpen && seg.id) {
+    tagMenu = h(
+      'div',
+      { class: 'intel-tag-menu' },
+      ...EDITORIAL_TAGS.map((opt) => {
+        const active = segHasTag(seg, opt.id);
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: `intel-tag-opt tone-${opt.tone}${active ? ' on' : ''}`,
+            onclick: (e) => {
+              e.stopPropagation();
+              toggleSegmentTag(seg, opt.id);
+            },
+          },
+          h('span', {}, `${active ? '✓ ' : '+ '}${opt.label}`),
+        );
+      }),
+    );
+  }
+
+  return h(
+    'article',
+    { class: `intel-seg-card${isExpanded ? ' is-expanded' : ''}` },
+    h(
+      'div',
+      { class: 'intel-seg-main' },
+      buildIntelThumb(seg),
+      h(
+        'div',
+        { class: 'intel-seg-content' },
+        h(
+          'div',
+          { class: 'intel-seg-head' },
+          h('span', { class: `intel-type-badge ${typeInfo.cls}` }, typeInfo.label),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'intel-seg-time',
+              title: 'Ir para o ponto inicial',
+              onclick: () => seekToMediaTime(seg.media, seg.start),
+            },
+            `${fmtTc(seg.start)} → ${fmtTc(seg.end)}`,
+          ),
+          h('span', { class: 'intel-seg-file', title: seg.media || '' }, seg.media || '—'),
+        ),
+        textNode,
+      ),
+    ),
+    tagsRow,
+    tagMenu,
+    h(
+      'div',
+      { class: 'intel-seg-actions' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm intel-act-btn',
+          onclick: () => seekToMediaTime(seg.media, seg.start),
+        },
+        svgIcon(SVG.play, 11),
+        h('span', {}, 'Ir para trecho'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm primary intel-act-btn is-primary',
+          onclick: () => addSegmentToTimeline(seg),
+        },
+        svgIcon(SVG.plus, 11),
+        h('span', {}, 'Timeline'),
+      ),
+    ),
+  );
+}
+
+function renderIntelHeaderAndStatus() {
+  if (!intelRefs) return;
+  const mediaList = projectMedias();
+  const ov = intel.overview;
+  const counts = computeIntelCounts(intel.segments);
+  const statusInfo = resolveIntelStatusInfo();
+  const running = Boolean(ov?.running);
+
+  const sel = intelRefs.mediaSelect;
+  if (sel) {
+    const opts = [h('option', { value: 'all' }, `Todas as mídias (${mediaList.length})`)];
+    for (const m of mediaList) {
+      const mOv = ov?.media?.find((x) => x.name === m.name);
+      const tag = mOv?.status === 'ready' ? ' · pronta' : (mOv?.status === 'running' ? ' · analisando' : (mOv?.status === 'error' ? ' · erro' : ''));
+      opts.push(h('option', { value: m.name }, `${m.displayName || m.name}${tag}`));
+    }
+    setKids(sel, ...opts);
+    const hasCur = intel.selectedMedia === 'all' || mediaList.some((m) => m.name === intel.selectedMedia);
+    if (!hasCur) intel.selectedMedia = 'all';
+    sel.value = intel.selectedMedia;
+  }
+
+  const analyzeBtn = intelRefs.analyzeBtn;
+  if (analyzeBtn) {
+    const isReanalyze = statusInfo.cls === 'is-ready' || statusInfo.cls === 'is-partial';
+    analyzeBtn.disabled = intel.busy || running || mediaList.length === 0;
+    analyzeBtn.textContent = running || intel.busy ? 'Analisando…' : (isReanalyze ? 'Reanalisar' : 'Analisar mídia');
+  }
+  if (intelRefs.cancelBtn) intelRefs.cancelBtn.hidden = !running;
+
+  const prog = ov?.progress || {};
+  const pct = Math.max(0, Math.min(100, Math.round(
+    Number.isFinite(Number(prog.percent))
+      ? Number(prog.percent)
+      : (prog.total > 0 ? (Number(prog.done || 0) / Number(prog.total)) * 100 : 12),
+  )));
+  const selectedMediaErr = intel.selectedMedia !== 'all'
+    ? ov?.media?.find((m) => m.name === intel.selectedMedia)?.error
+    : null;
+  const errMsg = intel.error || selectedMediaErr || (statusInfo.cls === 'is-error' ? ov?.error : null);
+
+  setKids(intelRefs.statusBar, 
+    h(
+      'div',
+      { class: 'intel-status-row' },
+      h('span', { class: `intel-status-pill ${statusInfo.cls}` }, statusInfo.label),
+      h(
+        'div',
+        { class: 'intel-counters' },
+        h('span', { class: 'intel-counter' }, `${counts.total} segmentos`),
+        h('span', { class: 'intel-counter' }, `${counts.speech} falas`),
+        h('span', { class: 'intel-counter' }, `${counts.silence} silêncios`),
+        h('span', { class: 'intel-counter' }, `${counts.highlight} destaques`),
+      ),
+    ),
+    running
+      ? h(
+          'div',
+          { class: 'intel-progress-wrap' },
+          h(
+            'div',
+            { class: 'intel-progress-meta' },
+            h('span', {}, `${prog.currentMedia ? `${prog.currentMedia} · ` : ''}${prog.stage || 'Processando mídia…'}`),
+            h('span', { class: 'mono' }, `${pct}%`),
+          ),
+          h('div', { class: 'intel-progress-bar' }, h('div', { class: 'intel-progress-fill', style: `width:${pct}%` })),
+        )
+      : null,
+    errMsg ? h('div', { class: 'intel-error-banner' }, cleanError(errMsg)) : null,
+  );
+}
+
+function renderIntelDynamic() {
+  if (!intelRefs) return;
+  const counts = computeIntelCounts(intel.segments);
+
+  setKids(intelRefs.chips, 
+    ...INTEL_FILTERS.map((f) => {
+      const cnt = counts.filterCounts[f.id] ?? 0;
+      return h(
+        'button',
+        {
+          type: 'button',
+          class: `intel-chip${intel.filter === f.id ? ' on' : ''}`,
+          onclick: () => {
+            intel.filter = f.id;
+            renderIntelDynamic();
+          },
+        },
+        h('span', {}, f.label),
+        h('span', { class: 'intel-chip-count' }, String(cnt)),
+      );
+    }),
+  );
+
+  if (intelRefs.searchClear) intelRefs.searchClear.hidden = !intel.query;
+
+  const sbFrames = getStoryboardFrames();
+  if (sbFrames.length) {
+    intelRefs.storyboard.hidden = false;
+    setKids(intelRefs.storyboard, 
+      h('div', { class: 'intel-sb-head' }, h('span', {}, `Storyboard · ${intel.selectedMedia}`), h('span', { class: 'muted' }, `${sbFrames.length} quadros`)),
+      h(
+        'div',
+        { class: 'intel-sb-strip' },
+        ...sbFrames.map((f) => {
+          const thumbEl = h('div', { class: 'intel-sb-thumb' });
+          if (f.thumbUrl) {
+            const img = h('img', {
+              src: f.thumbUrl,
+              alt: fmtTc(f.time),
+              loading: 'lazy',
+              onerror: () => {
+                img.remove();
+                thumbEl.appendChild(h('div', { class: 'intel-thumb-empty' }, svgIcon(SVG.film, 13)));
+              },
+            });
+            thumbEl.appendChild(img);
+          } else {
+            thumbEl.appendChild(h('div', { class: 'intel-thumb-empty' }, svgIcon(SVG.film, 13)));
+          }
+          return h(
+            'button',
+            {
+              type: 'button',
+              class: 'intel-sb-frame',
+              title: `Ir para ${fmtTc(f.time)}`,
+              onclick: () => seekToMediaTime(intel.selectedMedia, f.time),
+            },
+            thumbEl,
+            h('span', { class: 'intel-sb-time' }, fmtTc(f.time)),
+          );
+        }),
+      ),
+    );
+  } else {
+    intelRefs.storyboard.hidden = true;
+    intelRefs.storyboard.replaceChildren();
+  }
+
+  const filtered = intel.segments.filter(
+    (s) => segmentMatchesFilter(s, intel.filter) && segmentMatchesQuery(s, intel.query),
+  );
+  if (!filtered.length) {
+    const emptyMsg = intel.loading
+      ? 'Carregando análise de mídia…'
+      : (intel.segments.length
+          ? 'Nenhum trecho corresponde aos filtros ou busca atual.'
+          : (projectMedias().length
+              ? 'Mídia ainda não analisada. Clique em "Analisar mídia" para detectar falas, cenas e silêncios.'
+              : 'Adicione vídeos ou áudios ao projeto para iniciar a análise inteligente.'));
+    setKids(intelRefs.results, h('div', { class: 'intel-empty' }, emptyMsg));
+  } else {
+    setKids(intelRefs.results, 
+      h('div', { class: 'intel-seg-list' }, ...filtered.map(buildSegmentCard)),
+    );
+  }
+
+  const allEntries = collectTranscriptEntries();
+  const txEntries = intel.query
+    ? allEntries.filter((e) => e.text.toLowerCase().includes(intel.query.trim().toLowerCase()) || e.media.toLowerCase().includes(intel.query.trim().toLowerCase()))
+    : allEntries;
+  const playhead = Number(state.playhead) || 0;
+
+  setKids(intelRefs.transcriptSec, 
+    h(
+      'div',
+      { class: 'intel-transcript-head' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'intel-transcript-toggle',
+          onclick: () => {
+            intel.transcriptOpen = !intel.transcriptOpen;
+            renderIntelDynamic();
+          },
+        },
+        svgIcon(intel.transcriptOpen ? SVG.chevronDown : SVG.chevronRight, 13),
+        h('span', {}, `Transcrição (${txEntries.length})`),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm intel-copy-btn',
+          disabled: allEntries.length === 0,
+          onclick: () => {
+            const payload = allEntries
+              .map((e) => `[${fmtTc(e.start)}]${intel.selectedMedia === 'all' ? ` (${e.media})` : ''} ${e.text}`)
+              .join('\n');
+            copyText(payload, 'Transcrição copiada');
+          },
+        },
+        svgIcon(SVG.copy, 12),
+        h('span', {}, 'Copiar'),
+      ),
+    ),
+    intel.transcriptOpen
+      ? h(
+          'div',
+          { class: 'intel-transcript-body' },
+          ...(txEntries.length
+            ? txEntries.map((e) => {
+                const isCur = playhead >= e.start && playhead <= e.end;
+                const lineText = h('span', { class: 'intel-tx-text' });
+                lineText.appendChild(highlightTextFragment(e.text, intel.query));
+                return h(
+                  'div',
+                  { class: `intel-tx-line${isCur ? ' is-current' : ''}`, dataset: { start: String(e.start), end: String(e.end) } },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'intel-tx-time',
+                      onclick: () => seekToMediaTime(e.media, e.start),
+                    },
+                    fmtTc(e.start),
+                  ),
+                  intel.selectedMedia === 'all' ? h('span', { class: 'intel-tx-media' }, e.media) : null,
+                  lineText,
+                );
+              })
+            : [h('div', { class: 'intel-empty' }, allEntries.length ? 'Nenhuma fala corresponde à busca.' : 'Nenhuma transcrição disponível ainda.')]),
+        )
+      : null,
+  );
+}
+
+function buildIntelScaffold() {
+  const mediaSelect = h('select', {
+    class: 'field intel-media-select',
+    onchange: (e) => {
+      intel.selectedMedia = e.target.value;
+      intel.tagMenuSegId = null;
+      loadIntel(false);
+    },
+  });
+  const analyzeBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn sm primary intel-analyze-btn',
+      onclick: startIntelAnalysis,
+    },
+    'Analisar mídia',
+  );
+  const cancelBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn sm intel-cancel-btn',
+      hidden: true,
+      onclick: cancelIntelAnalysis,
+    },
+    'Cancelar',
+  );
+  const statusBar = h('div', { class: 'intel-status-bar' });
+  const searchClear = h(
+    'button',
+    {
+      type: 'button',
+      class: 'intel-search-clear',
+      hidden: !intel.query,
+      title: 'Limpar busca',
+      onclick: () => {
+        intel.query = '';
+        if (intelRefs?.searchInput) {
+          intelRefs.searchInput.value = '';
+          intelRefs.searchInput.focus();
+        }
+        renderIntelDynamic();
+      },
+    },
+    svgIcon(SVG.close, 12),
+  );
+  const searchInput = h('input', {
+    type: 'text',
+    class: 'field intel-search-input',
+    placeholder: 'Buscar falas, cenas, tags ou arquivos…',
+    value: intel.query,
+    oninput: (e) => {
+      intel.query = e.target.value;
+      renderIntelDynamic();
+    },
+  });
+  const chips = h('div', { class: 'intel-chips' });
+  const storyboard = h('div', { class: 'intel-storyboard', hidden: true });
+  const results = h('div', { class: 'intel-results' });
+  const transcriptSec = h('div', { class: 'intel-transcript-sec' });
+
+  const root = h(
+    'div',
+    { class: 'intel-panel' },
+    h(
+      'div',
+      { class: 'intel-header' },
+      h(
+        'div',
+        { class: 'intel-header-top' },
+        h('span', { class: 'intel-title' }, 'Inteligência de Mídia'),
+        makeExpandButton(),
+      ),
+      h('div', { class: 'intel-controls-row' }, mediaSelect, analyzeBtn, cancelBtn),
+    ),
+    statusBar,
+    h(
+      'div',
+      { class: 'intel-filter-bar' },
+      h(
+        'div',
+        { class: 'intel-search-wrap' },
+        h('span', { class: 'intel-search-icon' }, svgIcon(SVG.search, 13)),
+        searchInput,
+        searchClear,
+      ),
+      chips,
+    ),
+    storyboard,
+    results,
+    transcriptSec,
+  );
+
+  intelRefs = {
+    root,
+    mediaSelect,
+    analyzeBtn,
+    cancelBtn,
+    statusBar,
+    searchInput,
+    searchClear,
+    chips,
+    storyboard,
+    results,
+    transcriptSec,
+  };
+  return root;
+}
+
+function renderIntelView() {
+  if (!intelHost) return;
+  if (!intelRefs || !intelHost.contains(intelRefs.root)) {
+    setKids(intelHost, buildIntelScaffold());
+  }
+  setPanelExpanded(panelExpanded);
+  renderIntelHeaderAndStatus();
+  renderIntelDynamic();
 }
 
 export function intelligenceTab() {
-  loadIntel();
-  const ov = intel.overview;
-  if (intel.error && !ov) return [head('Inteligência de Mídia'), h('div', { class: 'note' }, intel.error)];
-  if (!ov) return [head('Inteligência de Mídia'), h('div', { class: 'note' }, 'Carregando…')];
-
-  const running = ov.status === 'running';
-  const out = [head('Inteligência de Mídia',
-    running ? h('button', { class: 'btn sm', onclick: () => api(`/projects/${encodeURIComponent(state.projectId)}/intelligence/analyze`, { method: 'DELETE' }).then(() => loadIntel(true)).catch(e => toast(e.message, true)) }, 'Cancelar')
-      : h('button', { class: 'btn sm' + (ov.status === 'ready' ? '' : ' primary'), disabled: !ov.mediaCount, title: 'Analisa apenas o que mudou', onclick: analyze }, ov.status === 'ready' ? 'Reanalisar' : 'Analisar'))];
-
-  if (running && ov.job) {
-    out.push(h('div', { class: 'stack' }, h('div', { class: 'note', style: { margin: 0 } }, `${ov.job.step} — ${ov.job.progress}%`), h('div', { class: 'progress' }, h('i', { style: { width: `${ov.job.progress}%` } }))));
-  } else {
-    const label = { ready: 'Análise em dia', partial: 'Análise parcial', not_analyzed: 'Ainda não analisado', no_media: 'Projeto sem mídia' }[ov.status] || ov.status;
-    out.push(h('div', { class: 'status-line' }, h('span', { class: `dot ${ov.status === 'ready' ? 'ok' : 'pend'}` }), `${label} · ${ov.analyzedCount}/${ov.mediaCount} mídias · ${ov.totalSegments} segmentos${ov.taggedSegments ? ` · ${ov.taggedSegments} com tags` : ''}`));
-    if (ov.job?.status === 'interrupted') out.push(h('div', { class: 'note' }, 'A última análise foi interrompida. Clique em Analisar para retomar do ponto em que parou.'));
-    if (!ov.whisperAvailable && ov.mediaCount) out.push(h('div', { class: 'note' }, 'Transcrição indisponível: Faster-Whisper não está instalado (opcional).'));
+  syncProjectCaches();
+  const host = h('div', { class: 'intel-host' });
+  intelHost = host;
+  intelRefs = null;
+  if (!intel.overview && !intel.loading && state.projectId) {
+    setTimeout(() => {
+      if (!intel.overview && !intel.loading && state.projectId) loadIntel(false);
+    }, 0);
   }
-  if (!ov.mediaCount) return [...out, h('div', { class: 'note' }, 'Importe gravações na aba Mídia para analisá-las.')];
-
-  out.push(h('div', { class: 'row', style: { margin: '8px 0 6px' } },
-    h('select', { class: 'field grow', onchange: e => { intel.media = e.target.value; loadIntel(true); } },
-      h('option', { value: '' }, 'Todas as mídias'),
-      ov.medias.map(m => h('option', { value: m.mediaName, selected: m.mediaName === intel.media }, `${m.displayName}${m.analysis === 'fresh' ? '' : ' (não analisada)'}`))),
-    h('input', { class: 'field grow', placeholder: 'Buscar fala ou tag', value: intel.query, onkeydown: e => { if (e.key === 'Enter') { intel.query = e.target.value.trim(); e.target.blur(); loadIntel(true); } } })));
-  out.push(h('div', { class: 'chips' }, [['all', 'Tudo'], ['speech', 'Fala'], ['visual', 'Imagem'], ['tagged', 'Relevantes'], ['silence', 'Silêncios'], ['transcript', 'Transcrição']].map(([id, label]) =>
-    chip(label, intel.filter === id, () => { intel.filter = id; loadIntel(true); }))));
-
-  const d = intel.detail;
-  if (intel.media && d?.frames?.length && !['silence', 'transcript'].includes(intel.filter)) {
-    out.push(h('div', { class: 'storyboard' }, d.frames.slice(0, 24).map(f => h('button', { title: `Ir para ${tc(f.time)}`, onclick: () => goToSource(d.mediaName, f.time) },
-      h('img', { loading: 'lazy', src: frameUrl(d.mediaName, f.time, 160) }), h('span', {}, tc(f.time))))));
-  }
-
-  if (intel.filter === 'silence') {
-    if (!intel.media || !d) out.push(h('div', { class: 'note' }, 'Escolha uma mídia analisada para ver silêncios e pausas.'));
-    else {
-      const pauses = d.pauses.length ? d.pauses : d.silences.map(s => ({ ...s, type: 'acoustic', suggestedAction: 'keep' }));
-      const labels = { mid_sentence: 'no meio da frase', clause: 'entre orações', sentence_boundary: 'entre frases', leading: 'antes da fala', trailing: 'depois da fala', acoustic: 'silêncio' };
-      out.push(h('div', { class: 'note', style: { marginTop: 0 } }, `${pauses.length} pausa(s)${d.loudness?.integratedLufs != null ? ` · ${d.loudness.integratedLufs} LUFS` : ''}. "Cortável" indica pausa longa sem função narrativa.`));
-      out.push(...pauses.map(p => h('div', { class: 'seg-row slim', onclick: () => goToSource(d.mediaName, p.start, p.end) },
-        h('div', { class: 'seg-main' }, h('div', { class: 'seg-meta' }, h('span', {}, `${tc(p.start)} – ${tc(p.end)}`), h('span', { class: 'faint' }, `${p.duration.toFixed(2)}s · ${labels[p.type] || p.type}`))),
-        h('span', { class: 'tagc' + (p.suggestedAction === 'trim' ? ' warn' : '') }, p.suggestedAction === 'trim' ? `cortável (−${(p.savesSeconds || 0).toFixed(1)}s)` : p.narrative ? 'narrativa' : 'manter'))));
-      if (!pauses.length) out.push(h('div', { class: 'note' }, 'Nenhum silêncio relevante nesta mídia.'));
-    }
-  } else if (intel.filter === 'transcript') {
-    if (!intel.media || !d) out.push(h('div', { class: 'note' }, 'Escolha uma mídia analisada para ler a transcrição.'));
-    else if (!d.utterances.length) out.push(h('div', { class: 'note' }, d.transcript?.available === false ? d.transcript.reason : 'Nenhuma fala reconhecida nesta mídia.'));
-    else {
-      out.push(h('div', { class: 'note', style: { marginTop: 0 } }, `Idioma: ${d.transcript?.language || '—'} · modelo ${d.transcript?.model || '—'}. Clique em uma frase para ir até ela.`));
-      out.push(h('div', { class: 'transcript' }, d.utterances.map(u => h('p', { class: u.confidence !== null && u.confidence < 0.55 ? 'unsure' : '', title: u.confidence !== null ? `Confiança ${Math.round(u.confidence * 100)}%` : '', onclick: () => goToSource(d.mediaName, u.start, u.end) }, h('span', {}, tc(u.start)), u.text))));
-    }
-  } else {
-    const list = intel.segments?.segments || [];
-    out.push(...list.map(segmentRow));
-    if (!list.length) out.push(h('div', { class: 'note' }, ov.status === 'not_analyzed' ? 'Clique em Analisar para gerar os segmentos.' : 'Nenhum segmento com este filtro.'));
-    else if (intel.segments.total > list.length) out.push(h('div', { class: 'note' }, `Mostrando ${list.length} de ${intel.segments.total} segmentos. Refine com a busca ou escolha uma mídia.`));
-  }
-  return out;
+  renderIntelView();
+  return host;
 }
 
-/* ------------------------------------------------------------------ Produção por Agente */
+/* ============================================================================
+ * 2. PRODUÇÃO POR AGENTE (PRODUCTION MONITOR)
+ * ========================================================================== */
 
-const PHASES = { empty: 'Sem mídia', analyzing: 'Analisando material', needs_analysis: 'Aguardando análise', needs_plan: 'Aguardando plano', needs_apply: 'Plano pronto para aplicar', rendering: 'Renderizando', needs_review: 'Em revisão', needs_export: 'Pronto para exportar', exported: 'Vídeo exportado' };
-const section = (title, ...children) => [h('div', { class: 'lib-head sec' }, h('b', {}, title)), ...children];
+function categorizeTool(toolName) {
+  const name = String(toolName || '');
+  for (const rule of TOOL_CATEGORY_RULES) {
+    if (rule.re.test(name)) return rule;
+  }
+  return { id: 'sys', label: 'Sistema', cls: 'cat-sys' };
+}
+
+function humanizeTool(toolName) {
+  const raw = String(toolName || '').trim();
+  if (!raw) return 'Operação';
+  if (TOOL_LABEL_MAP[raw]) return TOOL_LABEL_MAP[raw];
+  const cleaned = raw.replace(/^(timeline|media|intelligence|intel|render|qa|motion|creative_plan)_/i, '').replace(/[_-]+/g, ' ').trim();
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : raw;
+}
+
+function cleanSummaryText(summary) {
+  if (!summary) return '';
+  const text = String(summary).trim();
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const obj = JSON.parse(text);
+      const pairs = Object.entries(obj)
+        .filter(([, v]) => v != null && typeof v !== 'object')
+        .slice(0, 4)
+        .map(([k, v]) => `${k}: ${v}`);
+      if (pairs.length) return pairs.join(' · ');
+    } catch {}
+  }
+  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
+}
+
+function isProductionCompletelyEmpty() {
+  const st = agent.status;
+  if (!st) return false;
+  const hasPlans = agent.plans.length > 0 || Boolean(st.plans?.count || st.plans?.active);
+  const hasQa = Boolean(st.review?.lastReport || (st.review?.cyclesUsed || 0) > 0);
+  const hasActivity = Array.isArray(st.recentActivity) && st.recentActivity.length > 0;
+  const hasExports = agent.jobs.length > 0 || (Array.isArray(st.renders) && st.renders.length > 0);
+  return !hasPlans && !hasQa && !hasActivity && !hasExports;
+}
+
+function resolveEncoderBadge(job) {
+  const enc = String(job?.encoder || job?.outputMeta?.encoder || job?.videoCodec || '').toLowerCase();
+  if (enc.includes('nvenc') || enc.includes('amf') || enc.includes('qsv')) {
+    return { label: enc.includes('nvenc') ? 'NVENC' : enc.toUpperCase(), cls: 'is-nvenc' };
+  }
+  return { label: 'CPU', cls: 'is-cpu' };
+}
+
+async function loadAgent(silent = false) {
+  syncProjectCaches();
+  const pid = state.projectId;
+  if (!pid) return;
+  const seq = ++agentLoadSeq;
+  if (!silent) {
+    agent.loading = true;
+    agent.error = null;
+    renderAgentView();
+  }
+  try {
+    const [st, plansRes, jobsRes] = await Promise.all([
+      api(`/projects/${pidPath()}/production?activity=40`),
+      api(`/projects/${pidPath()}/plans`).catch(() => null),
+      api(`/jobs?project=${pidPath()}`).catch(() => []),
+    ]);
+    if (seq !== agentLoadSeq) return;
+    agent.status = st;
+    const plansList = Array.isArray(plansRes?.plans)
+      ? plansRes.plans
+      : (Array.isArray(plansRes) ? plansRes : []);
+    agent.plans = plansList;
+
+    const candidatePlan = plansList[0] || st?.plans?.active || null;
+    if (candidatePlan?.id && !Array.isArray(candidatePlan.beats)) {
+      agent.activePlan = await api(`/projects/${pidPath()}/plans/${encodeURIComponent(candidatePlan.id)}`).catch(() => candidatePlan);
+      if (seq !== agentLoadSeq) return;
+    } else {
+      agent.activePlan = candidatePlan;
+    }
+
+    agent.jobs = Array.isArray(jobsRes) ? jobsRes : [];
+    agent.loading = false;
+    agent.error = null;
+
+    const hasRunning = agent.jobs.some((j) => j.status === 'running' || j.status === 'queued');
+    if (hasRunning) {
+      clearPoll('agent');
+      agent.pollTimer = setTimeout(() => loadAgent(true), 2000);
+    } else {
+      clearPoll('agent');
+    }
+  } catch (err) {
+    if (seq !== agentLoadSeq) return;
+    agent.loading = false;
+    agent.error = cleanError(err);
+    clearPoll('agent');
+  }
+  renderAgentView();
+}
+
+async function runManualQa() {
+  if (!state.projectId || agent.runningQa) return;
+  agent.runningQa = true;
+  agent.error = null;
+  renderAgentView();
+  try {
+    await api(`/projects/${pidPath()}/qa`, { method: 'POST', json: {} });
+    toast('Revisão QA executada');
+    agent.subTab = 'qa';
+    await loadAgent(true);
+  } catch (err) {
+    agent.error = cleanError(err);
+    toast(agent.error, true);
+  } finally {
+    agent.runningQa = false;
+    renderAgentView();
+  }
+}
+
+function buildAgentEmptyCard() {
+  const pid = state.projectId || '—';
+  return h(
+    'div',
+    { class: 'agent-empty-card' },
+    h('span', { class: 'agent-empty-badge' }, svgIcon(SVG.spark, 12), h('span', {}, '104 ferramentas MCP ativas')),
+    h('h3', { class: 'agent-empty-title' }, 'Pronto para produção assistida por agente'),
+    h(
+      'p',
+      { class: 'agent-empty-desc' },
+      'Conecte um cliente MCP (Claude Desktop, Codex ou outro agente) usando o ID deste projeto, ou execute uma revisão QA manual da timeline atual.',
+    ),
+    h(
+      'div',
+      { class: 'agent-id-row' },
+      h('span', { class: 'muted' }, 'ID do projeto'),
+      h('code', { class: 'agent-id-code', title: pid }, pid),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm',
+          onclick: () => copyText(pid, 'ID do projeto copiado'),
+        },
+        svgIcon(SVG.copy, 12),
+        h('span', {}, 'Copiar'),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'agent-empty-actions' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm',
+          onclick: () => openDesktopSettings('mcp'),
+        },
+        svgIcon(SVG.settings, 13),
+        h('span', {}, 'Configurar Cliente MCP'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm primary',
+          disabled: agent.runningQa,
+          onclick: runManualQa,
+        },
+        svgIcon(SVG.play, 12),
+        h('span', {}, agent.runningQa ? 'Executando QA…' : 'Executar QA manual'),
+      ),
+    ),
+  );
+}
+
+function buildOverviewTab() {
+  const st = agent.status || {};
+  const rev = st.timeline?.revision ?? state.timeline?.revision ?? state.project?.revision ?? 1;
+  const trackCount = st.timeline?.trackCount ?? state.timeline?.tracks?.length ?? 0;
+  const clipCount = st.timeline?.clipCount ?? state.timeline?.clips?.length ?? 0;
+  const tlDur = st.timeline?.duration ?? state.timeline?.duration ?? 0;
+  const review = st.review || {};
+  const cyclesUsed = review.cyclesUsed ?? 0;
+  const maxCycles = review.maxCycles ?? 3;
+  const qaReport = review.lastReport;
+  const qaVerdict = qaReport
+    ? (qaReport.approved ? 'Aprovado' : `${qaReport.issues?.length || 0} pontos`)
+    : 'Não executado';
+
+  const activeJob = agent.jobs.find((j) => j.status === 'running' || j.status === 'queued');
+  const lastDoneJob = agent.jobs.find((j) => j.status === 'completed' || j.status === 'done');
+  const activePct = activeJob ? Math.max(0, Math.min(100, Math.round(Number(activeJob.progress || 0)))) : 0;
+
+  let renderCardBody;
+  if (activeJob) {
+    const enc = resolveEncoderBadge(activeJob);
+    const frameTxt = activeJob.totalFrames ? `${activeJob.renderedFrames || 0}/${activeJob.totalFrames} frames` : 'Preparando frames…';
+    const rFps = activeJob.renderFps ? ` · ${activeJob.renderFps} fps` : '';
+    const etaTxt = Number.isFinite(Number(activeJob.etaSeconds)) ? ` · ETA ${fmtDur(activeJob.etaSeconds)}` : '';
+    renderCardBody = [
+      h(
+        'div',
+        { class: 'agent-render-live' },
+        h('div', { class: 'agent-metric-val' }, `${activePct}% `, h('span', { class: `agent-enc-badge ${enc.cls}` }, enc.label)),
+        h('div', { class: 'agent-progress-bar' }, h('div', { class: 'agent-progress-fill', style: `width:${activePct}%` })),
+        h('div', { class: 'agent-metric-sub' }, `${frameTxt}${rFps}${etaTxt}`),
+      ),
+    ];
+  } else if (lastDoneJob) {
+    const enc = resolveEncoderBadge(lastDoneJob);
+    const size = lastDoneJob.outputBytes || lastDoneJob.outputMeta?.sizeBytes;
+    const outName = lastDoneJob.outputName || lastDoneJob.outputFileName || lastDoneJob.targetFileName || 'Vídeo final';
+    renderCardBody = [
+      h('div', { class: 'agent-metric-val' }, 'Concluído', ' ', h('span', { class: `agent-enc-badge ${enc.cls}` }, enc.label)),
+      h('div', { class: 'agent-metric-sub' }, `${outName}${size ? ` · ${fmtBytes(size)}` : ''}`),
+    ];
+  } else {
+    renderCardBody = [
+      h('div', { class: 'agent-metric-val' }, 'Ocioso'),
+      h('div', { class: 'agent-metric-sub' }, 'Nenhum render em andamento'),
+    ];
+  }
+
+  return h(
+    'div',
+    { class: 'agent-overview' },
+    h(
+      'div',
+      { class: 'agent-metrics-grid' },
+      h(
+        'div',
+        { class: 'agent-metric-card' },
+        h('span', { class: 'agent-metric-label' }, 'Fase atual'),
+        h('div', { class: 'agent-metric-val' }, PHASE_LABELS[st.phase] || st.phase || 'Em edição'),
+        h('div', { class: 'agent-metric-sub' }, st.nextSuggestedStep || 'Timeline disponível para edição'),
+      ),
+      h(
+        'div',
+        { class: 'agent-metric-card' },
+        h('span', { class: 'agent-metric-label' }, 'Revisão da timeline'),
+        h('div', { class: 'agent-metric-val mono' }, `rev. ${rev}`),
+        h('div', { class: 'agent-metric-sub' }, `${trackCount} faixas · ${clipCount} clipes · ${fmtDur(tlDur)}`),
+      ),
+      h(
+        'div',
+        { class: 'agent-metric-card' },
+        h('span', { class: 'agent-metric-label' }, 'Ciclos QA'),
+        h('div', { class: 'agent-metric-val mono' }, `${cyclesUsed} / ${maxCycles}`),
+        h('div', { class: 'agent-metric-sub' }, qaVerdict),
+      ),
+      h(
+        'div',
+        { class: 'agent-metric-card' },
+        h('span', { class: 'agent-metric-label' }, 'Render ativo'),
+        ...renderCardBody,
+      ),
+    ),
+    h(
+      'div',
+      { class: 'agent-section-card' },
+      h(
+        'div',
+        { class: 'agent-id-row' },
+        h('span', { class: 'muted' }, 'MCP · 104 ferramentas'),
+        h('code', { class: 'agent-id-code' }, state.projectId || '—'),
+        h('button', { type: 'button', class: 'btn sm', onclick: () => copyText(state.projectId || '', 'ID copiado') }, svgIcon(SVG.copy, 12), h('span', {}, 'Copiar ID')),
+        h('button', { type: 'button', class: 'btn sm', onclick: () => openDesktopSettings('mcp') }, 'Configurar MCP'),
+      ),
+    ),
+  );
+}
+
+function buildPlanTab() {
+  const plan = agent.activePlan || agent.plans[0] || agent.status?.plans?.active || null;
+  if (!plan) {
+    return h('div', { class: 'intel-empty' }, 'Nenhum plano criativo criado ainda. Um agente MCP pode estruturar o roteiro e os beats por aqui.');
+  }
+  const beats = Array.isArray(plan.beats) ? plan.beats : [];
+  const metaPills = [
+    plan.format || plan.aspectRatio,
+    plan.platform,
+    beats.length ? `${beats.length} beats` : (plan.beatCount ? `${plan.beatCount} beats` : null),
+    plan.targetDuration ? fmtDur(plan.targetDuration) : null,
+  ].filter(Boolean);
+
+  return h(
+    'div',
+    { class: 'agent-plan-card' },
+    h('div', { class: 'agent-plan-title' }, plan.title || plan.name || 'Plano Criativo'),
+    plan.objective || plan.goal ? h('p', { class: 'agent-plan-obj' }, plan.objective || plan.goal) : null,
+    metaPills.length
+      ? h('div', { class: 'agent-plan-meta' }, ...metaPills.map((m) => h('span', { class: 'agent-spec-pill' }, m)))
+      : null,
+    beats.length
+      ? h(
+          'div',
+          { class: 'agent-beats' },
+          ...beats.map((b, i) => {
+            const start = Number(b.start ?? b.at ?? 0);
+            const dur = Number(b.duration ?? (Number(b.end) > start ? Number(b.end) - start : 0));
+            return h(
+              'button',
+              {
+                type: 'button',
+                class: 'agent-beat',
+                title: `Ir para ${fmtTc(start)}`,
+                onclick: () => setPlayhead(snapFrame(start)),
+              },
+              h('span', { class: 'agent-beat-num' }, String(i + 1)),
+              h(
+                'div',
+                { class: 'agent-beat-body' },
+                h(
+                  'div',
+                  { class: 'agent-beat-top' },
+                  h('span', { class: 'agent-beat-title' }, b.title || b.name || b.role || `Beat ${i + 1}`),
+                  h('span', { class: 'agent-beat-dur mono' }, `${fmtTc(start)}${dur ? ` · ${fmtDur(dur)}` : ''}`),
+                ),
+                b.purpose || b.description || b.notes
+                  ? h('div', { class: 'agent-beat-desc' }, b.purpose || b.description || b.notes)
+                  : null,
+              ),
+            );
+          }),
+        )
+      : h('div', { class: 'intel-empty' }, 'Este plano não contém beats narrativos cadastrados.'),
+  );
+}
+
+function buildActivityTab() {
+  const list = Array.isArray(agent.status?.recentActivity) ? agent.status.recentActivity : [];
+  if (!list.length) {
+    return h('div', { class: 'intel-empty' }, 'Nenhuma operação MCP ou de agente registrada neste projeto.');
+  }
+  return h(
+    'div',
+    { class: 'agent-activity-list' },
+    ...list.map((item, idx) => {
+      const key = `${item.ts || idx}_${item.tool || idx}`;
+      const cat = categorizeTool(item.tool);
+      const isOpen = agent.expandedActivity.has(key);
+      const summary = cleanSummaryText(item.summary || item.error || '');
+      const detailEntries = [
+        ['Ferramenta', item.tool],
+        ['Transporte', item.transport],
+        ['Duração', Number.isFinite(Number(item.ms)) ? `${item.ms} ms` : null],
+        ['Revisão', item.revision != null ? `rev. ${item.revision}` : null],
+        ['Erro', item.error ? cleanError(item.error) : null],
+      ].filter(([, v]) => v != null && v !== '');
+
+      return h(
+        'article',
+        { class: 'agent-op-card' },
+        h(
+          'div',
+          { class: 'agent-op-top' },
+          h('span', { class: `agent-cat-badge ${cat.cls}` }, cat.label),
+          h('span', { class: 'agent-op-tool' }, humanizeTool(item.tool)),
+          item.client ? h('span', { class: 'agent-client-badge' }, item.client) : null,
+          h('span', { class: 'agent-op-time' }, fmtRelTime(item.ts)),
+          h('span', { class: `agent-ok-badge ${item.ok !== false ? 'is-ok' : 'is-err'}` }, item.ok !== false ? 'OK' : 'Erro'),
+        ),
+        summary ? h('div', { class: 'agent-op-summary' }, summary) : null,
+        detailEntries.length
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'agent-details-toggle',
+                onclick: () => {
+                  if (agent.expandedActivity.has(key)) agent.expandedActivity.delete(key);
+                  else agent.expandedActivity.add(key);
+                  renderAgentView();
+                },
+              },
+              svgIcon(isOpen ? SVG.chevronDown : SVG.chevronRight, 11),
+              h('span', {}, isOpen ? 'Ocultar detalhes' : 'Detalhes'),
+            )
+          : null,
+        isOpen
+          ? h(
+              'div',
+              { class: 'agent-op-details' },
+              ...detailEntries.map(([k, v]) => h('div', { class: 'agent-detail-kv' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, String(v)))),
+            )
+          : null,
+      );
+    }),
+  );
+}
+
+function buildQaTab() {
+  const review = agent.status?.review || {};
+  const cyclesUsed = review.cyclesUsed ?? 0;
+  const maxCycles = Math.max(1, review.maxCycles ?? 3);
+  const pct = Math.min(100, Math.round((cyclesUsed / maxCycles) * 100));
+  const report = review.lastReport || null;
+  const issues = Array.isArray(report?.issues) ? report.issues : [];
+
+  const statusBadge = !report
+    ? { cls: 'is-idle', label: 'Não executado' }
+    : (report.approved ? { cls: 'is-pass', label: 'Aprovado' } : { cls: 'is-warn', label: `${issues.length} ajustes` });
+
+  return h(
+    'div',
+    { class: 'agent-qa-sec' },
+    h(
+      'div',
+      { class: 'agent-qa-header' },
+      h(
+        'div',
+        { class: 'agent-qa-gauge' },
+        h(
+          'div',
+          { class: 'agent-qa-gauge-meta' },
+          h('span', {}, `Ciclos QA: ${cyclesUsed} / ${maxCycles}`),
+          h('span', { class: `agent-qa-badge ${statusBadge.cls}` }, statusBadge.label),
+        ),
+        h('div', { class: 'agent-qa-gauge-bar' }, h('div', { class: 'agent-qa-gauge-fill', style: `width:${pct}%` })),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm primary',
+          disabled: agent.runningQa,
+          onclick: runManualQa,
+        },
+        agent.runningQa ? 'Executando…' : 'Executar QA',
+      ),
+    ),
+    report?.summary ? h('div', { class: 'agent-qa-summary' }, report.summary) : null,
+    issues.length
+      ? h(
+          'div',
+          { class: 'agent-qa-list' },
+          ...issues.map((iss) => {
+            const sev = String(iss.severity || iss.level || 'warn').toLowerCase();
+            const sevInfo = sev === 'error' || sev === 'critical'
+              ? { cls: 'is-error', label: 'Erro' }
+              : (sev === 'info' ? { cls: 'is-info', label: 'Info' } : { cls: 'is-warn', label: 'Aviso' });
+            const atTime = Number.isFinite(Number(iss.time ?? iss.at ?? iss.start)) ? Number(iss.time ?? iss.at ?? iss.start) : null;
+            return h(
+              'article',
+              { class: 'agent-qa-issue' },
+              h(
+                'div',
+                { class: 'agent-qa-issue-top' },
+                h('span', { class: `agent-sev-badge ${sevInfo.cls}` }, sevInfo.label),
+                iss.category ? h('span', { class: 'agent-spec-pill' }, iss.category) : null,
+                atTime !== null
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'agent-qa-time',
+                        onclick: () => setPlayhead(snapFrame(atTime)),
+                      },
+                      fmtTc(atTime),
+                    )
+                  : null,
+              ),
+              h('div', { class: 'agent-qa-msg' }, iss.message || iss.description || iss.title || 'Pendência identificada'),
+              iss.suggestion || iss.fix || iss.remediation
+                ? h('div', { class: 'agent-qa-fix' }, `Sugestão: ${iss.suggestion || iss.fix || iss.remediation}`)
+                : null,
+            );
+          }),
+        )
+      : h('div', { class: 'intel-empty' }, report ? 'Nenhum problema encontrado na revisão atual.' : 'Execute o QA para inspecionar ritmo, áudio, legendas e transições da timeline.'),
+  );
+}
+
+function buildExportsTab() {
+  const jobs = agent.jobs.length ? agent.jobs : (agent.status?.renders || []);
+  if (!jobs.length) {
+    return h('div', { class: 'intel-empty' }, 'Nenhuma exportação produzida neste projeto ainda.');
+  }
+  return h(
+    'div',
+    { class: 'agent-exports-list' },
+    ...jobs.map((job) => {
+      const name = job.outputName || job.outputFileName || job.targetFileName || (job.outputPath ? job.outputPath.split(/[\\/]/).pop() : null) || `export-${job.id || 'video'}.mp4`;
+      const width = job.width || job.outputMeta?.width;
+      const height = job.height || job.outputMeta?.height;
+      const resLabel = width && height ? `${width}x${height}` : (job.preset || job.presetId || 'HD');
+      const fpsVal = job.fps || job.outputMeta?.fps || fps();
+      const enc = resolveEncoderBadge(job);
+      const sizeBytes = job.outputBytes || job.outputMeta?.sizeBytes;
+      const isDone = job.status === 'completed' || job.status === 'done';
+      const isErr = job.status === 'error' || job.status === 'failed' || job.status === 'cancelled';
+      const statusCls = isDone ? 'is-ok' : (isErr ? 'is-err' : 'is-running');
+      const statusText = isDone ? 'Concluído' : (job.status === 'cancelled' ? 'Cancelado' : (isErr ? 'Erro' : (job.status === 'queued' ? 'Na fila' : 'Renderizando')));
+      const timeIso = job.completedAt || job.finishedAt || job.createdAt;
+
+      return h(
+        'article',
+        { class: 'agent-export-card' },
+        h(
+          'div',
+          { class: 'agent-export-top' },
+          h('span', { class: 'agent-export-name', title: job.outputPath || name }, name),
+          h('span', { class: `agent-ok-badge ${statusCls}` }, statusText),
+        ),
+        h(
+          'div',
+          { class: 'agent-export-specs' },
+          h('span', { class: 'agent-spec-pill' }, resLabel),
+          fpsVal ? h('span', { class: 'agent-spec-pill' }, `${fpsVal} fps`) : null,
+          h('span', { class: `agent-enc-badge ${enc.cls}` }, enc.label),
+          sizeBytes ? h('span', { class: 'agent-spec-pill' }, fmtBytes(sizeBytes)) : null,
+          timeIso ? h('span', { class: 'muted' }, fmtRelTime(timeIso)) : null,
+        ),
+        isErr && job.error ? h('div', { class: 'intel-error-banner' }, cleanError(job.error)) : null,
+        isDone && (job.outputPath || job.id)
+          ? h(
+              'div',
+              { class: 'agent-export-actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm primary',
+                  onclick: () => desktopOpenFile({ targetPath: job.outputPath, jobId: job.id }),
+                },
+                svgIcon(SVG.play, 12),
+                h('span', {}, 'Abrir vídeo'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn sm',
+                  onclick: () => desktopOpenPath({ targetPath: job.outputPath, jobId: job.id, reveal: true }),
+                },
+                svgIcon(SVG.folder, 12),
+                h('span', {}, 'Mostrar na pasta'),
+              ),
+            )
+          : null,
+      );
+    }),
+  );
+}
+
+function renderAgentView() {
+  if (!agentHost) return;
+  const st = agent.status;
+  const phaseLabel = st?.phase ? (PHASE_LABELS[st.phase] || st.phase) : 'Monitor';
+  const showEmptyOnly = Boolean(st && isProductionCompletelyEmpty() && !agent.error);
+
+  const header = h(
+    'div',
+    { class: 'agent-header' },
+    h(
+      'div',
+      { class: 'agent-header-left' },
+      h('span', { class: 'agent-title' }, 'Produção por Agente'),
+      st ? h('span', { class: 'agent-phase-pill' }, phaseLabel) : null,
+    ),
+    h(
+      'div',
+      { class: 'agent-header-actions' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm agent-refresh-btn',
+          title: 'Atualizar status de produção',
+          disabled: agent.loading,
+          onclick: () => loadAgent(false),
+        },
+        svgIcon(SVG.refresh, 13),
+      ),
+      makeExpandButton(),
+    ),
+  );
+
+  let bodyNode;
+  if (agent.loading && !st) {
+    bodyNode = h('div', { class: 'intel-empty' }, 'Carregando monitor de produção…');
+  } else if (agent.error && !st) {
+    bodyNode = h('div', { class: 'intel-error-banner' }, agent.error);
+  } else if (showEmptyOnly) {
+    bodyNode = buildAgentEmptyCard();
+  } else {
+    const expCount = agent.jobs.length || st?.renders?.length || 0;
+    const qaCount = st?.review?.lastReport?.issues?.length || 0;
+    const tabsBar = h(
+      'div',
+      { class: 'agent-tabs' },
+      ...AGENT_TABS.map((t) => {
+        const badge = t.id === 'exports' && expCount ? expCount : (t.id === 'qa' && qaCount ? qaCount : null);
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: `agent-tab${agent.subTab === t.id ? ' on' : ''}`,
+            onclick: () => {
+              agent.subTab = t.id;
+              renderAgentView();
+            },
+          },
+          h('span', {}, t.label),
+          badge != null ? h('span', { class: 'agent-tab-badge' }, String(badge)) : null,
+        );
+      }),
+    );
+
+    let tabContent;
+    if (agent.subTab === 'plan') tabContent = buildPlanTab();
+    else if (agent.subTab === 'activity') tabContent = buildActivityTab();
+    else if (agent.subTab === 'qa') tabContent = buildQaTab();
+    else if (agent.subTab === 'exports') tabContent = buildExportsTab();
+    else tabContent = buildOverviewTab();
+
+    bodyNode = h(
+      'div',
+      { class: 'agent-content-wrap' },
+      tabsBar,
+      agent.error ? h('div', { class: 'intel-error-banner' }, agent.error) : null,
+      h('div', { class: 'agent-body' }, tabContent),
+    );
+  }
+
+  setKids(agentHost, h('div', { class: 'agent-panel' }, header, bodyNode));
+  setPanelExpanded(panelExpanded);
+}
 
 export function agentTab() {
-  if (agent.projectId !== state.projectId || (!agent.status && !agent.error)) loadAgent();
-  const st = agent.status;
-  if (agent.error && !st) return [head('Produção por Agente'), h('div', { class: 'note' }, agent.error)];
-  if (!st || agent.projectId !== state.projectId) return [head('Produção por Agente'), h('div', { class: 'note' }, 'Carregando…')];
-
-  const out = [head('Produção por Agente'),
-    h('div', { class: 'status-line' }, h('span', { class: `dot ${st.phase === 'exported' ? 'ok' : 'pend'}` }), PHASES[st.phase] || st.phase),
-    h('div', { class: 'note', style: { marginTop: '4px' } }, st.recentActivity.length ? `Próximo passo sugerido ao agente: ${st.nextSuggestedStep}` : 'Nenhum agente trabalhou neste projeto ainda. Conecte um cliente MCP (stdio ou /mcp) — a edição manual continua funcionando normalmente.')];
-
-  // plano atual
-  const plan = agent.plan;
-  const sum = st.plans.find(p => p.active);
-  out.push(...section('Plano atual'));
-  if (!sum) out.push(h('div', { class: 'note', style: { marginTop: 0 } }, 'Nenhum plano criativo armazenado.'));
-  else {
-    const stLabel = { draft: 'rascunho', validated: 'validado', applied: 'aplicado' }[sum.status] || sum.status;
-    out.push(h('div', { class: 'card' },
-      h('div', { class: 'card-h' }, h('b', {}, sum.title), h('span', { class: 'tagc' + (sum.status === 'applied' ? ' ok' : '') }, `${stLabel} · rev. ${sum.revision}`)),
-      sum.objective ? h('div', { class: 'faint' }, sum.objective) : null,
-      plan?.structure?.length ? h('ol', { class: 'beats' }, plan.structure.map(b => {
-        const pos = plan.lastValidation?.estimate?.beats?.find(x => x.id === b.id);
-        return h('li', { title: b.purpose || '', onclick: pos && sum.status === 'applied' ? () => setPlayhead(pos.start) : null, class: pos && sum.status === 'applied' ? 'go' : '' },
-          h('span', {}, b.title || b.role), h('span', { class: 'faint' }, `${b.items.length} trecho(s)${pos ? ` · ${tc(pos.start)}` : ''}`));
-      })) : null,
-      h('div', { class: 'faint' }, [sum.estimatedDuration ? `Estimado ${fmtDur(sum.estimatedDuration)}` : null, sum.targetDuration ? `meta ${fmtDur(sum.targetDuration)}` : null, `por ${sum.updatedBy} · ${ago(sum.updatedAt)}`].filter(Boolean).join(' · ')),
-      sum.valid === false ? h('div', { class: 'tagc warn' }, `${plan?.lastValidation?.errorCount || ''} erro(s) de validação`) : null));
-    if (st.plans.length > 1) out.push(h('div', { class: 'note' }, `Outros planos armazenados: ${st.plans.filter(p => !p.active).map(p => p.title).join(', ')}`));
+  syncProjectCaches();
+  const host = h('div', { class: 'agent-host' });
+  agentHost = host;
+  if (!agent.status && !agent.loading && state.projectId) {
+    setTimeout(() => {
+      if (!agent.status && !agent.loading && state.projectId) loadAgent(false);
+    }, 0);
   }
+  renderAgentView();
+  return host;
+}
 
-  // render
-  out.push(...section('Render'));
-  const jobs = st.renders.slice(0, 3);
-  if (!jobs.length) out.push(h('div', { class: 'note', style: { marginTop: 0 } }, 'Nenhum render solicitado.'));
-  for (const j of jobs) {
-    const active = j.status === 'running' || j.status === 'queued';
-    out.push(h('div', { class: 'card slim' },
-      h('div', { class: 'card-h' }, h('span', {}, `${j.kind === 'preview' ? 'Preview' : 'Exportação'}${j.range ? ` ${tc(j.range.start)}–${tc(j.range.end)}` : ''} · ${j.resolution}`),
-        h('span', { class: 'tagc' + (j.status === 'completed' ? ' ok' : j.status === 'failed' || j.status === 'interrupted' ? ' warn' : '') }, { completed: 'concluído', running: `${j.progress}%`, queued: 'na fila', failed: 'falhou', cancelled: 'cancelado', interrupted: 'interrompido' }[j.status] || j.status)),
-      active ? h('div', { class: 'progress' }, h('i', { style: { width: `${j.progress}%` } })) : null,
-      j.status === 'completed' ? h('a', { class: 'faint', href: `/api/outputs/file?job=${encodeURIComponent(j.id)}`, target: '_blank' }, 'Abrir arquivo') : j.error ? h('div', { class: 'faint' }, j.error) : null));
+/* ============================================================================
+ * 3. LIFECYCLE & MOUNT
+ * ========================================================================== */
+
+export function refreshIntelligenceTab(tab) {
+  syncProjectCaches();
+  if (tab !== 'intel' && tab !== 'agent') {
+    setPanelExpanded(false);
+    return Promise.resolve();
   }
-
-  // arquivo final
-  if (st.finalVideo) {
-    out.push(...section('Arquivo exportado'), h('div', { class: 'card slim' },
-      h('div', { class: 'card-h' }, h('span', { class: 'seg-file' }, st.finalVideo.fileName), h('span', { class: 'tagc' + (st.finalVideo.matchesCurrentTimeline ? ' ok' : ' warn') }, st.finalVideo.matchesCurrentTimeline ? 'atual' : 'desatualizado')),
-      h('div', { class: 'faint' }, `${(st.finalVideo.bytes / 1048576).toFixed(1)} MB · ${ago(st.finalVideo.modifiedAt)}${st.finalVideo.matchesCurrentTimeline ? '' : ' · a timeline mudou depois desta exportação'}`),
-      st.finalVideo.downloadUrl ? h('a', { class: 'btn sm', href: st.finalVideo.downloadUrl, target: '_blank', html: `${icon('download', 14)} Baixar` }) : null));
+  if (tab === 'intel') {
+    return loadIntel(Boolean(intel.overview));
   }
-
-  // revisão
-  const rv = st.review;
-  out.push(...section('Revisão'));
-  out.push(h('div', { class: 'note', style: { marginTop: 0 } }, `${rv.cyclesUsed} de ${rv.maxCycles} ciclo(s) de revisão usados nesta rodada.${rv.lastReport ? ` Última análise (${ago(rv.lastReport.analyzedAt)}): ${rv.lastReport.errors} erro(s), ${rv.lastReport.warnings} aviso(s).` : ''}`));
-  const issues = (agent.qa?.issues || []).filter(i => i.severity !== 'info').slice(0, 12);
-  if (agent.qa && agent.qa.revision && agent.qa.revision !== st.timeline.revision && issues.length) out.push(h('div', { class: 'note' }, 'A timeline mudou depois desta análise; alguns problemas podem já estar corrigidos.'));
-  out.push(...issues.map(i => h('div', { class: 'seg-row slim', title: 'Ir para o problema', onclick: () => { if (i.clipId && state.timeline.clips.some(c => c.id === i.clipId)) select(i.clipId); setPlayhead(i.timeRange?.[0] || 0); } },
-    h('span', { class: `dot ${i.severity === 'error' ? 'err' : 'pend'}` }),
-    h('div', { class: 'seg-main' }, h('div', { class: 'seg-text' }, i.message), h('div', { class: 'faint' }, `${tc(i.timeRange?.[0] || 0)} · ${i.category || ''}`)))));
-  if (agent.qa && !issues.length && rv.lastReport) out.push(h('div', { class: 'note' }, 'Nenhum erro ou aviso na última análise.'));
-
-  // alterações da timeline
-  out.push(...section('Alterações na timeline'));
-  out.push(h('div', { class: 'note', style: { marginTop: 0 } }, `${st.timeline.revision.replace('revision-', 'Revisão ')} · ${st.timeline.clipCount} clipes · ${fmtDur(st.timeline.duration)}`));
-  out.push(...(agent.history || []).slice(0, 6).map(r => h('div', { class: 'log-row' }, h('span', { class: 'faint' }, `#${r.revisionNumber ?? String(r.revision).replace('revision-', '')}`), h('span', { class: 'log-main' }, r.summary || '—'), h('span', { class: 'faint' }, r.updatedBy || ''))));
-
-  // operações MCP
-  out.push(...section('Operações MCP recebidas'));
-  const acts = st.recentActivity.filter(a => !a.readOnly).slice(0, 14);
-  const reads = st.recentActivity.length - st.recentActivity.filter(a => !a.readOnly).length;
-  if (!st.recentActivity.length) out.push(h('div', { class: 'note', style: { marginTop: 0 } }, 'Nenhuma operação registrada.'));
-  out.push(...acts.map(a => h('div', { class: 'log-row', title: a.error || a.summary || '' }, h('span', { class: `dot ${a.ok ? 'ok' : 'err'}` }), h('span', { class: 'log-main' }, h('code', {}, a.tool), a.error ? ` — ${a.error}` : a.summary ? ` — ${a.summary}` : ''), h('span', { class: 'faint' }, ago(a.ts)))));
-  if (reads) out.push(h('div', { class: 'note' }, `Mais ${reads} consulta(s) de leitura recentes${st.recentActivity[0] ? ` · último cliente: ${st.recentActivity[0].client}` : ''}.`));
-  return out;
+  if (tab === 'agent') {
+    return loadAgent(Boolean(agent.status));
+  }
+  return Promise.resolve();
 }
 
 export function mountIntelligence() {
-  on('project', () => { intel.projectId = null; agent.projectId = null; });
-  on('medias', () => { if (state.libraryTab === 'intel' && intel.overview && intel.overview.mediaCount !== state.medias.length) loadIntel(true); });
-  on('timeline', () => { if (state.libraryTab === 'agent') loadAgent(); });
-  if (!timer) timer = setInterval(tick, 3000);
-}
+  if (listenersMounted) return;
+  listenersMounted = true;
 
-/** Chamado ao abrir uma das abas: busca dados novos. */
-export function refreshIntelligenceTab(tab) {
-  if (tab === 'intel') loadIntel(true);
-  else if (tab === 'agent') loadAgent();
+  on('project', () => {
+    syncProjectCaches();
+    if (state.libraryTab === 'intel') loadIntel(false);
+    else if (state.libraryTab === 'agent') loadAgent(false);
+  });
+
+  on('medias', () => {
+    if (state.libraryTab === 'intel') renderIntelHeaderAndStatus();
+  });
+
+  on('playhead', (t) => {
+    if (state.libraryTab !== 'intel' || !intel.transcriptOpen || !intelRefs?.transcriptSec) return;
+    const sec = Number(t) || 0;
+    intelRefs.transcriptSec.querySelectorAll('.intel-tx-line').forEach((row) => {
+      const a = Number(row.dataset.start);
+      const b = Number(row.dataset.end);
+      row.classList.toggle('is-current', sec >= a && sec <= b);
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!intel.tagMenuSegId) return;
+    if (e.target.closest('.intel-tag-menu') || e.target.closest('.intel-tag-add-btn')) return;
+    intel.tagMenuSegId = null;
+    if (state.libraryTab === 'intel') renderIntelDynamic();
+  });
 }

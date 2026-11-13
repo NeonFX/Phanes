@@ -24,7 +24,17 @@ export const state = {
   activeKf: null,
   trackingStats: {},
   fonts: ['Segoe UI', 'Arial', 'Georgia', 'Impact', 'Verdana'],
-  quality: 'auto'
+  quality: 'auto',
+  desktop: {
+    isTauri: false,
+    info: null,
+    settings: null,
+    dependencies: null,
+    dependencySummary: null,
+    storage: null,
+    whisper: null,
+    mcp: null
+  }
 };
 
 const bus = new EventTarget();
@@ -50,13 +60,102 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+export function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir a operação. Tente novamente.') {
+  if (raw == null) return fallback;
+  let text = typeof raw === 'string'
+    ? raw
+    : (typeof raw?.message === 'string' ? raw.message : (typeof raw?.error === 'string' ? raw.error : String(raw)));
+  text = text.replace(/\x1b\[[0-9;]*m/g, '').trim();
+  if (!text) return fallback;
+
+  const hasClixml = /#<\s*CLIXML|<Objs\b|System\.Management\.Automation|PropertyAssignmentException/i.test(text);
+  if (hasClixml) {
+    const errorChunks = [];
+    const rx = /<S\s+S="(?:Error|Warning)">([\s\S]*?)<\/S>/gi;
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+      const piece = m[1]
+        .replace(/_x000D__x000A_|_x000A_|_x000D_/g, ' ')
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+        .replace(/<[^>]+>/g, ' ')
+        .trim();
+      if (piece && !/^(At line:|No linha:|CategoryInfo|FullyQualifiedErrorId|\+\s*~|\+\s*CategoryInfo|\+\s*FullyQualifiedErrorId|PropertyAssignmentException|System\.Management\.Automation)/i.test(piece)) {
+        errorChunks.push(piece);
+      }
+    }
+    text = text.replace(/#<\s*CLIXML[\s\S]*$/i, '').trim();
+    text = text.replace(/<Objs[\s\S]*?<\/Objs>/gi, ' ').trim();
+    if (!text && errorChunks.length) text = errorChunks[0];
+  }
+
+  text = text
+    .replace(/_x000D__x000A_|_x000A_|_x000D_/g, '\n')
+    .replace(/<\/?(?:Objs|Obj|TN|T|MS|S|B|I32|I64|U32|Props|ToString|LST|Nil|Ref)[^>]*>/gi, ' ');
+
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean).filter(line => {
+    if (/^(at\s+.+\(.+\)|at\s+[A-Za-z0-9_.$]+.*:\d+)/i.test(line)) return false;
+    if (/^(CategoryInfo|FullyQualifiedErrorId|ScriptStackTrace)\s*:/i.test(line)) return false;
+    if (/^(No linha:\d+|At line:\d+|Em .+?:\d+\s+caractere:\d+|\+\s*~+|\+\s+CategoryInfo|\+\s+FullyQualifiedErrorId)/i.test(line)) return false;
+    if (/^(System\.Management\.Automation\.|Microsoft\.PowerShell\.)/i.test(line)) return false;
+    if (/PropertyAssignmentException|ReadOnlyProperty|#<\s*CLIXML|<Objs\b/i.test(line)) return false;
+    return true;
+  });
+
+  text = lines.join(' ').replace(/\s+/g, ' ').replace(/^Error:\s*/i, '').trim();
+  if (!text || /#<\s*CLIXML|<Objs\b|PropertyAssignmentException|System\.Management\.Automation/i.test(text)) {
+    return fallback;
+  }
+  if (text.length > 260) text = text.slice(0, 257).trimEnd() + '…';
+  return text;
+}
+
 export function toast(msg, isError = false) {
-  const el = h('div', { class: 'toast' + (isError ? ' err' : '') }, msg);
-  document.getElementById('toasts').append(el);
+  const displayMsg = isError ? cleanUiErrorMessage(msg, 'Erro inesperado na operação.') : cleanUiErrorMessage(msg, String(msg || ''));
+  const el = h('div', { class: 'toast' + (isError ? ' err' : '') }, displayMsg);
+  document.getElementById('toasts')?.append(el);
   setTimeout(() => el.remove(), isError ? 5200 : 2600);
 }
 
+let resolvedDesktopOrigin = null;
+
+export const isTauriDesktop = () => {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke || window.__TAURI_INTERNALS__?.invoke);
+};
+
+export async function tauriInvoke(cmd, args = {}) {
+  const inv = typeof window !== 'undefined'
+    ? (window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke || window.__TAURI_INTERNALS__?.invoke)
+    : null;
+  if (!inv) return null;
+  return inv(cmd, args);
+}
+
+async function resolveApiOrigin() {
+  if (typeof window === 'undefined') return '';
+  const proto = window.location?.protocol || '';
+  if (proto === 'http:' || proto === 'https:') return '';
+  if (resolvedDesktopOrigin) return resolvedDesktopOrigin;
+  try {
+    const info = await tauriInvoke('get_desktop_info');
+    const base = info?.backendUrl || info?.url;
+    if (base) {
+      resolvedDesktopOrigin = String(base).replace(/\/+$/, '');
+      state.desktop.info = info;
+      return resolvedDesktopOrigin;
+    }
+  } catch {}
+  return '';
+}
+
+export function apiUrl(path) {
+  const clean = path.startsWith('/') ? path : '/' + path;
+  const base = resolvedDesktopOrigin || '';
+  return `${base}/api${clean}`;
+}
+
 export async function api(path, options = {}) {
+  await resolveApiOrigin();
   const opts = { cache: 'no-store', ...options };
   if (opts.json !== undefined) {
     opts.method = opts.method || 'POST';
@@ -64,11 +163,12 @@ export async function api(path, options = {}) {
     opts.body = JSON.stringify(opts.json);
     delete opts.json;
   }
-  const res = await fetch('/api' + path, opts);
+  const res = await fetch(apiUrl(path), opts);
   let data = null;
   try { data = await res.json(); } catch { data = { error: 'Resposta inválida do servidor' }; }
   if (!res.ok) {
-    const err = new Error(data.error || `Erro HTTP ${res.status}`);
+    const rawErr = data?.error || data?.message || `Erro HTTP ${res.status}`;
+    const err = new Error(cleanUiErrorMessage(rawErr, `Erro HTTP ${res.status}`));
     err.status = res.status;
     err.data = data;
     throw err;
@@ -90,8 +190,8 @@ export const fmtDur = sec => {
 export const fps = () => state.timeline?.settings?.fps || 30;
 export const frameDur = () => 1 / fps();
 export const snapFrame = t => Math.max(0, Math.round(t * fps()) / fps());
-export const mediaUrl = (name, proxy = true) => `/api/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy ? '&proxy=1' : ''}`;
-export const thumbUrl = name => `/api/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`;
+export const mediaUrl = (name, proxy = true) => apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy ? '&proxy=1' : ''}`);
+export const thumbUrl = name => apiUrl(`/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`);
 
 export const clipById = id => state.timeline?.clips.find(c => c.id === id) || null;
 export const trackById = id => state.timeline?.tracks.find(t => t.id === id) || null;
@@ -287,7 +387,7 @@ export async function uploadFiles(fileList, onProgress) {
     const file = files[i];
     onProgress?.(`Importando ${file.name} (${i + 1}/${files.length})`);
     try {
-      const res = await fetch(`/api/upload?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+      const res = await fetch(apiUrl(`/upload?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(file.name)}`), { method: 'POST', body: file });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Falha no upload');
       added.push(data);
@@ -350,3 +450,255 @@ export function toggleKeyframe(clip, prop) {
   if (i >= 0) return commit({ type: 'removeKeyframe', clipId: clip.id, property: prop, index: i }, `Keyframe de ${prop} removido`);
   return commit({ type: 'setKeyframe', clipId: clip.id, property: prop, t, value: valueNow(clip, prop) }, `Keyframe de ${prop} adicionado`);
 }
+
+/* ---------- Integração Desktop, Tauri, Sistema, Whisper e MCP ---------- */
+
+const DESKTOP_ICONS = {
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/>',
+  folder: '<path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>',
+  link: '<path d="M10 13a5 5 0 007 .3l3-3a5 5 0 00-7-7l-2 2M14 11a5 5 0 00-7-.3l-3 3a5 5 0 007 7l2-2"/>',
+  refresh: '<path d="M21 12a9 9 0 11-3.2-6.9L21 8"/><path d="M21 3v5h-5"/>',
+  check: '<path d="M5 13l4 4L19 7"/>',
+  warn: '<path d="M12 3L2 20h20z"/><path d="M12 9v5M12 17h.01"/>',
+  cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  terminal: '<path d="M4 17l6-5-6-5M12 19h8"/>',
+  sparkles: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+  external: '<path d="M14 3h7v7M10 14L21 3M18 14v5a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h5"/>',
+  harddrive: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18M7 16.5h.01M10.5 16.5h.01"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>'
+};
+
+export function desktopIcon(name, size = 16) {
+  return `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${DESKTOP_ICONS[name] || ''}</svg>`;
+}
+
+export function fmtBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export async function copyText(text, successMsg = 'Copiado para a área de transferência') {
+  const value = String(text ?? '');
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
+      toast(successMsg);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (ok) { toast(successMsg); return true; }
+  } catch {}
+  toast('Não foi possível copiar automaticamente', true);
+  return false;
+}
+
+export async function desktopOpenPath(opts = {}) {
+  const payload = { reveal: opts.reveal !== false, ...opts };
+  if (payload.kind === 'export' || payload.kind === 'media') delete payload.kind;
+  if (isTauriDesktop()) {
+    try {
+      if (payload.kind === 'logs') {
+        await tauriInvoke('open_logs_folder');
+        return { ok: true, via: 'tauri' };
+      }
+      if (payload.targetPath) {
+        await tauriInvoke('reveal_in_explorer', { path: payload.targetPath, targetPath: payload.targetPath, reveal: payload.reveal });
+        return { ok: true, via: 'tauri' };
+      }
+    } catch { /* fallback para REST */ }
+  }
+  const res = await api('/desktop/open-path', { json: payload });
+  return res;
+}
+
+export async function desktopPickPath(opts = {}) {
+  const mode = opts.mode || 'folder';
+  const title = opts.title || (mode === 'save' ? 'Salvar arquivo como' : mode === 'file' ? 'Selecionar arquivo' : 'Selecionar pasta');
+  const initialDir = opts.initialDir || undefined;
+  const defaultName = opts.defaultName || undefined;
+  const filters = Array.isArray(opts.filters) ? opts.filters : undefined;
+
+  if (isTauriDesktop()) {
+    try {
+      let res = null;
+      if (mode === 'save') {
+        res = await tauriInvoke('save_file_dialog', { title, initialDir, defaultName, filters });
+      } else if (mode === 'file') {
+        res = await tauriInvoke('pick_file_dialog', { title, initialDir, filters });
+      } else {
+        res = await tauriInvoke('pick_folder_dialog', { title, initialDir });
+      }
+      if (res && typeof res === 'object') {
+        if (res.cancelled || res.canceled || !res.path) return null;
+        return res.path;
+      }
+    } catch {
+      /* fallback para REST quando o diálogo nativo não estiver disponível */
+    }
+  }
+
+  const res = await api('/desktop/pick-path', {
+    json: { mode, title, initialDir, defaultName, filters }
+  });
+  if (res?.cancelled || res?.canceled || !res?.path) return null;
+  return res.path;
+}
+
+export async function desktopOpenFile(opts = {}) {
+  const targetPath = opts.targetPath || opts.path || undefined;
+  if (isTauriDesktop() && targetPath) {
+    try {
+      await tauriInvoke('open_file_default', { path: targetPath, targetPath });
+      return { ok: true, via: 'tauri' };
+    } catch {
+      /* fallback para REST */
+    }
+  }
+  return api('/desktop/open-file', {
+    json: {
+      jobId: opts.jobId || undefined,
+      targetPath
+    }
+  });
+}
+
+export async function desktopCopyFile(opts = {}) {
+  return api('/desktop/copy-file', {
+    json: {
+      jobId: opts.jobId || undefined,
+      sourcePath: opts.sourcePath || undefined,
+      destPath: opts.destPath,
+      overwrite: Boolean(opts.overwrite)
+    }
+  });
+}
+
+export async function navigateToStudio() {
+  try { flushDebounced(); } catch {}
+  await whenIdle().catch(() => {});
+  window.location.assign('/');
+}
+
+export async function desktopOpenExternal(url) {
+  if (!url) return;
+  if (isTauriDesktop()) {
+    try {
+      await tauriInvoke('open_external_url', { url });
+      return;
+    } catch {}
+  }
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+export async function desktopRestartBackend() {
+  if (!isTauriDesktop()) return { ok: false, reason: 'Disponível apenas no aplicativo Desktop' };
+  const res = await tauriInvoke('restart_backend');
+  if (res?.url && typeof window !== 'undefined' && window.location?.origin !== res.url) {
+    window.location.href = res.url + (window.location.pathname || '') + (window.location.hash || '');
+  }
+  return res;
+}
+
+function isLocalHttpUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl, window.location.href);
+    if (!/^https?:$/i.test(u.protocol)) return false;
+    return ['127.0.0.1', 'localhost', '::1', 'tauri.localhost'].includes(u.hostname.toLowerCase());
+  } catch { return false; }
+}
+
+if (typeof document !== 'undefined') {
+  state.desktop.isTauri = isTauriDesktop();
+  document.addEventListener('click', ev => {
+    if (!isTauriDesktop()) return;
+    const anchor = ev.target?.closest?.('a[href]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    if (/^https?:\/\//i.test(href) && !isLocalHttpUrl(href)) {
+      ev.preventDefault();
+      desktopOpenExternal(anchor.href);
+    }
+  });
+}
+
+export function normalizeSettings(raw) {
+  return raw?.settings && typeof raw.settings === 'object' ? raw.settings : (raw || {});
+}
+
+export async function refreshDesktopSettings() {
+  const raw = await api('/system/settings');
+  state.desktop.settings = normalizeSettings(raw);
+  emit('desktop-settings', state.desktop.settings);
+  return state.desktop.settings;
+}
+
+export async function saveDesktopSettings(patch) {
+  const raw = await api('/system/settings', { method: 'PUT', json: patch });
+  state.desktop.settings = normalizeSettings(raw);
+  emit('desktop-settings', state.desktop.settings);
+  return state.desktop.settings;
+}
+
+export async function refreshDesktopDependencies() {
+  const res = await api('/system/dependencies');
+  state.desktop.dependencies = res.manifest || [];
+  state.desktop.dependencySummary = res.summary || null;
+  emit('desktop-deps', res);
+  return res;
+}
+
+export async function refreshDesktopStorage() {
+  const res = await api('/system/storage');
+  state.desktop.storage = res;
+  emit('desktop-storage', res);
+  return res;
+}
+
+export async function refreshWhisperModels() {
+  const res = await api('/whisper/models');
+  state.desktop.whisper = res;
+  emit('desktop-whisper', res);
+  return res;
+}
+
+export async function refreshMcpInfo() {
+  const res = await api('/mcp/integration-info');
+  state.desktop.mcp = res;
+  emit('desktop-mcp', res);
+  return res;
+}
+
+let desktopUiHandlers = null;
+export function registerDesktopUi(handlers) { desktopUiHandlers = handlers; }
+export function openDesktopSettings(tab = 'system') { return desktopUiHandlers?.openSettings?.(tab); }
+export function openOnboardingWizard(force = true) { return desktopUiHandlers?.openOnboarding?.(force); }
+
+function ensureEditorTopbarSettingsButton() {
+  if (typeof document === 'undefined') return;
+  const topbar = document.querySelector('#app .topbar');
+  if (!topbar || topbar.querySelector('[data-desktop-settings-btn]')) return;
+  const exportBtn = [...topbar.querySelectorAll('button')].find(b => b.textContent.includes('Exportar'));
+  const btn = h('button', {
+    class: 'ib',
+    'data-desktop-settings-btn': '1',
+    title: 'Configurações do Sistema, Whisper e MCP',
+    onclick: () => openDesktopSettings('system'),
+    html: desktopIcon('settings', 16)
+  });
+  if (exportBtn) topbar.insertBefore(btn, exportBtn);
+  else topbar.append(btn);
+}
+
+on('project', () => { queueMicrotask(ensureEditorTopbarSettingsButton); });

@@ -1,0 +1,38 @@
+[package]
+name = "creative-studio"
+version = "1.0.0"
+description = "Creative Studio Desktop — MCP-First Video Production & Motion Graphics Suite"
+authors = ["Creative Studio"]
+edition = "2021"
+build = "build.rs"
+
+[lib]
+name = "creative_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "creative-studio"
+path = "src/main.rs"
+
+[[bin]]
+name = "creative-studio-mcp"
+path = "src/bin/creative-studio-mcp.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = { version = "0.15", default-features = false }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging"
+] }

@@ -7,7 +7,12 @@
     "start": "node server.js",
     "mcp:stdio": "node src/mcp/stdio.js",
     "acceptance": "node scripts/agent-production-acceptance.js",
-    "check": "node --check server.js && node --check studio-ui.js && node --check src/mcp/stdio.js && node --check src/core/compositor.js && node --check src/core/frame-exporter.js && node --check web/editor/js/main.js && node --check web/editor/js/intelligence.js && node --check web/editor/js/player.js && node --check src/core/media-intelligence-service.js && node --check src/core/creative-plan-service.js && node --check src/core/production-service.js && node --check src/core/qa-service.js && node --check src/mcp/tools/production.js && node --check src/mcp/schemas/production.js && node --check scripts/agent-production-acceptance.js"
+    "check": "node --check server.js && node --check studio-ui.js && node --check src/mcp/stdio.js && node --check src/core/compositor.js && node --check src/core/frame-exporter.js && node --check web/editor/js/main.js && node --check web/editor/js/intelligence.js && node --check web/editor/js/player.js && node --check src/core/media-intelligence-service.js && node --check src/core/creative-plan-service.js && node --check src/core/production-service.js && node --check src/core/qa-service.js && node --check src/mcp/tools/production.js && node --check src/mcp/schemas/production.js && node --check scripts/agent-production-acceptance.js",
+    "desktop:stage": "node scripts/stage-runtime.js",
+    "desktop:build": "node scripts/build-desktop.js",
+    "desktop:installer": "node scripts/build-desktop.js --installer",
+    "desktop:verify": "node scripts/verify-desktop-installer.js",
+    "desktop:diagnose": "node -e \"import('./src/core/dependency-manager.js').then(async m=>{const mod=m.default||m;const mgr=mod.dependencyManager||(mod.DependencyManager?new mod.DependencyManager():null);const res=mgr&&typeof mgr.runFullDiagnostics==='function'?await mgr.runFullDiagnostics():(typeof mod.runFullDiagnostics==='function'?await mod.runFullDiagnostics():await mod.verifyAll?.({quick:false}));console.log(JSON.stringify(res,null,2));}).catch(e=>{console.error(e);process.exit(1);})\""
   },
   "engines": {
     "node": ">=22"

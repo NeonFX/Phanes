@@ -32,6 +32,34 @@ node src/mcp/stdio.js
 
 ---
 
+## Aplicativo Desktop (Windows x64)
+
+O **Creative Studio Desktop** empacota a interface em shell nativo **Tauri 2 + Rust** (`Creative Studio.exe`) com um runtime 100% autocontido (Node.js, FFmpeg/FFprobe, Python 3.12 relocável + Faster-Whisper e `@napi-rs/canvas`), sem exigir instalações globais para o usuário final.
+
+- **Dados do usuário e projetos:** armazenados por padrão em `%LOCALAPPDATA%\CreativeStudio` (`config/`, `workspace/`, `models/whisper/`, `logs/`), preservados mesmo após atualização ou desinstalação.
+- **Lançador MCP nativo (`stdio`):** `creative-studio-mcp.exe` (subsystem console headless, sem janela gráfica) pronto para Claude Desktop, Codex e Cursor.
+- **Gerenciamento integrado:** verificação de dependências em 5 camadas, diagnóstico/reparo, download/reuso de modelos Whisper (`tiny` a `large-v3-turbo`) e assistente inicial de configuração na própria interface.
+
+### Build e Verificação do Instalador Windows
+
+```powershell
+# Prepara runtime autocontido em build-runtime/runtime/
+npm run desktop:stage
+
+# Compila binários Rust/Tauri + gera dist/Creative Studio Setup.exe (NSIS)
+npm run desktop:installer
+
+# Executa verificação E2E em diretório limpo com PATH mínimo do Windows
+npm run desktop:verify
+
+# Diagnóstico de dependências no ambiente de desenvolvimento
+npm run desktop:diagnose
+```
+
+Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão em [docs/DESKTOP_INSTALL_AND_BUILD.md](docs/DESKTOP_INSTALL_AND_BUILD.md).
+
+---
+
 ## Arquitetura em 4 Camadas Independentes
 
 1. **`Creative Studio Core` (`src/core/`)**
@@ -78,6 +106,7 @@ O comando acima roda o aceite (`scripts/agent-production-acceptance.js`, 41 veri
 
 ## Documentação Complementar
 
+- [Build, Runtime Autocontido e Instalador Desktop](docs/DESKTOP_INSTALL_AND_BUILD.md)
 - [Produção de vídeo por agente MCP](docs/AGENT_VIDEO_PRODUCTION.md)
 - [Editor de Vídeo — recursos, arquitetura e limitações](EDITOR_DE_VIDEO.md)
 - [Instruções de Uso e Conexão de Clientes MCP](file:///e:/Vscode/Creative-Studio/INSTRUCOES.md)

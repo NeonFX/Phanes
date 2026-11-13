@@ -4,8 +4,15 @@ Este guia explica como iniciar o **Creative Studio**, operar o editor NLE multic
 
 ---
 
-## 1. Inicialização Local
+## 1. Inicialização (Desktop Windows ou Modo Desenvolvimento)
 
+### Opção 1 — Aplicativo Desktop (`Creative Studio Setup.exe`)
+1. Execute o instalador **`Creative Studio Setup.exe`** (instalação por usuário em `%LOCALAPPDATA%\Programs\Creative Studio`, sem necessidade de Node.js, FFmpeg ou Python globais).
+2. Abra **Creative Studio** pelo Menu Iniciar ou Área de Trabalho.
+3. No primeiro uso, o assistente inicial verifica automaticamente o runtime empacotado, detecta modelos Whisper existentes (incluindo cache HuggingFace) e exibe os diretórios locais em `%LOCALAPPDATA%\CreativeStudio`.
+4. Para compilar o instalador localmente a partir do código-fonte, execute `npm run desktop:installer` (veja [docs/DESKTOP_INSTALL_AND_BUILD.md](docs/DESKTOP_INSTALL_AND_BUILD.md)).
+
+### Opção 2 — Modo Desenvolvimento (Node.js local)
 1. Certifique-se de ter **Node.js 22+** e **FFmpeg/FFprobe** instalados.
 2. Na pasta do projeto (`e:\Vscode\Creative-Studio`), instale as dependências caso ainda não tenha feito:
    ```powershell
@@ -26,7 +33,20 @@ O Creative Studio **não** executa modelos de IA internamente nem exige chaves d
 
 ### Opção A — Transporte `stdio` (Claude Desktop, Codex CLI, Cursor, etc.)
 
-Adicione ao arquivo de configuração MCP do seu cliente:
+No **Aplicativo Desktop**, use diretamente o lançador nativo `creative-studio-mcp.exe` (sem depender de Node.js global; os snippets prontos podem ser copiados em **Configurações → Integrações MCP**):
+
+```json
+{
+  "mcpServers": {
+    "creative-studio": {
+      "command": "C:\\Users\\<SEU_USUARIO>\\AppData\\Local\\Programs\\Creative Studio\\creative-studio-mcp.exe",
+      "args": []
+    }
+  }
+}
+```
+
+Em **modo desenvolvimento**, aponte para `node` + `src/mcp/stdio.js`:
 
 ```json
 {
@@ -41,9 +61,9 @@ Adicione ao arquivo de configuração MCP do seu cliente:
 
 ### Opção B — Transporte `Streamable HTTP`
 
-Com o servidor rodando (`npm start`), aponte seu cliente MCP compatível com Streamable HTTP para:
+Com o servidor rodando (`Creative Studio.exe` ou `npm start`), aponte seu cliente MCP compatível com Streamable HTTP para:
 
-- **URL:** `http://127.0.0.1:4177/mcp`
+- **URL:** `http://127.0.0.1:4177/mcp` (no modo Desktop, confira a porta ativa `4177..4190` na aba **Integrações MCP** ou em `%LOCALAPPDATA%\CreativeStudio\config\runtime-endpoint.json`)
 - Se você definir a variável de ambiente `CREATIVE_STUDIO_MCP_TOKEN`, envie o header `Authorization: Bearer <SEU_TOKEN>`.
 
 ---

@@ -244,7 +244,8 @@ function volumeExpr(list, scale) {
   return `if(lt(t,${list[0].t.toFixed(3)}),${f(list[0].v)},${expr})`;
 }
 
-function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
+function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {}) {
+  const sampleRate = Number(opts.sampleRate) === 44100 ? 44100 : 48000;
   const inputs = [];
   const filters = [];
   const buses = { voice: [], music: [], other: [] };
@@ -296,7 +297,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
           `apad=whole_dur=${dur.toFixed(4)}`,
           `atrim=0:${dur.toFixed(4)}`,
           'asetpts=PTS-STARTPTS',
-          'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+          `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`
         );
       } else {
         const safeDur = Math.max(0.05, dur);
@@ -320,7 +321,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
             `atrim=start=${src0.toFixed(4)}:end=${src1.toFixed(4)}`,
             'asetpts=PTS-STARTPTS',
             ...atempoChain(segSpeed),
-            'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+            `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`
           ];
           segFilters.push(`[${idx}:a:0]${segChain.join(',')}${segLabel}`);
           segLabels.push(segLabel);
@@ -339,7 +340,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
           `apad=whole_dur=${safeDur.toFixed(4)}`,
           `atrim=0:${safeDur.toFixed(4)}`,
           'asetpts=PTS-STARTPTS',
-          'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+          `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`
         );
       }
     } else {
@@ -354,7 +355,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
         'asetpts=PTS-STARTPTS',
         ...atempoChain(speed),
         ...(clip.freeze ? [`apad=whole_dur=${dur.toFixed(4)}`, `atrim=0:${dur.toFixed(4)}`, 'asetpts=PTS-STARTPTS'] : []),
-        'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+        `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`
       );
     }
 
@@ -395,53 +396,160 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
   return { inputs, filters, finals };
 }
 
+function normalizeQuality(raw) {
+  const q = String(raw || '').toLowerCase();
+  if (q === 'low' || q === 'draft') return 'draft';
+  if (q === 'medium' || q === 'standard') return 'standard';
+  if (q === 'max') return 'max';
+  return 'high';
+}
+
+function parseVideoBitrate(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    const kbps = Math.max(200, Math.min(200000, Math.round(raw > 500 ? raw : raw * 1000)));
+    return { value: `${kbps}k`, maxrate: `${Math.round(kbps * 1.5)}k`, bufsize: `${Math.round(kbps * 2)}k` };
+  }
+  const s = String(raw).trim();
+  const m = /^(\d+(?:\.\d+)?)\s*([kKmM])?$/.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = (m[2] || '').toUpperCase();
+  const rawKbps = unit === 'M' ? n * 1000 : unit === 'K' ? n : (n <= 500 ? n * 1000 : n);
+  const kbps = Math.max(200, Math.min(200000, Math.round(rawKbps)));
+  return { value: `${kbps}k`, maxrate: `${Math.round(kbps * 1.5)}k`, bufsize: `${Math.round(kbps * 2)}k` };
+}
+
+function resolveVideoEncoder(requestedEncoder, caps, width, height) {
+  const req = String(requestedEncoder || 'auto').toLowerCase();
+  const nvencReady = Boolean(caps.ffmpeg?.encoders?.h264_nvenc_functional);
+  const fitsNvenc = width <= 4096 && height <= 4096;
+
+  if (req === 'h264_nvenc' || req === 'nvenc' || req === 'gpu') {
+    if (!nvencReady) {
+      const detail = caps.ffmpeg?.encoders?.nvencError ? ` (${caps.ffmpeg.encoders.nvencError})` : '';
+      throw Object.assign(
+        new Error(`Encoder GPU (h264_nvenc) selecionado não está disponível nesta máquina${detail}. Selecione "Automático" ou "CPU (libx264)".`),
+        { statusCode: 400, code: 'ENCODER_UNAVAILABLE' }
+      );
+    }
+    if (!fitsNvenc) {
+      throw Object.assign(
+        new Error('O encoder GPU (h264_nvenc) suporta resoluções até 4096×4096. Selecione "CPU (libx264)" ou reduza a resolução.'),
+        { statusCode: 400, code: 'ENCODER_UNSUPPORTED_RESOLUTION' }
+      );
+    }
+    return 'h264_nvenc';
+  }
+
+  if (req === 'libx264' || req === 'cpu') {
+    return 'libx264';
+  }
+
+  return caps.ffmpeg?.preferredVideoEncoder === 'h264_nvenc' && nvencReady && fitsNvenc
+    ? 'h264_nvenc'
+    : 'libx264';
+}
+
+function removeFileWithRetries(filePath) {
+  if (!filePath) return;
+  for (let i = 0; i < 6; i++) {
+    try {
+      if (fs.existsSync(filePath)) fs.rmSync(filePath, { force: true });
+      return;
+    } catch {}
+  }
+}
+
 /**
  * Renderiza [range.start, range.end] da timeline em outPath (MP4 H.264 + AAC).
- * opts: { width, height, fps, quality, range, signal, onProgress(fraction, fpsSpeed), log }
+ * opts: { width, height, fps, quality, videoBitrate, encoder, includeAudio, audioNormalize, clippingProtection, audioBitrate, audioSampleRate, range, signal, onStart, onProgress(fraction, fpsSpeed, telemetry), log }
  */
 async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
+  if (opts.signal?.aborted) throw new Error('Exportação cancelada');
   loadCanvas();
   const caps = getToolCapabilities();
   if (!caps.ffmpeg.available) throw new Error('FFmpeg não encontrado no sistema local');
   const width = even(opts.width);
   const height = even(opts.height);
-  const fps = opts.fps || timeline.settings.fps || 30;
+  const fps = Number(opts.fps) || timeline.settings.fps || 30;
   const t0 = Math.max(0, Number(opts.range?.start) || 0);
   const t1 = Math.min(timeline.duration, Number(opts.range?.end) > t0 ? Number(opts.range.end) : timeline.duration);
   const total = Math.max(1 / fps, t1 - t0);
   const totalFrames = Math.max(1, Math.round(total * fps));
   const signal = opts.signal;
 
-  const audio = buildAudioGraph(projectId, timeline, timeline.duration, 2);
-  const filterParts = [...audio.filters];
-  const all = ['[1:a]', ...audio.finals];
-  let masterSuffix = '';
-  if (timeline.settings?.audioNormalize) {
-    masterSuffix = ',loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.95:attack=5:release=50';
-  } else if (timeline.settings?.clippingProtection !== false) {
-    masterSuffix = ',alimiter=limit=0.98:attack=5:release=50';
-  }
-  filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
+  const quality = normalizeQuality(opts.quality);
+  const vBitrate = parseVideoBitrate(opts.videoBitrate);
+  const resolvedEncoder = resolveVideoEncoder(opts.encoder, caps, width, height);
+  const useNvenc = resolvedEncoder === 'h264_nvenc';
 
-  const quality = ['low', 'medium', 'high'].includes(opts.quality) ? opts.quality : 'high';
-  const useNvenc = opts.encoder !== 'cpu' && caps.ffmpeg.preferredVideoEncoder === 'h264_nvenc' && width <= 4096 && height <= 4096;
-  const videoArgs = useNvenc
-    ? ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', { low: '29', medium: '24', high: '19' }[quality], '-b:v', '0']
-    : ['-c:v', 'libx264', '-preset', quality === 'high' ? 'medium' : 'veryfast', '-crf', { low: '27', medium: '22', high: '18' }[quality]];
+  let videoArgs;
+  if (useNvenc) {
+    const nvPreset = { draft: 'p4', standard: 'p5', high: 'p5', max: 'p6' }[quality];
+    if (vBitrate) {
+      videoArgs = ['-c:v', 'h264_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize];
+    } else {
+      const cq = { draft: '29', standard: '24', high: '19', max: '15' }[quality];
+      videoArgs = ['-c:v', 'h264_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-cq', cq, '-b:v', '0'];
+    }
+  } else {
+    const x264Preset = { draft: 'veryfast', standard: 'veryfast', high: 'medium', max: 'slow' }[quality];
+    if (vBitrate) {
+      videoArgs = ['-c:v', 'libx264', '-preset', x264Preset, '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize];
+    } else {
+      const crf = { draft: '27', standard: '22', high: '18', max: '15' }[quality];
+      videoArgs = ['-c:v', 'libx264', '-preset', x264Preset, '-crf', crf];
+    }
+  }
+
+  const includeAudio = opts.includeAudio !== false;
+  const audioSampleRate = Number(opts.audioSampleRate) === 44100 ? 44100 : 48000;
+  const audioBitrate = /^(96|128|160|192|256|320)k$/i.test(String(opts.audioBitrate || ''))
+    ? String(opts.audioBitrate).toLowerCase()
+    : (String(opts.quality || '').toLowerCase() === 'low' ? '128k' : '192k');
+  const audioNormalize = opts.audioNormalize !== undefined ? Boolean(opts.audioNormalize) : Boolean(timeline.settings?.audioNormalize);
+  const clippingProtection = opts.clippingProtection !== undefined ? Boolean(opts.clippingProtection) : (timeline.settings?.clippingProtection !== false);
 
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0',
-    '-f', 'lavfi', '-i', `anullsrc=r=48000:cl=stereo:d=${Math.max(1, timeline.duration + 1).toFixed(3)}`,
-    ...audio.inputs,
-    '-filter_complex', filterParts.join(';'),
-    '-map', '0:v', '-map', '[aout]',
-    ...videoArgs, '-pix_fmt', 'yuv420p', '-r', String(fps),
-    '-c:a', 'aac', '-b:a', quality === 'low' ? '128k' : '192k', '-ar', '48000',
-    '-movflags', '+faststart', '-t', total.toFixed(3), outPath
+    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0'
   ];
-  opts.log?.(`Codificador: ${useNvenc ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros`);
 
+  if (includeAudio) {
+    const audio = buildAudioGraph(projectId, timeline, timeline.duration, 2, { sampleRate: audioSampleRate });
+    const filterParts = [...audio.filters];
+    const all = ['[1:a]', ...audio.finals];
+    let masterSuffix = '';
+    if (audioNormalize) {
+      masterSuffix = ',loudnorm=I=-16:TP=-1.5:LRA=11';
+      if (clippingProtection) masterSuffix += ',alimiter=limit=0.95:attack=5:release=50';
+    } else if (clippingProtection) {
+      masterSuffix = ',alimiter=limit=0.98:attack=5:release=50';
+    }
+    filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
+    args.push(
+      '-f', 'lavfi', '-i', `anullsrc=r=${audioSampleRate}:cl=stereo:d=${Math.max(1, timeline.duration + 1).toFixed(3)}`,
+      ...audio.inputs,
+      '-filter_complex', filterParts.join(';'),
+      '-map', '0:v', '-map', '[aout]',
+      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', String(fps),
+      '-c:a', 'aac', '-b:a', audioBitrate, '-ar', String(audioSampleRate),
+      '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
+    );
+  } else {
+    args.push(
+      '-map', '0:v', '-an',
+      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', String(fps),
+      '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
+    );
+  }
+
+  opts.log?.(`Codificador: ${useNvenc ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${includeAudio ? `${audioBitrate}/${audioSampleRate}Hz` : 'desativado'}`);
+  opts.onStart?.({ totalFrames, encoder: resolvedEncoder, width, height, fps, duration: total });
+
+  if (signal?.aborted) throw new Error('Exportação cancelada');
   const encoder = spawn(caps.ffmpeg.path, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
   let encErr = '';
   encoder.stderr.on('data', d => { encErr = (encErr + d.toString('utf8')).slice(-4000); });
@@ -468,29 +576,44 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
       if (encoderClosed) break;
       const t = t0 + i / fps;
       await source.prepare(compositor.collectLayers(timeline, t));
+      if (signal?.aborted) throw new Error('Exportação cancelada');
       compositor.renderFrame(ctx, timeline, t, env);
       const data = ctx.getImageData(0, 0, width, height).data;
       const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
       if (!encoder.stdin.write(buf)) await Promise.race([new Promise(res => encoder.stdin.once('drain', res)), encoderDone.catch(() => {})]);
-      if (i % 5 === 0 || i === totalFrames - 1) {
-        const elapsed = (Date.now() - started) / 1000;
-        opts.onProgress?.((i + 1) / totalFrames, elapsed > 0 ? (i + 1) / elapsed : 0);
+      const rendered = i + 1;
+      if (i === 0 || i % 3 === 0 || rendered === totalFrames) {
+        const elapsedSeconds = Math.max(0.01, (Date.now() - started) / 1000);
+        const renderFps = rendered / elapsedSeconds;
+        const remainingFrames = Math.max(0, totalFrames - rendered);
+        const etaSeconds = renderFps > 0.05 ? Math.round((remainingFrames / renderFps) * 10) / 10 : null;
+        const fraction = rendered / totalFrames;
+        opts.onProgress?.(fraction, renderFps, {
+          renderedFrames: rendered,
+          totalFrames,
+          fraction,
+          renderFps: Math.round(renderFps * 10) / 10,
+          elapsedSeconds: Math.round(elapsedSeconds * 10) / 10,
+          etaSeconds,
+          encoder: resolvedEncoder
+        });
       }
     }
+    if (signal?.aborted) throw new Error('Exportação cancelada');
     encoder.stdin.end();
     await encoderDone;
-    if (signal?.aborted) throw new Error('Exportação cancelada');
     if (signal?.aborted) throw new Error('Exportação cancelada');
   } catch (err) {
     if (encoderClosed && !signal?.aborted) { try { await encoderDone; } catch (e) { err = e; } }
     abort();
-    try { fs.rmSync(outPath, { force: true }); } catch {}
+    await Promise.race([encoderDone.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
+    removeFileWithRetries(outPath);
     throw err;
   } finally {
     source.close();
     if (signal) signal.removeEventListener('abort', abort);
   }
-  return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: useNvenc ? 'h264_nvenc' : 'libx264', seconds: (Date.now() - started) / 1000 };
+  return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: resolvedEncoder, seconds: (Date.now() - started) / 1000 };
 }
 
 /** Renderiza um único quadro da timeline (PNG/JPEG) — útil para QA, capas e agentes MCP. */

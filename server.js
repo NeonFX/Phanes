@@ -9,6 +9,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { Transform } = require('node:stream');
 
@@ -32,18 +33,40 @@ const {
   publishAdapter
 } = require('./src/core');
 
+const {
+  isDesktopMode,
+  getAppDataDir,
+  getDesktopDirectories,
+  getDesktopSettings,
+  saveDesktopSettings,
+  validateDirectory,
+  checkDirectoryWritable,
+  normalizeMp4FileName,
+  writeRuntimeEndpoint
+} = require('./src/core/storage');
+const { dependencyManager } = require('./src/core/dependency-manager');
+const { whisperModelManager } = require('./src/core/whisper-model-manager');
+const { migrationService } = require('./src/core/migration-service');
+const { resolveMcpLauncherBinary, getInstallDir, getRuntimeDir } = require('./src/integrations/tool-locator');
 const { captionService } = require('./src/core/caption-service');
 const { trackingService } = require('./src/core/tracking-service');
 const { getStudioCapabilities } = require('./src/mcp/capabilities');
-const { handleMcpHttpRequest } = require('./src/mcp/http');
+const { handleMcpHttpRequest, httpTransports } = require('./src/mcp/http');
 const { listActiveMcpSessions, validateHttpOriginAndHost } = require('./src/mcp/security');
-const { TOOL_DEFINITIONS } = require('./src/mcp/tools');
+const { TOOL_DEFINITIONS, executeMcpTool } = require('./src/mcp/tools');
 const { RESOURCE_TEMPLATES, listConcreteResources } = require('./src/mcp/resources');
 const { PROMPT_DEFINITIONS } = require('./src/mcp/prompts');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = +process.env.PORT || 4177;
 const ROOT = __dirname;
+const PKG_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024;
 const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
 const EDITOR_DIR = path.join(ROOT, 'web', 'editor');
@@ -93,7 +116,7 @@ function sendJson(res, statusCode, payload) {
 }
 
 function sendError(res, statusCode, message, extra = {}) {
-  sendJson(res, statusCode, { error: message, ...extra });
+  sendJson(res, statusCode, { ok: false, error: message, ...extra });
 }
 
 async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
@@ -127,13 +150,16 @@ function mapErrorStatus(err) {
   const msg = String(err?.message || '');
   if (
     err?.name === 'RevisionConflictError' ||
-    ['REVISION_CONFLICT', 'PLAN_REVISION_CONFLICT', 'REVIEW_CYCLE_LIMIT_REACHED'].includes(code) ||
+    ['REVISION_CONFLICT', 'PLAN_REVISION_CONFLICT', 'REVIEW_CYCLE_LIMIT_REACHED', 'FILE_EXISTS', 'OUTPUT_FILE_EXISTS'].includes(code) ||
     /em uso|conflito/i.test(msg)
   ) {
     return 409;
   }
+  if (['DIR_NOT_WRITABLE', 'FORBIDDEN_FILE_TYPE'].includes(code)) {
+    return 403;
+  }
   if (
-    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND'].includes(code) ||
+    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND', 'OUTPUT_FILE_NOT_FOUND'].includes(code) ||
     /não encontrad[oa]|not found/i.test(msg)
   ) {
     return 404;
@@ -142,7 +168,23 @@ function mapErrorStatus(err) {
     return 413;
   }
   if (
-    ['UNKNOWN_OPERATION', 'INVALID_PROJECT', 'INVALID_PLAN_ID', 'BEAT_NOT_FOUND', 'ITEM_NOT_FOUND', 'INVALID_JSON', 'INVALID_PLAN'].includes(code) ||
+    [
+      'UNKNOWN_OPERATION',
+      'INVALID_PROJECT',
+      'INVALID_PLAN_ID',
+      'BEAT_NOT_FOUND',
+      'ITEM_NOT_FOUND',
+      'INVALID_JSON',
+      'INVALID_PLAN',
+      'INVALID_DIRECTORY_PATH',
+      'INVALID_SETTINGS_DIR',
+      'INVALID_OUTPUT_DIR',
+      'NOT_A_DIRECTORY',
+      'DIR_NOT_FOUND',
+      'DIR_CREATE_FAILED',
+      'ENCODER_UNAVAILABLE',
+      'FFMPEG_UNAVAILABLE'
+    ].includes(code) ||
     /inválid[oa]|obrigatóri[oa]|bloqueada|fora do clipe|Selecione|Informe|desconhecida|vazia/i.test(msg)
   ) {
     return 400;
@@ -217,8 +259,691 @@ async function streamFileWithRange(req, res, filePath, displayName) {
   fs.createReadStream(filePath, { start, end }).pipe(res);
 }
 
-function createHttpServer() {
-  return http.createServer(async (req, res) => {
+function getActiveDesktopJobs() {
+  const active = [];
+  for (const job of renderService.listJobs()) {
+    if (['running', 'queued'].includes(job.status)) {
+      active.push({
+        id: job.id,
+        projectId: job.projectId,
+        kind: job.kind || 'render',
+        status: job.status,
+        progress: job.progress || 0,
+        step: job.step || ''
+      });
+    }
+  }
+  for (const job of captionService.jobs.values()) {
+    if (job.status === 'running') {
+      active.push({
+        id: job.id,
+        projectId: job.projectId,
+        kind: 'captions',
+        status: job.status,
+        progress: job.progress || 0,
+        step: job.step || ''
+      });
+    }
+  }
+  for (const entry of mediaIntelligenceService.jobs.values()) {
+    if (entry?.job?.status === 'running') {
+      active.push({
+        id: entry.job.id,
+        projectId: entry.job.projectId,
+        kind: 'analysis',
+        status: entry.job.status,
+        progress: entry.job.progress || 0,
+        step: entry.job.step || ''
+      });
+    }
+  }
+  const whisperList = whisperModelManager.listModels();
+  for (const m of whisperList.models) {
+    if (m.status === 'downloading') {
+      active.push({
+        id: `whisper-${m.id}`,
+        projectId: null,
+        kind: 'whisper-download',
+        status: 'running',
+        progress: m.downloadProgress?.percent || 0,
+        step: `Baixando modelo Whisper ${m.id}`
+      });
+    }
+  }
+  return active;
+}
+
+const FORBIDDEN_OPEN_EXT_RE = /\.(exe|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msi|msp|msc|com|scr|hta|cpl|jar|lnk|reg|ps2)$/i;
+
+function appendBackendLog(level, message, details = '') {
+  try {
+    const logDir = path.join(getAppDataDir(), 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logPath = path.join(logDir, 'backend.log');
+    const ts = new Date().toISOString();
+    const detailBlock = details ? `\n${String(details).trim()}\n` : '\n';
+    fs.appendFileSync(
+      logPath,
+      `[${ts}] [${String(level || 'ERROR').toUpperCase()}] ${String(message || '').trim()}${detailBlock}`,
+      'utf8'
+    );
+    return logPath;
+  } catch {
+    return null;
+  }
+}
+
+function stripCliXmlAndNoise(rawText) {
+  let text = String(rawText || '');
+  if (!text.trim()) return '';
+  text = text
+    .replace(/#< CLIXML[\r\n]*/gi, '\n')
+    .replace(/<Objs\b[^>]*>[\s\S]*?<\/Objs>/gi, match => {
+      const snippets = [];
+      const errRe = /<S\s+S="(?:Error|Warning)"[^>]*>([\s\S]*?)<\/S>/gi;
+      let m;
+      while ((m = errRe.exec(match)) !== null) snippets.push(m[1]);
+      const strRe = /<ToString>([\s\S]*?)<\/ToString>/gi;
+      while ((m = strRe.exec(match)) !== null) snippets.push(m[1]);
+      return snippets.length ? `\n${snippets.join('\n')}\n` : '\n';
+    })
+    .replace(/<\/?[A-Za-z0-9:_-]+(?:\s+[^>]*)?>/g, ' ')
+    .replace(/_x000D__x000A_|_x000A_|_x000D_/g, '\n')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+
+  const kept = text
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => {
+      if (!l) return false;
+      if (/^System\.Management\.Automation/i.test(l)) return false;
+      if (/^No linha:\d+ caractere:\d+/i.test(l)) return false;
+      if (/^At line:\d+ char:\d+/i.test(l)) return false;
+      if (/^\+\s*~+$/.test(l)) return false;
+      if (/^\+\s*CategoryInfo\s*:/i.test(l)) return false;
+      if (/^\+\s*FullyQualifiedErrorId\s*:/i.test(l)) return false;
+      if (/^Preparing modules for first use\.?$/i.test(l)) return false;
+      if (/^at\s+.+\(\S+:\d+:\d+\)$/.test(l)) return false;
+      return true;
+    });
+  return kept.join(' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+function sanitizeNativeError(rawErr, fallbackMsg = 'Erro ao executar operação nativa do sistema.') {
+  const raw = rawErr instanceof Error ? rawErr.message : String(rawErr || '');
+  if (!raw.trim()) return fallbackMsg;
+  if (/#<\s*CLIXML|<Objs\b|System\.Management\.Automation|PropertyAssignmentException/i.test(raw)) {
+    if (/UseDescriptionForTitle|PropertyAssignmentException/i.test(raw)) {
+      return 'Não foi possível abrir o seletor nativo devido a uma propriedade incompatível no diálogo do Windows.';
+    }
+    if (/Access is denied|UnauthorizedAccessException|Acesso negado/i.test(raw)) {
+      return 'Acesso negado pelo sistema operacional ao acessar o recurso solicitado.';
+    }
+    if (/STA|ThreadStateException/i.test(raw)) {
+      return 'Falha ao inicializar a janela nativa do sistema em modo gráfico.';
+    }
+    return fallbackMsg;
+  }
+  const stripped = stripCliXmlAndNoise(raw);
+  if (!stripped || stripped.length > 280) {
+    return fallbackMsg;
+  }
+  return stripped;
+}
+
+function buildSanitizedTechnicalDetails(rawErr) {
+  const raw = rawErr instanceof Error ? rawErr.message : String(rawErr || '');
+  if (!raw.trim()) return undefined;
+  const cleaned = stripCliXmlAndNoise(raw).slice(0, 240);
+  return cleaned || undefined;
+}
+
+function resolveNearestExistingDir(targetPath) {
+  const raw = String(targetPath || '').trim();
+  if (!raw || /[\0\r\n]/.test(raw) || /^\\\\[^?]/.test(raw) || !path.isAbsolute(raw)) return '';
+  let cur = path.resolve(raw);
+  while (cur) {
+    try {
+      if (fs.existsSync(cur) && fs.statSync(cur).isDirectory()) return cur;
+    } catch {}
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  return '';
+}
+
+function buildRenderEnqueueOptions(body = {}, tl = {}, defaultMode = 'export') {
+  return {
+    mode: body.mode || defaultMode,
+    aspectRatio: body.aspectRatio || tl.settings?.aspectRatio || '16:9',
+    resolution: body.resolution || tl.settings?.resolution || '1080p',
+    fps: body.fps !== undefined ? Number(body.fps) : (tl.settings?.fps || 30),
+    engine: body.engine,
+    quality: body.quality,
+    presetId: body.presetId,
+    videoBitrate: body.videoBitrate,
+    encoder: body.encoder,
+    includeAudio: body.includeAudio,
+    audioNormalize: body.audioNormalize,
+    clippingProtection: body.clippingProtection,
+    audioBitrate: body.audioBitrate,
+    audioSampleRate: body.audioSampleRate,
+    outputDir: body.outputDir,
+    outputFileName: body.outputFileName,
+    overwrite: body.overwrite,
+    range: body.range,
+    client: body.client || 'web-ui'
+  };
+}
+
+function resolveSafeOpenTarget(body = {}) {
+  const dirs = getDesktopDirectories();
+  const settings = getDesktopSettings();
+  let reveal = Boolean(body.reveal);
+  let candidate = null;
+
+  if (body.kind) {
+    const map = {
+      logs: dirs.logsDir,
+      workspace: STORAGE_ROOT,
+      projects: settings.projectsDir || path.join(STORAGE_ROOT, 'projects'),
+      assets: settings.assetsDir || path.join(STORAGE_ROOT, 'assets'),
+      exports: settings.exportsDir || path.join(STORAGE_ROOT, 'exports'),
+      models: whisperModelManager.getModelsDir(),
+      cache: settings.cacheDir || dirs.cacheDir,
+      config: dirs.configDir,
+      appdata: dirs.appDataDir
+    };
+    candidate = map[String(body.kind).toLowerCase()];
+    if (!candidate) {
+      throw Object.assign(new Error(`Tipo de pasta desconhecido: ${body.kind}`), { statusCode: 400 });
+    }
+    try { fs.mkdirSync(candidate, { recursive: true }); } catch {}
+    reveal = false;
+  } else if (body.projectId && body.mediaName) {
+    reveal = body.reveal !== false;
+    try {
+      candidate = mediaService.resolveMediaFile(body.projectId, body.mediaName);
+    } catch {
+      const paths = storage.projectPaths(body.projectId);
+      candidate = paths.raw;
+      reveal = false;
+    }
+  } else if (body.jobId) {
+    reveal = body.reveal !== false;
+    const job = renderService.getJob(body.jobId);
+    if (!job) {
+      throw Object.assign(new Error(`Job não encontrado: ${body.jobId}`), { statusCode: 404 });
+    }
+    const paths = storage.projectPaths(job.projectId);
+    const candidates = [
+      job.outputPath,
+      job.outputName ? path.join(paths.exports, job.outputName) : null,
+      job.outputName ? path.join(paths.legacyOutputs, job.outputName) : null,
+      job.outputName && settings.exportsDir ? path.join(settings.exportsDir, job.outputName) : null,
+      paths.exports
+    ].filter(Boolean);
+    candidate = candidates.find(p => fs.existsSync(p)) || paths.exports;
+  } else if (body.targetPath) {
+    const raw = String(body.targetPath).trim();
+    if (!raw || /[\0\r\n]/.test(raw) || /^\\\\[^?]/.test(raw) || !path.isAbsolute(raw)) {
+      throw Object.assign(new Error('Caminho local inválido ou não permitido'), { statusCode: 400 });
+    }
+    candidate = path.resolve(raw);
+  } else {
+    throw Object.assign(new Error('Informe targetPath, kind, jobId ou projectId/mediaName'), { statusCode: 400 });
+  }
+
+  let resolved = path.resolve(candidate);
+  if (!fs.existsSync(resolved)) {
+    const parent = path.dirname(resolved);
+    if (!reveal && fs.existsSync(parent)) {
+      resolved = parent;
+    } else {
+      throw Object.assign(new Error(`Caminho não encontrado: ${resolved}`), { statusCode: 404 });
+    }
+  }
+  return { resolved, reveal };
+}
+
+function resolveDesktopMediaFile(body = {}, { allowAnyRegularFile = false } = {}) {
+  const settings = getDesktopSettings();
+  let candidate = null;
+
+  if (body.jobId) {
+    const job = renderService.getJob(body.jobId);
+    if (!job) {
+      throw Object.assign(new Error(`Job não encontrado: ${body.jobId}`), { statusCode: 404 });
+    }
+    const paths = storage.projectPaths(job.projectId);
+    const candidates = [
+      job.outputPath,
+      job.outputName ? path.join(paths.exports, job.outputName) : null,
+      job.outputName ? path.join(paths.legacyOutputs, job.outputName) : null,
+      job.outputName && settings.exportsDir ? path.join(settings.exportsDir, job.outputName) : null
+    ].filter(Boolean);
+    candidate = candidates.find(p => {
+      try {
+        return fs.existsSync(p) && fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    });
+    if (!candidate) {
+      throw Object.assign(new Error('Arquivo exportado para este job não foi encontrado no disco.'), {
+        statusCode: 404,
+        code: 'OUTPUT_FILE_NOT_FOUND'
+      });
+    }
+  } else if (body.targetPath || body.sourcePath) {
+    const raw = String(body.targetPath || body.sourcePath || '').trim();
+    if (!raw || /[\0\r\n"]/.test(raw) || /^\\\\[^?]/.test(raw) || !path.isAbsolute(raw)) {
+      throw Object.assign(new Error('Caminho de arquivo inválido ou não permitido.'), { statusCode: 400 });
+    }
+    candidate = path.resolve(raw);
+  } else {
+    throw Object.assign(new Error('Informe jobId ou targetPath para localizar o arquivo.'), { statusCode: 400 });
+  }
+
+  const resolved = path.resolve(candidate);
+  if (!fs.existsSync(resolved)) {
+    throw Object.assign(new Error(`Arquivo não encontrado: ${resolved}`), {
+      statusCode: 404,
+      code: 'OUTPUT_FILE_NOT_FOUND'
+    });
+  }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw Object.assign(new Error('O caminho informado aponta para uma pasta, não para um arquivo.'), {
+      statusCode: 400,
+      code: 'NOT_A_FILE'
+    });
+  }
+  if (!allowAnyRegularFile && FORBIDDEN_OPEN_EXT_RE.test(resolved)) {
+    throw Object.assign(new Error('Não é permitido executar este tipo de arquivo diretamente.'), {
+      statusCode: 403,
+      code: 'FORBIDDEN_FILE_TYPE'
+    });
+  }
+  return resolved;
+}
+
+function openFileInDefaultApp(resolved) {
+  if (!resolved || /[\0\r\n"]/.test(resolved) || FORBIDDEN_OPEN_EXT_RE.test(resolved)) {
+    throw Object.assign(new Error('Caminho de arquivo inválido para abertura.'), { statusCode: 400 });
+  }
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) {
+    throw Object.assign(new Error('O destino selecionado não é um arquivo válido.'), { statusCode: 400 });
+  }
+  if (process.platform === 'win32') {
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', `start "" "${resolved}"`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true
+    });
+    child.unref();
+    return;
+  }
+  const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(opener, [resolved], { detached: true, stdio: 'ignore' });
+  child.unref();
+}
+
+async function copyDesktopFile(body = {}) {
+  const resolvedSource = resolveDesktopMediaFile(
+    { jobId: body.jobId, targetPath: body.sourcePath },
+    { allowAnyRegularFile: true }
+  );
+  const rawDest = String(body.destPath || '').trim();
+  if (!rawDest || /[\0\r\n]/.test(rawDest) || /^\\\\[^?]/.test(rawDest) || !path.isAbsolute(rawDest)) {
+    throw Object.assign(new Error('Caminho de destino inválido: informe um caminho absoluto completo.'), {
+      statusCode: 400,
+      code: 'INVALID_DEST_PATH'
+    });
+  }
+  const resolvedDest = path.resolve(rawDest);
+  if (path.normalize(resolvedDest).toLowerCase() === path.normalize(resolvedSource).toLowerCase()) {
+    throw Object.assign(new Error('O destino informado é idêntico ao arquivo de origem.'), {
+      statusCode: 400,
+      code: 'SAME_SOURCE_AND_DEST'
+    });
+  }
+  if (fs.existsSync(resolvedDest)) {
+    if (fs.statSync(resolvedDest).isDirectory()) {
+      throw Object.assign(new Error('O caminho de destino aponta para uma pasta. Informe o nome do arquivo.'), {
+        statusCode: 400,
+        code: 'DEST_IS_DIRECTORY'
+      });
+    }
+    if (!body.overwrite) {
+      throw Object.assign(new Error('Já existe um arquivo neste destino.'), {
+        statusCode: 409,
+        code: 'FILE_EXISTS',
+        path: resolvedDest
+      });
+    }
+  }
+  validateDirectory(path.dirname(resolvedDest), { createIfMissing: true });
+  await fsp.copyFile(resolvedSource, resolvedDest);
+  const bytes = fs.statSync(resolvedDest).size;
+  return { ok: true, path: resolvedDest, bytes };
+}
+
+function openPathInExplorer(resolved, reveal) {
+  const stat = fs.statSync(resolved);
+  const isFile = stat.isFile();
+  if (process.platform === 'win32') {
+    const args = reveal && isFile ? [`/select,${resolved}`] : [isFile ? path.dirname(resolved) : resolved];
+    const child = spawn('explorer.exe', args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false
+    });
+    child.unref();
+    return;
+  }
+  const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const target = isFile && !reveal ? path.dirname(resolved) : resolved;
+  const child = spawn(opener, [target], { detached: true, stdio: 'ignore' });
+  child.unref();
+}
+
+function pickPathNativeDialog(opts = {}) {
+  const mode = ['file', 'folder', 'save'].includes(opts.mode) ? opts.mode : 'folder';
+  const title = String(opts.title || (mode === 'folder' ? 'Selecionar pasta' : 'Selecionar arquivo')).slice(0, 120);
+  const initialDir = resolveNearestExistingDir(opts.initialDir);
+  const defaultFilter = mode === 'save'
+    ? 'Vídeos MP4 (*.mp4)|*.mp4|Todos os arquivos (*.*)|*.*'
+    : 'Todos os arquivos (*.*)|*.*';
+  const filter = String(opts.filter || defaultFilter).slice(0, 220);
+  const rawDefaultName = String(opts.defaultName || opts.defaultFileName || opts.fileName || '').trim();
+  const defaultFileName = rawDefaultName
+    ? path.basename(rawDefaultName).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 140)
+    : '';
+
+  if (process.platform !== 'win32') {
+    return Promise.resolve({ cancelled: true, path: null, unsupported: true });
+  }
+
+  const psQuote = v => "'" + String(v).replace(/'/g, "''") + "'";
+  let dialogBlock = '';
+  if (mode === 'folder') {
+    dialogBlock = `
+      $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+      $dlg.Description = ${psQuote(title)}
+      $dlg.ShowNewFolderButton = $true
+      ${initialDir ? `$dlg.SelectedPath = ${psQuote(initialDir)}` : ''}
+      try {
+        if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+          Write-Output $dlg.SelectedPath
+        }
+      } finally {
+        $dlg.Dispose()
+      }
+    `;
+  } else if (mode === 'save') {
+    const wantsMp4 = /\.mp4$/i.test(defaultFileName) || /\.mp4\b/i.test(filter);
+    dialogBlock = `
+      $dlg = New-Object System.Windows.Forms.SaveFileDialog
+      $dlg.Title = ${psQuote(title)}
+      $dlg.Filter = ${psQuote(filter)}
+      $dlg.OverwritePrompt = $true
+      $dlg.AddExtension = $true
+      ${wantsMp4 ? `$dlg.DefaultExt = 'mp4'` : ''}
+      ${initialDir ? `$dlg.InitialDirectory = ${psQuote(initialDir)}` : ''}
+      ${defaultFileName ? `$dlg.FileName = ${psQuote(defaultFileName)}` : ''}
+      try {
+        if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+          Write-Output $dlg.FileName
+        }
+      } finally {
+        $dlg.Dispose()
+      }
+    `;
+  } else {
+    dialogBlock = `
+      $dlg = New-Object System.Windows.Forms.OpenFileDialog
+      $dlg.Title = ${psQuote(title)}
+      $dlg.Filter = ${psQuote(filter)}
+      ${initialDir ? `$dlg.InitialDirectory = ${psQuote(initialDir)}` : ''}
+      ${defaultFileName ? `$dlg.FileName = ${psQuote(defaultFileName)}` : ''}
+      try {
+        if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+          Write-Output $dlg.FileName
+        }
+      } finally {
+        $dlg.Dispose()
+      }
+    `;
+  }
+
+  const psScript = `
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $owner = New-Object System.Windows.Forms.Form
+    $owner.TopMost = $true
+    $owner.ShowInTaskbar = $false
+    $owner.WindowState = 'Minimized'
+    $owner.StartPosition = 'Manual'
+    $owner.Location = New-Object System.Drawing.Point(-32000, -32000)
+    $owner.Size = New-Object System.Drawing.Size(1, 1)
+    try {
+      ${dialogBlock}
+    } finally {
+      $owner.Dispose()
+    }
+  `;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+
+  return new Promise((resolve, reject) => {
+    const proc = spawn(
+      'powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-STA', '-EncodedCommand', encoded],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      }
+    );
+    let stdout = '';
+    let stderr = '';
+    proc.stdout.on('data', chunk => { stdout += chunk.toString('utf8'); });
+    proc.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
+    proc.on('error', err => {
+      appendBackendLog('ERROR', 'Falha ao iniciar PowerShell para pickPathNativeDialog', err?.stack || err?.message || String(err));
+      reject(
+        Object.assign(
+          new Error(sanitizeNativeError(err, 'Não foi possível iniciar o seletor de pastas/arquivos do Windows.')),
+          {
+            statusCode: 500,
+            code: 'NATIVE_DIALOG_ERROR',
+            technicalDetails: buildSanitizedTechnicalDetails(err)
+          }
+        )
+      );
+    });
+    proc.on('close', code => {
+      const picked = stdout.trim().split(/\r?\n/).filter(Boolean).pop() || null;
+      if (code !== 0 && !picked) {
+        const rawErr = stderr.trim() || `Diálogo de seleção falhou (código ${code})`;
+        appendBackendLog('ERROR', `pickPathNativeDialog retornou código ${code}`, rawErr);
+        return reject(
+          Object.assign(
+            new Error(sanitizeNativeError(rawErr, 'Não foi possível abrir o seletor nativo do Windows.')),
+            {
+              statusCode: 500,
+              code: 'NATIVE_DIALOG_ERROR',
+              technicalDetails: buildSanitizedTechnicalDetails(rawErr)
+            }
+          )
+        );
+      }
+      resolve({ cancelled: !picked, path: picked });
+    });
+  });
+}
+
+function buildMcpIntegrationInfo(portNow) {
+  const state = storage.getState();
+  const launcher = resolveMcpLauncherBinary();
+  const stdioLauncher = launcher.path || null;
+  const httpUrl = `http://${HOST}:${portNow}/mcp`;
+  const devCommand = {
+    command: process.execPath,
+    args: [path.join(ROOT, 'src', 'mcp', 'stdio.js')]
+  };
+
+  const stdioCommand = stdioLauncher || process.execPath;
+  const stdioArgs = stdioLauncher ? [] : [path.join(ROOT, 'src', 'mcp', 'stdio.js')];
+  const envBlock = process.env.CREATIVE_STUDIO_APPDATA_DIR
+    ? { env: { CREATIVE_STUDIO_APPDATA_DIR: getAppDataDir() } }
+    : {};
+
+  const clients = {
+    claudeDesktop: {
+      mcpServers: {
+        'creative-studio': {
+          command: stdioCommand,
+          args: stdioArgs,
+          ...envBlock
+        }
+      }
+    },
+    codex: {
+      mcpServers: {
+        'creative-studio': {
+          type: 'stdio',
+          command: stdioCommand,
+          args: stdioArgs,
+          ...envBlock
+        }
+      },
+      toml: `[mcp_servers.creative-studio]\ncommand = ${JSON.stringify(stdioCommand)}\nargs = ${JSON.stringify(stdioArgs)}`
+    },
+    genericStdio: {
+      command: stdioCommand,
+      args: stdioArgs,
+      ...envBlock
+    },
+    genericHttp: {
+      transport: 'streamable-http',
+      url: httpUrl
+    }
+  };
+
+  return {
+    ok: true,
+    httpUrl,
+    stdioLauncher,
+    stdioLauncherAvailable: Boolean(stdioLauncher),
+    devCommand,
+    toolCount: TOOL_DEFINITIONS.length,
+    tools: TOOL_DEFINITIONS.map(t => ({ name: t.name, description: t.description })),
+    clients,
+    activeSessions: listActiveMcpSessions(),
+    recentOperations: (state.auditLog || []).slice(0, 30)
+  };
+}
+
+async function performMcpSelfTest(portNow) {
+  const started = Date.now();
+  const launcher = resolveMcpLauncherBinary();
+  let sampleToolOk = false;
+  let sampleError = null;
+  try {
+    const res = await executeMcpTool('studio_get_status', {}, {
+      clientName: 'mcp-self-test',
+      transport: 'internal'
+    });
+    sampleToolOk = res?.status === 'online';
+  } catch (err) {
+    sampleError = err.message;
+  }
+
+  let httpReachable = false;
+  let httpError = null;
+  if (portNow) {
+    try {
+      const headers = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-mcp-client': 'mcp-self-test'
+      };
+      if (process.env.CREATIVE_STUDIO_MCP_TOKEN) {
+        headers['x-mcp-token'] = process.env.CREATIVE_STUDIO_MCP_TOKEN;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      try {
+        const resp = await fetch(`http://${HOST}:${portNow}/mcp`, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'creative-studio-self-test', version: PKG_VERSION }
+            }
+          })
+        });
+        httpReachable = resp.ok;
+        const sid = resp.headers.get('mcp-session-id');
+        if (sid) {
+          await fetch(`http://${HOST}:${portNow}/mcp`, {
+            method: 'DELETE',
+            headers: { ...headers, 'mcp-session-id': sid },
+            signal: controller.signal
+          }).catch(() => {});
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      httpError = err.message;
+    }
+  }
+
+  return {
+    ok: sampleToolOk && (httpReachable || !portNow),
+    httpReachable,
+    httpError,
+    stdioLauncherAvailable: Boolean(launcher.path),
+    stdioLauncherPath: launcher.path || null,
+    stdioScriptAvailable: fs.existsSync(launcher.stdioScriptPath),
+    toolCount: TOOL_DEFINITIONS.length,
+    resourceCount: RESOURCE_TEMPLATES.length,
+    promptCount: PROMPT_DEFINITIONS.length,
+    sampleToolOk,
+    sampleError,
+    latencyMs: Date.now() - started,
+    checkedAt: new Date().toISOString()
+  };
+}
+
+function createHttpServer(options = {}) {
+  let serverInstance = null;
+  const resolveReqPort = req => {
+    const addrPort = serverInstance?.address?.()?.port;
+    if (addrPort) return addrPort;
+    const hostPort = Number(String(req.headers.host || '').split(':').pop());
+    return Number.isInteger(hostPort) && hostPort > 0 ? hostPort : PORT;
+  };
+
+  serverInstance = http.createServer(async (req, res) => {
     try {
       res.setHeader('x-content-type-options', 'nosniff');
       res.setHeader('referrer-policy', 'no-referrer');
@@ -279,12 +1004,16 @@ function createHttpServer() {
         return sendJson(res, 200, { families });
       }
 
-      // 3. Status, Capacidades e Monitor MCP
+      // 3. Status, Capacidades, Sistema Desktop e Monitor MCP
       if (pathname === '/api/status' && req.method === 'GET') {
+        const portNow = resolveReqPort(req);
         const caps = getStudioCapabilities();
         const state = storage.getState();
+        const settings = getDesktopSettings();
+        const launcher = resolveMcpLauncherBinary();
+        const depSummary = await dependencyManager.verifyAll({ quick: true });
         return sendJson(res, 200, {
-          node: caps.mediaEngine.ffmpeg ? process.version : process.version,
+          node: caps.node || process.version,
           ffmpeg: caps.mediaEngine.ffmpeg.available,
           ffmpegVersion: caps.mediaEngine.ffmpeg.version,
           ffmpegPath: caps.mediaEngine.ffmpeg.path,
@@ -298,13 +1027,27 @@ function createHttpServer() {
           obsConfigured: caps.captureAndIntegrations.obsWebsocket.configured,
           mcp: {
             enabled: true,
-            httpEndpoint: `http://${HOST}:${PORT}/mcp`,
+            httpEndpoint: `http://${HOST}:${portNow}/mcp`,
             stdioCommand: 'node src/mcp/stdio.js',
+            stdioLauncher: launcher.path || null,
             toolCount: TOOL_DEFINITIONS.length,
             resourceTemplateCount: RESOURCE_TEMPLATES.length,
             promptCount: PROMPT_DEFINITIONS.length,
             activeSessions: listActiveMcpSessions()
           },
+          desktop: {
+            isDesktop: isDesktopMode(),
+            version: PKG_VERSION,
+            pid: process.pid,
+            port: portNow,
+            appDataDir: getAppDataDir(),
+            installDir: getInstallDir(),
+            runtimeDir: getRuntimeDir(),
+            exportsDir: settings.exportsDir,
+            onboardingCompleted: Boolean(settings.onboardingCompleted),
+            whisperDefaultModel: settings.whisperDefaultModel || 'small'
+          },
+          dependencySummary: depSummary.summary,
           activeWorkspaceId: state.activeWorkspaceId,
           activeProjectId: state.activeProjectId,
           storage: STORAGE_ROOT
@@ -315,14 +1058,202 @@ function createHttpServer() {
         return sendJson(res, 200, getStudioCapabilities(url.searchParams.get('refresh') === '1'));
       }
 
+      // 3b. Sistema, Dependências, Armazenamento, Whisper e Desktop Shell
+      if (pathname === '/api/system/dependencies' && req.method === 'GET') {
+        const quick = url.searchParams.get('full') !== '1';
+        return sendJson(res, 200, await dependencyManager.verifyAll({ quick }));
+      }
+
+      if (pathname === '/api/system/dependencies/verify' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        if (body.componentId) {
+          return sendJson(res, 200, await dependencyManager.verifyComponent(body.componentId));
+        }
+        return sendJson(res, 200, await dependencyManager.verifyAll({ quick: Boolean(body.quick) }));
+      }
+
+      if (pathname === '/api/system/dependencies/diagnose' && req.method === 'POST') {
+        return sendJson(res, 200, await dependencyManager.runFullDiagnostics());
+      }
+
+      if (pathname === '/api/system/dependencies/repair' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, await dependencyManager.repairComponent(body.componentId || body.id));
+      }
+
+      if (pathname === '/api/system/storage' && req.method === 'GET') {
+        return sendJson(res, 200, await dependencyManager.getStorageUsage());
+      }
+
+      if (pathname === '/api/system/cache/clear' && req.method === 'POST') {
+        return sendJson(res, 200, await dependencyManager.clearCache());
+      }
+
+      if (pathname === '/api/system/settings' && req.method === 'GET') {
+        const settings = getDesktopSettings();
+        return sendJson(res, 200, { ok: true, ...settings, settings });
+      }
+
+      if (pathname === '/api/system/settings' && (req.method === 'PUT' || req.method === 'PATCH' || req.method === 'POST')) {
+        const body = await readJsonBody(req);
+        const patch = body.settings && typeof body.settings === 'object' ? body.settings : body;
+        const saved = saveDesktopSettings(patch);
+        return sendJson(res, 200, { ok: true, ...saved, settings: saved });
+      }
+
+      if (pathname === '/api/whisper/models' && req.method === 'GET') {
+        return sendJson(res, 200, whisperModelManager.listModels());
+      }
+
+      if (pathname === '/api/whisper/models/default' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const modelId = body.modelId || body.id || body.model;
+        return sendJson(res, 200, whisperModelManager.setDefaultModel(modelId));
+      }
+
+      const whisperActionMatch = /^\/api\/whisper\/models\/([\w.-]+)\/(download|cancel)$/.exec(pathname);
+      if (whisperActionMatch && req.method === 'POST') {
+        const [, modelId, action] = whisperActionMatch;
+        if (action === 'download') {
+          const body = await readJsonBody(req);
+          const result = whisperModelManager.startDownload(modelId, { force: Boolean(body.force) });
+          return sendJson(res, result.started ? 202 : 200, { ok: true, ...result });
+        }
+        return sendJson(res, 200, { ok: true, model: whisperModelManager.cancelDownload(modelId) });
+      }
+
+      const whisperItemMatch = /^\/api\/whisper\/models\/([\w.-]+)$/.exec(pathname);
+      if (whisperItemMatch && req.method === 'DELETE') {
+        const includeHfCache = url.searchParams.get('includeHfCache') === '1';
+        return sendJson(res, 200, await whisperModelManager.deleteModel(whisperItemMatch[1], { includeHfCache }));
+      }
+
+      if (pathname === '/api/mcp/integration-info' && req.method === 'GET') {
+        return sendJson(res, 200, buildMcpIntegrationInfo(resolveReqPort(req)));
+      }
+
+      if (pathname === '/api/mcp/test-connection' && req.method === 'POST') {
+        return sendJson(res, 200, await performMcpSelfTest(resolveReqPort(req)));
+      }
+
+      if (pathname === '/api/desktop/active-jobs' && req.method === 'GET') {
+        const jobs = getActiveDesktopJobs();
+        return sendJson(res, 200, {
+          ok: true,
+          hasActiveJobs: jobs.length > 0,
+          activeCount: jobs.length,
+          jobs
+        });
+      }
+
+      if (pathname === '/api/desktop/open-path' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const { resolved, reveal } = resolveSafeOpenTarget(body);
+        openPathInExplorer(resolved, reveal);
+        return sendJson(res, 200, { ok: true, openedPath: resolved, reveal });
+      }
+
+      if (pathname === '/api/desktop/open-file' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const resolved = resolveDesktopMediaFile(body);
+        openFileInDefaultApp(resolved);
+        return sendJson(res, 200, { ok: true, openedPath: resolved });
+      }
+
+      if (pathname === '/api/desktop/copy-file' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await copyDesktopFile(body);
+        return sendJson(res, 200, result);
+      }
+
+      if (pathname === '/api/desktop/validate-dir' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const rawDir = String(body.path || body.dirPath || '').trim();
+        if (!rawDir || !path.isAbsolute(rawDir) || /^\\\\[^?]/.test(rawDir)) {
+          return sendError(res, 400, 'Caminho de pasta inválido: informe um caminho absoluto.', {
+            code: 'INVALID_DIRECTORY_PATH'
+          });
+        }
+        const createIfMissing = body.createIfMissing !== undefined ? Boolean(body.createIfMissing) : false;
+        const result = validateDirectory(rawDir, { createIfMissing });
+        return sendJson(res, 200, result);
+      }
+
+      if (pathname === '/api/desktop/check-export-target' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const settings = getDesktopSettings();
+        let pid = null;
+        if (body.projectId) {
+          pid = safeId(body.projectId);
+          if (!pid) {
+            return sendError(res, 400, 'projectId inválido.', { code: 'INVALID_PROJECT' });
+          }
+        }
+        const rawOutDir = typeof body.outputDir === 'string' ? body.outputDir.trim() : '';
+        if (rawOutDir && (!path.isAbsolute(rawOutDir) || /[\0\r\n]/.test(rawOutDir) || /^\\\\[^?]/.test(rawOutDir))) {
+          return sendError(res, 400, 'Pasta de saída inválida: informe um caminho absoluto.', {
+            code: 'INVALID_OUTPUT_DIR'
+          });
+        }
+        const fallbackDir = settings.exportsDir || (pid ? storage.projectPaths(pid).exports : path.join(STORAGE_ROOT, 'exports'));
+        const resolvedDir = path.resolve(rawOutDir || fallbackDir);
+        const projectObj = pid ? storage.getProject(pid) : null;
+        const fileName = normalizeMp4FileName(body.fileName || body.outputFileName, projectObj?.title || pid || 'video-exportado');
+        const fullPath = path.join(resolvedDir, fileName);
+        const writeCheck = checkDirectoryWritable(resolvedDir);
+        const exists = fs.existsSync(fullPath);
+        return sendJson(res, 200, {
+          ok: true,
+          fullPath,
+          outputDir: resolvedDir,
+          fileName,
+          exists,
+          writable: writeCheck.writable,
+          ...(writeCheck.error ? { error: writeCheck.error } : {})
+        });
+      }
+
+      if (pathname === '/api/desktop/pick-path' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const picked = await pickPathNativeDialog(body);
+        if (!picked || picked.cancelled || !picked.path) {
+          return sendJson(res, 200, { ok: true, cancelled: true, path: null });
+        }
+        return sendJson(res, 200, { ok: true, cancelled: false, path: picked.path });
+      }
+
+      if (pathname === '/api/desktop/shutdown' && req.method === 'POST') {
+        sendJson(res, 200, { ok: true, shuttingDown: true });
+        setTimeout(() => {
+          try { storage.flushOnShutdown(); } catch {}
+          for (const entry of httpTransports.values()) {
+            try { entry.transport.close(); } catch {}
+          }
+          if (typeof options.onShutdown === 'function') {
+            options.onShutdown();
+            return;
+          }
+          try {
+            serverInstance.close(() => {
+              if (!options.disableProcessExit) process.exit(0);
+            });
+          } catch {}
+          if (!options.disableProcessExit) {
+            setTimeout(() => process.exit(0), 600).unref();
+          }
+        }, 40);
+        return;
+      }
+
       if (pathname === '/api/mcp/monitor' && req.method === 'GET') {
+        const portNow = resolveReqPort(req);
         const state = storage.getState();
         return sendJson(res, 200, {
           serverName: 'creative-studio-mcp',
-          version: '1.0.0',
+          version: PKG_VERSION,
           transports: {
             stdio: { command: 'node', args: [path.join(ROOT, 'src', 'mcp', 'stdio.js')] },
-            streamableHttp: { url: `http://${HOST}:${PORT}/mcp` }
+            streamableHttp: { url: `http://${HOST}:${portNow}/mcp` }
           },
           activeSessions: listActiveMcpSessions(),
           tools: TOOL_DEFINITIONS.map(t => ({ name: t.name, description: t.description })),
@@ -383,7 +1314,8 @@ function createHttpServer() {
             const project = storage.getProject(projectId);
             if (!project) return sendError(res, 404, 'Projeto não encontrado');
             const timeline = timelineEngine.getTimeline(projectId);
-            const medias = await mediaService.listMedia(projectId);
+            const rawMedias = await mediaService.listMedia(projectId);
+            const medias = migrationService.augmentProjectMediasWithMissing(storage, projectId, rawMedias, timeline);
             const compositions = motionService.listCompositions(projectId);
             const editorContext = timelineEngine.getSelectionContext(projectId);
             return sendJson(res, 200, { project, timeline, medias, compositions, editorContext });
@@ -483,6 +1415,50 @@ function createHttpServer() {
           const dstTl = { ...JSON.parse(JSON.stringify(srcTl)), projectId: copy.id, revision: 'revision-1', revisionNumber: 1, history: { undo: [], redo: [] }, updatedAt: new Date().toISOString(), lastSummary: 'Projeto duplicado' };
           timelineEngine.saveTimelineToDisk(copy.id, dstTl, { saveRevisionSnapshot: true });
           return sendJson(res, 201, { project: editorProjectSummary(copy) });
+        }
+
+        if (sub1 === 'media' && sub2 === 'relink' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const result = migrationService.relinkProjectMedia(storage, projectId, body);
+          const timeline = timelineEngine.getTimeline(projectId);
+          const rawMedias = await mediaService.listMedia(projectId);
+          const medias = migrationService.augmentProjectMediasWithMissing(storage, projectId, rawMedias, timeline);
+          return sendJson(res, 200, { ...result, medias });
+        }
+
+        if (sub1 === 'render-frame' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const still = await renderService.renderStill(projectId, Number(body.time ?? body.t ?? 0), {
+            width: Number(body.width) || 640,
+            format: body.format === 'jpeg' ? 'jpeg' : 'png'
+          });
+          if (body.binary || (req.headers.accept && req.headers.accept.startsWith('image/'))) {
+            res.writeHead(200, { 'content-type': still.mime, 'content-length': still.buffer.length, 'cache-control': 'no-store' });
+            return res.end(still.buffer);
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            mime: still.mime,
+            bytes: still.buffer.length,
+            width: still.width || Number(body.width) || 640,
+            height: still.height || null,
+            base64: still.buffer.toString('base64')
+          });
+        }
+
+        if ((sub1 === 'export' || sub1 === 'render') && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const tl = timelineEngine.getTimeline(projectId);
+          const { job, completionPromise } = renderService.enqueueRenderJob(
+            projectId,
+            buildRenderEnqueueOptions(body, tl, 'export')
+          );
+          if (body.wait === true) {
+            const done = await completionPromise;
+            return sendJson(res, 200, { ok: true, job: done });
+          }
+          completionPromise.catch(() => {});
+          return sendJson(res, 202, { ok: true, job });
         }
 
         if (sub1 === 'frame' && req.method === 'GET') {
@@ -842,17 +1818,17 @@ function createHttpServer() {
           }
         }
 
-        const { job } = renderService.enqueueRenderJob(pid, {
-          mode: body.mode || (body.resolution === '720p' ? 'preview' : 'export'),
-          aspectRatio: body.aspectRatio || tl.settings.aspectRatio || '16:9',
-          resolution: body.resolution || '1080p',
-          fps: Number(body.fps) || tl.settings.fps || 30,
-          engine: body.engine,
-          quality: body.quality,
-          range: body.range,
-          client: 'web-ui'
-        });
-        return sendJson(res, 202, { job });
+        const inferredMode =
+          body.mode ||
+          (body.resolution === '720p' && !body.outputDir && !body.outputFileName && !body.presetId && !body.quality
+            ? 'preview'
+            : 'export');
+        const { job, completionPromise } = renderService.enqueueRenderJob(
+          pid,
+          buildRenderEnqueueOptions(body, tl, inferredMode)
+        );
+        completionPromise.catch(() => {});
+        return sendJson(res, 202, { ok: true, job });
       }
 
       const jobGetMatch = /^\/api\/jobs\/([\w-]+)$/.exec(pathname);
@@ -871,19 +1847,28 @@ function createHttpServer() {
       if (pathname === '/api/outputs/file' && req.method === 'GET') {
         const jobId = url.searchParams.get('job');
         const job = renderService.getJob(jobId);
-        if (!job || !['completed', 'done'].includes(job.status) || !job.outputName) {
+        if (!job || !['completed', 'done'].includes(job.status) || (!job.outputPath && !job.outputName)) {
           return sendError(res, 404, 'Arquivo de saída ainda indisponível');
         }
         const paths = storage.projectPaths(job.projectId);
-        const expCandidate = path.join(paths.exports, job.outputName);
-        const legCandidate = path.join(paths.legacyOutputs, job.outputName);
-        const finalFile = fs.existsSync(expCandidate) ? expCandidate : legCandidate;
+        const settings = getDesktopSettings();
+        const candidates = [
+          job.outputPath,
+          job.outputName ? path.join(paths.exports, job.outputName) : null,
+          job.outputName ? path.join(paths.legacyOutputs, job.outputName) : null,
+          job.outputName && settings.exportsDir ? path.join(settings.exportsDir, job.outputName) : null
+        ].filter(Boolean);
+        const finalFile = candidates.find(p => fs.existsSync(p));
+        if (!finalFile) {
+          return sendError(res, 404, 'Arquivo de saída não encontrado no disco');
+        }
+        const downloadName = job.outputName || path.basename(finalFile);
         if (url.searchParams.get('download') === '1') {
           const proj = storage.getProject(job.projectId);
           const nice = cleanFileName(`${proj?.title || job.projectId}-${job.resolution}.mp4`);
           res.setHeader('content-disposition', `attachment; filename="${nice}"`);
         }
-        return await streamFileWithRange(req, res, finalFile, job.outputName);
+        return await streamFileWithRange(req, res, finalFile, downloadName);
       }
 
       if (pathname === '/api/composition' && req.method === 'GET') {
@@ -915,33 +1900,74 @@ function createHttpServer() {
       const statusCode = mapErrorStatus(err);
       if (statusCode >= 500) {
         console.error('[Creative Studio Server]', err);
+        appendBackendLog('ERROR', `${req.method} ${req.url || '/'} (${statusCode})`, err?.stack || err?.message || String(err));
       }
       if (!res.headersSent) {
         const extra = {};
         if (err.code) extra.code = err.code;
+        if (err.path) extra.path = err.path;
+        if (err.field) extra.field = err.field;
+        if (err.technicalDetails) extra.technicalDetails = err.technicalDetails;
         if (err.review !== undefined) extra.review = err.review;
         if (err.expectedRevision !== undefined) extra.expectedRevision = err.expectedRevision;
         if (err.currentRevision !== undefined) extra.currentRevision = err.currentRevision;
-        sendError(res, statusCode, err.message || 'Erro interno no servidor', extra);
+        const safeMessage = sanitizeNativeError(err, 'Erro interno no servidor');
+        sendError(res, statusCode, safeMessage, extra);
       } else {
         res.end();
       }
     }
   });
+
+  return serverInstance;
 }
 
 if (require.main === module) {
   const server = createHttpServer();
   server.listen(PORT, HOST, () => {
+    const addr = server.address();
+    const activePort = typeof addr === 'object' && addr ? addr.port : PORT;
     const caps = getStudioCapabilities();
-    console.log(`Creative Studio Web & API: http://${HOST}:${PORT}`);
-    console.log(`Creative Studio MCP (Streamable HTTP): http://${HOST}:${PORT}/mcp`);
-    console.log(`Creative Studio MCP (stdio): node src/mcp/stdio.js`);
+    const launcher = resolveMcpLauncherBinary();
+    try {
+      writeRuntimeEndpoint({
+        host: HOST,
+        port: activePort,
+        pid: process.pid,
+        url: `http://${HOST}:${activePort}`,
+        mcpHttpUrl: `http://${HOST}:${activePort}/mcp`,
+        mcpStdioLauncher: launcher.path || null,
+        storageRoot: STORAGE_ROOT,
+        startedAt: new Date().toISOString(),
+        version: PKG_VERSION
+      });
+    } catch (err) {
+      console.error('[Creative Studio] Aviso ao gravar runtime-endpoint.json:', err.message);
+    }
+    dependencyManager.verifyAll({ quick: true }).catch(() => {});
+    console.log(`Creative Studio Web & API: http://${HOST}:${activePort}`);
+    console.log(`Creative Studio MCP (Streamable HTTP): http://${HOST}:${activePort}/mcp`);
+    console.log(`Creative Studio MCP (stdio): ${launcher.path || 'node src/mcp/stdio.js'}`);
     console.log(`FFmpeg Ativo: ${caps.mediaEngine.ffmpeg.path || 'Não encontrado'} (${caps.mediaEngine.ffmpeg.preferredVideoEncoder})`);
     console.log(`Armazenamento Local: ${STORAGE_ROOT}`);
   });
+
+  const handleTerm = () => {
+    try { storage.flushOnShutdown(); } catch {}
+    try {
+      server.close(() => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+  process.on('SIGINT', handleTerm);
+  process.on('SIGTERM', handleTerm);
 }
 
 module.exports = {
-  createHttpServer
+  createHttpServer,
+  sanitizeNativeError,
+  appendBackendLog,
+  pickPathNativeDialog
 };

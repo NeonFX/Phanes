@@ -1,7 +1,7 @@
 // Biblioteca: mídia, áudio, textos, legendas, transições e efeitos.
-import { state, C, on, emit, h, toast, api, fmtDur, snapFrame, thumbUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks } from './store.js';
+import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
 import { icon } from './icons.js';
-import { openModal } from './ui.js';
+import { openModal, openMenu } from './ui.js';
 import * as A from './actions.js';
 import { setDragItem } from './timeline.js';
 import { requestRender } from './player.js';
@@ -96,20 +96,82 @@ async function removeMedia(m) {
   refreshMedias();
 }
 
+async function revealMedia(m) {
+  try {
+    await desktopOpenPath({
+      projectId: state.projectId,
+      mediaName: m.name,
+      targetPath: m.resolvedPath || m.path || undefined,
+      reveal: true
+    });
+  } catch (err) {
+    toast(err.message || 'Não foi possível abrir o arquivo no Explorador', true);
+  }
+}
+
+async function relinkMedia(m) {
+  try {
+    const picked = await desktopPickPath({
+      mode: 'file',
+      title: `Localizar mídia "${m.displayName || m.name}"`
+    });
+    if (!picked) return;
+    await api(`/projects/${encodeURIComponent(state.projectId)}/media/relink`, {
+      json: {
+        assetId: m.id || m.name,
+        mediaName: m.name,
+        newPath: picked
+      }
+    });
+    toast(`Mídia "${m.displayName || m.name}" relinkada`);
+    await Promise.all([refreshMedias(), reloadTimeline(true)]);
+  } catch (err) {
+    toast(err.message || 'Falha ao relinkar mídia', true);
+  }
+}
+
+function openMediaMenu(ev, m) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+  openMenu(ev.clientX, ev.clientY, [
+    { label: 'Adicionar no playhead', icon: 'plus', disabled: isMissing, action: () => A.addMedia(m) },
+    { label: 'Revelar no Explorador', icon: 'expand', disabled: isMissing && !m.resolvedPath && !m.path, action: () => revealMedia(m) },
+    isMissing ? { label: 'Relinkar mídia…', icon: 'reset', action: () => relinkMedia(m) } : null,
+    '-',
+    { label: 'Remover do projeto', icon: 'trash', action: () => removeMedia(m) }
+  ]);
+}
+
 function head(title, ...actions) { return h('div', { class: 'lib-head' }, h('b', {}, title), actions); }
 function importNote() { return importMsg ? h('div', { class: 'note' }, importMsg) : null; }
 
 function mediaTab() {
   const items = state.medias.filter(m => m.kind !== 'audio');
   const grid = h('div', { class: 'media-grid' }, items.map(m => {
-    const el = h('div', { class: 'media', title: `${m.displayName || m.name}\nClique duplo ou + para adicionar no playhead`, ondblclick: () => A.addMedia(m) },
-      h('div', { class: 'th', style: { backgroundImage: `url(${thumbUrl(m.name)})` } }),
-      m.kind === 'image' ? h('span', { class: 'badge' }, 'IMG') : h('span', { class: 'dur' }, fmtDur(m.duration)),
-      m.proxy?.status === 'running' ? h('span', { class: 'badge' }, `proxy ${Math.round(m.proxy.progress || 0)}%`) : null,
-      h('div', { class: 'nm' }, m.displayName || m.name),
-      h('button', { class: 'del', title: 'Remover do projeto', html: icon('trash'), onclick: ev => { ev.stopPropagation(); removeMedia(m); } }),
-      h('button', { class: 'add', title: 'Adicionar no playhead', html: icon('plus'), onclick: ev => { ev.stopPropagation(); A.addMedia(m); } }));
-    return draggable(el, { kind: 'media', media: m });
+    const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+    const el = h('div', {
+      class: `media${isMissing ? ' missing' : ''}`,
+      title: isMissing
+        ? `${m.displayName || m.name}\nArquivo ausente — clique em Relinkar mídia`
+        : `${m.displayName || m.name}\nClique duplo ou + para adicionar no playhead · Botão direito para opções`,
+      ondblclick: () => (isMissing ? relinkMedia(m) : A.addMedia(m)),
+      oncontextmenu: ev => openMediaMenu(ev, m)
+    },
+    h('div', {
+      class: 'th',
+      style: isMissing ? null : { backgroundImage: `url(${thumbUrl(m.name)})` }
+    }, isMissing ? h('span', { class: 'warn-ic', html: desktopIcon('warn', 20) }) : null),
+    isMissing
+      ? h('span', { class: 'badge missing' }, 'Mídia ausente')
+      : (m.kind === 'image' ? h('span', { class: 'badge' }, 'IMG') : h('span', { class: 'dur' }, fmtDur(m.duration))),
+    !isMissing && m.proxy?.status === 'running' ? h('span', { class: 'badge' }, `proxy ${Math.round(m.proxy.progress || 0)}%`) : null,
+    h('div', { class: 'nm' }, m.displayName || m.name),
+    isMissing ? h('button', { class: 'btn sm relink-btn', title: 'Localizar arquivo movido', onclick: ev => { ev.stopPropagation(); relinkMedia(m); } }, 'Relinkar mídia') : null,
+    h('button', { class: 'del', title: 'Remover do projeto', html: icon('trash'), onclick: ev => { ev.stopPropagation(); removeMedia(m); } }),
+    !isMissing ? h('button', { class: 'reveal', title: 'Revelar no Explorador', html: desktopIcon('folder', 12), onclick: ev => { ev.stopPropagation(); revealMedia(m); } }) : null,
+    !isMissing ? h('button', { class: 'add', title: 'Adicionar no playhead', html: icon('plus'), onclick: ev => { ev.stopPropagation(); A.addMedia(m); } }) : null);
+    return isMissing ? el : draggable(el, { kind: 'media', media: m });
   }));
   return [
     head('Mídia do projeto', h('button', { class: 'btn sm primary', onclick: () => pickFiles('video/*,image/*,audio/*') }, 'Importar')),
@@ -124,12 +186,24 @@ function audioTab() {
   return [
     head('Áudio', h('button', { class: 'btn sm primary', onclick: () => pickFiles('audio/*') }, 'Importar')),
     importNote(),
-    items.length ? items.map(m => draggable(h('div', { class: 'audio-row', title: 'Arraste para uma faixa de áudio', ondblclick: () => A.addMedia(m) },
+    items.length ? items.map(m => {
+      const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+      const row = h('div', {
+        class: `audio-row${isMissing ? ' missing' : ''}`,
+        title: isMissing ? 'Arquivo de áudio ausente — clique em Relinkar' : 'Arraste para uma faixa de áudio · Botão direito para opções',
+        ondblclick: () => (isMissing ? relinkMedia(m) : A.addMedia(m)),
+        oncontextmenu: ev => openMediaMenu(ev, m)
+      },
       h('span', { class: 'muted', html: icon('audio', 15) }),
       h('div', { class: 'nm' }, m.displayName || m.name),
-      h('span', { class: 'muted' }, fmtDur(m.duration)),
-      h('button', { class: 'ib', title: 'Adicionar no playhead', html: icon('plus', 14), onclick: () => A.addMedia(m) }),
-      h('button', { class: 'ib', title: 'Remover do projeto', html: icon('trash', 14), onclick: () => removeMedia(m) })), { kind: 'media', media: m }))
+      isMissing ? h('span', { class: 'tagc warn' }, 'Ausente') : h('span', { class: 'muted' }, fmtDur(m.duration)),
+      isMissing
+        ? h('button', { class: 'btn sm', title: 'Relinkar mídia', onclick: () => relinkMedia(m) }, 'Relinkar')
+        : h('button', { class: 'ib', title: 'Adicionar no playhead', html: icon('plus', 14), onclick: () => A.addMedia(m) }),
+      !isMissing ? h('button', { class: 'ib', title: 'Revelar no Explorador', html: desktopIcon('folder', 14), onclick: () => revealMedia(m) }) : null,
+      h('button', { class: 'ib', title: 'Remover do projeto', html: icon('trash', 14), onclick: () => removeMedia(m) }));
+      return isMissing ? row : draggable(row, { kind: 'media', media: m });
+    })
       : h('div', { class: 'dropzone' }, h('div', { html: icon('audio', 26) }), h('div', { style: { marginTop: '6px' } }, 'Importe músicas, narrações e efeitos sonoros')),
     h('div', { class: 'note' }, 'Músicas vão para a faixa Música; narrações e efeitos podem ser soltos em qualquer faixa de áudio. Volume, fades e balanço ficam no painel de propriedades.'),
     h('button', { class: 'btn sm', disabled: !withAudio.length, onclick: A.detachAudio, html: `${icon('detach', 14)} Separar áudio do vídeo selecionado` })
@@ -218,7 +292,7 @@ function captionsTab() {
   const sel = (key, options) => h('select', { class: 'field', onchange: e => { opts[key] = e.target.value; } }, options.map(([v, l]) => h('option', { value: v }, l)));
   const out = [head('Legendas',
     h('button', { class: 'btn sm', onclick: importSrt }, 'Importar SRT'),
-    caps.length ? h('a', { class: 'btn sm', href: `/api/projects/${state.projectId}/captions/export`, download: 'legendas.srt' }, 'Exportar') : null)];
+    caps.length ? h('a', { class: 'btn sm', href: apiUrl(`/projects/${encodeURIComponent(state.projectId)}/captions/export`), download: 'legendas.srt' }, 'Exportar') : null)];
 
   if (capJob) {
     out.push(h('div', { class: 'stack' },
@@ -228,11 +302,13 @@ function captionsTab() {
   } else {
     out.push(h('div', { class: 'stack' },
       h('div', { class: 'row' }, h('div', { class: 'grow' }, sel('language', [['auto', 'Idioma: automático'], ['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol']])),
-        h('div', { class: 'grow' }, sel('model', [['small', 'Modelo: small'], ['base', 'base (rápido)'], ['medium', 'medium (preciso)']]))),
+        h('div', { class: 'grow' }, sel('model', [['small', 'Modelo: small'], ['tiny', 'tiny (ultra rápido)'], ['base', 'base (rápido)'], ['medium', 'medium (preciso)'], ['large-v3-turbo', 'large-v3-turbo']]))),
       h('div', { class: 'row' }, h('div', { class: 'grow' }, sel('stylePreset', [['caption', 'Estilo: padrão'], ['highlight', 'Destacada'], ['minimal', 'Minimalista']])),
         h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', onchange: e => { opts.onlySelected = e.target.checked; } }), 'Só seleção')),
-      h('button', { class: 'btn primary', disabled: !whisper?.available, onclick: () => generateCaptions(opts) }, 'Gerar legendas automáticas'),
-      whisper && !whisper.available ? h('div', { class: 'note' }, 'Faster-Whisper não foi encontrado neste computador (opcional). Instale com "pip install faster-whisper" no .venv do projeto ou importe um arquivo SRT.')
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary grow', disabled: !whisper?.available, onclick: () => generateCaptions(opts) }, 'Gerar legendas automáticas'),
+        h('button', { class: 'btn sm', title: 'Gerenciar modelos Whisper', onclick: () => openDesktopSettings('whisper'), html: desktopIcon('settings', 13) })),
+      whisper && !whisper.available ? h('div', { class: 'note' }, 'Faster-Whisper não está pronto neste computador. Abra Configurações → Modelos Whisper para verificar ou baixar o modelo local, ou importe um arquivo SRT.')
         : h('div', { class: 'note' }, 'A transcrição roda localmente com Faster-Whisper sobre a fala usada na timeline (faixas de música são ignoradas).')));
   }
 
@@ -358,7 +434,7 @@ function motionTab() {
     }
   };
   const previewComp = comp => {
-    const src = `/api/projects/${encodeURIComponent(state.projectId)}/compositions/${encodeURIComponent(comp.id)}/html`;
+    const src = apiUrl(`/projects/${encodeURIComponent(state.projectId)}/compositions/${encodeURIComponent(comp.id)}/html`);
     openModal({
       title: comp.name || comp.template,
       width: 760,
@@ -415,15 +491,34 @@ function render() {
   if (!bodyEl || !state.timeline) return;
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
+  tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
   const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, motion: motionTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
-  bodyEl.replaceChildren(...fn().flat().filter(Boolean));
+  // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
+  let nodes;
+  try { nodes = [fn()].flat(Infinity).filter(Boolean); }
+  catch (err) { console.error('[library] falha ao renderizar aba', state.libraryTab, err); nodes = [h('div', { class: 'note' }, 'Não foi possível abrir este painel. Tente novamente.')]; }
+  bodyEl.replaceChildren(...nodes);
   bodyEl.scrollTop = top;
 }
 
 export function mountLibrary(root) {
   tabsEl = h('div', { class: 'lib-tabs' }, TABS.map(([id, ic, label]) =>
-    h('button', { class: 'lib-tab', dataset: { tab: id }, onclick: () => { state.libraryTab = id; document.activeElement?.blur?.(); refreshIntelligenceTab(id); render(); }, html: `${icon(ic, 18)}<span>${label}</span>` })));
+    h('button', {
+      class: 'lib-tab',
+      dataset: { tab: id },
+      onclick: () => {
+        state.libraryTab = id;
+        if (id !== 'intel' && id !== 'agent' && root.classList.contains('expanded')) {
+          root.classList.remove('expanded');
+          window.dispatchEvent(new Event('resize'));
+        }
+        document.activeElement?.blur?.();
+        refreshIntelligenceTab(id);
+        render();
+      },
+      html: `${icon(ic, 18)}<span>${label}</span>`
+    })));
   bodyEl = h('div', { class: 'lib-body' });
   root.append(tabsEl, bodyEl);
 

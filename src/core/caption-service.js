@@ -8,11 +8,12 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { storage, uid } = require('./storage');
+const { storage, uid, getDesktopSettings } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
 const compositor = require('./compositor');
-const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
+const { whisperModelManager } = require('./whisper-model-manager');
+const { getToolCapabilities, runExecutable, resolveWhisperModelsDir } = require('../integrations/tool-locator');
 
 const round = v => Math.round(v * 1000) / 1000;
 
@@ -54,27 +55,47 @@ class CaptionService {
 
   whisperStatus() {
     const caps = getToolCapabilities();
-    return { available: Boolean(caps.python.available && caps.python.fasterWhisper), python: caps.python.path || null };
+    const list = whisperModelManager.listModels();
+    const readyModels = list.models.filter(m => m.status === 'ready').map(m => m.id);
+    return {
+      available: Boolean(caps.python.available && caps.python.fasterWhisper),
+      python: caps.python.path || null,
+      defaultModel: list.defaultModel,
+      modelsDir: resolveWhisperModelsDir(),
+      modelsReady: readyModels,
+      device: caps.python.recommendedDevice || 'cpu'
+    };
   }
 
   /** Transcreve uma mídia (com cache em analysis/<nome>.whisper.json). */
-  async transcribeFile(projectId, mediaName, { language = 'auto', model = 'small', signal, onProgress } = {}) {
+  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress } = {}) {
     const status = this.whisperStatus();
     if (!status.available) {
       throw new Error('Faster-Whisper não está disponível. Instale com: .venv\\Scripts\\python -m pip install faster-whisper (ou importe um arquivo SRT).');
     }
+    const selectedModel = model || getDesktopSettings().whisperDefaultModel || 'small';
+    const resolvedModel = whisperModelManager.resolveModelPath(selectedModel);
     const paths = storage.projectPaths(projectId);
     const filePath = mediaService.resolveMediaFile(projectId, mediaName);
-    const outFile = path.join(paths.analysis, `${path.basename(mediaName)}.whisper.${model}.${language}.json`);
+    const outFile = path.join(paths.analysis, `${path.basename(mediaName)}.whisper.${selectedModel}.${language}.json`);
     if (fs.existsSync(outFile)) {
       try { return JSON.parse(await fsp.readFile(outFile, 'utf8')); } catch {}
     }
     const script = path.resolve(__dirname, '..', '..', 'transcribe_json.py');
     const tmp = `${outFile}.${process.pid}.tmp`;
-    await runExecutable(status.python, [script, filePath, tmp, language, model], {
+    const pyArgs = [script, filePath, tmp, language, selectedModel];
+    if (resolvedModel?.path) {
+      pyArgs.push('--model-dir', resolvedModel.path);
+    }
+    await runExecutable(status.python, pyArgs, {
       timeout: 2 * 60 * 60 * 1000,
       signal,
-      env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg' },
+      env: {
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
+        CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg',
+        CREATIVE_STUDIO_WHISPER_MODELS_DIR: resolveWhisperModelsDir()
+      },
       onStdoutLine: line => {
         const m = /^PROGRESS\s+([0-9.]+)/.exec(line.trim());
         if (m && onProgress) onProgress(Math.min(1, +m[1]), null);
@@ -141,7 +162,7 @@ class CaptionService {
       hooks.onProgress?.(i / medias.length, `Transcrevendo ${medias[i]}`);
       const tr = await this.transcribeFile(projectId, medias[i], {
         language: options.language || 'auto',
-        model: options.model || 'small',
+        model: options.model || getDesktopSettings().whisperDefaultModel || 'small',
         signal: hooks.signal,
         onProgress: (p, msg) => hooks.onProgress?.(p !== null ? (i + p) / medias.length : null, msg)
       });

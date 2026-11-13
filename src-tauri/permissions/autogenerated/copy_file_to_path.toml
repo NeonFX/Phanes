@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-copy-file-to-path"
+description = "Enables the copy_file_to_path command without any pre-configured scope."
+commands.allow = ["copy_file_to_path"]
+
+[[permission]]
+identifier = "deny-copy-file-to-path"
+description = "Denies the copy_file_to_path command without any pre-configured scope."
+commands.deny = ["copy_file_to_path"]

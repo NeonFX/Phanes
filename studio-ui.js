@@ -27,12 +27,25 @@
     rangeStart: null,
     rangeEnd: null,
     leftTab: 'media', // 'media' | 'motion' | 'transcript' | 'capture'
-    rightTab: 'mcp'   // 'mcp' | 'history' | 'qa' | 'jobs'
+    rightTab: 'mcp',  // 'mcp' | 'history' | 'qa' | 'jobs'
+    mcpInfo: null,
+    desktopSettings: null,
+    dependencies: null,
+    dependencySummary: null,
+    storageInfo: null,
+    whisperModels: null
   };
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fmtBytes = n => (!Number.isFinite(n) ? '—' : n < 1024 * 1024 ? (n / 1024).toFixed(0) + ' KB' : (n / (1024 * 1024)).toFixed(1) + ' MB');
+  const fmtBytes = n => {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v < 0) return '—';
+    if (v < 1024) return v + ' B';
+    if (v < 1024 * 1024) return (v / 1024).toFixed(0) + ' KB';
+    if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MB';
+    return (v / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  };
   const fmtTime = sec => {
     const s = Math.max(0, Number(sec) || 0);
     const m = Math.floor(s / 60);
@@ -40,17 +53,208 @@
     return `${String(m).padStart(2, '0')}:${rem}`;
   };
 
+  let resolvedOrigin = null;
+  const isTauriDesktop = () => Boolean(window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke || window.__TAURI_INTERNALS__?.invoke);
+  async function tauriInvoke(cmd, args = {}) {
+    const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke || window.__TAURI_INTERNALS__?.invoke;
+    if (!inv) return null;
+    return inv(cmd, args);
+  }
+  async function resolveApiOrigin() {
+    const proto = window.location?.protocol || '';
+    if (proto === 'http:' || proto === 'https:') return '';
+    if (resolvedOrigin) return resolvedOrigin;
+    try {
+      const info = await tauriInvoke('get_desktop_info');
+      const base = info?.backendUrl || info?.url;
+      if (base) { resolvedOrigin = String(base).replace(/\/+$/, ''); return resolvedOrigin; }
+    } catch {}
+    return '';
+  }
+  const apiUrl = path => `${resolvedOrigin || ''}/api${path.startsWith('/') ? path : '/' + path}`;
+
+  function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir a operação. Tente novamente.') {
+    if (raw == null) return fallback;
+    let text = typeof raw === 'string'
+      ? raw
+      : (typeof raw?.message === 'string' ? raw.message : (typeof raw?.error === 'string' ? raw.error : String(raw)));
+    text = text.replace(/\x1b\[[0-9;]*m/g, '').trim();
+    if (!text) return fallback;
+    if (/#<\s*CLIXML|<Objs\b|System\.Management\.Automation|PropertyAssignmentException/i.test(text)) {
+      text = text.replace(/#<\s*CLIXML[\s\S]*$/i, '').replace(/<Objs[\s\S]*?<\/Objs>/gi, ' ').trim();
+    }
+    text = text
+      .replace(/_x000D__x000A_|_x000A_|_x000D_/g, '\n')
+      .replace(/<\/?(?:Objs|Obj|TN|T|MS|S|B|I32|I64|U32|Props|ToString|LST|Nil|Ref)[^>]*>/gi, ' ');
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean).filter(line => {
+      if (/^(at\s+.+\(.+\)|at\s+[A-Za-z0-9_.$]+.*:\d+)/i.test(line)) return false;
+      if (/^(CategoryInfo|FullyQualifiedErrorId|ScriptStackTrace)\s*:/i.test(line)) return false;
+      if (/^(No linha:\d+|At line:\d+|Em .+?:\d+\s+caractere:\d+|\+\s*~+|\+\s+CategoryInfo|\+\s+FullyQualifiedErrorId)/i.test(line)) return false;
+      if (/^(System\.Management\.Automation\.|Microsoft\.PowerShell\.)/i.test(line)) return false;
+      if (/PropertyAssignmentException|ReadOnlyProperty|#<\s*CLIXML|<Objs\b/i.test(line)) return false;
+      return true;
+    });
+    text = lines.join(' ').replace(/\s+/g, ' ').replace(/^Error:\s*/i, '').trim();
+    if (!text || /#<\s*CLIXML|<Objs\b|PropertyAssignmentException|System\.Management\.Automation/i.test(text)) {
+      return fallback;
+    }
+    return text.length > 260 ? `${text.slice(0, 257).trimEnd()}…` : text;
+  }
+
   async function api(path, options = {}) {
-    const res = await fetch('/api' + path, { cache: 'no-store', ...options });
+    await resolveApiOrigin();
+    const res = await fetch(apiUrl(path), { cache: 'no-store', ...options });
     let data;
     try {
       data = await res.json();
     } catch {
       data = { error: 'Resposta inválida do servidor local' };
     }
-    if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
+    if (!res.ok) throw new Error(cleanUiErrorMessage(data?.error || data?.message, `Erro HTTP ${res.status}`));
     return data;
   }
+
+  function showStudioToast(msg, isError = false) {
+    const clean = isError ? cleanUiErrorMessage(msg, 'Erro inesperado na operação.') : cleanUiErrorMessage(msg, String(msg || ''));
+    notify(clean, isError);
+    let el = document.getElementById('toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'toast';
+      el.className = 'toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = clean;
+    el.style.borderColor = isError ? '#a65045' : '#8d633a';
+    clearTimeout(window.__csStudioToastTimer);
+    window.__csStudioToastTimer = setTimeout(() => document.getElementById('toast')?.remove(), 3600);
+  }
+
+  async function copyText(text, successMsg = 'Copiado para a área de transferência') {
+    const v = String(text ?? '');
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(v);
+        showStudioToast(successMsg);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = v;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) { showStudioToast(successMsg); return true; }
+    } catch {}
+    showStudioToast('Não foi possível copiar automaticamente', true);
+    return false;
+  }
+
+  async function desktopOpenPath(opts = {}) {
+    const payload = { reveal: opts.reveal !== false, ...opts };
+    if (payload.kind === 'export' || payload.kind === 'media') delete payload.kind;
+    if (isTauriDesktop()) {
+      try {
+        if (payload.kind === 'logs') return await tauriInvoke('open_logs_folder');
+        if (payload.targetPath) return await tauriInvoke('reveal_in_explorer', { path: payload.targetPath, targetPath: payload.targetPath, reveal: payload.reveal });
+      } catch {}
+    }
+    return api('/desktop/open-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async function desktopPickPath(opts = {}) {
+    const mode = opts.mode || 'folder';
+    const title = opts.title || 'Selecionar caminho';
+    const initialDir = opts.initialDir || undefined;
+    const defaultName = opts.defaultName || undefined;
+    const filters = Array.isArray(opts.filters) ? opts.filters : undefined;
+
+    if (isTauriDesktop()) {
+      try {
+        let res = null;
+        if (mode === 'save') {
+          res = await tauriInvoke('save_file_dialog', { title, initialDir, defaultName, filters });
+        } else if (mode === 'file') {
+          res = await tauriInvoke('pick_file_dialog', { title, initialDir, filters });
+        } else {
+          res = await tauriInvoke('pick_folder_dialog', { title, initialDir });
+        }
+        if (res && typeof res === 'object') {
+          if (res.cancelled || res.canceled || !res.path) return null;
+          return res.path;
+        }
+      } catch {}
+    }
+
+    const res = await api('/desktop/pick-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, title, initialDir, defaultName, filters })
+    });
+    if (res?.cancelled || res?.canceled || !res?.path) return null;
+    return res.path;
+  }
+
+  async function desktopOpenFile(opts = {}) {
+    const targetPath = opts.targetPath || opts.path || undefined;
+    if (isTauriDesktop() && targetPath) {
+      try {
+        await tauriInvoke('open_file_default', { path: targetPath, targetPath });
+        return { ok: true, via: 'tauri' };
+      } catch {}
+    }
+    return api('/desktop/open-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId: opts.jobId || undefined, targetPath })
+    });
+  }
+
+  async function desktopCopyFile(opts = {}) {
+    return api('/desktop/copy-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jobId: opts.jobId || undefined,
+        sourcePath: opts.sourcePath || undefined,
+        destPath: opts.destPath,
+        overwrite: Boolean(opts.overwrite)
+      })
+    });
+  }
+
+  async function desktopOpenExternal(url) {
+    if (!url) return;
+    if (isTauriDesktop()) {
+      try { await tauriInvoke('open_external_url', { url }); return; } catch {}
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  function isLocalHttpUrl(rawUrl) {
+    try {
+      const u = new URL(rawUrl, window.location.href);
+      return /^https?:$/i.test(u.protocol) && ['127.0.0.1', 'localhost', '::1', 'tauri.localhost'].includes(u.hostname.toLowerCase());
+    } catch { return false; }
+  }
+
+  document.addEventListener('click', ev => {
+    if (!isTauriDesktop()) return;
+    const anchor = ev.target?.closest?.('a[href]');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href') || '';
+    if (/^https?:\/\//i.test(href) && !isLocalHttpUrl(href)) {
+      ev.preventDefault();
+      desktopOpenExternal(anchor.href);
+    }
+  });
 
   function notify(msg, isError = false) {
     const el = $('studio-banner-msg');
@@ -91,6 +295,7 @@
     const isArchived = Boolean(state.projectData?.archived);
     bar.innerHTML = `
       <button class="btn sm primary" data-nle-action="project-new" title="Criar novo projeto">+ Novo</button>
+      <button class="btn sm" data-nle-action="open-video-editor" title="Abrir este projeto no Editor de Vídeo" ${!state.projectId ? 'disabled' : ''}>Abrir no Editor</button>
       <button class="btn sm" data-nle-action="project-rename" title="Renomear projeto ativo" ${!state.projectId ? 'disabled' : ''}>Renomear</button>
       <button class="btn sm" data-nle-action="project-duplicate" title="Duplicar projeto ativo" ${!state.projectId ? 'disabled' : ''}>Duplicar</button>
       <button class="btn sm ghost" data-nle-action="project-archive" title="${isArchived ? 'Desarquivar projeto' : 'Arquivar projeto'}" ${!state.projectId ? 'disabled' : ''}>${isArchived ? 'Desarquivar' : 'Arquivar'}</button>
@@ -123,12 +328,13 @@
     state.projectId = projectId;
     localStorage.setItem('dc.studio.project', projectId);
 
-    const [bundle, hist, jobs, monitor, status] = await Promise.all([
+    const [bundle, hist, jobs, monitor, status, mcpInfo] = await Promise.all([
       api(`/projects/${encodeURIComponent(projectId)}`),
       api(`/projects/${encodeURIComponent(projectId)}/timeline/history`),
       api(`/jobs?project=${encodeURIComponent(projectId)}`),
       api('/mcp/monitor'),
-      api('/status')
+      api('/status'),
+      api('/mcp/integration-info').catch(() => state.mcpInfo)
     ]);
 
     state.projectData = bundle.project;
@@ -140,6 +346,7 @@
     state.jobs = jobs || [];
     state.mcpMonitor = monitor;
     state.status = status;
+    if (mcpInfo) state.mcpInfo = mcpInfo;
 
     if (state.editorContext?.selectedRange) {
       state.rangeStart = state.editorContext.selectedRange.start;
@@ -250,8 +457,8 @@
     const filtersOk = Boolean(s.ffmpegFilters?.drawtext && s.ffmpegFilters?.subtitles);
     const whisperOk = typeof s.fasterWhisper === 'object' ? Boolean(s.fasterWhisper?.available) : Boolean(s.fasterWhisper);
     const mcpEnabled = mcp.enabled !== false;
-    const httpEndpoint = mcp.httpEndpoint || 'http://127.0.0.1:4177/mcp';
-    const stdioCmd = mcp.stdioCommand || 'node src/mcp/stdio.js';
+    const httpEndpoint = mcp.httpEndpoint || state.mcpInfo?.httpUrl || `${window.location.origin}/mcp`;
+    const stdioCmd = state.mcpInfo?.stdioLauncher || mcp.stdioCommand || 'node src/mcp/stdio.js';
 
     const badges = [
       [`FFmpeg${ffmpegVer ? ` ${ffmpegVer}` : ''}`, Boolean(s.ffmpeg)],
@@ -270,8 +477,14 @@
           <strong>Creative Studio Core & MCP Server</strong> ·
           ${badges.map(([label, ok]) => `<span style="margin-left:8px;color:${ok ? '#a8cba6' : '#dca292'}">${ok ? '●' : '○'} ${esc(label)}</span>`).join('')}
         </div>
-        <div style="font-size:11px;color:#eeb879" id="studio-banner-msg">
-          Revisão ativa: <strong>${esc(state.timeline?.revision || 'revision-1')}</strong> · Endpoint MCP: <code>${esc(httpEndpoint)}</code>
+        <div class="inline" style="gap:6px">
+          <span style="font-size:11px;color:#eeb879" id="studio-banner-msg">
+            Revisão ativa: <strong>${esc(state.timeline?.revision || 'revision-1')}</strong> · Endpoint MCP: <code>${esc(httpEndpoint)}</code>
+          </span>
+          <button class="btn sm" data-nle-action="open-system-modal" data-tab="system">Sistema & Dependências</button>
+          <button class="btn sm" data-nle-action="open-system-modal" data-tab="whisper">Whisper</button>
+          <button class="btn sm" data-nle-action="open-system-modal" data-tab="mcp">Config MCP</button>
+          <button class="btn sm ghost" data-nle-action="open-logs-folder">Logs</button>
         </div>
       </div>`;
   }
@@ -312,7 +525,7 @@
 
     if (videoEl && emptyEl) {
       if (mainClip && mainClip.mediaName) {
-        const expectedSrc = `/api/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(mainClip.mediaName)}`;
+        const expectedSrc = apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(mainClip.mediaName)}`);
         if (videoEl.getAttribute('data-media') !== mainClip.mediaName) {
           videoEl.setAttribute('data-media', mainClip.mediaName);
           videoEl.src = expectedSrc;
@@ -419,21 +632,29 @@
         </div>
         <div class="studio-list" style="max-height:360px;overflow-y:auto">
           ${state.medias.length
-            ? state.medias.map(m => `
-              <div class="studio-item" style="padding:10px">
+            ? state.medias.map(m => {
+              const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+              return `
+              <div class="studio-item" style="padding:10px;${isMissing ? 'border-color:#7c3832;background:#231818' : ''}">
                 <div class="inline" style="justify-content:space-between;margin:0">
                   <strong style="font-size:11px">${esc(m.displayName || m.name)}</strong>
-                  <span class="tag">${m.video ? 'Vídeo' : m.audio ? 'Áudio' : 'Img'}</span>
+                  ${isMissing ? '<span class="tag red">Mídia ausente</span>' : `<span class="tag">${m.video ? 'Vídeo' : m.audio ? 'Áudio' : 'Img'}</span>`}
                 </div>
                 <small>${m.duration ? fmtTime(m.duration) + ' · ' : ''}${m.width ? m.width + '×' + m.height + ' · ' : ''}${fmtBytes(m.bytes)}</small>
                 <div class="inline" style="margin-top:6px;gap:5px">
-                  ${m.video ? `<button class="btn sm primary" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="v1" data-dur="${m.duration || 5}">+ V1</button>` : ''}
-                  ${m.video ? `<button class="btn sm" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="v2" data-dur="${m.duration || 5}">+ B-Roll (V2)</button>` : ''}
-                  ${m.audio && !m.video ? `<button class="btn sm primary" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="a2" data-dur="${m.duration || 30}">+ Música (A2)</button>` : ''}
-                  ${m.audio && !m.video ? `<button class="btn sm" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="a3" data-dur="${m.duration || 4}">+ SFX (A3)</button>` : ''}
+                  ${isMissing
+                    ? `<button class="btn sm primary" data-nle-action="relink-media" data-name="${esc(m.name)}">Relinkar mídia</button>`
+                    : `
+                      ${m.video ? `<button class="btn sm primary" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="v1" data-dur="${m.duration || 5}">+ V1</button>` : ''}
+                      ${m.video ? `<button class="btn sm" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="v2" data-dur="${m.duration || 5}">+ B-Roll (V2)</button>` : ''}
+                      ${m.audio && !m.video ? `<button class="btn sm primary" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="a2" data-dur="${m.duration || 30}">+ Música (A2)</button>` : ''}
+                      ${m.audio && !m.video ? `<button class="btn sm" data-nle-action="insert-media" data-name="${esc(m.name)}" data-track="a3" data-dur="${m.duration || 4}">+ SFX (A3)</button>` : ''}
+                      <button class="btn sm ghost" data-nle-action="reveal-media" data-name="${esc(m.name)}" title="Revelar no Explorador">📁</button>
+                    `}
                   <button class="btn sm ghost" data-nle-action="delete-media" data-name="${esc(m.name)}">✕</button>
                 </div>
-              </div>`).join('')
+              </div>`;
+            }).join('')
             : '<div class="empty" style="padding:16px">Importe arquivos para começar a editar na timeline ou pelo MCP.</div>'}
         </div>`;
     } else if (state.leftTab === 'motion') {
@@ -474,7 +695,7 @@
               <small>${esc(c.template)} · ${c.duration}s · ${esc(c.style?.palette || 'warm-dark')}</small>
               <div class="inline" style="margin-top:6px">
                 <button class="btn sm" data-nle-action="attach-comp" data-id="${esc(c.id)}">+ Inserir em OV1</button>
-                <a class="btn sm ghost" href="/api/projects/${encodeURIComponent(state.projectId)}/compositions/${encodeURIComponent(c.id)}/html" target="_blank">Ver HTML</a>
+                <button class="btn sm ghost" data-nle-action="preview-html" data-url="${esc(apiUrl(`/projects/${encodeURIComponent(state.projectId)}/compositions/${encodeURIComponent(c.id)}/html`))}" data-title="${esc(c.name || 'Composição HTML')}">Ver HTML</button>
               </div>
             </div>`).join('') || '<div class="empty" style="padding:12px">Nenhuma composição criada ainda.</div>'}
         </div>`;
@@ -640,28 +861,32 @@
     let bodyHtml = '';
 
     if (state.rightTab === 'mcp') {
-      const mcpConfigSnippet = JSON.stringify({
+      const mcpHttpUrl = monitor.transports?.streamableHttp?.url || state.status?.mcp?.httpEndpoint || state.mcpInfo?.httpUrl || `${window.location.origin}/mcp`;
+      const stdioLauncher = state.mcpInfo?.stdioLauncher || (monitor.transports?.stdio ? `${monitor.transports.stdio.command} ${(monitor.transports.stdio.args || []).join(' ')}` : 'node src/mcp/stdio.js');
+      const genericCfg = state.mcpInfo?.clients?.genericStdio || {
         mcpServers: {
           'creative-studio': {
-            command: 'node',
-            args: [monitor.transports?.stdio?.args?.[0] || 'src/mcp/stdio.js']
+            command: state.mcpInfo?.stdioLauncher || 'node',
+            args: state.mcpInfo?.stdioLauncher ? [] : [monitor.transports?.stdio?.args?.[0] || 'src/mcp/stdio.js']
           }
         }
-      }, null, 2);
+      };
+      const mcpConfigSnippet = typeof genericCfg === 'string' ? genericCfg : JSON.stringify(genericCfg, null, 2);
 
       bodyHtml = `
         <div style="background:#1c1b18;border:1px solid #4b3e30;border-radius:10px;padding:12px;margin-bottom:12px">
           <div class="inline" style="justify-content:space-between;margin-bottom:6px">
             <strong style="font-size:12px;color:#eeb879">Servidor MCP Universal Ativo</strong>
-            <span class="tag green">${monitor.tools?.length || 42} Tools</span>
+            <span class="tag green">${monitor.tools?.length || state.status?.mcp?.toolCount || state.mcpInfo?.toolCount || 104} Tools</span>
           </div>
           <div style="font-size:11px;color:#b2aca1;line-height:1.6">
-            <div><strong>Streamable HTTP:</strong> <code>http://127.0.0.1:4177/mcp</code></div>
-            <div><strong>stdio:</strong> <code>node src/mcp/stdio.js</code></div>
+            <div><strong>Streamable HTTP:</strong> <code>${esc(mcpHttpUrl)}</code></div>
+            <div><strong>stdio:</strong> <code>${esc(stdioLauncher)}</code></div>
           </div>
           <div class="inline" style="margin-top:8px">
             <button class="btn sm" data-nle-action="copy-mcp-config" data-config="${esc(mcpConfigSnippet)}">Copiar Config JSON (stdio)</button>
-            <button class="btn sm ghost" data-nle-action="copy-mcp-config" data-config="http://127.0.0.1:4177/mcp">Copiar URL HTTP</button>
+            <button class="btn sm ghost" data-nle-action="copy-mcp-config" data-config="${esc(mcpHttpUrl)}">Copiar URL HTTP</button>
+            <button class="btn sm primary" data-nle-action="open-system-modal" data-tab="mcp">Integrações & Teste</button>
           </div>
         </div>
 
@@ -790,10 +1015,11 @@
                 ${active ? `<button class="btn sm ghost" style="margin-top:6px" data-nle-action="cancel-job" data-job="${esc(j.id)}">Cancelar Render</button>` : ''}
                 ${done ? `
                   <div class="inline" style="margin-top:6px">
-                    <a class="btn sm primary" href="/api/outputs/file?job=${encodeURIComponent(j.id)}" target="_blank" download>Baixar MP4</a>
-                    ${j.compositionDir ? `<a class="btn sm" href="/api/composition?job=${encodeURIComponent(j.id)}" target="_blank">HTML HyperFrames</a>` : ''}
+                    <button class="btn sm primary" data-nle-action="open-export" data-job="${esc(j.id)}">Abrir vídeo</button>
+                    <button class="btn sm" data-nle-action="reveal-export" data-job="${esc(j.id)}">Mostrar na pasta</button>
+                    ${j.compositionDir ? `<button class="btn sm" data-nle-action="preview-html" data-url="${esc(apiUrl(`/composition?job=${encodeURIComponent(j.id)}`))}" data-title="Prévia HyperFrames">HTML HyperFrames</button>` : ''}
                   </div>
-                  <video controls preload="metadata" class="studio-preview" src="/api/outputs/file?job=${encodeURIComponent(j.id)}"></video>
+                  <video controls preload="metadata" class="studio-preview" src="${apiUrl(`/outputs/file?job=${encodeURIComponent(j.id)}`)}"></video>
                 ` : ''}
               </div>`;
           }).join('') || '<div class="empty" style="padding:14px">Nenhuma renderização iniciada neste projeto.</div>'}
@@ -916,7 +1142,7 @@
       const f = fileList[i];
       await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', `/api/upload?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(f.name)}`);
+        xhr.open('POST', apiUrl(`/upload?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(f.name)}`));
         xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error('Falha no upload de ' + f.name)));
         xhr.onerror = () => reject(new Error('Erro de rede no upload local'));
         xhr.send(f);
@@ -1279,11 +1505,72 @@
       }
 
       if (action === 'copy-mcp-config') {
-        const text = actBtn.dataset.config || '';
+        await copyText(actBtn.dataset.config || '', 'Configuração MCP copiada para a área de transferência!');
+        return;
+      }
+
+      if (action === 'open-system-modal') {
+        openSystemModal(actBtn.dataset.tab || 'system');
+        return;
+      }
+
+      if (action === 'open-logs-folder') {
+        try { await desktopOpenPath({ kind: 'logs', reveal: false }); } catch (e) { showStudioToast(e.message, true); }
+        return;
+      }
+
+      if (action === 'reveal-media') {
+        const name = actBtn.dataset.name;
+        const m = state.medias.find(x => x.name === name);
         try {
-          await navigator.clipboard.writeText(text);
-          notify('Configuração MCP copiada para a área de transferência!');
-        } catch {}
+          await desktopOpenPath({ projectId: state.projectId, mediaName: name, targetPath: m?.resolvedPath || m?.path, reveal: true });
+        } catch (e) { showStudioToast(e.message, true); }
+        return;
+      }
+
+      if (action === 'relink-media') {
+        const name = actBtn.dataset.name;
+        const m = state.medias.find(x => x.name === name);
+        try {
+          const picked = await desktopPickPath({ mode: 'file', title: `Localizar mídia "${m?.displayName || name}"` });
+          if (!picked) return;
+          await api(`/projects/${encodeURIComponent(state.projectId)}/media/relink`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ assetId: m?.id || name, mediaName: name, newPath: picked })
+          });
+          showStudioToast(`Mídia "${m?.displayName || name}" relinkada!`);
+          await loadProjectBundle(state.projectId);
+        } catch (e) { showStudioToast(e.message, true); }
+        return;
+      }
+
+      if (action === 'open-video-editor') {
+        const dest = state.projectId ? `/editor#/project/${encodeURIComponent(state.projectId)}` : '/editor';
+        window.location.assign(dest);
+        return;
+      }
+
+      if (action === 'preview-html') {
+        openInternalHtmlModal(actBtn.dataset.url, actBtn.dataset.title || 'Prévia HTML');
+        return;
+      }
+
+      if (action === 'open-export') {
+        const jobId = actBtn.dataset.job;
+        const j = state.jobs.find(x => x.id === jobId);
+        try {
+          await desktopOpenFile({ jobId, targetPath: j?.outputPath });
+        } catch (e) { showStudioToast(e.message, true); }
+        return;
+      }
+
+      if (action === 'reveal-export') {
+        const jobId = actBtn.dataset.job;
+        const j = state.jobs.find(x => x.id === jobId);
+        try {
+          await desktopOpenPath({ projectId: j?.projectId || state.projectId, jobId, targetPath: j?.outputPath, reveal: true });
+        } catch (e) { showStudioToast(e.message, true); }
         return;
       }
 
@@ -1428,6 +1715,740 @@
     });
   }
 
+  /* ---------- Desktop Settings Modal (Sistema, Whisper, MCP) & Onboarding ---------- */
+
+  const DEP_STATUS_PT = {
+    available_compatible: ['Pronto', 'ok'],
+    ready: ['Pronto', 'ok'],
+    ok: ['Pronto', 'ok'],
+    available_incompatible: ['Incompatível', 'warn'],
+    incompatible: ['Incompatível', 'warn'],
+    not_installed: ['Ausente', 'warn'],
+    requires_download: ['Ausente', 'warn'],
+    missing: ['Ausente', 'warn'],
+    downloading: ['Baixando', 'info'],
+    installed_pending_verification: ['Pendente', 'warn'],
+    optional_disabled: ['Opcional', 'opt'],
+    failed: ['Falhou', 'err'],
+    error: ['Falhou', 'err']
+  };
+  const TIER_PT = {
+    bundled: 'Empacotado',
+    managed: 'Gerenciado',
+    external_configured: 'Configurado',
+    configured: 'Configurado',
+    system_discovered: 'Sistema',
+    system: 'Sistema',
+    fallback: 'Fallback'
+  };
+
+  let overlayCleanup = null;
+  function closeOverlay() {
+    if (overlayCleanup) { overlayCleanup(); overlayCleanup = null; }
+    document.getElementById('cs-desktop-overlay')?.remove();
+  }
+
+  function createOverlayRoot(title, extraClass = '') {
+    closeOverlay();
+    const shade = document.createElement('div');
+    shade.id = 'cs-desktop-overlay';
+    shade.className = 'cs-overlay-shade';
+    shade.innerHTML = `
+      <div class="cs-overlay-modal ${extraClass}" role="dialog" aria-modal="true">
+        <div class="cs-overlay-head">
+          <h2>${esc(title)}</h2>
+          <button class="btn sm ghost" data-cs-close="1">✕</button>
+        </div>
+        <div class="cs-overlay-body" id="cs-overlay-body"></div>
+        <div class="cs-overlay-foot" id="cs-overlay-foot"></div>
+      </div>`;
+    const onKey = ev => {
+      if (ev.key === 'Escape') { ev.stopPropagation(); closeOverlay(); }
+    };
+    shade.addEventListener('pointerdown', ev => { if (ev.target === shade) closeOverlay(); });
+    shade.querySelector('[data-cs-close]')?.addEventListener('click', closeOverlay);
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(shade);
+    let whisperTimer = null;
+    overlayCleanup = () => {
+      clearTimeout(whisperTimer);
+      document.removeEventListener('keydown', onKey, true);
+    };
+    return {
+      shade,
+      body: shade.querySelector('#cs-overlay-body'),
+      foot: shade.querySelector('#cs-overlay-foot'),
+      setWhisperTimer: id => { clearTimeout(whisperTimer); whisperTimer = id; }
+    };
+  }
+
+  function openInternalHtmlModal(url, title = 'Prévia HTML') {
+    if (!url) return;
+    const { body, foot } = createOverlayRoot(title, 'cs-overlay-wide');
+    body.innerHTML = `<iframe src="${esc(url)}" style="width:100%;height:70vh;border:1px solid rgba(255,255,255,0.12);border-radius:8px;background:#0d0e11"></iframe>`;
+    foot.innerHTML = `<button class="btn sm" data-cs-close-preview="1">Fechar</button>`;
+    foot.querySelector('[data-cs-close-preview]')?.addEventListener('click', closeOverlay);
+  }
+
+  function renderStorageSection(stg) {
+    const u = stg?.usage || {};
+    const ws = Math.max(0, Number(u.workspaceBytes) || 0);
+    const md = Math.max(0, Number(u.modelsBytes) || 0);
+    const ca = Math.max(0, Number(u.cacheBytes) || 0);
+    const lg = Math.max(0, Number(u.logsBytes) || 0);
+    const sum = Math.max(1, ws + md + ca + lg);
+    const pct = v => `${((v / sum) * 100).toFixed(1)}%`;
+    return `
+      <div class="cs-box">
+        <div class="inline" style="justify-content:space-between;font-size:11px;color:#b2aca1">
+          <strong>Uso em disco: ${fmtBytes(u.totalBytes ?? (ws + md + ca + lg))}</strong>
+          <span>${u.diskFreeBytes != null ? `Livre no volume: ${fmtBytes(u.diskFreeBytes)}` : ''}</span>
+        </div>
+        <div class="cs-storage-bar">
+          ${ws ? `<div class="cs-storage-seg" style="width:${pct(ws)};background:#3f7fd6" title="Workspace"></div>` : ''}
+          ${md ? `<div class="cs-storage-seg" style="width:${pct(md)};background:#eeb879" title="Modelos Whisper"></div>` : ''}
+          ${ca ? `<div class="cs-storage-seg" style="width:${pct(ca)};background:#8a63d2" title="Cache"></div>` : ''}
+          ${lg ? `<div class="cs-storage-seg" style="width:${pct(lg)};background:#3fa57a" title="Logs"></div>` : ''}
+        </div>
+        <div class="inline" style="font-size:11px;color:#aaa69d;gap:14px">
+          <span>● Workspace: ${fmtBytes(ws)}</span>
+          <span>● Modelos: ${fmtBytes(md)}</span>
+          <span>● Cache: ${fmtBytes(ca)}</span>
+          <span>● Logs: ${fmtBytes(lg)}</span>
+        </div>
+      </div>`;
+  }
+
+  function normSettings(raw) {
+    return raw?.settings && typeof raw.settings === 'object' ? raw.settings : (raw || {});
+  }
+
+  function formatDevCmd(d) {
+    if (!d) return '';
+    if (typeof d === 'string') return d;
+    if (typeof d === 'object') return [d.command, ...(Array.isArray(d.args) ? d.args : [])].filter(Boolean).join(' ');
+    return String(d);
+  }
+
+  function formatSnippet(raw) {
+    if (!raw) return '';
+    if (typeof raw === 'string') return raw;
+    if (typeof raw.toml === 'string' && raw.toml.trim()) return raw.toml;
+    return JSON.stringify(raw, null, 2);
+  }
+
+  function formatDiagLines(diagRes) {
+    const diag = diagRes?.diagnostics || diagRes || {};
+    const lines = [];
+    if (Array.isArray(diag.recommendations)) {
+      for (const r of diag.recommendations) lines.push(`[${r.severity || 'info'}] ${r.message || r.componentId || ''}`);
+    }
+    if (!lines.length && Array.isArray(diag.issues)) {
+      for (const x of diag.issues) lines.push(typeof x === 'string' ? x : (x.message || x.id || ''));
+    }
+    if (!lines.length) {
+      lines.push(diag.summary || diagRes?.message || (diagRes?.ok !== false ? 'Todos os componentes principais passaram no diagnóstico.' : diagRes?.error || 'Diagnóstico concluído com avisos.'));
+    }
+    if (diag.diskFreeBytes != null) lines.push(`Livre em disco: ${fmtBytes(diag.diskFreeBytes)} · Whisper: ${diag.whisperDefaultModel || 'small'}`);
+    return lines;
+  }
+
+  function formatMcpSummary(r) {
+    if (!r) return '';
+    if (r.message) return r.message;
+    const parts = [];
+    if (r.toolCount != null) parts.push(`${r.toolCount} tools`);
+    if (r.httpReachable !== undefined) parts.push(`HTTP: ${r.httpReachable ? 'OK' : (r.httpError || 'Offline')}`);
+    if (r.stdioLauncherAvailable !== undefined) parts.push(`stdio: ${r.stdioLauncherAvailable ? 'Binário OK' : (r.stdioScriptAvailable ? 'Script Node' : 'Ausente')}`);
+    if (r.latencyMs != null) parts.push(`${r.latencyMs}ms`);
+    return parts.join(' · ') || r.error || 'Pronto';
+  }
+
+  async function openSystemModal(initialTab = 'system') {
+    let tab = ['system', 'whisper', 'mcp'].includes(initialTab) ? initialTab : 'system';
+    const ov = createOverlayRoot('Configurações do Sistema — Creative Studio');
+    let diagResult = null;
+    let mcpTest = null;
+    let previewKey = 'claudeDesktop';
+    let draft = {};
+    let loadedSettings = false;
+
+    const schedulePoll = () => {
+      if (!document.getElementById('cs-desktop-overlay')) return;
+      const models = state.whisperModels?.models || [];
+      if (!models.some(m => m.status === 'downloading')) return;
+      ov.setWhisperTimer(setTimeout(async () => {
+        try {
+          state.whisperModels = await api('/whisper/models');
+          if (tab === 'whisper') renderModal();
+        } catch {}
+        schedulePoll();
+      }, 850));
+    };
+
+    const loadTab = async t => {
+      try {
+        if (t === 'system') {
+          const [deps, stg, setRaw] = await Promise.all([
+            api('/system/dependencies'),
+            api('/system/storage').catch(() => null),
+            api('/system/settings').catch(() => null)
+          ]);
+          state.dependencies = deps.manifest || [];
+          state.dependencySummary = deps.summary || null;
+          if (stg) state.storageInfo = stg;
+          const s = normSettings(setRaw);
+          state.desktopSettings = s;
+          if (!loadedSettings) {
+            loadedSettings = true;
+            const p = stg?.paths || {};
+            draft = {
+              projectsDir: s.projectsDir ?? p.projectsDir ?? '',
+              assetsDir: s.assetsDir ?? p.assetsDir ?? '',
+              cacheDir: s.cacheDir ?? p.cacheDir ?? '',
+              exportsDir: s.exportsDir ?? p.exportsDir ?? '',
+              obsPath: s.obsPath ?? '',
+              blenderPath: s.blenderPath ?? ''
+            };
+          }
+        } else if (t === 'whisper') {
+          state.whisperModels = await api('/whisper/models');
+          schedulePoll();
+        } else if (t === 'mcp') {
+          state.mcpInfo = await api('/mcp/integration-info');
+        }
+      } catch (e) { showStudioToast(e.message, true); }
+      if (document.getElementById('cs-desktop-overlay')) renderModal();
+    };
+
+    const renderModal = () => {
+      const tabsHtml = `
+        <div class="cs-tabs">
+          <button class="cs-tab ${tab === 'system' ? 'on' : ''}" data-cs-tab="system">Sistema e Dependências</button>
+          <button class="cs-tab ${tab === 'whisper' ? 'on' : ''}" data-cs-tab="whisper">Modelos Whisper</button>
+          <button class="cs-tab ${tab === 'mcp' ? 'on' : ''}" data-cs-tab="mcp">Integrações MCP</button>
+        </div>`;
+
+      let inner = '';
+      if (tab === 'system') {
+        const manifest = state.dependencies || [];
+        const sum = state.dependencySummary || {
+          total: manifest.length,
+          ready: manifest.filter(d => d.status === 'available_compatible').length,
+          warnings: manifest.filter(d => ['available_incompatible', 'not_installed', 'requires_download'].includes(d.status)).length,
+          failed: manifest.filter(d => d.status === 'failed').length
+        };
+        const paths = state.storageInfo?.paths || {};
+        inner = `
+          <div class="cs-summary">
+            <div class="inline" style="gap:6px">
+              <span class="cs-badge info">${isTauriDesktop() ? 'Aplicativo Desktop (Tauri)' : 'Navegador Local'}</span>
+              <span class="cs-badge ok">Prontos: ${sum.ready ?? 0}/${sum.total ?? manifest.length}</span>
+              ${sum.warnings ? `<span class="cs-badge warn">Avisos: ${sum.warnings}</span>` : ''}
+              ${sum.failed ? `<span class="cs-badge err">Falhas: ${sum.failed}</span>` : ''}
+            </div>
+            <div class="inline" style="gap:6px">
+              <button class="btn sm" data-cs-act="verify-all">Verificar novamente</button>
+              <button class="btn sm" data-cs-act="diagnose">Executar diagnóstico</button>
+              <button class="btn sm" data-cs-act="open-logs">Abrir pasta de logs</button>
+              <button class="btn sm" data-cs-act="clear-cache">Limpar cache</button>
+              <button class="btn sm" data-cs-act="open-onboarding">Assistente inicial</button>
+              ${isTauriDesktop() ? '<button class="btn sm" style="color:#dda89c" data-cs-act="restart-backend">Reiniciar backend</button>' : ''}
+            </div>
+          </div>
+          ${diagResult ? `<div class="cs-box" style="border-color:#d18b50">
+            <strong style="font-size:12px">${diagResult.ok === false ? 'Diagnóstico com avisos' : 'Diagnóstico completo'}</strong>
+            <div style="font-size:11px;color:#c5bfb4">${formatDiagLines(diagResult).map(l => esc(l)).join('<br>')}</div>
+          </div>` : ''}
+          ${manifest.map(item => {
+            const raw = String(item.status || '').toLowerCase();
+            const [stLabel, stTone] = DEP_STATUS_PT[raw] || [item.status || 'Desconhecido', 'opt'];
+            const finalTone = (raw === 'not_installed' || raw === 'requires_download') && item.optional ? 'opt' : stTone;
+            const tierLabel = item.sourceTier ? (TIER_PT[item.sourceTier] || item.sourceTier) : '';
+            return `
+              <div class="cs-dep-row">
+                <div class="cs-dep-head">
+                  <div class="inline" style="gap:6px">
+                    <strong style="font-size:12px">${esc(item.name || item.id)}</strong>
+                    <span class="cs-badge ${finalTone}">${esc(stLabel)}</span>
+                    ${tierLabel ? `<span class="cs-badge tier">${esc(tierLabel)}</span>` : ''}
+                    ${item.optional ? '<span class="cs-badge opt">Opcional</span>' : ''}
+                  </div>
+                  <div class="inline" style="gap:5px">
+                    <button class="btn sm" data-cs-act="verify-one" data-id="${esc(item.id)}">Verificar</button>
+                    ${item.status !== 'available_compatible' ? `<button class="btn sm" data-cs-act="repair-one" data-id="${esc(item.id)}">Reparar</button>` : ''}
+                  </div>
+                </div>
+                <div style="font-size:11px;color:#aaa69d">
+                  Versão: ${esc(item.detectedVersion || '—')}${item.requiredVersion ? ` (req: ${esc(item.requiredVersion)})` : ''}
+                  ${item.architecture ? ` · Arq: ${esc(item.architecture)}` : ''}
+                  ${item.functionalCheckPassed === true ? ' · <span style="color:#a8cba6">Teste funcional OK</span>' : item.functionalCheckPassed === false ? ' · <span style="color:#eeb879">Fallback / pendente</span>' : ''}
+                </div>
+                ${item.details ? `<div style="font-size:11px;color:#b8b2a6">${esc(item.details)}</div>` : ''}
+                ${(item.resolvedPath || item.expectedPath) ? `<div class="cs-path-mono">${esc(item.resolvedPath || item.expectedPath)}</div>` : ''}
+              </div>`;
+          }).join('') || '<div class="skeleton">Carregando dependências…</div>'}
+          ${state.storageInfo ? renderStorageSection(state.storageInfo) : ''}
+          <div class="cs-box">
+            <strong style="font-size:12px">Diretórios e Ferramentas Externas</strong>
+            <div class="cs-form-grid">
+              ${[
+                ['projectsDir', 'Projetos', 'folder'],
+                ['assetsDir', 'Biblioteca / Assets', 'folder'],
+                ['cacheDir', 'Cache', 'folder'],
+                ['exportsDir', 'Exportações', 'folder'],
+                ['obsPath', 'OBS Studio (exe)', 'file'],
+                ['blenderPath', 'Blender (exe)', 'file']
+              ].map(([k, lbl, mode]) => `
+                <label>${esc(lbl)}</label>
+                <div class="cs-path-row">
+                  <input class="field" data-cs-field="${k}" value="${esc(draft[k] || paths[k] || '')}">
+                  <button class="btn sm" data-cs-act="pick-path" data-field="${k}" data-mode="${mode}" data-title="${esc(lbl)}">Procurar…</button>
+                </div>`).join('')}
+            </div>
+            <div class="inline" style="justify-content:flex-end;margin-top:6px">
+              <button class="btn primary sm" data-cs-act="save-settings">Salvar configurações</button>
+            </div>
+          </div>`;
+      } else if (tab === 'whisper') {
+        const w = state.whisperModels;
+        const models = w?.models || [];
+        const defId = w?.defaultModel || state.desktopSettings?.whisperDefaultModel || 'small';
+        inner = `
+          <div class="cs-summary">
+            <span style="font-size:11.5px;color:#b8b2a6">Faster-Whisper local (CUDA ou fallback automático CPU int8). Modelos do cache HuggingFace são reutilizados automaticamente.</span>
+            <button class="btn sm" data-cs-act="refresh-whisper">Atualizar</button>
+          </div>
+          ${models.map(m => {
+            const st = String(m.status || '').toLowerCase();
+            const isReady = ['ready', 'available', 'installed'].includes(st);
+            const isDl = st === 'downloading';
+            const isDef = Boolean(m.isDefault || m.id === defId);
+            const hf = String(m.sourceType || '').toLowerCase().includes('hf') || String(m.path || '').toLowerCase().includes('huggingface');
+            const pct = Math.max(0, Math.min(100, Number(m.downloadProgress?.percent) || 0));
+            return `
+              <div class="cs-dep-row" style="${isDef ? 'border-color:#d18b50' : ''}">
+                <div class="cs-dep-head">
+                  <div class="inline" style="gap:6px">
+                    <strong style="font-size:12px">${esc(m.name || m.id)}</strong>
+                    <span class="cs-badge tier">${esc(m.sizeLabel || fmtBytes(m.sizeBytes))}</span>
+                    <span class="cs-badge ${isReady ? 'ok' : isDl ? 'info' : 'opt'}">${isReady ? 'Pronto' : isDl ? 'Baixando' : 'Não baixado'}</span>
+                    ${isDef ? '<span class="cs-badge info">Padrão</span>' : ''}
+                    ${m.id === 'small' ? '<span class="cs-badge ok">Recomendado</span>' : ''}
+                    ${hf ? '<span class="cs-badge ok">Reutilizado do cache HF</span>' : ''}
+                  </div>
+                  <div class="inline" style="gap:5px">
+                    ${isDl ? `<button class="btn sm" style="color:#dda89c" data-cs-act="whisper-cancel" data-id="${esc(m.id)}">Cancelar</button>` : ''}
+                    ${!isDl && !isReady ? `<button class="btn sm primary" data-cs-act="whisper-dl" data-id="${esc(m.id)}">Baixar</button>` : ''}
+                    ${isReady && !isDef ? `<button class="btn sm" data-cs-act="whisper-default" data-id="${esc(m.id)}">Definir padrão</button>` : ''}
+                    ${isReady ? `<button class="btn sm" style="color:#dda89c" data-cs-act="whisper-del" data-id="${esc(m.id)}">Excluir</button>` : ''}
+                  </div>
+                </div>
+                <div style="font-size:11px;color:#aaa69d">${esc(m.description || '')}</div>
+                ${isDl ? `<div class="cs-prog"><i style="width:${pct}%"></i></div><div class="cs-path-mono">${pct.toFixed(1)}% · ${fmtBytes(m.downloadProgress?.bytesDownloaded)} / ${fmtBytes(m.downloadProgress?.totalBytes)}</div>` : ''}
+                ${m.path ? `<div class="cs-path-mono">${esc(m.path)}</div>` : ''}
+              </div>`;
+          }).join('') || '<div class="skeleton">Carregando modelos Whisper…</div>'}`;
+      } else {
+        const info = state.mcpInfo || {};
+        const httpUrl = info.httpUrl || `${window.location.origin}/mcp`;
+        const clients = info.clients || {};
+        const rawPreview = clients[previewKey] || clients.genericStdio || clients.claudeDesktop || '';
+        const previewStr = formatSnippet(rawPreview);
+        const stdioText = info.stdioLauncher || formatDevCmd(info.devCommand) || 'creative-studio-mcp.exe';
+        const ops = info.recentOperations || [];
+        inner = `
+          <div class="cs-summary">
+            <div style="font-size:11.5px;color:#c7c0b2;line-height:1.6">
+              <div><span class="cs-badge ok">${info.toolCount || 104} ferramentas MCP</span></div>
+              <div style="margin-top:4px"><strong>Streamable HTTP:</strong> <code>${esc(httpUrl)}</code></div>
+              <div><strong>Launcher stdio:</strong> <code>${esc(stdioText)}</code></div>
+            </div>
+            <div class="inline" style="gap:6px">
+              <button class="btn sm" data-cs-act="copy-str" data-val="${esc(httpUrl)}">Copiar URL HTTP</button>
+              <button class="btn sm primary" data-cs-act="mcp-test">Testar conexão MCP</button>
+            </div>
+          </div>
+          <div class="inline" style="gap:6px">
+            <button class="btn sm ${previewKey === 'claudeDesktop' ? 'primary' : ''}" data-cs-act="copy-client" data-key="claudeDesktop">Copiar config Claude Desktop</button>
+            <button class="btn sm ${previewKey === 'codex' ? 'primary' : ''}" data-cs-act="copy-client" data-key="codex">Copiar config Codex</button>
+            <button class="btn sm ${previewKey === 'genericStdio' ? 'primary' : ''}" data-cs-act="copy-client" data-key="genericStdio">Copiar config MCP genérica</button>
+          </div>
+          ${mcpTest ? `<div class="cs-box" style="border-color:${mcpTest.ok ? '#3b5e42' : '#783a34'}">
+            <strong style="color:${mcpTest.ok ? '#a8cba6' : '#f3a39b'}">${mcpTest.ok ? 'Conexão MCP OK' : 'Falha na conexão MCP'}</strong>
+            <div style="font-size:11px;color:#c5bfb4">${esc(formatMcpSummary(mcpTest))}</div>
+          </div>` : ''}
+          ${previewStr ? `<pre class="cs-code">${esc(previewStr)}</pre>` : ''}
+          <div class="cs-box">
+            <strong style="font-size:12px">Operações MCP recentes (${ops.length})</strong>
+            <div style="max-height:160px;overflow:auto;display:flex;flex-direction:column;gap:5px">
+              ${ops.slice(0, 15).map(o => `<div style="font-size:11px;border-bottom:1px solid #2b2924;padding-bottom:4px">
+                <code style="color:#eeb879">${esc(o.tool || o.name || 'mcp')}</code> · ${esc(o.summary || o.client || '')}
+              </div>`).join('') || '<span style="font-size:11px;color:#8f8a80">Nenhuma operação MCP registrada ainda.</span>'}
+            </div>
+          </div>`;
+      }
+
+      ov.body.innerHTML = tabsHtml + inner;
+      ov.foot.innerHTML = `
+        <span style="font-size:11px;color:#8f8a80">Creative Studio Desktop · Runtime Local</span>
+        <button class="btn sm" data-cs-close-btn="1">Fechar</button>`;
+
+      ov.body.querySelectorAll('[data-cs-tab]').forEach(b => b.addEventListener('click', () => {
+        tab = b.dataset.csTab;
+        renderModal();
+        loadTab(tab);
+      }));
+      ov.body.querySelectorAll('[data-cs-field]').forEach(inp => inp.addEventListener('input', () => {
+        draft[inp.dataset.csField] = inp.value;
+      }));
+      ov.foot.querySelector('[data-cs-close-btn]')?.addEventListener('click', closeOverlay);
+      ov.body.querySelectorAll('[data-cs-act]').forEach(btn => btn.addEventListener('click', async () => {
+        const act = btn.dataset.csAct;
+        try {
+          if (act === 'verify-all') {
+            const r = await api('/system/dependencies/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            state.dependencies = r.manifest || [];
+            state.dependencySummary = r.summary || null;
+            showStudioToast('Dependências verificadas');
+            renderModal();
+          } else if (act === 'diagnose') {
+            diagResult = await api('/system/dependencies/diagnose', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            if (diagResult.manifest) state.dependencies = diagResult.manifest;
+            if (diagResult.summary) state.dependencySummary = diagResult.summary;
+            renderModal();
+          } else if (act === 'open-logs') {
+            await desktopOpenPath({ kind: 'logs', reveal: false });
+          } else if (act === 'clear-cache') {
+            if (!confirm('Limpar cache temporário? Projetos e mídias originais serão mantidos.')) return;
+            const cr = await api('/system/cache/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            state.storageInfo = await api('/system/storage').catch(() => state.storageInfo);
+            const freed = cr?.bytesFreed ?? cr?.freedBytes;
+            showStudioToast(`Cache limpo${freed ? ` (${fmtBytes(freed)} liberados)` : ''}`);
+            renderModal();
+          } else if (act === 'open-onboarding') {
+            closeOverlay();
+            openOnboardingModal(true);
+          } else if (act === 'restart-backend') {
+            if (!confirm('Reiniciar o servidor local do Creative Studio?')) return;
+            const res = await tauriInvoke('restart_backend');
+            if (res?.url && window.location.origin !== res.url) window.location.href = res.url;
+            showStudioToast('Backend reiniciado');
+          } else if (act === 'verify-one') {
+            const r = await api('/system/dependencies/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ componentId: btn.dataset.id }) });
+            if (r.manifest) state.dependencies = r.manifest;
+            renderModal();
+          } else if (act === 'repair-one') {
+            const r = await api('/system/dependencies/repair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ componentId: btn.dataset.id }) });
+            if (r.manifest) state.dependencies = r.manifest;
+            showStudioToast(r.message || 'Reparo concluído');
+            renderModal();
+          } else if (act === 'pick-path') {
+            const pickMode = btn.dataset.mode || 'folder';
+            const filters = pickMode === 'file' ? [['Executáveis', ['exe', 'bat', 'cmd']]] : undefined;
+            const picked = await desktopPickPath({ mode: pickMode, title: btn.dataset.title, initialDir: draft[btn.dataset.field], filters });
+            if (picked) {
+              if (pickMode === 'folder') {
+                const check = await api('/desktop/validate-dir', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ path: picked, createIfMissing: true })
+                });
+                if (check?.writable === false) {
+                  showStudioToast('A pasta selecionada não possui permissão de escrita.', true);
+                } else {
+                  draft[btn.dataset.field] = check?.path || picked;
+                  showStudioToast(`Pasta validada: ${draft[btn.dataset.field]}`);
+                  renderModal();
+                }
+              } else {
+                draft[btn.dataset.field] = picked;
+                renderModal();
+              }
+            }
+          } else if (act === 'save-settings') {
+            const saved = await api('/system/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft) });
+            state.desktopSettings = normSettings(saved);
+            showStudioToast('Configurações salvas');
+            renderModal();
+          } else if (act === 'refresh-whisper') {
+            loadTab('whisper');
+          } else if (act === 'whisper-dl') {
+            await api(`/whisper/models/${encodeURIComponent(btn.dataset.id)}/download`, { method: 'POST', body: '{}' });
+            state.whisperModels = await api('/whisper/models');
+            renderModal();
+            schedulePoll();
+          } else if (act === 'whisper-cancel') {
+            await api(`/whisper/models/${encodeURIComponent(btn.dataset.id)}/cancel`, { method: 'POST', body: '{}' });
+            state.whisperModels = await api('/whisper/models');
+            renderModal();
+          } else if (act === 'whisper-default') {
+            await api('/whisper/models/default', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: btn.dataset.id }) });
+            state.whisperModels = await api('/whisper/models');
+            showStudioToast(`Modelo padrão: ${btn.dataset.id}`);
+            renderModal();
+          } else if (act === 'whisper-del') {
+            if (!confirm(`Excluir arquivos locais do modelo "${btn.dataset.id}"?`)) return;
+            await api(`/whisper/models/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+            state.whisperModels = await api('/whisper/models');
+            renderModal();
+          } else if (act === 'copy-str') {
+            await copyText(btn.dataset.val, 'URL copiada');
+          } else if (act === 'copy-client') {
+            previewKey = btn.dataset.key;
+            const sn = (state.mcpInfo?.clients || {})[previewKey];
+            if (sn) await copyText(formatSnippet(sn), `Configuração ${previewKey} copiada`);
+            renderModal();
+          } else if (act === 'mcp-test') {
+            mcpTest = await api('/mcp/test-connection', { method: 'POST', body: '{}' });
+            renderModal();
+          }
+        } catch (err) { showStudioToast(err.message, true); }
+      }));
+    };
+
+    renderModal();
+    loadTab(tab);
+  }
+
+  async function openOnboardingModal(force = false) {
+    let step = 1;
+    const ov = createOverlayRoot('Assistente Inicial — Creative Studio Desktop', 'ob');
+    let draft = {};
+    let mcpTest = null;
+
+    const schedulePoll = () => {
+      if (!document.getElementById('cs-desktop-overlay')) return;
+      const models = state.whisperModels?.models || [];
+      if (!models.some(m => m.status === 'downloading')) return;
+      ov.setWhisperTimer(setTimeout(async () => {
+        try {
+          state.whisperModels = await api('/whisper/models');
+          if (step === 3) renderOb();
+        } catch {}
+        schedulePoll();
+      }, 850));
+    };
+
+    const loadStep = async s => {
+      try {
+        if (s === 1 || s === 4) {
+          const [setRaw, stg] = await Promise.all([
+            api('/system/settings').catch(() => null),
+            api('/system/storage').catch(() => null)
+          ]);
+          const cfg = normSettings(setRaw);
+          if (stg) state.storageInfo = stg;
+          const p = stg?.paths || {};
+          draft = {
+            projectsDir: draft.projectsDir || cfg.projectsDir || p.projectsDir || '',
+            assetsDir: draft.assetsDir || cfg.assetsDir || p.assetsDir || '',
+            cacheDir: draft.cacheDir || cfg.cacheDir || p.cacheDir || '',
+            exportsDir: draft.exportsDir || cfg.exportsDir || p.exportsDir || '',
+            whisperDefaultModel: draft.whisperDefaultModel || cfg.whisperDefaultModel || 'small'
+          };
+        }
+        if (s === 2) {
+          const r = await api('/system/dependencies');
+          state.dependencies = r.manifest || [];
+        }
+        if (s === 3) {
+          state.whisperModels = await api('/whisper/models');
+          schedulePoll();
+        }
+        if (s === 5) {
+          state.mcpInfo = await api('/mcp/integration-info');
+        }
+      } catch {}
+      if (document.getElementById('cs-desktop-overlay')) renderOb();
+    };
+
+    const finish = async (silent = false) => {
+      try {
+        await api('/system/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...draft, onboardingCompleted: true })
+        });
+        try { sessionStorage.setItem('cs.onboarding.dismissed', '1'); } catch {}
+        closeOverlay();
+        if (!silent) showStudioToast('Creative Studio Desktop configurado!');
+      } catch (e) { showStudioToast(e.message, true); }
+    };
+
+    const renderOb = () => {
+      const stepsBar = `<div class="cs-ob-steps">${[
+        [1, '1. Boas-vindas'], [2, '2. Componentes'], [3, '3. Whisper'], [4, '4. Diretórios'], [5, '5. MCP & Concluir']
+      ].map(([n, l]) => `<button class="cs-ob-step ${step === n ? 'on' : n < step ? 'done' : ''}" data-ob-step="${n}">${l}</button>`).join('')}</div>`;
+
+      let content = '';
+      if (step === 1) {
+        content = `
+          <div class="cs-box" style="border-color:#6a4b2d;background:linear-gradient(135deg,#252019,#191918)">
+            <strong style="font-size:15px">Bem-vindo ao Creative Studio Desktop</strong>
+            <p style="margin:0;color:#b8b2a6;font-size:12px;line-height:1.6">
+              Editor multicamadas offline, renderização FFmpeg (NVENC/CPU), legendas automáticas com Faster-Whisper e servidor MCP universal prontos localmente.
+            </p>
+          </div>`;
+      } else if (step === 2) {
+        const list = (state.dependencies || []).filter(d => ['node_runtime', 'ffmpeg', 'ffprobe', 'canvas_compositor', 'python_runtime', 'faster_whisper', 'mcp_server', 'webview2'].includes(d.id));
+        const shown = list.length ? list : (state.dependencies || []);
+        content = `
+          <div class="cs-summary">
+            <span style="font-size:11.5px;color:#b8b2a6">Verificação automática dos componentes essenciais.</span>
+            <button class="btn sm" data-ob-act="verify">Verificar novamente</button>
+          </div>
+          ${shown.map(item => {
+            const [lbl, tone] = DEP_STATUS_PT[String(item.status || '').toLowerCase()] || [item.status || '—', 'opt'];
+            return `<div class="cs-dep-row"><div class="cs-dep-head"><strong>${esc(item.name || item.id)}</strong><span class="cs-badge ${tone}">${esc(lbl)}</span></div><div style="font-size:11px;color:#aaa69d">${esc(item.details || '')}</div></div>`;
+          }).join('') || '<div class="skeleton">Verificando componentes…</div>'}`;
+      } else if (step === 3) {
+        const models = state.whisperModels?.models || [];
+        const def = draft.whisperDefaultModel || state.whisperModels?.defaultModel || 'small';
+        content = models.map(m => {
+          const st = String(m.status || '').toLowerCase();
+          const ready = ['ready', 'available', 'installed'].includes(st);
+          const dl = st === 'downloading';
+          const hf = String(m.sourceType || '').toLowerCase().includes('hf') || String(m.path || '').toLowerCase().includes('huggingface');
+          const pct = Math.max(0, Math.min(100, Number(m.downloadProgress?.percent) || 0));
+          return `
+            <div class="cs-dep-row" style="${m.id === def ? 'border-color:#d18b50' : ''}">
+              <div class="cs-dep-head">
+                <div class="inline" style="gap:6px">
+                  <strong>${esc(m.name || m.id)}</strong>
+                  <span class="cs-badge tier">${esc(m.sizeLabel || fmtBytes(m.sizeBytes))}</span>
+                  <span class="cs-badge ${ready ? 'ok' : dl ? 'info' : 'opt'}">${ready ? 'Pronto' : dl ? 'Baixando' : 'Não baixado'}</span>
+                  ${hf ? '<span class="cs-badge ok">Reutilizado do cache HF</span>' : ''}
+                </div>
+                <div class="inline" style="gap:5px">
+                  ${!dl && !ready ? `<button class="btn sm primary" data-ob-act="dl" data-id="${esc(m.id)}">Baixar</button>` : ''}
+                  ${ready && m.id !== def ? `<button class="btn sm" data-ob-act="def" data-id="${esc(m.id)}">Selecionar</button>` : ''}
+                </div>
+              </div>
+              ${dl ? `<div class="cs-prog"><i style="width:${pct}%"></i></div>` : ''}
+            </div>`;
+        }).join('') || '<div class="skeleton">Carregando modelos Whisper…</div>';
+      } else if (step === 4) {
+        const p = state.storageInfo?.paths || {};
+        content = `
+          ${state.storageInfo ? renderStorageSection(state.storageInfo) : ''}
+          <div class="cs-box"><div class="cs-form-grid">
+            ${[['projectsDir', 'Projetos'], ['assetsDir', 'Biblioteca'], ['cacheDir', 'Cache'], ['exportsDir', 'Exportações']].map(([k, lbl]) => `
+              <label>${lbl}</label>
+              <div class="cs-path-row">
+                <input class="field" data-ob-field="${k}" value="${esc(draft[k] || p[k] || '')}">
+                <button class="btn sm" data-ob-act="pick" data-field="${k}" data-title="${lbl}">Procurar…</button>
+              </div>`).join('')}
+          </div></div>`;
+      } else {
+        const info = state.mcpInfo || {};
+        const httpUrl = info.httpUrl || `${window.location.origin}/mcp`;
+        const clients = info.clients || {};
+        content = `
+          <div class="cs-summary">
+            <div style="font-size:11.5px;color:#c7c0b2;line-height:1.6">
+              <div><span class="cs-badge ok">${info.toolCount || 104} ferramentas MCP</span></div>
+              <div>HTTP: <code>${esc(httpUrl)}</code></div>
+              <div>stdio: <code>${esc(info.stdioLauncher || formatDevCmd(info.devCommand) || 'creative-studio-mcp.exe')}</code></div>
+            </div>
+            <button class="btn sm" data-ob-act="mcp-test">Testar conexão</button>
+          </div>
+          <div class="inline" style="gap:6px">
+            <button class="btn sm" data-ob-act="copy" data-key="claudeDesktop">Copiar Claude Desktop</button>
+            <button class="btn sm" data-ob-act="copy" data-key="codex">Copiar Codex</button>
+            <button class="btn sm" data-ob-act="copy" data-key="genericStdio">Copiar MCP genérica</button>
+          </div>
+          ${mcpTest ? `<div class="cs-box"><strong style="color:${mcpTest.ok ? '#a8cba6' : '#f3a39b'}">${mcpTest.ok ? 'Conexão MCP OK' : 'Falha MCP'}</strong><div style="font-size:11px">${esc(formatMcpSummary(mcpTest))}</div></div>` : ''}`;
+      }
+
+      ov.body.innerHTML = stepsBar + content;
+      ov.foot.innerHTML = `
+        <div class="inline" style="gap:6px">
+          <button class="btn sm ghost" data-ob-act="skip-now">Pular por agora</button>
+          <button class="btn sm ghost" data-ob-act="skip-forever">Não mostrar novamente</button>
+        </div>
+        <div class="inline" style="gap:6px">
+          ${step > 1 ? '<button class="btn sm" data-ob-act="prev">Voltar</button>' : ''}
+          ${step < 5 ? '<button class="btn sm primary" data-ob-act="next">Avançar</button>' : '<button class="btn sm primary" data-ob-act="finish">Concluir configuração</button>'}
+        </div>`;
+
+      ov.body.querySelectorAll('[data-ob-step]').forEach(b => b.addEventListener('click', () => {
+        step = Number(b.dataset.obStep);
+        renderOb();
+        loadStep(step);
+      }));
+      ov.body.querySelectorAll('[data-ob-field]').forEach(inp => inp.addEventListener('input', () => {
+        draft[inp.dataset.obField] = inp.value;
+      }));
+      ov.shade.querySelectorAll('[data-ob-act]').forEach(btn => btn.addEventListener('click', async () => {
+        const a = btn.dataset.obAct;
+        if (a === 'prev') { step = Math.max(1, step - 1); renderOb(); loadStep(step); }
+        else if (a === 'next') { step = Math.min(5, step + 1); renderOb(); loadStep(step); }
+        else if (a === 'skip-now') { try { sessionStorage.setItem('cs.onboarding.dismissed', '1'); } catch {} closeOverlay(); }
+        else if (a === 'skip-forever') { await finish(true); }
+        else if (a === 'finish') { await finish(false); }
+        else if (a === 'verify') {
+          const r = await api('/system/dependencies/verify', { method: 'POST', body: '{}' });
+          state.dependencies = r.manifest || [];
+          renderOb();
+        } else if (a === 'dl') {
+          await api(`/whisper/models/${encodeURIComponent(btn.dataset.id)}/download`, { method: 'POST', body: '{}' });
+          state.whisperModels = await api('/whisper/models');
+          renderOb();
+          schedulePoll();
+        } else if (a === 'def') {
+          draft.whisperDefaultModel = btn.dataset.id;
+          await api('/whisper/models/default', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modelId: btn.dataset.id }) });
+          state.whisperModels = await api('/whisper/models');
+          renderOb();
+        } else if (a === 'pick') {
+          const picked = await desktopPickPath({ mode: 'folder', title: btn.dataset.title, initialDir: draft[btn.dataset.field] });
+          if (picked) {
+            const check = await api('/desktop/validate-dir', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ path: picked, createIfMissing: true })
+            });
+            if (check?.writable === false) {
+              showStudioToast('A pasta selecionada não possui permissão de escrita.', true);
+            } else {
+              draft[btn.dataset.field] = check?.path || picked;
+              showStudioToast(`Pasta validada: ${draft[btn.dataset.field]}`);
+              renderOb();
+            }
+          }
+        } else if (a === 'mcp-test') {
+          mcpTest = await api('/mcp/test-connection', { method: 'POST', body: '{}' });
+          renderOb();
+        } else if (a === 'copy') {
+          const sn = (state.mcpInfo?.clients || {})[btn.dataset.key];
+          if (sn) await copyText(formatSnippet(sn), 'Configuração copiada');
+        }
+      }));
+      if (force) void force;
+    };
+
+    renderOb();
+    loadStep(1);
+  }
+
+  let rootOnboardingChecked = false;
+  async function checkRootOnboardingOnce() {
+    if (rootOnboardingChecked) return;
+    rootOnboardingChecked = true;
+    try {
+      const s = normSettings(await api('/system/settings'));
+      state.desktopSettings = s;
+      if (!s.onboardingCompleted && sessionStorage.getItem('cs.onboarding.dismissed') !== '1') {
+        openOnboardingModal(false);
+      }
+    } catch {}
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(checkRootOnboardingOnce, 250);
+  });
+
   async function mount() {
     const projectSelect = $('studio-project');
     if (!projectSelect) {
@@ -1451,5 +2472,5 @@
     }, 2500);
   }
 
-  window.DCStudio = { mount, loadProjectBundle };
+  window.DCStudio = { mount, loadProjectBundle, openSystemModal, openOnboardingModal, desktopOpenFile, desktopCopyFile };
 })();

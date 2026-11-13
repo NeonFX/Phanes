@@ -5,7 +5,18 @@ import { openMenu } from './ui.js';
 import * as A from './actions.js';
 import { pause } from './player.js';
 
-const HEAD_W = 132;
+const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
+const HEAD_W_DEFAULT = 164;
+const HEAD_W_MIN = 130;
+const HEAD_W_MAX = 260;
+
+function loadHeadWidth() {
+  try {
+    const saved = Number(localStorage.getItem(TL_HEAD_W_KEY));
+    if (Number.isFinite(saved)) return Math.max(HEAD_W_MIN, Math.min(HEAD_W_MAX, Math.round(saved)));
+  } catch {}
+  return HEAD_W_DEFAULT;
+}
 const RULER_H = 24;
 const LANE_H = { video: 54, overlay: 46, text: 30, caption: 30, audio: 44 };
 const KF_ROW_H = 20;
@@ -209,7 +220,7 @@ function render() {
     const upd = patch => commit({ type: 'updateTrack', trackId: track.id, ...patch }, 'Faixa atualizada');
     headsInner.append(h('div', { class: 'th', style: { height: `${hgt}px` }, dataset: { track: track.id }, oncontextmenu: ev => trackMenu(ev, track) },
       h('span', { class: 'dot', style: { background: color } }),
-      h('span', { class: 'nm', title: track.name }, track.name),
+      h('span', { class: 'nm', title: `${track.name} (${track.type || 'faixa'}) — clique direito para opções` }, track.name),
       h('button', { class: `ib${track.locked ? ' on' : ''}`, title: track.locked ? 'Desbloquear faixa' : 'Bloquear faixa', onclick: () => upd({ locked: !track.locked }), html: icon(track.locked ? 'lock' : 'unlock') }),
       isAudio ? null : h('button', { class: `ib${track.hidden ? ' on' : ''}`, title: track.hidden ? 'Mostrar faixa' : 'Ocultar faixa', onclick: () => upd({ hidden: !track.hidden }), html: icon(track.hidden ? 'eyeoff' : 'eye') }),
       track.type === 'text' || track.type === 'caption' ? null : h('button', { class: `ib${track.muted ? ' on' : ''}`, title: track.muted ? 'Ativar som' : 'Silenciar faixa', onclick: () => upd({ muted: !track.muted }), html: icon(track.muted ? 'mute' : 'vol') })
@@ -832,10 +843,52 @@ export function mountTimeline(root) {
     h('span', { class: 'sp' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
+  let headW = loadHeadWidth();
+  const headSplit = h('div', {
+    class: 'tl-head-split',
+    title: 'Arraste para ajustar a largura dos cabeçalhos (duplo clique restaura padrão)'
+  });
   headsInner = h('div', { class: 'inner' });
-  const heads = h('div', { class: 'tl-heads', style: { width: `${HEAD_W}px` } },
+  const heads = h('div', { class: 'tl-heads' },
     h('div', { class: 'ruler-pad' }, h('button', { class: 'ib', title: 'Adicionar faixa', style: { width: '20px', height: '20px' }, html: icon('plus', 13), onclick: ev => trackMenu(ev, sortedTracks()[0]) })),
-    headsInner);
+    headsInner,
+    headSplit);
+  const applyHeadWidth = (w, persist = false) => {
+    headW = Math.max(HEAD_W_MIN, Math.min(HEAD_W_MAX, Math.round(w)));
+    heads.style.setProperty('--tl-head-w', `${headW}px`);
+    if (persist) {
+      try { localStorage.setItem(TL_HEAD_W_KEY, String(headW)); } catch {}
+    }
+  };
+  applyHeadWidth(headW, false);
+  headSplit.addEventListener('dblclick', ev => {
+    ev.stopPropagation();
+    applyHeadWidth(HEAD_W_DEFAULT, true);
+  });
+  headSplit.addEventListener('pointerdown', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startW = headW;
+    headSplit.classList.add('drag');
+    try { headSplit.setPointerCapture?.(ev.pointerId); } catch {}
+    const onMove = moveEv => applyHeadWidth(startW + (moveEv.clientX - startX), false);
+    const onUp = () => {
+      headSplit.classList.remove('drag');
+      try { headSplit.releasePointerCapture?.(ev.pointerId); } catch {}
+      applyHeadWidth(headW, true);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (state.timeline) {
+        contentEl.style.width = `${totalWidth()}px`;
+        drawRuler();
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
   rulerCanvas = h('canvas', { style: { position: 'absolute', top: 0 } });
   rulerEl = h('div', { class: 'ruler' }, rulerCanvas);
   lanesEl = h('div', { class: 'lanes' });

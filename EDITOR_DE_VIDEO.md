@@ -1,6 +1,8 @@
 # Editor de Vídeo — Creative Studio
 
-Seção dedicada de edição (`http://127.0.0.1:4177/editor`, item **Editor de Vídeo** no menu). É um editor com identidade própria — biblioteca, player, inspetor e timeline multitrilha — que opera sobre o **mesmo modelo canônico de timeline** usado pelas tools MCP. Nada depende de IA: Faster-Whisper é opcional e roda localmente.
+Seção dedicada de edição (`/editor`, item **Editor de Vídeo** no menu; ex.: `http://127.0.0.1:4177/editor` em desenvolvimento ou na porta dinâmica `4177..4190` do aplicativo Desktop). É um editor com identidade própria — biblioteca, player, inspetor e timeline multitrilha — que opera sobre o **mesmo modelo canônico de timeline** usado pelas tools MCP. Nada depende de IA: Faster-Whisper é opcional e roda localmente.
+
+> **Modo Desktop (`Creative Studio.exe`):** o editor roda nativamente no WebView2 conectado ao runtime autocontido (FFmpeg, Python/Faster-Whisper e Node empacotados), com ações nativas de **Revelar no Explorador** na biblioteca e exportação, **relink de mídia ausente** (`POST /api/projects/:id/media/relink`) e painel de **Configurações → Sistema e Dependências / Modelos Whisper / Integrações MCP**. Consulte [docs/DESKTOP_INSTALL_AND_BUILD.md](docs/DESKTOP_INSTALL_AND_BUILD.md) para detalhes de instalação e build.
 
 ## Como funciona
 

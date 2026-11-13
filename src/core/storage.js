@@ -4,9 +4,43 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const {
+  getAppDataDir,
+  getDesktopConfigDir,
+  getDesktopSettingsPath,
+  getRuntimeDir,
+  invalidateToolCache
+} = require('../integrations/tool-locator');
+const { migrationService } = require('./migration-service');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const STORAGE_ROOT = path.resolve(process.env.CREATIVE_STUDIO_STORAGE || process.env.DEEPCORE_STORAGE || path.join(ROOT, 'workspace'));
+
+function isSubPath(candidate, parent) {
+  if (!candidate || !parent) return false;
+  const rel = path.relative(path.resolve(parent), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isDesktopMode() {
+  return (
+    process.env.CREATIVE_STUDIO_DESKTOP === '1' ||
+    Boolean(process.env.CREATIVE_STUDIO_APPDATA_DIR) ||
+    Boolean(getRuntimeDir())
+  );
+}
+
+function resolveInitialStorageRoot() {
+  const explicit = process.env.CREATIVE_STUDIO_STORAGE || process.env.DEEPCORE_STORAGE;
+  if (explicit && explicit.trim()) {
+    return path.resolve(explicit.trim());
+  }
+  if (isDesktopMode()) {
+    return path.join(getAppDataDir(), 'workspace');
+  }
+  return path.join(ROOT, 'workspace');
+}
+
+const STORAGE_ROOT = resolveInitialStorageRoot();
 const DB_DIR = path.join(STORAGE_ROOT, 'db');
 const BACKUPS_DIR = path.join(STORAGE_ROOT, 'backups');
 const PROJECTS_DIR = path.join(STORAGE_ROOT, 'projects');
@@ -14,6 +48,330 @@ const STATE_FILE = path.join(DB_DIR, 'studio-state.json');
 const LEGACY_JOBS_FILE = path.join(STORAGE_ROOT, 'jobs.json');
 
 const SCHEMA_VERSION = 2;
+
+function getRuntimeEndpointPath() {
+  return path.join(getDesktopConfigDir(), 'runtime-endpoint.json');
+}
+
+function getDesktopDirectories() {
+  const appDataDir = getAppDataDir();
+  return {
+    appDataDir,
+    configDir: path.join(appDataDir, 'config'),
+    workspaceDir: path.join(appDataDir, 'workspace'),
+    modelsDir: path.join(appDataDir, 'models', 'whisper'),
+    toolsDir: path.join(appDataDir, 'tools'),
+    cacheDir: path.join(appDataDir, 'cache'),
+    logsDir: path.join(appDataDir, 'logs')
+  };
+}
+
+function defaultDesktopSettings() {
+  const dirs = getDesktopDirectories();
+  return {
+    projectsDir: PROJECTS_DIR,
+    assetsDir: path.join(STORAGE_ROOT, 'assets'),
+    cacheDir: dirs.cacheDir,
+    exportsDir: path.join(STORAGE_ROOT, 'exports'),
+    whisperDefaultModel: 'small',
+    obsPath: '',
+    blenderPath: '',
+    onboardingCompleted: false,
+    windowBounds: null,
+    externalToolPaths: {
+      ffmpeg: '',
+      ffprobe: '',
+      python: '',
+      node: '',
+      obs: '',
+      blender: ''
+    }
+  };
+}
+
+function getDesktopSettings() {
+  const defaults = defaultDesktopSettings();
+  const settingsPath = getDesktopSettingsPath();
+  let raw = {};
+  try {
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') raw = parsed;
+    }
+  } catch {}
+
+  const merged = {
+    ...defaults,
+    ...raw,
+    externalToolPaths: {
+      ...defaults.externalToolPaths,
+      ...(raw.externalToolPaths && typeof raw.externalToolPaths === 'object' ? raw.externalToolPaths : {})
+    }
+  };
+  if (!merged.obsPath && merged.externalToolPaths.obs) merged.obsPath = merged.externalToolPaths.obs;
+  if (!merged.blenderPath && merged.externalToolPaths.blender) merged.blenderPath = merged.externalToolPaths.blender;
+  return merged;
+}
+
+function isValidWindowsPathSyntax(raw) {
+  if (process.platform !== 'win32') return true;
+  if (/^\\\\[^?]/.test(raw)) return false;
+  let rest = raw.replace(/^\\\\\?\\/, '');
+  if (/^[A-Za-z]:/.test(rest)) {
+    rest = rest.slice(2);
+  }
+  return !/[<>:"|?*]/.test(rest);
+}
+
+function validateDirectory(dirPath, { createIfMissing = false } = {}) {
+  const raw = String(dirPath ?? '').trim();
+  if (!raw || /[\0\r\n]/.test(raw) || !isValidWindowsPathSyntax(raw)) {
+    throw Object.assign(new Error('Caminho de pasta inválido.'), {
+      statusCode: 400,
+      code: 'INVALID_DIRECTORY_PATH'
+    });
+  }
+  const resolved = path.resolve(raw);
+
+  if (fs.existsSync(resolved)) {
+    let st;
+    try {
+      st = fs.statSync(resolved);
+    } catch (err) {
+      const isPerm = ['EACCES', 'EPERM'].includes(err.code);
+      throw Object.assign(new Error(`Não foi possível acessar a pasta: ${resolved}`), {
+        statusCode: isPerm ? 403 : 400,
+        code: 'DIR_ACCESS_ERROR'
+      });
+    }
+    if (!st.isDirectory()) {
+      throw Object.assign(new Error(`O caminho aponta para um arquivo, não para uma pasta: ${resolved}`), {
+        statusCode: 400,
+        code: 'NOT_A_DIRECTORY'
+      });
+    }
+  } else {
+    if (!createIfMissing) {
+      throw Object.assign(new Error(`A pasta não existe: ${resolved}`), {
+        statusCode: 400,
+        code: 'DIR_NOT_FOUND'
+      });
+    }
+    try {
+      fs.mkdirSync(resolved, { recursive: true });
+    } catch (err) {
+      const isPerm = ['EACCES', 'EPERM', 'EROFS'].includes(err.code);
+      throw Object.assign(
+        new Error(
+          isPerm
+            ? `Sem permissão para criar a pasta: ${resolved}`
+            : `Não foi possível criar a pasta (verifique a unidade e o caminho): ${resolved}`
+        ),
+        { statusCode: isPerm ? 403 : 400, code: isPerm ? 'DIR_NOT_WRITABLE' : 'DIR_CREATE_FAILED' }
+      );
+    }
+  }
+
+  const probeFile = path.join(
+    resolved,
+    `.cs-perm-check-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+  );
+  try {
+    fs.writeFileSync(probeFile, 'ok', 'utf8');
+    fs.unlinkSync(probeFile);
+  } catch (err) {
+    try {
+      if (fs.existsSync(probeFile)) fs.unlinkSync(probeFile);
+    } catch {}
+    const isPerm = ['EACCES', 'EPERM', 'EROFS'].includes(err.code);
+    throw Object.assign(new Error(`A pasta não possui permissão de gravação: ${resolved}`), {
+      statusCode: isPerm ? 403 : 400,
+      code: 'DIR_NOT_WRITABLE'
+    });
+  }
+
+  let existingEntries = 0;
+  try {
+    existingEntries = fs.readdirSync(resolved).length;
+  } catch {}
+
+  return {
+    ok: true,
+    path: resolved,
+    writable: true,
+    exists: true,
+    existingEntries
+  };
+}
+
+function checkDirectoryWritable(dirPath) {
+  const raw = String(dirPath ?? '').trim();
+  if (!raw || /[\0\r\n]/.test(raw) || !isValidWindowsPathSyntax(raw)) {
+    return { writable: false, resolved: null, error: 'Caminho de pasta inválido.' };
+  }
+  const resolved = path.resolve(raw);
+  let probe = resolved;
+  while (probe && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  if (!probe || !fs.existsSync(probe)) {
+    return { writable: false, resolved, error: 'Unidade ou diretório pai não encontrado.' };
+  }
+  let st;
+  try {
+    st = fs.statSync(probe);
+  } catch {
+    return { writable: false, resolved, error: 'Não foi possível acessar o diretório de destino.' };
+  }
+  if (!st.isDirectory()) {
+    return { writable: false, resolved, error: 'Um dos segmentos do caminho é um arquivo, não uma pasta.' };
+  }
+  const probeFile = path.join(
+    probe,
+    `.cs-perm-check-${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+  );
+  try {
+    fs.writeFileSync(probeFile, 'ok', 'utf8');
+    fs.unlinkSync(probeFile);
+    return { writable: true, resolved, error: null };
+  } catch {
+    try {
+      if (fs.existsSync(probeFile)) fs.unlinkSync(probeFile);
+    } catch {}
+    return { writable: false, resolved, error: 'Sem permissão de gravação na pasta de destino.' };
+  }
+}
+
+function normalizeMp4FileName(rawName, fallbackName = 'video-exportado') {
+  const baseFallback = String(fallbackName || 'video-exportado').replace(/\.mp4$/i, '') || 'video-exportado';
+  let base = path.basename(String(rawName || '').trim());
+  base = base
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/[\r\n]/g, '')
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '')
+    .slice(0, 140);
+  if (!base || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(base)) {
+    base = baseFallback;
+  }
+  if (!/\.mp4$/i.test(base)) {
+    base = `${base}.mp4`;
+  }
+  return base;
+}
+
+function saveDesktopSettings(patch = {}) {
+  if (!patch || typeof patch !== 'object') {
+    throw Object.assign(new Error('Configurações inválidas'), { statusCode: 400 });
+  }
+  const settingsPath = getDesktopSettingsPath();
+  fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+
+  let existingRaw = {};
+  try {
+    if (fs.existsSync(settingsPath)) {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') existingRaw = parsed;
+    }
+  } catch {}
+
+  const defaults = defaultDesktopSettings();
+  const next = {
+    ...defaults,
+    ...existingRaw,
+    externalToolPaths: {
+      ...defaults.externalToolPaths,
+      ...(existingRaw.externalToolPaths && typeof existingRaw.externalToolPaths === 'object' ? existingRaw.externalToolPaths : {})
+    }
+  };
+
+  const dirKeys = ['projectsDir', 'assetsDir', 'cacheDir', 'exportsDir'];
+  for (const key of dirKeys) {
+    if (patch[key] !== undefined) {
+      const val = String(patch[key] ?? '').trim();
+      const target = val || defaults[key];
+      if (val && !path.isAbsolute(val)) {
+        throw Object.assign(
+          new Error(`Diretório inválido para "${key}": informe um caminho absoluto válido.`),
+          { statusCode: 400, code: 'INVALID_SETTINGS_DIR', field: key }
+        );
+      }
+      try {
+        const checked = validateDirectory(target, { createIfMissing: true });
+        next[key] = checked.path;
+      } catch (err) {
+        throw Object.assign(
+          new Error(`Diretório inválido para "${key}": ${err.message}`),
+          { statusCode: err.statusCode || 400, code: err.code || 'INVALID_SETTINGS_DIR', field: key }
+        );
+      }
+    }
+  }
+
+  if (patch.whisperDefaultModel !== undefined) {
+    next.whisperDefaultModel = String(patch.whisperDefaultModel || 'small').trim() || 'small';
+  }
+  if (patch.onboardingCompleted !== undefined) {
+    next.onboardingCompleted = Boolean(patch.onboardingCompleted);
+  }
+  if (patch.windowBounds !== undefined) {
+    next.windowBounds = patch.windowBounds;
+  }
+  if (patch.obsPath !== undefined) {
+    next.obsPath = String(patch.obsPath || '').trim();
+    next.externalToolPaths.obs = next.obsPath;
+  }
+  if (patch.blenderPath !== undefined) {
+    next.blenderPath = String(patch.blenderPath || '').trim();
+    next.externalToolPaths.blender = next.blenderPath;
+  }
+  if (patch.externalToolPaths && typeof patch.externalToolPaths === 'object') {
+    for (const [k, v] of Object.entries(patch.externalToolPaths)) {
+      next.externalToolPaths[k] = String(v || '').trim();
+    }
+    if (patch.externalToolPaths.obs !== undefined && patch.obsPath === undefined) {
+      next.obsPath = next.externalToolPaths.obs;
+    }
+    if (patch.externalToolPaths.blender !== undefined && patch.blenderPath === undefined) {
+      next.blenderPath = next.externalToolPaths.blender;
+    }
+  }
+
+  next.updatedAt = new Date().toISOString();
+  const tmp = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(tmp, settingsPath);
+  invalidateToolCache();
+  return getDesktopSettings();
+}
+
+function writeRuntimeEndpoint(info = {}) {
+  const endpointPath = getRuntimeEndpointPath();
+  fs.mkdirSync(path.dirname(endpointPath), { recursive: true });
+  const payload = {
+    ...info,
+    pid: info.pid || process.pid,
+    storageRoot: info.storageRoot || STORAGE_ROOT,
+    appDataDir: info.appDataDir || getAppDataDir(),
+    updatedAt: new Date().toISOString()
+  };
+  const tmp = `${endpointPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+  fs.renameSync(tmp, endpointPath);
+  return payload;
+}
+
+function readRuntimeEndpoint() {
+  try {
+    const file = getRuntimeEndpointPath();
+    if (!fs.existsSync(file)) return null;
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
 
 function uid(prefix = '') {
   return (prefix ? prefix + '-' : '') + crypto.randomBytes(6).toString('hex');
@@ -281,16 +639,86 @@ function defaultLibrary() {
 
 class StorageManager {
   constructor() {
-    this.ensureDirectories();
     this.state = null;
     this.lastLoadedMtime = 0;
+    this._stateMtimeMs = 0;
+    this._stateSize = null;
+    this._stateSha256 = null;
+    this._inMemorySignature = null;
+    this._lastDiskProjectIds = new Set();
+    this._lastDiskProjectUpdatedAt = new Map();
+    this._lastDiskWorkspaceIds = new Set();
+    this._lastDiskJobIds = new Set();
+    this._lastDiskJobUpdatedAt = new Map();
     this._startupJobsCleaned = false;
     this._needsStartupSave = false;
-    this.loadStateFromDisk(true);
+    this._initialized = false;
+    this.lastMigrationResult = null;
+    this.init();
+  }
+
+  init() {
+    if (this._initialized) return this.state;
+    this._initialized = true;
+
+    const appDataDir = getAppDataDir();
+    const desktopStorage = isDesktopMode() || isSubPath(STORAGE_ROOT, appDataDir);
+    if (desktopStorage) {
+      const dirs = getDesktopDirectories();
+      for (const d of [dirs.appDataDir, dirs.configDir, dirs.workspaceDir, dirs.modelsDir, dirs.toolsDir, dirs.cacheDir, dirs.logsDir]) {
+        try { fs.mkdirSync(d, { recursive: true }); } catch {}
+      }
+      const legacySource = process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE
+        ? path.resolve(process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE)
+        : path.join(ROOT, 'workspace');
+      try {
+        this.lastMigrationResult = migrationService.ensureMigrated({
+          sourceWorkspace: legacySource,
+          targetWorkspace: STORAGE_ROOT,
+          appDataDir
+        });
+      } catch (err) {
+        console.error('[Storage] Falha na migração automática para AppData:', err.message);
+      }
+      if (!fs.existsSync(getDesktopSettingsPath())) {
+        try {
+          saveDesktopSettings({});
+        } catch {}
+      }
+    }
+
+    this.ensureDirectories();
+    return this.loadStateFromDisk(true);
+  }
+
+  getAppDataDir() {
+    return getAppDataDir();
+  }
+
+  getDesktopSettings() {
+    return getDesktopSettings();
+  }
+
+  saveDesktopSettings(patch) {
+    return saveDesktopSettings(patch);
+  }
+
+  writeRuntimeEndpoint(info) {
+    return writeRuntimeEndpoint(info);
+  }
+
+  getProjectsDir() {
+    const explicitStorage = Boolean(process.env.CREATIVE_STUDIO_STORAGE || process.env.DEEPCORE_STORAGE);
+    const isolatedAppData = Boolean(process.env.CREATIVE_STUDIO_APPDATA_DIR);
+    if (explicitStorage && !isolatedAppData) {
+      return PROJECTS_DIR;
+    }
+    const configured = getDesktopSettings().projectsDir;
+    return configured || PROJECTS_DIR;
   }
 
   ensureDirectories() {
-    for (const dir of [STORAGE_ROOT, DB_DIR, BACKUPS_DIR, PROJECTS_DIR]) {
+    for (const dir of [STORAGE_ROOT, DB_DIR, BACKUPS_DIR, PROJECTS_DIR, this.getProjectsDir()]) {
       fs.mkdirSync(dir, { recursive: true });
     }
   }
@@ -298,7 +726,7 @@ class StorageManager {
   projectPaths(projectId) {
     const id = safeId(projectId);
     if (!id) throw new Error(`ID de projeto inválido: ${projectId}`);
-    const base = path.join(PROJECTS_DIR, id);
+    const base = path.join(this.getProjectsDir(), id);
     const paths = {
       base,
       raw: path.join(base, 'raw'),
@@ -318,16 +746,216 @@ class StorageManager {
     return paths;
   }
 
+  _computeSha256(input) {
+    return crypto.createHash('sha256').update(input || '', 'utf8').digest('hex');
+  }
+
+  _captureDiskBaseline(rawText, stateObj, stat) {
+    this._stateMtimeMs = stat ? Number(stat.mtimeMs) : 0;
+    this.lastLoadedMtime = this._stateMtimeMs;
+    this._stateSize = stat ? Number(stat.size) : null;
+    this._stateSha256 = rawText !== null && rawText !== undefined ? this._computeSha256(rawText) : null;
+    this._inMemorySignature = stateObj ? this._computeSha256(JSON.stringify(stateObj)) : null;
+    this._lastDiskProjectIds = new Set((stateObj?.projects || []).map(p => p?.id).filter(Boolean));
+    this._lastDiskProjectUpdatedAt = new Map(
+      (stateObj?.projects || []).filter(p => p?.id).map(p => [p.id, p.updatedAt || ''])
+    );
+    this._lastDiskWorkspaceIds = new Set((stateObj?.workspaces || []).map(w => w?.id).filter(Boolean));
+    this._lastDiskJobIds = new Set((stateObj?.jobs || []).map(j => j?.id).filter(Boolean));
+    this._lastDiskJobUpdatedAt = new Map(
+      (stateObj?.jobs || []).filter(j => j?.id).map(j => [j.id, j.updatedAt || ''])
+    );
+  }
+
+  _hasExternalDiskChange() {
+    try {
+      if (!fs.existsSync(STATE_FILE)) return false;
+      const stat = fs.statSync(STATE_FILE);
+      if (!this._stateMtimeMs) return true;
+      if (Number(stat.mtimeMs) !== this._stateMtimeMs) return true;
+      if (this._stateSize !== null && Number(stat.size) !== this._stateSize) return true;
+      if (this._stateSha256) {
+        const currentSha = this._computeSha256(fs.readFileSync(STATE_FILE, 'utf8'));
+        if (currentSha !== this._stateSha256) return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  _mergeCollectionById(localItems = [], diskItems = [], baselineIds = new Set(), baselineUpdatedAt = new Map()) {
+    const localList = Array.isArray(localItems) ? localItems : [];
+    const diskList = Array.isArray(diskItems) ? diskItems : [];
+    const localMap = new Map(localList.filter(x => x?.id).map(x => [x.id, x]));
+    const diskMap = new Map(diskList.filter(x => x?.id).map(x => [x.id, x]));
+    const merged = [];
+    const seen = new Set();
+
+    // Preserve records added externally by another process (e.g. stdio MCP)
+    for (const d of diskList) {
+      if (!d?.id || seen.has(d.id)) continue;
+      if (!localMap.has(d.id) && !baselineIds.has(d.id)) {
+        merged.push(d);
+        seen.add(d.id);
+      }
+    }
+
+    for (const l of localList) {
+      if (!l?.id || seen.has(l.id)) continue;
+      const d = diskMap.get(l.id);
+      const wasBaseline = baselineIds.has(l.id);
+      const localUpdated = l.updatedAt || '';
+      const baseUpdated = baselineUpdatedAt.get(l.id) || '';
+
+      if (!d && wasBaseline) {
+        // Removed externally; retain only if modified locally after baseline
+        if (localUpdated !== baseUpdated) {
+          merged.push(l);
+        }
+      } else if (d) {
+        const diskUpdated = d.updatedAt || '';
+        const pickDisk = (localUpdated === baseUpdated && diskUpdated !== baseUpdated) || diskUpdated > localUpdated;
+        merged.push(pickDisk ? d : l);
+      } else {
+        merged.push(l);
+      }
+      seen.add(l.id);
+    }
+
+    return merged;
+  }
+
+  _mergeWithDiskState(localState, diskState) {
+    if (!diskState || typeof diskState !== 'object') return localState;
+    if (!localState || typeof localState !== 'object') return diskState;
+
+    const mergedWorkspaces = this._mergeCollectionById(
+      localState.workspaces,
+      diskState.workspaces,
+      this._lastDiskWorkspaceIds,
+      new Map()
+    );
+    const mergedProjects = this._mergeCollectionById(
+      localState.projects,
+      diskState.projects,
+      this._lastDiskProjectIds,
+      this._lastDiskProjectUpdatedAt
+    );
+    const mergedJobs = this._mergeCollectionById(
+      localState.jobs,
+      diskState.jobs,
+      this._lastDiskJobIds,
+      this._lastDiskJobUpdatedAt
+    ).slice(0, 300);
+
+    const mergedLibrary = { clips: [], assets: [], prompts: [], styles: [] };
+    for (const key of ['clips', 'assets', 'prompts', 'styles']) {
+      const localArr = Array.isArray(localState.library?.[key]) ? localState.library[key] : [];
+      const diskArr = Array.isArray(diskState.library?.[key]) ? diskState.library[key] : [];
+      const byId = new Map();
+      for (const item of diskArr) {
+        if (item?.id) byId.set(item.id, item);
+      }
+      for (const item of localArr) {
+        if (item?.id) byId.set(item.id, item);
+      }
+      mergedLibrary[key] = Array.from(byId.values());
+    }
+
+    const auditById = new Map();
+    for (const item of [...(diskState.auditLog || []), ...(localState.auditLog || [])]) {
+      if (item?.id) auditById.set(item.id, item);
+    }
+    const mergedAuditLog = Array.from(auditById.values())
+      .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
+      .slice(0, 250);
+
+    const approvalsById = new Map();
+    for (const item of diskState.pendingApprovals || []) {
+      if (item?.id) approvalsById.set(item.id, item);
+    }
+    for (const item of localState.pendingApprovals || []) {
+      if (!item?.id) continue;
+      const prev = approvalsById.get(item.id);
+      const prevTs = prev ? (prev.resolvedAt || prev.createdAt || '') : '';
+      const curTs = item.resolvedAt || item.createdAt || '';
+      if (!prev || curTs >= prevTs) approvalsById.set(item.id, item);
+    }
+
+    const sessionsById = new Map();
+    for (const s of [...(diskState.mcpSessions || []), ...(localState.mcpSessions || [])]) {
+      if (s?.id) sessionsById.set(s.id, s);
+    }
+
+    const mergedEditorContexts = { ...(diskState.editorContexts || {}) };
+    for (const [pid, ctx] of Object.entries(localState.editorContexts || {})) {
+      const diskCtx = mergedEditorContexts[pid];
+      if (!diskCtx || String(ctx?.updatedAt || '') >= String(diskCtx?.updatedAt || '')) {
+        mergedEditorContexts[pid] = ctx;
+      }
+    }
+
+    const diskNewer = String(diskState.updatedAt || '') > String(localState.updatedAt || '');
+    const preferredProject = diskNewer ? diskState.activeProjectId : localState.activeProjectId;
+    const activeProjectId = mergedProjects.some(p => p.id === preferredProject)
+      ? preferredProject
+      : (mergedProjects[0]?.id || null);
+    const preferredWs = diskNewer ? diskState.activeWorkspaceId : localState.activeWorkspaceId;
+    const activeWorkspaceId = mergedWorkspaces.some(w => w.id === preferredWs)
+      ? preferredWs
+      : (mergedWorkspaces[0]?.id || 'ws-deepcore');
+
+    return {
+      ...diskState,
+      ...localState,
+      activeWorkspaceId,
+      activeProjectId,
+      workspaces: mergedWorkspaces,
+      projects: mergedProjects,
+      library: mergedLibrary,
+      jobs: mergedJobs,
+      editorContexts: mergedEditorContexts,
+      mcpSessions: Array.from(sessionsById.values()),
+      auditLog: mergedAuditLog,
+      pendingApprovals: Array.from(approvalsById.values())
+    };
+  }
+
+  syncFromDiskIfNewer() {
+    if (!fs.existsSync(STATE_FILE)) return false;
+    if (!this.state || this._hasExternalDiskChange()) {
+      this.loadStateFromDisk(true);
+      return true;
+    }
+    return false;
+  }
+
+  flushOnShutdown() {
+    if (!this.state) return null;
+    if (!fs.existsSync(STATE_FILE)) {
+      return this.saveStateSync();
+    }
+    const sigNow = this._computeSha256(JSON.stringify(this.state));
+    const memoryModified = sigNow !== this._inMemorySignature;
+    if (!memoryModified) {
+      this.syncFromDiskIfNewer();
+      return this.state;
+    }
+    return this.saveStateSync();
+  }
+
   loadStateFromDisk(force = false) {
     try {
       if (fs.existsSync(STATE_FILE)) {
         const stat = fs.statSync(STATE_FILE);
-        if (!force && this.state && stat.mtimeMs <= this.lastLoadedMtime) {
+        if (!force && this.state && Number(stat.mtimeMs) === this._stateMtimeMs && Number(stat.size) === this._stateSize) {
           return this.state;
         }
-        const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+        const rawText = fs.readFileSync(STATE_FILE, 'utf8');
+        const raw = JSON.parse(rawText);
         this.state = this.migrateState(raw);
-        this.lastLoadedMtime = stat.mtimeMs;
+        this._captureDiskBaseline(rawText, this.state, stat);
         if (this._needsStartupSave) {
           this._needsStartupSave = false;
           this.saveStateSync();
@@ -433,14 +1061,24 @@ class StorageManager {
 
   saveStateSync() {
     this.ensureDirectories();
+    if (this.state && this._hasExternalDiskChange()) {
+      try {
+        const diskRaw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+        const diskState = this.migrateState(diskRaw);
+        this.state = this._mergeWithDiskState(this.state, diskState);
+      } catch {}
+    }
     this.state.updatedAt = new Date().toISOString();
     const tmpFile = `${STATE_FILE}.${process.pid}.${Date.now()}.tmp`;
     const payload = JSON.stringify(this.state, null, 2);
     fs.writeFileSync(tmpFile, payload, 'utf8');
     fs.renameSync(tmpFile, STATE_FILE);
     try {
-      this.lastLoadedMtime = fs.statSync(STATE_FILE).mtimeMs;
-    } catch {}
+      const stat = fs.statSync(STATE_FILE);
+      this._captureDiskBaseline(payload, this.state, stat);
+    } catch {
+      this._captureDiskBaseline(payload, this.state, null);
+    }
     return this.state;
   }
 
@@ -785,5 +1423,18 @@ module.exports = {
   BACKUPS_DIR,
   uid,
   safeId,
-  cleanFileName
+  cleanFileName,
+  isDesktopMode,
+  getAppDataDir,
+  getDesktopConfigDir,
+  getDesktopSettingsPath,
+  getRuntimeEndpointPath,
+  getDesktopDirectories,
+  getDesktopSettings,
+  saveDesktopSettings,
+  validateDirectory,
+  checkDirectoryWritable,
+  normalizeMp4FileName,
+  writeRuntimeEndpoint,
+  readRuntimeEndpoint
 };

@@ -1,5 +1,5 @@
 // Boot do Editor de Vídeo: roteamento (projetos ↔ editor), barra superior e painéis redimensionáveis.
-import { state, on, h, toast, api, openProject, undo, redo, canUndo, canRedo, flushDebounced, hasPending } from './store.js';
+import { state, on, h, toast, api, openProject, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, navigateToStudio } from './store.js';
 import { icon } from './icons.js';
 import { mountPlayer, pause } from './player.js';
 import { mountTimeline } from './timeline.js';
@@ -45,7 +45,23 @@ function buildEditor() {
   els.redo = h('button', { class: 'ib', title: 'Refazer (Ctrl+Shift+Z)', onclick: redo, html: icon('redo') });
   els.fmt = h('span', { class: 'pill' });
   const topbar = h('div', { class: 'topbar' },
-    h('button', { class: 'ib', title: 'Voltar aos projetos', onclick: () => { location.hash = ''; }, html: icon('back') }),
+    h('button', {
+      type: 'button',
+      class: 'btn sm nav-back-btn',
+      title: 'Voltar para a lista de projetos',
+      onclick: async () => {
+        try { flushDebounced(); } catch {}
+        await whenIdle().catch(() => {});
+        location.hash = '';
+      },
+      html: `${icon('back', 14)}<span>Projetos</span>`
+    }),
+    h('button', {
+      type: 'button',
+      class: 'btn sm nav-studio-btn',
+      title: 'Voltar ao Creative Studio',
+      onclick: () => navigateToStudio()
+    }, 'Studio'),
     els.title, els.fmt, els.save, h('span', { class: 'sp' }),
     els.undo, els.redo,
     h('button', { class: 'ib', title: 'Atalhos de teclado', onclick: openShortcuts, html: icon('keyboard') }),

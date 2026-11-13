@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { storage, uid, safeId } = require('./storage');
+const { storage, uid, safeId, validateDirectory, normalizeMp4FileName, getDesktopSettings } = require('./storage');
 const { timelineEngine, resolveDimensions } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
 const { motionService } = require('./motion-service');
@@ -36,7 +36,7 @@ function isPidAlive(pid) {
   }
 }
 
-const TEMP_EXT_RE = /\.(ppm|wav|rgba|tmp|part)$/i;
+const TEMP_EXT_RE = /\.(ppm|wav|rgba|tmp|part(?:\.mp4)?)$/i;
 const STALE_ORPHAN_MS = 90 * 1000;
 
 class RenderService {
@@ -55,15 +55,23 @@ class RenderService {
     let removed = 0;
     let paths;
     try { paths = storage.projectPaths(job.projectId); } catch { return 0; }
+    if (job.tempOutputPath && fs.existsSync(job.tempOutputPath)) {
+      try { fs.rmSync(job.tempOutputPath, { force: true }); removed++; } catch {}
+    }
     if (job.status !== 'completed') {
-      const candidates = [
-        job.outputPath,
-        path.join(paths.exports, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
-        path.join(paths.exports, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`),
-        path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
-        path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`)
-      ].filter(Boolean);
-      for (const f of candidates) {
+      const candidates = [];
+      if (job.outputOwnedByJob && job.outputPath) {
+        candidates.push(job.outputPath);
+      }
+      if (!job.isCustomOutputTarget) {
+        candidates.push(
+          path.join(paths.exports, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
+          path.join(paths.exports, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`),
+          path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
+          path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`)
+        );
+      }
+      for (const f of candidates.filter(Boolean)) {
         try {
           if (fs.existsSync(f)) { fs.rmSync(f, { force: true }); removed++; }
         } catch {}
@@ -78,7 +86,7 @@ class RenderService {
       try { entries = fs.readdirSync(dir); } catch { continue; }
       for (const name of entries) {
         if (!name.includes(job.id)) continue;
-        if (job.status === 'completed' && name.endsWith('.mp4')) continue;
+        if (job.status === 'completed' && name.endsWith('.mp4') && !/\.part\.mp4$/i.test(name)) continue;
         try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); removed++; } catch {}
       }
     }
@@ -122,7 +130,7 @@ class RenderService {
         for (const name of entries) {
           const full = path.join(dir, name);
           if ([...activeIds].some(id => name.includes(id))) continue;
-          if (/\.(tmp|part)$/i.test(name)) {
+          if (/\.(tmp|part(?:\.mp4)?)$/i.test(name)) {
             let stale = false;
             try { stale = now - fs.statSync(full).mtimeMs > STALE_ORPHAN_MS; } catch {}
             if (stale || [...deadJobIds].some(id => name.includes(id))) {
@@ -172,7 +180,8 @@ class RenderService {
 
   listJobs(projectId = null) {
     const state = storage.getState();
-    const list = state.jobs || [];
+    const rawList = state.jobs || [];
+    const list = rawList.map(j => this.liveJobs?.get(j.id) || j);
     if (!projectId) return list.slice(0, 100);
     return list.filter(j => j.projectId === projectId).slice(0, 100);
   }
@@ -182,6 +191,20 @@ class RenderService {
     if (live) return live;
     const state = storage.getState();
     return (state.jobs || []).find(j => j.id === jobId) || null;
+  }
+
+  _syncJobToState(job) {
+    if (!job || !job.id) return;
+    const state = storage.getState();
+    if (!Array.isArray(state.jobs)) state.jobs = [];
+    const idx = state.jobs.findIndex(j => j.id === job.id);
+    if (idx >= 0) {
+      if (state.jobs[idx] !== job) {
+        Object.assign(state.jobs[idx], job);
+      }
+    } else {
+      state.jobs.unshift(job);
+    }
   }
 
   /** Renderiza um quadro único da timeline com o compositor (para capas, QA e agentes MCP). */
@@ -204,26 +227,31 @@ class RenderService {
 
   cancelJob(jobId) {
     const state = storage.getState();
-    const job = (state.jobs || []).find(j => j.id === jobId);
-    if (!job) throw new Error(`Job não encontrado: ${jobId}`);
+    const stateJob = (state.jobs || []).find(j => j.id === jobId) || null;
+    const job = this.getJob(jobId) || stateJob;
+    if (!job) throw Object.assign(new Error(`Job não encontrado: ${jobId}`), { statusCode: 404 });
 
     if (job.status === 'queued') {
       job.status = 'cancelled';
       job.step = 'Cancelado na fila';
-      job.completedAt = new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
+      job.completedAt = job.updatedAt;
       this.queue = this.queue.filter(q => q.job.id !== jobId);
       this.cleanupJobFiles(job);
+      this._syncJobToState(job);
       storage.saveStateSync();
       return job;
     }
 
     if (job.status === 'running') {
       const controller = this.activeControllers.get(jobId);
-      if (controller) controller.abort();
       job.status = 'cancelled';
       job.step = 'Cancelado pelo usuário/MCP';
-      job.completedAt = new Date().toISOString();
+      job.updatedAt = new Date().toISOString();
+      job.completedAt = job.updatedAt;
+      if (controller) controller.abort();
       this.cleanupJobFiles(job);
+      this._syncJobToState(job);
       storage.saveStateSync();
       return job;
     }
@@ -233,10 +261,13 @@ class RenderService {
 
   enqueueRenderJob(projectId, options = {}) {
     const id = safeId(projectId);
-    if (!id) throw new Error(`projectId inválido: ${projectId}`);
+    if (!id) throw Object.assign(new Error(`projectId inválido: ${projectId}`), { statusCode: 400 });
     const timeline = timelineEngine.getTimeline(id);
     if (!timeline.clips.length) {
-      throw new Error('A timeline está vazia. Adicione clipes ou composições antes de renderizar.');
+      throw Object.assign(
+        new Error('A timeline está vazia. Adicione clipes ou composições antes de renderizar.'),
+        { statusCode: 400 }
+      );
     }
 
     const mode = options.mode === 'preview' ? 'preview' : 'export';
@@ -246,33 +277,140 @@ class RenderService {
     const reqRes = String(options.resolution || '').toLowerCase().replace('2160p', '4k');
     const resolution = ['720p', '1080p', '4k'].includes(reqRes) ? reqRes : (mode === 'preview' ? '720p' : (timeline.settings.resolution || '1080p'));
     const [width, height] = resolveDimensions(aspectRatio, resolution);
-    const fps = [24, 30, 60].includes(Number(options.fps)) ? Number(options.fps) : (timeline.settings.fps || 30);
+    const rawFps = Number(options.fps);
+    const fps = Number.isFinite(rawFps) && rawFps > 0
+      ? Math.max(1, Math.min(120, Math.round(rawFps * 1000) / 1000))
+      : (Number(timeline.settings.fps) || 30);
     // "canvas" = compositor compartilhado com o preview (padrão). "ffmpeg-legacy" = grafo de filtros antigo.
     const engine = options.engine === 'ffmpeg-legacy' ? 'ffmpeg-legacy' : 'canvas';
-    const quality = ['low', 'medium', 'high'].includes(options.quality) ? options.quality : (mode === 'preview' ? 'low' : 'high');
+
+    const reqQuality = String(options.quality || '').trim().toLowerCase();
+    const quality = ['draft', 'standard', 'high', 'max', 'low', 'medium'].includes(reqQuality)
+      ? reqQuality
+      : (mode === 'preview' ? 'low' : 'high');
+
+    const presetId = options.presetId ? String(options.presetId).trim().slice(0, 80) : null;
+    const rawVideoBitrate = options.videoBitrate ? String(options.videoBitrate).trim() : '';
+    const videoBitrate = /^\d+(?:\.\d+)?[kKmM]?$/.test(rawVideoBitrate) ? rawVideoBitrate : null;
+
+    const reqEncoder = String(options.encoder || 'auto').trim().toLowerCase();
+    const encoder = ['auto', 'h264_nvenc', 'libx264'].includes(reqEncoder) ? reqEncoder : 'auto';
+    if (encoder === 'h264_nvenc') {
+      const caps = getToolCapabilities();
+      if (!caps.ffmpeg?.available) {
+        throw Object.assign(new Error('FFmpeg não encontrado no sistema local.'), {
+          statusCode: 400,
+          code: 'FFMPEG_UNAVAILABLE'
+        });
+      }
+      if (caps.ffmpeg?.encoders && caps.ffmpeg.encoders.h264_nvenc_functional === false) {
+        throw Object.assign(
+          new Error('Hardware encoder NVENC (h264_nvenc) não está disponível nesta GPU/driver FFmpeg. Escolha "Automático" ou "Software (libx264)".'),
+          { statusCode: 400, code: 'ENCODER_UNAVAILABLE' }
+        );
+      }
+    }
+
+    const includeAudio = options.includeAudio !== undefined ? Boolean(options.includeAudio) : true;
+    const audioNormalize = options.audioNormalize !== undefined
+      ? Boolean(options.audioNormalize)
+      : Boolean(timeline.settings.audioNormalize);
+    const clippingProtection = options.clippingProtection !== undefined
+      ? Boolean(options.clippingProtection)
+      : Boolean(timeline.settings.clippingProtection);
+    const reqAudioBitrate = String(options.audioBitrate || '192k').trim().toLowerCase();
+    const audioBitrate = ['128k', '160k', '192k', '256k', '320k'].includes(reqAudioBitrate)
+      ? reqAudioBitrate
+      : '192k';
+    const audioSampleRate = Number(options.audioSampleRate) === 44100 ? 44100 : 48000;
+
     const range = options.range && Number(options.range.end) > Number(options.range.start)
       ? { start: Math.max(0, Number(options.range.start)), end: Number(options.range.end) }
       : null;
 
+    const overwrite = Boolean(options.overwrite);
+    const jobId = uid('job');
+    const paths = storage.projectPaths(id);
+    const rawOutDir = typeof options.outputDir === 'string' ? options.outputDir.trim() : '';
+    const rawOutFileName = typeof options.outputFileName === 'string' ? options.outputFileName.trim() : '';
+    const isCustomOutputTarget = Boolean(rawOutDir || rawOutFileName);
+
+    let targetDir = paths.exports;
+    let targetFileName = `${id}-${mode}-${jobId}.mp4`;
+
+    if (isCustomOutputTarget) {
+      if (rawOutDir) {
+        if (!path.isAbsolute(rawOutDir)) {
+          throw Object.assign(new Error('Pasta de saída inválida: informe um caminho absoluto.'), {
+            statusCode: 400,
+            code: 'INVALID_OUTPUT_DIR'
+          });
+        }
+        const checkedDir = validateDirectory(rawOutDir, { createIfMissing: true });
+        targetDir = checkedDir.path;
+      } else {
+        const settings = getDesktopSettings();
+        const checkedDir = validateDirectory(settings.exportsDir || paths.exports, { createIfMissing: true });
+        targetDir = checkedDir.path;
+      }
+      const proj = storage.getProject(id);
+      targetFileName = normalizeMp4FileName(rawOutFileName, `${proj?.title || id}-${resolution}`);
+    }
+
+    const targetOutputPath = path.join(targetDir, targetFileName);
+    if (isCustomOutputTarget && !overwrite && fs.existsSync(targetOutputPath)) {
+      throw Object.assign(
+        new Error(`Já existe um arquivo de vídeo em "${targetOutputPath}". Habilite sobrescrever ou escolha outro nome.`),
+        { statusCode: 409, code: 'OUTPUT_FILE_EXISTS', path: targetOutputPath }
+      );
+    }
+
+    const baseNoExt = targetFileName.replace(/\.mp4$/i, '') || 'export';
+    const tempOutputPath = path.join(targetDir, `.${baseNoExt}.${jobId}.part.mp4`);
+    const estDuration = range ? Math.max(0.1, range.end - range.start) : Math.max(0.5, timeline.duration || 1);
+    const estTotalFrames = Math.max(1, Math.round(estDuration * fps));
+
     const state = storage.getState();
     const job = {
-      id: uid('job'),
+      id: jobId,
       projectId: id,
       kind: mode,
       engine,
+      presetId,
       aspectRatio,
       resolution,
       width,
       height,
       fps,
       quality,
+      videoBitrate,
+      encoder: encoder === 'auto' ? null : encoder,
+      requestedEncoder: encoder,
+      includeAudio,
+      audioNormalize,
+      clippingProtection,
+      audioBitrate,
+      audioSampleRate,
       range,
+      overwrite,
+      isCustomOutputTarget,
+      targetDir,
+      targetFileName,
+      targetOutputPath,
+      tempOutputPath,
+      outputOwnedByJob: false,
       revision: timeline.revision,
       status: 'queued',
       progress: 0,
+      renderedFrames: 0,
+      totalFrames: estTotalFrames,
+      renderFps: 0,
+      elapsedSeconds: 0,
+      etaSeconds: null,
       step: 'Aguardando na fila de renderização',
       outputName: null,
       outputPath: null,
+      outputMeta: null,
       compositionDir: null,
       mime: 'video/mp4',
       logs: [],
@@ -390,14 +528,17 @@ class RenderService {
 
     job.status = 'running';
     job.pid = process.pid;
-    job.progress = 5;
+    job.progress = 2;
     job.step = 'Preparando composições e validando mídias da timeline';
     job.startedAt = new Date().toISOString();
+    job.updatedAt = job.startedAt;
+    this._syncJobToState(job);
     storage.saveStateSync();
 
     try {
       // Ensure all motion compositions attached to timeline are rendered to video assets
       for (const clip of timeline.clips) {
+        if (signal?.aborted) throw Object.assign(new Error('Render cancelado'), { name: 'AbortError' });
         if (clip.compositionId) {
           const compRender = await motionService.renderComposition(projectId, clip.compositionId);
           clip.mediaName = compRender.renderedMediaName;
@@ -414,51 +555,152 @@ class RenderService {
       }
       job.progress = 3;
       job.step = 'Preparando composição';
+      job.updatedAt = new Date().toISOString();
+      this._syncJobToState(job);
       storage.saveStateSync();
 
-      const outFileName = `${projectId}-${job.kind}-${job.id}.mp4`;
-      const outPath = path.join(paths.exports, outFileName);
-      await fsp.mkdir(paths.exports, { recursive: true });
-      await fsp.mkdir(paths.legacyOutputs, { recursive: true });
+      const outFileName = job.targetFileName || `${projectId}-${job.kind}-${job.id}.mp4`;
+      const outPath = job.targetOutputPath || path.join(paths.exports, outFileName);
+      const outDir = path.dirname(outPath);
+      const baseNoExt = outFileName.replace(/\.mp4$/i, '') || 'export';
+      const tempOutPath = job.tempOutputPath || path.join(outDir, `.${baseNoExt}.${job.id}.part.mp4`);
+      job.tempOutputPath = tempOutPath;
+      job.targetOutputPath = outPath;
+      job.targetFileName = outFileName;
+
+      await fsp.mkdir(outDir, { recursive: true });
+      if (!job.isCustomOutputTarget) {
+        await fsp.mkdir(paths.legacyOutputs, { recursive: true });
+      }
 
       if (job.engine === 'ffmpeg-legacy') {
-        await this.compileFfmpegTimeline(projectId, timeline, mediaMap, job, outPath, signal);
+        await this.compileFfmpegTimeline(projectId, timeline, mediaMap, job, tempOutPath, signal);
       } else {
         let lastSave = 0;
-        const info = await frameExporter.exportTimelineToFile(projectId, timeline, outPath, {
+        const info = await frameExporter.exportTimelineToFile(projectId, timeline, tempOutPath, {
           width: job.width,
           height: job.height,
           fps: job.fps,
           quality: job.quality,
+          videoBitrate: job.videoBitrate,
+          encoder: job.requestedEncoder || 'auto',
+          includeAudio: job.includeAudio !== false,
+          audioNormalize: job.audioNormalize,
+          clippingProtection: job.clippingProtection,
+          audioBitrate: job.audioBitrate,
+          audioSampleRate: job.audioSampleRate,
           range: job.range,
           signal,
           log: line => this.pushJobLog(job, line),
-          onProgress: (fraction, speed) => {
-            const pct = Math.min(99, Math.max(3, Math.round(3 + fraction * 96)));
-            job.progress = pct;
-            job.renderFps = Math.round(speed * 10) / 10;
-            job.step = `Renderizando ${pct}% · ${job.renderFps} qps`;
+          onStart: meta => {
+            if (meta?.totalFrames) job.totalFrames = meta.totalFrames;
+            if (meta?.encoder) job.encoder = meta.encoder;
+            job.step = `Renderizando quadro 0 de ${job.totalFrames || 0}...`;
             job.updatedAt = new Date().toISOString();
-            if (Date.now() - lastSave > 1500) { lastSave = Date.now(); storage.saveStateSync(); }
+            this._syncJobToState(job);
+            storage.saveStateSync();
+          },
+          onProgress: (fraction, speed, telemetry = {}) => {
+            const pct = Math.min(99, Math.max(3, Math.round(3 + fraction * 96)));
+            const rendered = telemetry.renderedFrames ?? Math.min(job.totalFrames || 1, Math.round(fraction * (job.totalFrames || 1)));
+            const totalF = telemetry.totalFrames || job.totalFrames || 1;
+            job.progress = pct;
+            job.renderedFrames = rendered;
+            job.totalFrames = totalF;
+            job.renderFps = telemetry.renderFps ?? (Math.round(speed * 10) / 10);
+            if (telemetry.elapsedSeconds !== undefined) job.elapsedSeconds = telemetry.elapsedSeconds;
+            if (telemetry.etaSeconds !== undefined) job.etaSeconds = telemetry.etaSeconds;
+            if (telemetry.encoder) job.encoder = telemetry.encoder;
+            job.step = `Renderizando quadro ${rendered} de ${totalF} (${pct}%)`;
+            job.updatedAt = new Date().toISOString();
+            if (Date.now() - lastSave > 1000) {
+              lastSave = Date.now();
+              this._syncJobToState(job);
+              storage.saveStateSync();
+            }
           }
         });
         job.encoder = info.encoder;
+        job.renderedFrames = info.frames;
+        job.totalFrames = info.frames;
         job.renderSeconds = Math.round(info.seconds * 10) / 10;
+        job.elapsedSeconds = job.renderSeconds;
+        job.etaSeconds = 0;
         job.outputDuration = info.duration;
       }
+
+      if (signal?.aborted || job.status === 'cancelled') {
+        throw Object.assign(new Error('Render cancelado'), { name: 'AbortError' });
+      }
+
+      if (job.isCustomOutputTarget && !job.overwrite && fs.existsSync(outPath)) {
+        throw Object.assign(
+          new Error(`Já existe um arquivo de vídeo em "${outPath}". Habilite sobrescrever ou escolha outro nome.`),
+          { statusCode: 409, code: 'OUTPUT_FILE_EXISTS', path: outPath }
+        );
+      }
+
+      if (fs.existsSync(outPath)) {
+        try { await fsp.unlink(outPath); } catch {}
+      }
+      try {
+        await fsp.rename(tempOutPath, outPath);
+      } catch (err) {
+        if (err?.code === 'EXDEV') {
+          await fsp.copyFile(tempOutPath, outPath);
+          await fsp.unlink(tempOutPath).catch(() => {});
+        } else {
+          throw err;
+        }
+      }
+      job.outputOwnedByJob = true;
+
       try { job.outputBytes = fs.statSync(outPath).size; } catch {}
 
-      // Copy also to legacyOutputs for backward compatibility with older links
+      if (!job.isCustomOutputTarget) {
+        try {
+          await fsp.copyFile(outPath, path.join(paths.legacyOutputs, outFileName));
+        } catch {}
+      }
+
       try {
-        await fsp.copyFile(outPath, path.join(paths.legacyOutputs, outFileName));
-      } catch {}
+        const probed = await mediaService.probeFile(outPath);
+        job.outputMeta = {
+          width: probed.width || job.width,
+          height: probed.height || job.height,
+          fps: probed.fps || job.fps,
+          duration: probed.duration || job.outputDuration || null,
+          videoCodec: probed.videoCodec || 'h264',
+          audioCodec: job.includeAudio === false ? null : (probed.audioCodec || null),
+          sampleRate: job.includeAudio === false ? null : (probed.sampleRate || job.audioSampleRate || null),
+          channels: job.includeAudio === false ? 0 : (probed.channels || null),
+          sizeBytes: job.outputBytes || null,
+          bitrate: Number(probed.bitRate) || null
+        };
+      } catch {
+        job.outputMeta = {
+          width: job.width,
+          height: job.height,
+          fps: job.fps,
+          duration: job.outputDuration || null,
+          videoCodec: 'h264',
+          audioCodec: job.includeAudio === false ? null : 'aac',
+          sampleRate: job.includeAudio === false ? null : job.audioSampleRate,
+          channels: job.includeAudio === false ? 0 : 2,
+          sizeBytes: job.outputBytes || null,
+          bitrate: null
+        };
+      }
 
       job.status = 'completed';
       job.progress = 100;
+      job.etaSeconds = 0;
       job.step = 'Concluído';
       job.outputName = outFileName;
       job.outputPath = outPath;
       job.completedAt = new Date().toISOString();
+      job.updatedAt = job.completedAt;
+      this._syncJobToState(job);
       storage.saveStateSync();
 
       storage.recordAudit({
@@ -471,7 +713,7 @@ class RenderService {
 
       return job;
     } catch (err) {
-      if (signal?.aborted || job.status === 'cancelled') {
+      if (signal?.aborted || job.status === 'cancelled' || err?.name === 'AbortError') {
         job.status = 'cancelled';
         job.step = 'Cancelado';
       } else {
@@ -481,7 +723,9 @@ class RenderService {
         this.pushJobLog(job, job.error);
       }
       job.completedAt = new Date().toISOString();
+      job.updatedAt = job.completedAt;
       this.cleanupJobFiles(job);
+      this._syncJobToState(job);
       storage.saveStateSync();
       throw err;
     }
@@ -499,13 +743,16 @@ class RenderService {
     const totalDuration = Math.max(0.5, timeline.duration || 5);
     const bgHex = String(timeline.settings.backgroundColor || '#0a0a09').replace('#', '0x');
 
+    const sampleRate = job.audioSampleRate === 44100 ? 44100 : 48000;
+    const includeAudio = job.includeAudio !== false;
+
     const inputArgs = [];
     const filterParts = [];
 
     // Input 0: Base background canvas matching full timeline duration
     inputArgs.push('-f', 'lavfi', '-i', `color=c=${bgHex}:s=${w}x${h}:r=${fps}:d=${totalDuration.toFixed(3)}`);
     // Input 1: Base silent stereo bed matching full timeline duration
-    inputArgs.push('-f', 'lavfi', '-i', `anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}`);
+    inputArgs.push('-f', 'lavfi', '-i', `anullsrc=r=${sampleRate}:cl=stereo:d=${totalDuration.toFixed(3)}`);
 
     let nextInputIndex = 2;
     let currentVideoLabel = '[0:v]';
@@ -612,7 +859,7 @@ class RenderService {
           }
           aChain.push(
             `volume=${vol.toFixed(3)}`,
-            `aresample=48000`,
+            `aresample=${sampleRate}`,
             `adelay=${delayMs}|${delayMs}`
           );
           const aLabel = `[ca${i}]`;
@@ -663,7 +910,7 @@ class RenderService {
         const fo = Math.min(dur, +clip.audio.fadeOut);
         aChain.push(`afade=t=out:st=${Math.max(0, dur - fo).toFixed(3)}:d=${fo.toFixed(3)}`);
       }
-      aChain.push(`volume=${vol.toFixed(3)}`, `aresample=48000`, `adelay=${delayMs}|${delayMs}`);
+      aChain.push(`volume=${vol.toFixed(3)}`, `aresample=${sampleRate}`, `adelay=${delayMs}|${delayMs}`);
 
       const aLabel = `[aud${i}]`;
       filterParts.push(`[${idx}:a]${aChain.join(',')}${aLabel}`);
@@ -702,19 +949,36 @@ class RenderService {
     filterParts.push(`${currentVideoLabel}trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS,format=yuv420p[vout]`);
 
     // Mix all audio streams onto base stereo bed [1:a]
-    const allAudioInputs = ['[1:a]', ...voiceAudioLabels, ...musicAudioLabels, ...sfxAudioLabels];
-    if (allAudioInputs.length === 1) {
-      filterParts.push(`[1:a]atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[aout]`);
-    } else {
-      filterParts.push(
-        `${allAudioInputs.join('')}amix=inputs=${allAudioInputs.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`
-      );
+    if (includeAudio) {
+      const allAudioInputs = ['[1:a]', ...voiceAudioLabels, ...musicAudioLabels, ...sfxAudioLabels];
+      const postFilters = [];
+      if (job.audioNormalize) postFilters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
+      if (job.clippingProtection !== false) postFilters.push('alimiter=limit=0.95');
+      const postSuffix = postFilters.length ? `,${postFilters.join(',')}` : '';
+      if (allAudioInputs.length === 1) {
+        filterParts.push(`[1:a]atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS${postSuffix}[aout]`);
+      } else {
+        filterParts.push(
+          `${allAudioInputs.join('')}amix=inputs=${allAudioInputs.length}:duration=first:dropout_transition=0:normalize=0${postSuffix}[aout]`
+        );
+      }
     }
 
-    const useNvenc = job.kind === 'export' && caps.ffmpeg.preferredVideoEncoder === 'h264_nvenc';
+    const reqEnc = job.requestedEncoder || 'auto';
+    const nvencAvailable = Boolean(caps.ffmpeg?.encoders?.h264_nvenc_functional ?? (caps.ffmpeg.preferredVideoEncoder === 'h264_nvenc'));
+    if (reqEnc === 'h264_nvenc' && !nvencAvailable) {
+      throw Object.assign(new Error('Encoder NVENC (h264_nvenc) indisponível neste sistema.'), { statusCode: 400, code: 'ENCODER_UNAVAILABLE' });
+    }
+    const useNvenc = reqEnc === 'h264_nvenc' || (reqEnc === 'auto' && job.kind === 'export' && nvencAvailable);
+    const chosenEncoder = useNvenc ? 'h264_nvenc' : 'libx264';
+    const bitrateArgs = job.videoBitrate ? ['-b:v', job.videoBitrate, '-maxrate', job.videoBitrate, '-bufsize', job.videoBitrate] : [];
     const videoCodecArgs = useNvenc
-      ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '20', '-pix_fmt', 'yuv420p']
-      : ['-c:v', 'libx264', '-preset', job.kind === 'preview' ? 'ultrafast' : 'veryfast', '-crf', job.kind === 'preview' ? '24' : '20', '-pix_fmt', 'yuv420p'];
+      ? ['-c:v', 'h264_nvenc', '-preset', 'p4', ...(bitrateArgs.length ? bitrateArgs : ['-cq', '20']), '-pix_fmt', 'yuv420p']
+      : ['-c:v', 'libx264', '-preset', job.kind === 'preview' ? 'ultrafast' : 'veryfast', ...(bitrateArgs.length ? bitrateArgs : ['-crf', job.kind === 'preview' ? '24' : '20']), '-pix_fmt', 'yuv420p'];
+
+    const audioCodecArgs = includeAudio
+      ? ['-map', '[aout]', '-c:a', 'aac', '-b:a', job.audioBitrate || '192k', '-ar', String(sampleRate)]
+      : ['-an'];
 
     const ffmpegArgs = [
       '-hide_banner',
@@ -724,16 +988,19 @@ class RenderService {
       ...inputArgs,
       '-filter_complex', filterParts.join(';'),
       '-map', '[vout]',
-      '-map', '[aout]',
       ...videoCodecArgs,
-      '-c:a', 'aac',
-      '-b:a', '160k',
+      ...audioCodecArgs,
+      '-f', 'mp4',
       '-movflags', '+faststart',
       '-t', totalDuration.toFixed(3),
       outPath
     ];
 
-    job.step = `Renderizando com FFmpeg (${useNvenc ? 'GPU NVENC' : 'CPU libx264'})`;
+    const totalFrames = Math.max(1, Math.round(totalDuration * fps));
+    const startedAtMs = Date.now();
+    job.encoder = chosenEncoder;
+    job.totalFrames = totalFrames;
+    job.step = `Renderizando quadro 0 de ${totalFrames}...`;
     storage.saveStateSync();
 
     await runExecutable('ffmpeg', ffmpegArgs, {
@@ -741,17 +1008,28 @@ class RenderService {
       signal,
       log: line => this.pushJobLog(job, line),
       onStdoutLine: line => {
-        const m = /^out_time_us=(\d+)/.exec(line.trim());
+        const trimmed = line.trim();
+        const mf = /^frame=(\d+)/.exec(trimmed);
+        if (mf) {
+          const rf = Math.min(totalFrames, Number(mf[1]) || 0);
+          job.renderedFrames = rf;
+          const elapsed = Math.max(0.05, (Date.now() - startedAtMs) / 1000);
+          job.elapsedSeconds = Math.round(elapsed * 10) / 10;
+          job.renderFps = Math.round((rf / elapsed) * 10) / 10;
+          job.etaSeconds = rf > 2 ? Math.max(0, Math.round(((totalFrames - rf) / (rf / elapsed)) * 10) / 10) : null;
+        }
+        const m = /^out_time_us=(\d+)/.exec(trimmed);
         if (m) {
           const sec = (+m[1]) / 1_000_000;
           const pct = Math.min(98, Math.max(15, Math.round(15 + (sec / totalDuration) * 83)));
-          if (pct !== job.progress) {
-            job.progress = pct;
-            job.step = `Renderizando (${pct}%)`;
-          }
+          job.progress = pct;
+          job.step = `Renderizando quadro ${job.renderedFrames || 0} de ${totalFrames} (${pct}%)`;
+          job.updatedAt = new Date().toISOString();
         }
       }
     });
+    job.elapsedSeconds = Math.round(((Date.now() - startedAtMs) / 1000) * 10) / 10;
+    job.outputDuration = totalDuration;
 
     return outPath;
   }

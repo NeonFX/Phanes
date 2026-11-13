@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Creative Studio — Inicializando</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10100f;
+      --surface: #181715;
+      --border: rgba(238, 184, 121, 0.22);
+      --gold: #eeb879;
+      --gold-dim: #b98345;
+      --text: #f3f0e9;
+      --muted: #9e988e;
+      --danger: #e46c6c;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 35%, #1d1a16 0%, #10100f 65%, #090908 100%);
+      color: var(--text);
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    .card {
+      width: min(480px, 90vw);
+      background: rgba(24, 23, 21, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 36px 32px;
+      text-align: center;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .emblem {
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 20px;
+      border-radius: 18px;
+      background: linear-gradient(145deg, #1d1a16, #0d0c0b);
+      border: 2px solid var(--gold);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 0 28px rgba(238, 184, 121, 0.18);
+    }
+    .play {
+      width: 0;
+      height: 0;
+      margin-left: 5px;
+      border-top: 13px solid transparent;
+      border-bottom: 13px solid transparent;
+      border-left: 22px solid var(--gold);
+    }
+    h1 {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+    .subtitle {
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.5;
+      margin-bottom: 24px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 4px;
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .progress-bar {
+      width: 42%;
+      height: 100%;
+      background: linear-gradient(90deg, var(--gold-dim), var(--gold), #fff1d6);
+      border-radius: 999px;
+      animation: slide 1.4s ease-in-out infinite;
+    }
+    @keyframes slide {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(260%); }
+    }
+    .status-line {
+      font-size: 12px;
+      color: var(--gold);
+      min-height: 18px;
+    }
+    .error-box {
+      display: none;
+      margin-top: 18px;
+      padding: 14px;
+      border-radius: 10px;
+      background: rgba(228, 108, 108, 0.1);
+      border: 1px solid rgba(228, 108, 108, 0.35);
+      text-align: left;
+      font-size: 12px;
+      color: #f7c2c2;
+      word-break: break-word;
+      user-select: text;
+    }
+    .actions {
+      display: none;
+      gap: 10px;
+      justify-content: center;
+      margin-top: 18px;
+    }
+    button {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--gold);
+      color: #15120d;
+      border-color: var(--gold);
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="emblem"><div class="play"></div></div>
+    <h1>Creative Studio</h1>
+    <p class="subtitle">Preparando motor audiovisual local, FFmpeg, compositor e servidor MCP...</p>
+    <div class="progress-track" id="track"><div class="progress-bar"></div></div>
+    <div class="status-line" id="status">Iniciando ambiente desktop...</div>
+    <div class="error-box" id="errorBox"></div>
+    <div class="actions" id="actions">
+      <button class="primary" id="retryBtn">Tentar novamente</button>
+      <button id="logsBtn">Abrir pasta de logs</button>
+    </div>
+  </main>
+
+  <script>
+    const statusEl = document.getElementById('status');
+    const trackEl = document.getElementById('track');
+    const errorEl = document.getElementById('errorBox');
+    const actionsEl = document.getElementById('actions');
+    const retryBtn = document.getElementById('retryBtn');
+    const logsBtn = document.getElementById('logsBtn');
+
+    function invokeTauri(cmd, args) {
+      const api = window.__TAURI__ && window.__TAURI__.core;
+      if (!api || typeof api.invoke !== 'function') return Promise.reject(new Error('Tauri IPC indisponível'));
+      return api.invoke(cmd, args || {});
+    }
+
+    function showError(msg) {
+      trackEl.style.display = 'none';
+      statusEl.textContent = 'Falha ao iniciar o servidor local';
+      statusEl.style.color = '#e46c6c';
+      errorEl.style.display = 'block';
+      errorEl.textContent = msg;
+      actionsEl.style.display = 'flex';
+    }
+
+    function showStarting() {
+      trackEl.style.display = 'block';
+      statusEl.style.color = '#eeb879';
+      statusEl.textContent = 'Iniciando backend local e validando dependências...';
+      errorEl.style.display = 'none';
+      actionsEl.style.display = 'none';
+    }
+
+    async function pollStartup() {
+      try {
+        const info = await invokeTauri('get_startup_status');
+        if (!info) return;
+        if (info.status === 'ready' && info.url) {
+          statusEl.textContent = `Conectando em ${info.url}...`;
+          window.location.replace(info.url);
+          return;
+        }
+        if (info.status === 'error') {
+          showError(info.error || 'Erro desconhecido ao iniciar backend.');
+          return;
+        }
+        if (info.message) {
+          statusEl.textContent = info.message;
+        }
+      } catch (_) {}
+      setTimeout(pollStartup, 250);
+    }
+
+    retryBtn.addEventListener('click', async () => {
+      showStarting();
+      try {
+        await invokeTauri('retry_startup');
+      } catch (err) {
+        showError(String(err));
+      }
+      setTimeout(pollStartup, 250);
+    });
+
+    logsBtn.addEventListener('click', () => {
+      invokeTauri('open_logs_folder').catch(() => {});
+    });
+
+    setTimeout(pollStartup, 150);
+  </script>
+</body>
+</html>

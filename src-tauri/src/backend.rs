@@ -1,0 +1,819 @@
+use crate::deps::{log_desktop, DepsPreflight};
+use crate::paths::{paths_equal_ci, utc_iso_now, AppPaths, RuntimeEndpoint};
+use serde::Deserialize;
+use serde_json::Value;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const PORT_MIN: u16 = 4177;
+const PORT_MAX: u16 = 4190;
+const MAX_BACKEND_LOG_BYTES: u64 = 10 * 1024 * 1024;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug)]
+pub struct BackendHandle {
+    pub port: u16,
+    pub pid: u32,
+    pub url: String,
+    pub mcp_http_url: String,
+    pub reused: bool,
+    pub child: Option<Child>,
+}
+
+impl BackendHandle {
+    pub fn snapshot(&self) -> BackendSnapshot {
+        BackendSnapshot {
+            port: self.port,
+            pid: self.pid,
+            url: self.url.clone(),
+            mcp_http_url: self.mcp_http_url.clone(),
+            reused: self.reused,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BackendSnapshot {
+    pub port: u16,
+    pub pid: u32,
+    pub url: String,
+    pub mcp_http_url: String,
+    pub reused: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveJobsInfo {
+    #[serde(default)]
+    pub has_active_jobs: bool,
+    #[serde(default)]
+    pub active_count: usize,
+}
+
+struct JobObjectGuard {
+    handle: HANDLE,
+}
+
+// Win32 Job Object handles can safely be shared and closed across threads.
+unsafe impl Send for JobObjectGuard {}
+unsafe impl Sync for JobObjectGuard {}
+
+impl JobObjectGuard {
+    fn new() -> Result<Self, String> {
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            let err = unsafe { GetLastError() };
+            return Err(format!("CreateJobObjectW falhou (Win32 {err})"));
+        }
+
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+
+        let ok = unsafe {
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            unsafe { CloseHandle(handle) };
+            return Err(format!("SetInformationJobObject falhou (Win32 {err})"));
+        }
+
+        Ok(Self { handle })
+    }
+
+    fn assign_process(&self, process_handle: RawHandle) -> Result<(), String> {
+        let ok = unsafe { AssignProcessToJobObject(self.handle, process_handle as HANDLE) };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            return Err(format!("AssignProcessToJobObject falhou (Win32 {err})"));
+        }
+        Ok(())
+    }
+
+    fn terminate(&self, exit_code: u32) -> bool {
+        unsafe { TerminateJobObject(self.handle, exit_code) != 0 }
+    }
+}
+
+impl Drop for JobObjectGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+struct SupervisorState {
+    handle: Option<BackendHandle>,
+    starting: bool,
+    stopping: bool,
+    job: Option<Arc<JobObjectGuard>>,
+}
+
+pub struct BackendSupervisor {
+    paths: AppPaths,
+    inner: Mutex<SupervisorState>,
+    cv: Condvar,
+    cancel_start: AtomicBool,
+}
+
+impl BackendSupervisor {
+    pub fn new(paths: AppPaths) -> Self {
+        let job = match JobObjectGuard::new() {
+            Ok(j) => {
+                log_desktop(
+                    &paths,
+                    "INFO",
+                    "backend.job",
+                    "Windows Job Object criado (KILL_ON_JOB_CLOSE).",
+                );
+                Some(Arc::new(j))
+            }
+            Err(e) => {
+                log_desktop(
+                    &paths,
+                    "WARN",
+                    "backend.job",
+                    &format!("Não foi possível criar Job Object inicial: {e}"),
+                );
+                None
+            }
+        };
+
+        Self {
+            paths,
+            inner: Mutex::new(SupervisorState {
+                handle: None,
+                starting: false,
+                stopping: false,
+                job,
+            }),
+            cv: Condvar::new(),
+            cancel_start: AtomicBool::new(false),
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<BackendSnapshot> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.handle.as_ref().map(BackendHandle::snapshot))
+    }
+
+    pub fn port(&self) -> Option<u16> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.handle.as_ref().map(|h| h.port))
+    }
+
+    pub fn start_if_needed(
+        &self,
+        deps: &DepsPreflight,
+        allow_reuse: bool,
+    ) -> Result<BackendSnapshot, String> {
+        self.ensure_running(deps, allow_reuse)
+    }
+
+    pub fn ensure_running(
+        &self,
+        deps: &DepsPreflight,
+        allow_reuse: bool,
+    ) -> Result<BackendSnapshot, String> {
+        let job_for_spawn = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            while guard.starting || guard.stopping {
+                guard = self.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+            }
+
+            if let Some(ref mut existing) = guard.handle {
+                let child_alive = existing
+                    .child
+                    .as_mut()
+                    .map(|c| matches!(c.try_wait(), Ok(None)))
+                    .unwrap_or(true);
+                if child_alive && check_healthy_status(existing.port).is_some() {
+                    return Ok(existing.snapshot());
+                }
+
+                // Clear stale or dead handle before starting a fresh backend
+                if let Some(mut dead) = guard.handle.take() {
+                    if let Some(mut c) = dead.child.take() {
+                        kill_child_process_tree(&mut c);
+                    }
+                }
+            }
+
+            self.cancel_start.store(false, Ordering::SeqCst);
+            guard.starting = true;
+
+            if guard.job.is_none() {
+                match JobObjectGuard::new() {
+                    Ok(j) => guard.job = Some(Arc::new(j)),
+                    Err(e) => {
+                        log_desktop(
+                            &self.paths,
+                            "WARN",
+                            "backend.job",
+                            &format!("Falha ao recriar Job Object: {e}"),
+                        );
+                    }
+                }
+            }
+            guard.job.clone()
+        };
+
+        let result = start_backend_with_job(
+            &self.paths,
+            deps,
+            allow_reuse,
+            job_for_spawn.as_deref(),
+            &self.cancel_start,
+        );
+
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.starting = false;
+
+        match result {
+            Ok(mut handle) => {
+                if self.cancel_start.load(Ordering::SeqCst) {
+                    if let Some(mut child) = handle.child.take() {
+                        kill_child_process_tree(&mut child);
+                    }
+                    if let Some(ref j) = job_for_spawn {
+                        j.terminate(1);
+                    }
+                    self.cv.notify_all();
+                    return Err("Inicialização do backend cancelada durante o encerramento.".to_string());
+                }
+                let snap = handle.snapshot();
+                guard.handle = Some(handle);
+                self.cv.notify_all();
+                Ok(snap)
+            }
+            Err(err) => {
+                self.cv.notify_all();
+                Err(err)
+            }
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop_inner(true);
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_inner(false);
+    }
+
+    fn stop_inner(&self, recreate_job: bool) {
+        self.cancel_start.store(true, Ordering::SeqCst);
+
+        let (handle_opt, job_opt) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            while guard.starting || guard.stopping {
+                guard = self.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+            }
+            guard.stopping = true;
+            (guard.handle.take(), guard.job.take())
+        };
+
+        if let Some(mut handle) = handle_opt {
+            shutdown_backend(&mut handle, &self.paths);
+        }
+
+        if let Some(job) = job_opt {
+            let _ = job.terminate(0);
+            drop(job);
+        }
+
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if recreate_job && guard.job.is_none() {
+            if let Ok(new_job) = JobObjectGuard::new() {
+                guard.job = Some(Arc::new(new_job));
+            }
+        }
+        guard.stopping = false;
+        self.cancel_start.store(false, Ordering::SeqCst);
+        self.cv.notify_all();
+    }
+}
+
+impl Drop for BackendSupervisor {
+    fn drop(&mut self) {
+        self.stop_inner(false);
+    }
+}
+
+fn can_connect(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+fn find_free_port() -> Option<u16> {
+    for port in PORT_MIN..=PORT_MAX {
+        if can_connect(port) {
+            continue;
+        }
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            drop(listener);
+            return Some(port);
+        }
+    }
+    None
+}
+
+fn decode_chunked_body(raw: &[u8]) -> String {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut idx = 0usize;
+    while idx < raw.len() {
+        let rest = &raw[idx..];
+        let Some(crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_str = std::str::from_utf8(&rest[..crlf])
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_str, 16) else {
+            return String::from_utf8_lossy(raw).into_owned();
+        };
+        idx += crlf + 2;
+        if chunk_len == 0 {
+            break;
+        }
+        let end = (idx + chunk_len).min(raw.len());
+        out.extend_from_slice(&raw[idx..end]);
+        idx = (end + 2).min(raw.len());
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn http_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("Falha ao conectar em 127.0.0.1:{port}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let req = if let Some(b) = body {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+            b.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )
+    };
+
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Falha ao enviar requisição HTTP: {e}"))?;
+
+    let mut response_buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let deadline = Instant::now() + timeout;
+    loop {
+        if Instant::now() > deadline {
+            break;
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                response_buf.extend_from_slice(&tmp[..n]);
+                if response_buf.len() > 2 * 1024 * 1024 {
+                    break;
+                }
+            }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+
+    let header_end = response_buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Resposta HTTP incompleta".to_string())?;
+    let headers_raw = String::from_utf8_lossy(&response_buf[..header_end]);
+    let status_line = headers_raw.lines().next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| format!("Status HTTP inválido: {status_line}"))?;
+
+    let body_bytes = &response_buf[header_end + 4..];
+    let is_chunked = headers_raw
+        .lines()
+        .any(|l| l.to_ascii_lowercase().contains("transfer-encoding: chunked"));
+    let body_text = if is_chunked {
+        decode_chunked_body(body_bytes)
+    } else {
+        String::from_utf8_lossy(body_bytes).into_owned()
+    };
+
+    Ok((status_code, body_text))
+}
+
+fn check_healthy_status(port: u16) -> Option<Value> {
+    let (status, body) =
+        http_request(port, "GET", "/api/status", None, Duration::from_millis(750)).ok()?;
+    if status != 200 {
+        return None;
+    }
+    let json: Value = serde_json::from_str(&body).ok()?;
+    if json.get("mcp").is_some() && json.get("storage").is_some() {
+        Some(json)
+    } else {
+        None
+    }
+}
+
+fn read_tail(path: &Path, max_bytes: usize) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    let start = bytes.len().saturating_sub(max_bytes);
+    String::from_utf8_lossy(&bytes[start..]).trim().to_string()
+}
+
+pub fn start_backend(
+    paths: &AppPaths,
+    deps: &DepsPreflight,
+    allow_reuse: bool,
+) -> Result<BackendHandle, String> {
+    let cancel = AtomicBool::new(false);
+    start_backend_with_job(paths, deps, allow_reuse, None, &cancel)
+}
+
+fn start_backend_with_job(
+    paths: &AppPaths,
+    deps: &DepsPreflight,
+    allow_reuse: bool,
+    job: Option<&JobObjectGuard>,
+    cancel_flag: &AtomicBool,
+) -> Result<BackendHandle, String> {
+    let storage_root = paths.resolve_storage_root();
+
+    // Optional safe reuse of an already-healthy Creative Studio backend sharing the same storage root
+    if allow_reuse {
+        if let Some(ep) = paths.read_runtime_endpoint() {
+            if (PORT_MIN..=PORT_MAX).contains(&ep.port) {
+                if let Some(status_json) = check_healthy_status(ep.port) {
+                    let live_storage = status_json
+                        .get("storage")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !live_storage.is_empty()
+                        && paths_equal_ci(Path::new(live_storage), &storage_root)
+                    {
+                        log_desktop(
+                            paths,
+                            "INFO",
+                            "backend.reuse",
+                            &format!(
+                                "Reutilizando backend saudável em {} (PID {})",
+                                ep.url, ep.pid
+                            ),
+                        );
+                        return Ok(BackendHandle {
+                            port: ep.port,
+                            pid: ep.pid,
+                            url: format!("http://127.0.0.1:{}", ep.port),
+                            mcp_http_url: format!("http://127.0.0.1:{}/mcp", ep.port),
+                            reused: true,
+                            child: None,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let node_path = deps
+        .node
+        .resolved_path
+        .as_deref()
+        .ok_or_else(|| "node.exe não localizado para iniciar o backend.".to_string())?;
+    if !paths.server_js.is_file() {
+        return Err(format!(
+            "server.js não encontrado em '{}'",
+            paths.server_js.display()
+        ));
+    }
+
+    let port = find_free_port().ok_or_else(|| {
+        format!("Nenhuma porta livre encontrada na faixa {PORT_MIN}..={PORT_MAX}")
+    })?;
+
+    let backend_log_path = paths.logs_dir.join("backend.log");
+    if let Ok(meta) = fs::metadata(&backend_log_path) {
+        if meta.len() > MAX_BACKEND_LOG_BYTES {
+            let rotated = paths.logs_dir.join("backend.log.1");
+            let _ = fs::remove_file(&rotated);
+            let _ = fs::rename(&backend_log_path, &rotated);
+        }
+    }
+
+    let log_out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&backend_log_path)
+        .map_err(|e| format!("Falha ao abrir '{}': {e}", backend_log_path.display()))?;
+    let log_err = log_out
+        .try_clone()
+        .map_err(|e| format!("Falha ao duplicar descritor de log: {e}"))?;
+
+    let mcp_launcher = deps
+        .mcp_launcher
+        .resolved_path
+        .clone()
+        .unwrap_or_else(|| {
+            paths
+                .install_dir
+                .join("creative-studio-mcp.exe")
+                .to_string_lossy()
+                .into_owned()
+        });
+
+    let mut cmd = Command::new(node_path);
+    cmd.arg(&paths.server_js)
+        .current_dir(&paths.backend_dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err))
+        .env("PORT", port.to_string())
+        .env("HOST", "127.0.0.1")
+        .env("CREATIVE_STUDIO_DESKTOP", "1")
+        .env("CREATIVE_STUDIO_INSTALL_DIR", &paths.install_dir)
+        .env("CREATIVE_STUDIO_APPDATA_DIR", &paths.app_data_dir)
+        .env("CREATIVE_STUDIO_STORAGE", &storage_root)
+        .env("CREATIVE_STUDIO_WHISPER_MODELS_DIR", &paths.models_dir)
+        .env("CREATIVE_STUDIO_MCP_LAUNCHER", &mcp_launcher);
+
+    if let Some(ref rt_dir) = paths.runtime_dir {
+        cmd.env("CREATIVE_STUDIO_RUNTIME_DIR", rt_dir);
+    }
+
+    log_desktop(
+        paths,
+        "INFO",
+        "backend.spawn",
+        &format!(
+            "Iniciando '{}' '{}' na porta {} (storage='{}')",
+            node_path,
+            paths.server_js.display(),
+            port,
+            storage_root.display()
+        ),
+    );
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Falha ao iniciar processo Node.js ({node_path}): {e}"))?;
+    let pid = child.id();
+
+    if let Some(job_guard) = job {
+        match job_guard.assign_process(child.as_raw_handle()) {
+            Ok(()) => {
+                log_desktop(
+                    paths,
+                    "INFO",
+                    "backend.job",
+                    &format!("Processo Node.js PID {pid} atribuído ao Job Object."),
+                );
+            }
+            Err(e) => {
+                log_desktop(
+                    paths,
+                    "WARN",
+                    "backend.job",
+                    &format!("Falha ao atribuir PID {pid} ao Job Object: {e}"),
+                );
+            }
+        }
+    }
+
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        if cancel_flag.load(Ordering::SeqCst) {
+            kill_child_process_tree(&mut child);
+            return Err("Inicialização interrompida pelo encerramento do aplicativo.".to_string());
+        }
+
+        if let Ok(Some(exit_status)) = child.try_wait() {
+            let tail = read_tail(&backend_log_path, 1200);
+            let msg = format!(
+                "O servidor backend encerrou prematuramente ({exit_status}). Log:\n{tail}"
+            );
+            log_desktop(paths, "ERROR", "backend.spawn", &msg);
+            return Err(msg);
+        }
+
+        if check_healthy_status(port).is_some() {
+            break;
+        }
+
+        if Instant::now() >= deadline {
+            kill_child_process_tree(&mut child);
+            let tail = read_tail(&backend_log_path, 1200);
+            let msg = format!(
+                "Tempo limite (20s) aguardando /api/status em 127.0.0.1:{port}. Log:\n{tail}"
+            );
+            log_desktop(paths, "ERROR", "backend.spawn", &msg);
+            return Err(msg);
+        }
+
+        thread::sleep(Duration::from_millis(100));
+    }
+
+    let url = format!("http://127.0.0.1:{port}");
+    let mcp_http_url = format!("{url}/mcp");
+
+    let endpoint = RuntimeEndpoint {
+        host: "127.0.0.1".to_string(),
+        port,
+        pid,
+        url: url.clone(),
+        mcp_http_url: mcp_http_url.clone(),
+        mcp_stdio_launcher: mcp_launcher,
+        storage_root: storage_root.to_string_lossy().into_owned(),
+        app_data_dir: paths.app_data_dir.to_string_lossy().into_owned(),
+        started_at: utc_iso_now(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    let _ = paths.write_runtime_endpoint(&endpoint);
+
+    log_desktop(
+        paths,
+        "INFO",
+        "backend.ready",
+        &format!("Backend pronto em {url} (PID {pid})"),
+    );
+
+    Ok(BackendHandle {
+        port,
+        pid,
+        url,
+        mcp_http_url,
+        reused: false,
+        child: Some(child),
+    })
+}
+
+pub fn query_active_jobs(port: u16) -> ActiveJobsInfo {
+    match http_request(
+        port,
+        "GET",
+        "/api/desktop/active-jobs",
+        None,
+        Duration::from_millis(900),
+    ) {
+        Ok((200, body)) => serde_json::from_str::<ActiveJobsInfo>(&body).unwrap_or_default(),
+        _ => ActiveJobsInfo::default(),
+    }
+}
+
+fn kill_child_process_tree(child: &mut Child) {
+    let pid = child.id();
+    let _ = Command::new("taskkill.exe")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn shutdown_backend(handle: &mut BackendHandle, paths: &AppPaths) {
+    let Some(mut child) = handle.child.take() else {
+        return;
+    };
+
+    log_desktop(
+        paths,
+        "INFO",
+        "backend.shutdown",
+        &format!(
+            "Encerrando backend na porta {} (PID {})",
+            handle.port, handle.pid
+        ),
+    );
+
+    let _ = http_request(
+        handle.port,
+        "POST",
+        "/api/desktop/shutdown",
+        Some("{\"source\":\"tauri-supervisor\"}"),
+        Duration::from_millis(1200),
+    );
+
+    let wait_deadline = Instant::now() + Duration::from_millis(2500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                log_desktop(paths, "INFO", "backend.shutdown", "Backend encerrado graciosamente.");
+                return;
+            }
+            Ok(None) => {
+                if Instant::now() >= wait_deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => break,
+        }
+    }
+
+    kill_child_process_tree(&mut child);
+    log_desktop(
+        paths,
+        "WARN",
+        "backend.shutdown",
+        "Backend encerrado via taskkill /T /F após timeout de shutdown.",
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_object_kills_assigned_process_tree_on_close() {
+        let job = JobObjectGuard::new().expect("CreateJobObjectW + SetInformationJobObject should succeed");
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn dummy cmd child");
+
+        job.assign_process(child.as_raw_handle())
+            .expect("AssignProcessToJobObject should succeed");
+
+        // Ensure process is initially alive
+        assert!(matches!(child.try_wait(), Ok(None)));
+
+        // Closing the Job Object handle must kill the assigned child via KILL_ON_JOB_CLOSE
+        drop(job);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(exited, "child process should have been killed when JobObjectGuard dropped");
+    }
+}

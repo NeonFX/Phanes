@@ -111,23 +111,53 @@ function listActiveMcpSessions() {
   return [...activeConnections.values()];
 }
 
+function sanitizeForLog(value) {
+  let text = String(value ?? '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]/g, ' ')
+    .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
+    .trim();
+  const tok = process.env.CREATIVE_STUDIO_MCP_TOKEN;
+  if (tok && tok.length > 0) {
+    text = text.split(tok).join('[REDACTED]');
+  }
+  return text.slice(0, 400);
+}
+
+function isAllowedOrigin(origin) {
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    throw Object.assign(new Error('Origin HTTP malformado'), { statusCode: 403 });
+  }
+  if (!['http:', 'https:', 'tauri:'].includes(parsed.protocol)) {
+    throw Object.assign(new Error(`Protocolo de Origin não autorizado: ${sanitizeForLog(parsed.protocol)}`), { statusCode: 403 });
+  }
+  if (parsed.protocol === 'tauri:') {
+    if (parsed.hostname !== 'localhost') {
+      throw Object.assign(new Error(`Origin Tauri não autorizado: ${sanitizeForLog(origin)}`), { statusCode: 403 });
+    }
+    return true;
+  }
+  const allowedHosts = new Set(['127.0.0.1', 'localhost', '[::1]', 'tauri.localhost']);
+  if (!allowedHosts.has(parsed.hostname.toLowerCase())) {
+    throw Object.assign(new Error(`Origin não autorizado para o servidor MCP local: ${sanitizeForLog(origin)}`), { statusCode: 403 });
+  }
+  return true;
+}
+
 function validateHttpOriginAndHost(req) {
   const host = String(req.headers.host || '').toLowerCase();
-  if (host && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) {
-    throw new Error(`Acesso bloqueado por proteção DNS rebinding (Host inválido: ${host})`);
+  if (host && !/^(127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(:\d+)?$/.test(host)) {
+    throw Object.assign(
+      new Error(`Acesso bloqueado por proteção DNS rebinding (Host inválido: ${sanitizeForLog(host)})`),
+      { statusCode: 403 }
+    );
   }
 
   const origin = req.headers.origin;
   if (origin) {
-    let parsed;
-    try {
-      parsed = new URL(origin);
-    } catch {
-      throw new Error('Origin HTTP malformado');
-    }
-    if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
-      throw new Error(`Origin não autorizado para o servidor MCP local: ${origin}`);
-    }
+    isAllowedOrigin(origin);
   }
 
   // Optional token verification if CREATIVE_STUDIO_MCP_TOKEN is configured
@@ -160,5 +190,7 @@ module.exports = {
   removeMcpSession,
   listActiveMcpSessions,
   validateHttpOriginAndHost,
+  isAllowedOrigin,
+  sanitizeForLog,
   authorizeToolCall
 };
