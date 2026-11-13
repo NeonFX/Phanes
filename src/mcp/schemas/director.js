@@ -1,0 +1,95 @@
+'use strict';
+
+// Tools do Diretor de IA: compreensão progressiva, estilo, componentes gráficos, biblioteca sonora e evidência de revisão.
+// Poucas tools, em lote. Todas trabalham sobre a timeline canônica (nada de pipeline paralelo).
+
+const P = { type: 'string', description: 'ID do projeto' };
+const MEDIA = { type: 'string', description: 'Nome do arquivo de mídia no projeto (media_list)' };
+const def = (name, description, properties = {}, required = [], needsProject = true) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', required: needsProject ? ['projectId', ...required] : required, properties: needsProject ? { projectId: P, ...properties } : properties }
+});
+
+const DIRECTOR_TOOL_DEFINITIONS = [
+  def('media_get_overview', 'Primeiro passo da compreensão progressiva: visão compacta de TODAS as gravações em uma chamada — duração, tipo, resumo da fala (início e fim do que foi dito, palavras por minuto), loudness, cenas, segmentos, hesitações/retomadas detectadas e problemas técnicos. Com images=true (padrão) inclui uma folha de contato com quadros de cada mídia. Clientes sem visão: use images=false e trabalhe pela transcrição, eventos de áudio e metadados. Depois aprofunde com media_get_storyboard, media_get_transcript_range, speech_find_edit_candidates e media_get_clip só onde precisar.', {
+    images: { type: 'boolean', description: 'Incluir folha de contato (padrão true)' },
+    framesPerMedia: { type: 'number', description: '1–4 quadros por mídia na folha (padrão 2)' },
+    speechChars: { type: 'number', description: 'Caracteres de fala por mídia no resumo (padrão 280)' }
+  }),
+  def('speech_find_edit_candidates', 'Propõe cortes na fala a partir da transcrição local (português e inglês): hesitações ("é…", "hum", "tipo" isolado), gaguejos, palavras recomeçadas, marcadores de correção ("quer dizer", "ou melhor", "vou repetir") e retomadas (frase dita de novo — mantém a última tomada). Cada candidato traz o intervalo exato na mídia (já com respiro, no silêncio), contexto, confiança e recomendação (cut | review). São propostas mecânicas: decida no contexto. Para aplicar: removeDisfluencies no item do plano ("recommended", "high", "all" ou lista de IDs) ou removeRanges.', {
+    mediaName: { ...MEDIA, description: 'Uma mídia; sem isto, todas as mídias com transcrição' },
+    start: { type: 'number' }, end: { type: 'number' },
+    minConfidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+    phrases: { type: 'boolean', description: 'Incluir as frases (blocos de respiração) com cutIn/cutOut seguros para cortar' }
+  }),
+  def('media_get_clip', 'Trecho curto (até 20 s) de uma gravação original ou da timeline editada, para clientes que conseguem ouvir/assistir: gera um MP4 local e devolve o caminho; com includeAudio=true também anexa o áudio do trecho (MP3) como conteúdo de áudio MCP; com frames>0 anexa uma tira de quadros do trecho (alternativa para clientes só com imagem).', {
+    source: { type: 'string', enum: ['media', 'timeline'], description: 'media (padrão) = gravação original; timeline = vídeo editado (renderiza só o trecho)' },
+    mediaName: MEDIA,
+    start: { type: 'number' }, end: { type: 'number' },
+    includeAudio: { type: 'boolean' },
+    frames: { type: 'number', description: '0–8 quadros na tira (padrão 4)' }
+  }, ['start', 'end']),
+
+  def('style_list_profiles', 'Perfis de estilo de edição (YouTube Dinâmico, Explicativo Premium, Documentário Cinematográfico, Shorts/Reels/TikTok e perfis próprios do workspace). Sem profileId: lista com resumo. Com profileId: manifesto completo e editável (ritmo, câmera, legendas, tipografia, paleta, gráficos, transições, B-roll, áudio, revisão e regras). Use o id em direction.styleProfile do plano.', {
+    profileId: { type: 'string' },
+    overrides: { type: 'object', description: 'Opcional: pré-visualizar o perfil com estes ajustes (mesma forma do manifesto)' }
+  }),
+  def('style_save_profile', 'Cria ou atualiza um perfil de estilo próprio do workspace do projeto (herda de outro perfil com "extends" e muda só o que precisar). delete=true remove um perfil próprio. Perfis embutidos não são alterados: crie um derivado.', {
+    profile: { type: 'object', description: '{ id, name, extends: "youtube-dynamic"|…, description, pacing, camera, captions, typography, palette, graphics, transitions, broll, audio, review, rules, formats, color }' },
+    delete: { type: 'string', description: 'ID do perfil próprio a remover' }
+  }),
+  def('style_apply_profile', 'Aplica um perfil de estilo à timeline atual, numa única transação: estilo de todas as legendas (incluindo modo palavra a palavra), tema de todos os componentes gráficos e correção de cor dos clipes de vídeo (quando o perfil define). Não mexe em cortes nem áudio. Útil para trocar o visual de uma edição pronta.', {
+    profileId: { type: 'string' },
+    overrides: { type: 'object' },
+    captions: { type: 'boolean', description: 'Restilizar legendas (padrão true)' },
+    graphics: { type: 'boolean', description: 'Aplicar tema aos componentes (padrão true)' },
+    color: { type: 'boolean', description: 'Aplicar correção de cor do perfil (padrão true)' },
+    expectedRevision: { type: 'string' }
+  }, ['profileId']),
+
+  def('graphics_list_components', 'Catálogo de componentes gráficos nativos (renderizados pelo mesmo compositor do preview e da exportação; continuam editáveis na timeline): títulos cinematográficos, lower-thirds, capítulos, callouts com tracking, setas, destaques, gráficos de barras e linhas, contadores, comparação antes/depois, cards, diagramas, mock de interface e texto cinético. Cada um traz parâmetros com tipo, padrão e limites. preview=true devolve uma folha com todos os componentes renderizados (ou só os pedidos em components).', {
+    components: { type: 'array', items: { type: 'string' } },
+    category: { type: 'string', description: 'titles, annotation, data, explainer' },
+    preview: { type: 'boolean' },
+    profileId: { type: 'string', description: 'Pré-visualizar com o tema deste perfil' }
+  }, [], false),
+  def('graphics_add', 'Adiciona ou atualiza componentes gráficos na timeline, em lote e numa única transação. Item novo: { component, params, start | (mediaName + atWord [+ after]) , duration, lead, trackId, transform, theme, clipId? }. Item com clipId de um componente existente: atualiza params (mescla), tema, tempo ou duração. atWord ancora no instante em que a palavra é dita na timeline editada. Sem trackId, escolhe uma faixa de sobreposição livre.', {
+    items: { type: 'array', items: { type: 'object' } },
+    profileId: { type: 'string', description: 'Tema dos componentes novos (padrão: perfil do plano ativo)' },
+    expectedRevision: { type: 'string' }
+  }, ['items']),
+
+  def('sound_library_list', 'Biblioteca sonora local (gerada no próprio computador, sem licença de terceiros): trilhas de fundo (com BPM e clima, duração ajustável), whooshes, taps, cliques, pops, impactos, risers, chimes, papel e ambientes. Cada som traz categoria, intensidade, duração, uso recomendado e loudness medido. Nunca invente arquivos: use os ids daqui.', {
+    category: { type: 'string', description: 'music, whoosh, tap, click, pop, impact, riser, chime, paper, ui, ambience' },
+    mood: { type: 'string' }
+  }, [], false),
+  def('sound_library_place', 'Coloca sons da biblioteca na timeline em lote (uma transação): gera o arquivo localmente, importa como mídia do projeto e cria os clipes. Item: { soundId, start | atClip (+ align: start|end, offset), duration (trilhas/ambientes), volume (música: automático a partir da voz), syncPeak (alinha o pico do efeito ao instante), fadeIn, fadeOut, trackId, clipId }. Efeitos simultâneos vão para faixas separadas; música entra na faixa de música com ducking.', {
+    items: { type: 'array', items: { type: 'object' } },
+    expectedRevision: { type: 'string' }
+  }, ['items']),
+
+  def('review_get_evidence', 'Passagem E (revisão): evidência objetiva da edição atual, sem renderizar o vídeo. Editorial: transcrição como ficou após os cortes, cada corte com as palavras dos dois lados, cortes dentro de palavras, trechos repetidos, silêncios, hesitações que sobraram, ritmo dos planos contra o perfil. Visual: componentes, densidade, câmera, transições, legendas (velocidade de leitura, cobertura). Áudio: voz (LUFS), música abaixo da voz (dB, com ducking), efeitos alinhados ao que aparece, densidade. frames=true anexa uma folha com quadros logo antes/depois dos cortes. A avaliação subjetiva é sua: use isto + render_frame/render_preview.', {
+    include: { type: 'array', items: { type: 'string', enum: ['editorial', 'visual', 'audio'] } },
+    frames: { type: 'boolean', description: 'Folha de quadros em torno dos cortes (até 6 cortes)' },
+    cutTimes: { type: 'array', items: { type: 'number' }, description: 'Cortes específicos para a folha de quadros' },
+    planId: { type: 'string' },
+    transcriptLimit: { type: 'number', description: 'Máximo de blocos da transcrição editada (padrão 60)' }
+  })
+];
+
+const DIRECTOR_TOOL_SCOPES = {
+  media_get_overview: 'read',
+  speech_find_edit_candidates: 'read',
+  media_get_clip: 'render',
+  style_list_profiles: 'read',
+  style_save_profile: 'edit',
+  style_apply_profile: 'edit',
+  graphics_list_components: 'read',
+  graphics_add: 'edit',
+  sound_library_list: 'read',
+  sound_library_place: 'edit',
+  review_get_evidence: 'read'
+};
+
+module.exports = { DIRECTOR_TOOL_DEFINITIONS, DIRECTOR_TOOL_SCOPES };

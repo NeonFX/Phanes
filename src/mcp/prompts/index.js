@@ -1,33 +1,47 @@
 'use strict';
 
-/** Prompt de referência da produção autônoma (o mesmo texto está em docs/AGENT_VIDEO_PRODUCTION.md). */
-const AUTONOMOUS_PRODUCTION_PROMPT = (pid, brief, cycles) => `Você está conectado ao Creative Studio por MCP. Sua tarefa é produzir um vídeo completo no projeto "${pid}" a partir das gravações brutas, usando apenas as ferramentas MCP. O Creative Studio mede, guarda e executa; as decisões editoriais são suas.
-Briefing: ${brief}
+/** Prompt reutilizável do Diretor de IA (o mesmo texto está em docs/AGENT_VIDEO_PRODUCTION.md). */
+const DIRECTOR_PROMPT = 'Você é o editor e diretor audiovisual deste projeto. Analise as gravações, entenda o objetivo e o público, selecione os melhores trechos e construa uma narrativa coerente. Aplique o perfil visual escolhido, adicione componentes gráficos, legendas, B-roll e áudio conforme o contexto. Revise o resultado, corrija problemas identificados e exporte o vídeo final. Preserve todas as edições na timeline canônica.';
+
+/** Roteiro completo da produção autônoma, servido pelo prompt MCP autonomous-video-production. */
+const AUTONOMOUS_PRODUCTION_PROMPT = (pid, brief, cycles, style) => `${DIRECTOR_PROMPT}
+
+Projeto: "${pid}". Instrução: ${brief}${style ? `
+Estilo pedido: ${style}` : ''}
+
+Você está conectado ao Creative Studio por MCP. O Creative Studio mede, guarda, renderiza e valida; as decisões editoriais são suas.
 
 Regras
-- Só use mídias, segmentos e timecodes que as ferramentas devolveram. Nunca invente arquivos nem tempos.
-- Um plano em JSON não é o vídeo. O trabalho termina quando render_export conclui e qa_analyze_export confirma um arquivo válido.
-- Prefira operações em lote e respostas compactas: pagine listas, peça intervalos, use "severity" nas revisões.
-- Informe expectedRevision ao editar a timeline; em conflito, leia a timeline de novo antes de repetir.
-- Em caso de dúvida sobre o estado (ou ao retomar uma sessão), chame production_get_status.
+- Só use mídias, segmentos, palavras e timecodes que as ferramentas devolveram. Nunca invente arquivos, sons ou tempos (sons vêm de sound_library_list).
+- Um plano não é o vídeo. O trabalho termina quando render_export conclui e qa_analyze_export confirma um arquivo válido.
+- Prefira poucas chamadas em lote e respostas compactas. Informe expectedRevision ao editar; em conflito, leia de novo.
+- Ao retomar uma sessão, chame production_get_status: ele diz a fase, as passagens aplicadas e o próximo passo.
+- Seu cliente não vê imagens? Trabalhe pela transcrição, eventos e review_get_evidence. Vê imagens/vídeo/áudio? Use folhas de contato, media_get_clip e render_frame onde a dúvida for visual.
 
-Etapas
-A. Conhecer: production_get_status, project_get, media_list, timeline_get.
-B. Analisar: media_analyze_project (acompanhe com media_get_analysis_status). Depois explore com media_list_segments, media_get_storyboard (imagem), media_get_transcript_range, media_search_transcript, media_get_audio_events e media_get_visual_events. Registre sua leitura com media_tag_segments (tags, descrição, papel narrativo).
-C. Planejar: creative_plan_create com objetivo, público, formato e duração, estrutura narrativa (beats com itens: segmentId ou mediaName+start+end), cortes (removeRanges, trimPauses), B-roll, títulos, legendas, música e justificativas. Valide com creative_plan_validate e corrija com creative_plan_update até não haver erros.
-D. Montar: creative_plan_apply (clearTimeline=true para montar do zero). A revisão anterior fica como snapshot.
-E. Refinar: timeline_apply_operations e as demais tools de timeline para ritmo, enquadramento, transições, textos e áudio.
-F. Revisar (até ${cycles} ciclos): qa_analyze_project (reviewCycle=true), render_frame com "times" para ver quadros-chave, render_preview com "range" para trechos curtos e qa_analyze_export (jobId) para inspecionar o arquivo. Corrija os problemas em lote. Ao atingir o limite de ciclos, corrija só erros bloqueantes.
-G. Exportar: render_export, acompanhe com render_get_status, confirme com qa_analyze_export (reviewCycle=false) e encerre com production_get_status. Relate: arquivo final, duração, plano aplicado, revisões feitas e pendências conhecidas.`;
+Passagem A — Análise
+media_analyze_project → media_get_overview (todas as gravações numa chamada) → speech_find_edit_candidates (hesitações, correções, retomadas) → aprofunde só onde precisar (media_get_storyboard, media_get_transcript_range, media_get_clip). Registre leituras com media_tag_segments.
+
+Direção e plano
+Escolha o estilo (style_list_profiles; crie um derivado com style_save_profile se precisar). Crie o plano (creative_plan_create) com direction {styleProfile, audience, goal, pace, narrative, hook, effectsIntensity, captionStrategy, music, broll, explainerMoments} e a estrutura gancho → contexto → desenvolvimento → destaques → clímax → fechamento. Cite a fala com fromText/toText em vez de adivinhar tempos; use snapToPhrases, removeDisfluencies, trimPauses, audioLead/audioLag (J/L), camera com motivo, B-roll e gráficos ancorados em atWord, legendas palavra a palavra e sons da biblioteca. Cada item tem uma justificativa curta (rationale). Valide (creative_plan_validate) até zerar erros e leia os avisos.
+
+Passagens B, C, D — Montagem, visual, áudio
+creative_plan_apply com passes=["assembly"], depois ["visual"], depois ["audio"] (ou todas de uma vez). Entre elas, confira com review_get_evidence e render_frame.
+
+Passagem E — Revisão (até ${cycles} ciclos)
+review_get_evidence (frames=true se você vê imagens) + qa_analyze_project (reviewCycle=true) + render_preview com range em trechos curtos. Corrija de forma localizada: creative_plan_update + reaplicar só a passagem afetada, ou timeline_apply_operations / graphics_add / sound_library_place. Ao atingir o limite, corrija só o que bloqueia.
+
+Exportação
+render_export, render_get_status, qa_analyze_export (reviewCycle=false) e production_get_status. Relate o arquivo final, duração, estilo, decisões editoriais principais (com timecodes), revisões feitas e limitações conhecidas.`;
 
 const PROMPT_DEFINITIONS = [
   {
     name: 'autonomous-video-production',
-    description: 'Fluxo completo de produção autônoma: analisar as gravações, planejar a narrativa, montar a timeline, revisar e exportar o vídeo final — tudo por ferramentas MCP.',
+    description: 'Diretor de IA: das gravações brutas e uma instrução ao MP4 final — análise progressiva, direção com perfil de estilo, plano, montagem/visual/áudio em passagens, revisão com evidências e exportação, tudo por ferramentas MCP.',
     arguments: [
       { name: 'projectId', description: 'ID do projeto no Creative Studio', required: true },
       { name: 'creativeBrief', description: 'Objetivo, público, formato e duração desejados', required: false },
-      { name: 'maxReviewCycles', description: 'Limite de ciclos de revisão (padrão 2)', required: false }
+      { name: 'maxReviewCycles', description: 'Limite de ciclos de revisão (padrão 2)', required: false },
+      { name: 'styleProfile', description: 'Perfil de estilo (youtube-dynamic, explainer-premium, documentary-cinematic, shorts-vertical ou próprio)', required: false }
     ]
   },
   {
@@ -61,7 +75,7 @@ function getPromptByName(name, args = {}) {
   if (name === 'autonomous-video-production') {
     return {
       description: 'Produção autônoma de vídeo via Creative Studio MCP',
-      messages: [{ role: 'user', content: { type: 'text', text: AUTONOMOUS_PRODUCTION_PROMPT(pid, args.creativeBrief || 'Vídeo claro e bem ritmado com o melhor do material disponível.', Number(args.maxReviewCycles) > 0 ? Number(args.maxReviewCycles) : 2) } }]
+      messages: [{ role: 'user', content: { type: 'text', text: AUTONOMOUS_PRODUCTION_PROMPT(pid, args.creativeBrief || 'Vídeo claro e bem ritmado com o melhor do material disponível.', Number(args.maxReviewCycles) > 0 ? Number(args.maxReviewCycles) : 2, args.styleProfile) } }]
     };
   }
   if (name === 'youtube-narrative-edit') {
@@ -115,5 +129,6 @@ function getPromptByName(name, args = {}) {
 module.exports = {
   PROMPT_DEFINITIONS,
   AUTONOMOUS_PRODUCTION_PROMPT,
+  DIRECTOR_PROMPT,
   getPromptByName
 };

@@ -97,6 +97,23 @@ class ProductionService {
     return this.saveState(projectId, st);
   }
 
+  /** Registra passagens aplicadas (B montagem, C visual, D áudio) para retomada. */
+  recordPasses(projectId, info = {}) {
+    const st = this.loadState(projectId);
+    st.passes = st.passes || {};
+    for (const x of info.passes || []) st.passes[x] = { at: new Date().toISOString(), planId: info.planId, planRevision: info.planRevision, timelineRevision: info.timelineRevision, client: info.client };
+    st.activePlanId = info.planId || st.activePlanId;
+    st.lastApply = { at: new Date().toISOString(), ...info };
+    return this.saveState(projectId, st);
+  }
+
+  /** Marca o momento em que a evidência de revisão foi consultada (Passagem E). */
+  recordEvidence(projectId, info = {}) {
+    const st = this.loadState(projectId);
+    st.lastEvidence = { at: new Date().toISOString(), ...info };
+    return this.saveState(projectId, st);
+  }
+
   setMaxReviewCycles(projectId, n) {
     const st = this.loadState(projectId);
     if (Number.isInteger(+n) && +n >= 0) st.maxReviewCycles = Math.min(10, +n);
@@ -241,6 +258,10 @@ class ProductionService {
     else if (!plans.length) { phase = 'needs_plan'; next = 'Consulte media_list_segments / media_get_storyboard e crie o plano com creative_plan_create.'; }
     else if (!planCurrent && !timeline.clips.length) { phase = 'needs_apply'; next = `Valide e aplique o plano: creative_plan_validate → creative_plan_apply (planId ${activePlan.id}).`; }
     else if (!timeline.clips.length) { phase = 'needs_apply'; next = 'A timeline está vazia. Aplique o plano com creative_plan_apply.'; }
+    else if (activePlan && activePlan.status === 'partial') {
+      const pend = Object.entries(activePlan.appliedPasses || {}).filter(([, v]) => !v?.current).map(([k]) => k);
+      phase = 'needs_pass'; next = `Aplique as passagens pendentes do plano ${activePlan.id}: creative_plan_apply com passes=${JSON.stringify(pend)}.`;
+    }
     else if (jobs.some(j => j.status === 'running' || j.status === 'queued')) { phase = 'rendering'; next = 'Acompanhe com render_get_status.'; }
     else if (exportCurrent) { phase = 'exported'; next = 'Vídeo final exportado para a revisão atual da timeline. Opcional: qa_analyze_export para o relatório final.'; }
     else if (!review.cyclesUsed) { phase = 'needs_review'; next = 'Revise: qa_analyze_project, render_frame em pontos-chave e render_preview (use range para trechos curtos).'; }
@@ -255,6 +276,17 @@ class ProductionService {
       plans: plans.map(p => ({ ...p, active: p.id === activePlan?.id })),
       timeline: { revision: timeline.revision, duration: timeline.duration, clipCount: timeline.clips.length, markerCount: timeline.markers.length, updatedAt: timeline.updatedAt, updatedBy: timeline.updatedBy, lastSummary: timeline.lastSummary, settings: { aspectRatio: timeline.settings.aspectRatio, resolution: timeline.settings.resolution, fps: timeline.settings.fps } },
       lastApply: st.lastApply,
+      passes: (() => {
+        const ap = activePlan?.appliedPasses || {};
+        const done = k => Boolean(ap[k]?.current);
+        return [
+          { id: 'A', name: 'analysis', label: 'Análise', done: overview.status === 'ready' },
+          { id: 'B', name: 'assembly', label: 'Montagem', done: done('assembly'), at: ap.assembly?.at || null },
+          { id: 'C', name: 'visual', label: 'Visual', done: done('visual'), at: ap.visual?.at || null },
+          { id: 'D', name: 'audio', label: 'Áudio', done: done('audio'), at: ap.audio?.at || null },
+          { id: 'E', name: 'review', label: 'Revisão', done: review.cyclesUsed > 0 || Boolean(st.lastEvidence && st.lastEvidence.revision === timeline.revision), at: st.lastEvidence?.at || null }
+        ];
+      })(),
       review: { ...review, history: st.reviews.filter(r => r.round === st.round), lastReport },
       renders: jobs,
       exports: exportsList.slice(0, 8),

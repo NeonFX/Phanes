@@ -202,6 +202,7 @@ export const sortedTracks = () => [...(state.timeline?.tracks || [])].sort((a, b
 export function clipKind(clip) {
   if (clip.type === 'text') return 'text';
   if (clip.type === 'caption') return 'caption';
+  if (clip.type === 'graphic') return 'graphic';
   if (clip.type === 'audio') return trackById(clip.trackId)?.role === 'music' ? 'music' : 'audio';
   if (clip.mediaKind === 'image' || /\.(png|jpe?g|webp|gif)$/i.test(clip.mediaName || '')) return 'image';
   return 'video';

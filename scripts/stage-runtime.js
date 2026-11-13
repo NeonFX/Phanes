@@ -370,7 +370,8 @@ async function stageBackend(destBackendDir) {
     'index.html',
     'studio-ui.js',
     'package.json',
-    'package-lock.json'
+    'package-lock.json',
+    'THIRD_PARTY_NOTICES.md'
   ];
   for (const file of rootFiles) {
     const src = path.join(ROOT, file);

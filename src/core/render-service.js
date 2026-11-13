@@ -953,7 +953,7 @@ class RenderService {
       const allAudioInputs = ['[1:a]', ...voiceAudioLabels, ...musicAudioLabels, ...sfxAudioLabels];
       const postFilters = [];
       if (job.audioNormalize) postFilters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
-      if (job.clippingProtection !== false) postFilters.push('alimiter=limit=0.95');
+      if (job.clippingProtection !== false) postFilters.push('alimiter=limit=0.95:level=disabled');
       const postSuffix = postFilters.length ? `,${postFilters.join(',')}` : '';
       if (allAudioInputs.length === 1) {
         filterParts.push(`[1:a]atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS${postSuffix}[aout]`);

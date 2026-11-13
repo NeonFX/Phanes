@@ -50,10 +50,14 @@ function createMcpServerInstance(sessionMeta = {}) {
       });
 
       // Imagens (quadros, storyboards) seguem como conteúdo de imagem do protocolo, fora do JSON de texto.
-      const { _images, ...payload } = result && typeof result === 'object' && !Array.isArray(result) ? result : { value: result };
+      const { _images, _audio, ...payload } = result && typeof result === 'object' && !Array.isArray(result) ? result : { value: result };
       const content = [{ type: 'text', text: JSON.stringify(result && typeof result === 'object' && !Array.isArray(result) ? payload : result, null, 2) }];
       for (const img of Array.isArray(_images) ? _images.slice(0, 6) : []) {
         if (img?.data) content.push({ type: 'image', data: img.data, mimeType: img.mimeType || 'image/jpeg' });
+      }
+      // áudio (trechos curtos) para clientes que escutam; quem não suporta ignora este conteúdo
+      for (const au of Array.isArray(_audio) ? _audio.slice(0, 1) : []) {
+        if (au?.data) content.push({ type: 'audio', data: au.data, mimeType: au.mimeType || 'audio/mpeg' });
       }
       return { content };
     } catch (err) {

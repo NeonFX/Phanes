@@ -616,7 +616,7 @@ export function openExport() {
         h('div', { class: 'exp-adv-group' },
           h('div', { class: 'exp-label' }, 'Áudio'),
           switchRow('Incluir áudio', 'includeAudio', { rerender: true }),
-          switchRow('Normalizar sonoridade (−16 LUFS)', 'audioNormalize', { disabled: !opts.includeAudio }),
+          switchRow(`Normalizar sonoridade (${state.timeline?.settings?.loudnessTarget ?? -16} LUFS)`, 'audioNormalize', { disabled: !opts.includeAudio }),
           switchRow('Proteção contra clipping', 'clippingProtection', { disabled: !opts.includeAudio }),
           h('div', { class: 'exp-two' },
             field('Bitrate', selectEl(opts.audioBitrate, [

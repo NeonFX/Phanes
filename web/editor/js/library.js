@@ -6,10 +6,11 @@ import * as A from './actions.js';
 import { setDragItem } from './timeline.js';
 import { requestRender } from './player.js';
 import { intelligenceTab, agentTab, mountIntelligence, refreshIntelligenceTab } from './intelligence.js';
+import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
 
 const TABS = [
   ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['text', 'text', 'Texto'],
-  ['captions', 'captions', 'Legendas'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
+  ['captions', 'captions', 'Legendas'], ['graphics', 'motion', 'Gráficos'], ['sounds', 'vol', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
   ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
 ];
 const MOTION_TEMPLATES = [
@@ -492,7 +493,7 @@ function render() {
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
-  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, motion: motionTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;
@@ -527,8 +528,9 @@ export function mountLibrary(root) {
   bodyEl.addEventListener('drop', ev => { ev.preventDefault(); bodyEl.classList.remove('over'); doImport(ev.dataTransfer.files); });
 
   mountIntelligence();
+  onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent', 'motion'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion', 'graphics', 'sounds'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
   on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });

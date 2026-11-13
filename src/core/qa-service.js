@@ -229,7 +229,7 @@ class QAService {
           issues.push({ severity: 'warning', code: 'CLIP_EXCEEDS_SOURCE_DURATION', category: 'media', clipId: clip.id, timeRange: range, message: `O clipe "${clip.id}" termina em ${clip.outPoint.toFixed(2)}s na origem, mas "${clip.mediaName}" tem apenas ${m.duration.toFixed(2)}s.`, suggestedOperation: { type: 'trim', clipId: clip.id, duration: Math.max(0.2, Math.round((m.duration - clip.inPoint) * 1000) / 1000) } });
         }
       }
-      if (clip.duration < 0.25 && clip.type !== 'caption') {
+      if (clip.duration < 0.25 && clip.type !== 'caption' && clip.type !== 'audio' && timeline.tracks.find(t => t.id === clip.trackId)?.type !== 'audio') {
         issues.push({ severity: 'warning', code: 'FLASH_CUT_TOO_SHORT', category: 'pacing', clipId: clip.id, timeRange: range, message: `Clipe "${clip.id}" dura apenas ${clip.duration.toFixed(2)}s e pode parecer um corte piscante involuntário.` });
       }
     }

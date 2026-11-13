@@ -9,6 +9,7 @@
  */
 const { uid, safeId } = require('./storage');
 const compositor = require('./compositor');
+const graphicsLib = require('./graphics');
 
 const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
@@ -47,9 +48,9 @@ function normColor(input = {}, prev = {}) {
 
 const STYLE_NUMERIC = {
   fontSize: [8, 400], letterSpacing: [-10, 80], lineHeight: [0.8, 3], bgOpacity: [0, 1], bgPadding: [0, 120], bgRadius: [0, 200],
-  strokeWidth: [0, 40], shadowBlur: [0, 120], shadowX: [-100, 100], shadowY: [-100, 100], shadowOpacity: [0, 1], maxWidth: [0.1, 1], secondaryScale: [0.2, 2]
+  strokeWidth: [0, 40], bgBorderWidth: [0, 20], bgBorderOpacity: [0, 1], shadowBlur: [0, 120], shadowX: [-100, 100], shadowY: [-100, 100], shadowOpacity: [0, 1], maxWidth: [0.1, 1], secondaryScale: [0.2, 2]
 };
-const STYLE_COLORS = ['color', 'bgColor', 'strokeColor', 'shadowColor', 'accentColor', 'secondaryColor'];
+const STYLE_COLORS = ['color', 'bgColor', 'strokeColor', 'shadowColor', 'accentColor', 'secondaryColor', 'bgBorderColor'];
 const STYLE_BOOLS = ['bold', 'italic', 'uppercase', 'accentBar'];
 
 function normStyle(input = {}, prev = {}) {
@@ -69,7 +70,38 @@ function normStyle(input = {}, prev = {}) {
   if (input.fontFamily !== undefined) out.fontFamily = String(input.fontFamily).replace(/["';<>]/g, '').slice(0, 60) || 'Segoe UI';
   if (input.align !== undefined) out.align = ['left', 'center', 'right'].includes(input.align) ? input.align : 'center';
   if (input.preset !== undefined) out.preset = String(input.preset).slice(0, 40);
+  if (input.kinetic !== undefined) out.kinetic = normKinetic(input.kinetic, prev.kinetic);
   return out;
+}
+
+/** Legenda cinética por palavra: modo e cores. Os tempos ficam em clip.words. */
+function normKinetic(input, prev = {}) {
+  if (input === null || input === false) return undefined;
+  const src = { ...(prev || {}), ...(typeof input === 'string' ? { mode: input } : input || {}) };
+  const out = { mode: compositor.KINETIC_MODES.includes(src.mode) ? src.mode : 'none' };
+  for (const k of ['activeColor', 'emphasisColor']) { const c = color(src[k], null); if (c) out[k] = c; }
+  if (Number.isFinite(+src.activeScale)) out.activeScale = clamp(+src.activeScale, 0, 0.5);
+  if (Number.isFinite(+src.inactiveOpacity)) out.inactiveOpacity = clamp(+src.inactiveOpacity, 0, 1);
+  if (Number.isFinite(+src.emphasisScale)) out.emphasisScale = clamp(+src.emphasisScale, 0.6, 1.6);
+  if (Number.isFinite(+src.lead)) out.lead = clamp(+src.lead, 0, 0.3);
+  if (src.emphasisFont) out.emphasisFont = String(src.emphasisFont).replace(/["';<>]/g, '').slice(0, 60);
+  return out;
+}
+
+/** Tempos por palavra de uma legenda, relativos ao início do clipe. */
+function normWords(list, duration) {
+  if (!Array.isArray(list)) return undefined;
+  const out = [];
+  for (const w of list.slice(0, 80)) {
+    const text = String(w?.w ?? w?.word ?? w?.text ?? '').trim().slice(0, 60);
+    if (!text) continue;
+    const t = round(clamp(fin(w.t ?? w.start), 0, duration));
+    const d = round(clamp(fin(w.d ?? (w.end !== undefined ? w.end - (w.t ?? w.start) : 0.3), 0.3), 0.04, Math.max(0.04, duration - t)));
+    const item = { w: text, t, d };
+    if (w.e || w.emphasis) item.e = 1;
+    out.push(item);
+  }
+  return out.length ? out : undefined;
 }
 
 function normEffects(list) {
@@ -254,6 +286,21 @@ function applyClipPatch(clip, p = {}) {
   if (p.transitionIn) { clip.transitionIn = normTransition(p.transitionIn); mark('transitionIn'); }
   if (p.transitionOut) { clip.transitionOut = normTransition(p.transitionOut); mark('transitionOut'); }
   if (p.groupId !== undefined) { clip.groupId = p.groupId ? safeId(String(p.groupId)) : null; mark('groupId'); }
+  // texto editado sem novos tempos de palavra: realinha as palavras existentes (mesma quantidade → mantém os tempos;
+  // quantidade diferente → redistribui no mesmo intervalo, proporcional ao tamanho de cada palavra)
+  if (p.text !== undefined && p.words === undefined && Array.isArray(clip.words) && clip.words.length) {
+    const toks = clip.text.split(/\s+/).filter(Boolean);
+    if (!toks.length) delete clip.words;
+    else if (toks.length === clip.words.length) clip.words = clip.words.map((w, i) => ({ ...w, w: toks[i] }));
+    else {
+      const t0 = clip.words[0].t, t1 = Math.max(...clip.words.map(w => w.t + w.d));
+      const total = toks.reduce((n, w) => n + w.length + 1, 0);
+      let t = t0;
+      clip.words = toks.map(w => { const d = round(((w.length + 1) / total) * (t1 - t0)); const o = { w, t: round(t), d: Math.max(0.05, d) }; t += d; return o; });
+    }
+    mark('words');
+  }
+  if (p.words !== undefined && (clip.type === 'caption' || clip.type === 'text')) { const w = normWords(p.words, clip.duration); if (w) clip.words = w; else delete clip.words; mark('words'); }
   if (clip.keyframes) {
     for (const [k, list] of Object.entries(clip.keyframes)) {
       clip.keyframes[k] = list.filter(kf => kf.t <= clip.duration + 0.001);
@@ -328,6 +375,56 @@ function maxDurationFor(clip) {
  * Executa uma operação estendida. Retorna a mensagem-resumo ou `undefined` quando o
  * tipo não é tratado aqui (o engine então reporta operação desconhecida).
  */
+/** Primeira faixa de sobreposição livre no intervalo (cria uma nova quando todas estão ocupadas). */
+function freeOverlayTrack(timeline, start, duration) {
+  const end = start + duration;
+  const free = t => !t.locked && !timeline.clips.some(c => c.trackId === t.id && c.start < end - 0.001 && c.start + c.duration > start + 0.001);
+  const overlays = timeline.tracks.filter(t => t.type === 'overlay').sort((a, b) => b.index - a.index);
+  const found = overlays.find(free);
+  if (found) return found;
+  const n = overlays.length + 1;
+  const track = { id: uid('ov'), name: `Gráficos ${n}`, type: 'overlay', role: 'graphics', index: 0, muted: false, hidden: false, locked: false, volume: 1 };
+  const ref = overlays[overlays.length - 1];
+  // logo acima da sobreposição mais alta e abaixo de textos/legendas
+  const at = ref ? ref.index : 2;
+  for (const t of timeline.tracks) if (t.index >= at) t.index += 1;
+  track.index = at;
+  timeline.tracks.push(track);
+  return track;
+}
+
+function normTheme(input = {}) {
+  const t = graphicsLib.resolveTheme(input);
+  const out = {};
+  for (const k of Object.keys(input)) if (t[k] !== undefined && k in graphicsLib.DEFAULT_THEME) out[k] = t[k];
+  return out;
+}
+
+/** Separa (uma vez) o áudio de um clipe de vídeo, guardando o vínculo para J/L-cuts e reedições. */
+function detachLinked(timeline, clip) {
+  let au = clip.linkedAudioId ? timeline.clips.find(c => c.id === clip.linkedAudioId) : null;
+  if (au) return au;
+  const end = clip.start + clip.duration;
+  const span = 3; // folga para J/L-cuts sem colidir com outros clipes
+  const busy = t => timeline.clips.some(c => c.trackId === t.id && c.id !== clip.id && !(c.linkedTo) && c.start < end + span && c.start + c.duration > clip.start - span);
+  let track = timeline.tracks.find(t => t.id === 'a1' && !t.locked && !busy(t));
+  if (!track) track = timeline.tracks.filter(t => t.type === 'audio' && !t.locked && (t.role === 'voice' || t.role === 'dialogue')).find(t => !busy(t));
+  if (!track) track = ensureTrack(timeline, 'audio', 'adlg', 'Diálogo');
+  au = {
+    id: safeId(`${clip.id}.aud`) || uid('clip'), trackId: track.id, type: 'audio', mediaName: clip.mediaName, mediaKind: 'audio', mediaDuration: clip.mediaDuration,
+    label: `${clip.label} (áudio)`, start: clip.start, duration: clip.duration, inPoint: clip.inPoint, speed: clip.speed, speedRamp: null,
+    transform: clone(clip.transform), transitionIn: normTransition(), transitionOut: normTransition(),
+    audio: { ...clone(clip.audio || {}), muted: false }, keyframes: clip.keyframes?.volume ? { volume: clone(clip.keyframes.volume) } : {},
+    linkedTo: clip.id
+  };
+  if (clip.pass) au.pass = clip.pass;
+  clip.audio = { ...(clip.audio || {}), muted: true };
+  clip.linkedAudioId = au.id;
+  if (clip.keyframes?.volume) delete clip.keyframes.volume;
+  timeline.clips.push(au);
+  return au;
+}
+
 function executeExtendedOperation(engine, timeline, op) {
   switch (op.type) {
     case 'addText': {
@@ -367,6 +464,9 @@ function executeExtendedOperation(engine, timeline, op) {
         animation: normAnimation(op.animation || preset.animation),
         keyframes: {}
       };
+      const words = normWords(op.words, clip.duration);
+      if (words) clip.words = words;
+      if (op.pass) clip.pass = String(op.pass).slice(0, 20);
       if (op.transform) applyClipPatch(clip, { transform: op.transform });
       timeline.clips.push(clip);
       return `Texto "${clip.label}" (${clip.id}) adicionado em ${clip.start}s na faixa ${track.id}`;
@@ -461,7 +561,8 @@ function executeExtendedOperation(engine, timeline, op) {
       const copy = clone(src);
       copy.id = uid(src.type === 'text' ? 'txt' : src.type === 'caption' ? 'cap' : 'clip');
       copy.trackId = track.id;
-      copy.type = ['media', 'audio', 'text', 'caption', 'composition'].includes(src.type) ? src.type : 'media';
+      copy.type = ['media', 'audio', 'text', 'caption', 'composition', 'graphic'].includes(src.type) ? src.type : 'media';
+      if (copy.type === 'graphic') copy.params = graphicsLib.normalizeParams(copy.component, copy.params || {});
       copy.start = round(op.start ?? src.start);
       copy.duration = Math.max(0.1, round(src.duration));
       copy.inPoint = round(src.inPoint);
@@ -715,6 +816,159 @@ function executeExtendedOperation(engine, timeline, op) {
       return `Marcador "${m.id}" atualizado`;
     }
 
+
+    /* ---------------------------------------------------------- componentes gráficos nativos */
+    case 'addGraphic': {
+      const comp = graphicsLib.COMPONENTS[op.component];
+      if (!comp) throw new Error(`Componente gráfico desconhecido: "${op.component}". Use graphics_list_components.`);
+      const start = round(op.start ?? 0);
+      const duration = Math.max(0.3, round(op.duration ?? comp.defaultDuration));
+      let track = op.trackId ? timeline.tracks.find(t => t.id === op.trackId) : null;
+      if (op.trackId && !track) throw new Error(`Faixa de destino não encontrada: ${op.trackId}`);
+      if (track && !isVisualTrack(track)) throw new Error('Componentes gráficos não podem ir para faixa de áudio');
+      if (!track) track = freeOverlayTrack(timeline, start, duration);
+      if (track.locked) throw new Error(`A faixa "${track.name}" está bloqueada para edição`);
+      const params = graphicsLib.normalizeParams(op.component, op.params || {});
+      const clip = {
+        id: safeId(op.clipId || op.id) || uid('gfx'),
+        trackId: track.id,
+        type: 'graphic',
+        component: comp.id,
+        params,
+        theme: op.theme && typeof op.theme === 'object' ? normTheme(op.theme) : undefined,
+        mediaName: null,
+        label: String(op.label || params.title || params.name || params.text || params.label || comp.label).replace(/\s+/g, ' ').slice(0, 60),
+        start, duration, inPoint: 0, speed: 1,
+        transform: { scale: 1, x: 0, y: 0, rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },
+        transitionIn: normTransition(), transitionOut: normTransition(),
+        audio: { volume: 1, muted: true, fadeIn: 0, fadeOut: 0, pan: 0 },
+        animation: normAnimation(op.animation || {}),
+        keyframes: {},
+        notes: String(op.notes || op.rationale || '').slice(0, 300)
+      };
+      if (op.transform) applyClipPatch(clip, { transform: op.transform });
+      if (op.pass) clip.pass = String(op.pass).slice(0, 20);
+      timeline.clips.push(clip);
+      return `Componente "${comp.label}" (${clip.id}) em ${clip.start}s por ${clip.duration}s na faixa ${track.id}`;
+    }
+
+    case 'updateGraphic': {
+      const clip = findClip(timeline, op.clipId, 'atualizar componente');
+      if (clip.type !== 'graphic') throw new Error(`"${op.clipId}" não é um componente gráfico`);
+      assertUnlocked(timeline, clip);
+      if (op.component && op.component !== clip.component) {
+        if (!graphicsLib.COMPONENTS[op.component]) throw new Error(`Componente gráfico desconhecido: "${op.component}"`);
+        clip.component = op.component;
+        clip.params = graphicsLib.normalizeParams(op.component, { ...(op.params || {}) });
+      } else if (op.params) {
+        clip.params = graphicsLib.normalizeParams(clip.component, { ...clip.params, ...op.params });
+      }
+      if (op.theme !== undefined) clip.theme = op.theme ? normTheme({ ...(clip.theme || {}), ...op.theme }) : undefined;
+      const patch = {};
+      for (const k of ['label', 'notes', 'duration', 'transform', 'animation']) if (op[k] !== undefined) patch[k] = op[k];
+      applyClipPatch(clip, patch);
+      if (op.start !== undefined) clip.start = round(op.start);
+      return `Componente "${clip.id}" atualizado`;
+    }
+
+    /* ---------------------------------------------------------- movimentos de câmera simulados */
+    case 'applyCameraMove': {
+      const clip = findClip(timeline, op.clipId, 'movimento de câmera');
+      assertUnlocked(timeline, clip);
+      if (clip.type === 'audio') throw new Error('Movimento de câmera só se aplica a clipes visuais');
+      const preset = String(op.preset || op.move || 'push-in');
+      const W = timeline.settings.width;
+      const H = timeline.settings.height;
+      const d = clip.duration;
+      const i = clamp(fin(op.intensity, 0.5), 0, 1);
+      const a = clamp(fin(op.at ?? op.from, 0), 0, d);
+      const b = clamp(op.duration !== undefined ? a + fin(op.duration) : fin(op.to, d), a, d);
+      const base = { scale: fin(clip.transform?.scale, 1), x: fin(clip.transform?.x), y: fin(clip.transform?.y) };
+      const pt = op.point && typeof op.point === 'object' ? { x: clamp(fin(op.point.x, 0.5), 0, 1), y: clamp(fin(op.point.y, 0.5), 0, 1) } : { x: 0.5, y: 0.5 };
+      const focus = s => {
+        // centraliza o ponto pedido sem revelar as bordas do quadro
+        const mx = ((s - 1) * W) / 2, my = ((s - 1) * H) / 2;
+        return { x: base.x + clamp(-(pt.x - 0.5) * W * s, -mx, mx), y: base.y + clamp(-(pt.y - 0.5) * H * s, -my, my) };
+      };
+      const kf = { scale: [], x: [], y: [] };
+      const add = (t, sc, pos, e = 'ease') => { kf.scale.push({ t, v: sc, e }); kf.x.push({ t, v: pos.x, e }); kf.y.push({ t, v: pos.y, e }); };
+      const s1 = base.scale * (1 + 0.04 + 0.12 * i);
+      switch (preset) {
+        case 'none': break;
+        case 'push-in': add(a, base.scale, base); add(b, s1, focus(s1 / base.scale)); break;
+        case 'pull-out': add(a, s1, focus(s1 / base.scale)); add(b, base.scale, base); break;
+        case 'punch-in': {
+          const sp = base.scale * (1 + 0.1 + 0.25 * i);
+          const end = op.duration !== undefined || op.to !== undefined ? b : d;
+          if (a > 0.001) add(0, base.scale, base, 'hold');
+          add(a, sp, focus(sp / base.scale), 'hold');
+          if (end < d - 0.001) add(end, base.scale, base, 'hold');
+          break;
+        }
+        case 'focus': {
+          const sp = base.scale * (1 + 0.15 + 0.5 * i);
+          add(a, base.scale, base); add(Math.min(b, a + 0.6 + 0.6 * (1 - i)), sp, focus(sp / base.scale)); add(b, sp, focus(sp / base.scale));
+          break;
+        }
+        case 'pan-left': case 'pan-right': {
+          const sp = base.scale * (1.08 + 0.08 * i);
+          const m = ((sp / base.scale - 1) * W) / 2 * 0.9;
+          const dir = preset === 'pan-left' ? 1 : -1;
+          add(a, sp, { x: base.x + dir * m, y: base.y }); add(b, sp, { x: base.x - dir * m, y: base.y });
+          break;
+        }
+        case 'ken-burns': add(a, base.scale * 1.02, base); add(b, s1, focus(s1 / base.scale)); break;
+        case 'drift': {
+          const sp = base.scale * (1.03 + 0.03 * i);
+          const m = ((sp / base.scale - 1) * W) / 2 * 0.6;
+          add(a, sp, { x: base.x - m, y: base.y }); add(b, sp * 1.015, { x: base.x + m, y: base.y });
+          for (const list of Object.values(kf)) for (const k of list) k.e = 'linear';
+          break;
+        }
+        default: throw new Error(`Movimento desconhecido: "${preset}". Use push-in, pull-out, punch-in, focus, pan-left, pan-right, ken-burns, drift ou none.`);
+      }
+      if (!clip.keyframes) clip.keyframes = {};
+      for (const prop of ['scale', 'x', 'y']) {
+        const n = normKeyframeList(kf[prop], prop, d);
+        if (n.length) clip.keyframes[prop] = n; else delete clip.keyframes[prop];
+      }
+      clip.cameraMove = preset === 'none' ? undefined : { preset, intensity: i, at: round(a), to: round(b), point: pt };
+      return `Movimento "${preset}" aplicado em "${clip.id}" (${round(a)}–${round(b)}s do clipe)`;
+    }
+
+    /* ---------------------------------------------------------- J-cut / L-cut */
+    case 'jlCut': {
+      const B = findClip(timeline, op.clipId, 'J/L-cut');
+      assertUnlocked(timeline, B);
+      const A = adjacentPrev(timeline, B);
+      if (!A) throw new Error(`"${B.id}" não tem clipe imediatamente anterior na mesma faixa`);
+      const mode = String(op.mode || op.kind || 'J').toUpperCase();
+      if (!['J', 'L', 'NONE'].includes(mode)) throw new Error('mode deve ser "J" (o som do próximo plano entra antes) ou "L" (o som do plano anterior continua)');
+      const off = clamp(fin(op.offset ?? op.seconds, 0.4), 0.04, 3);
+      for (const c of [A, B]) if (!c.mediaName || c.mediaKind === 'image' || c.type === 'audio') throw new Error(`"${c.id}" não é um clipe de vídeo com áudio`);
+      const aA = detachLinked(timeline, A);
+      const aB = detachLinked(timeline, B);
+      // restaura o alinhamento antes de aplicar o novo deslocamento (a operação é idempotente)
+      for (const [v, au] of [[A, aA], [B, aB]]) { au.start = v.start; au.duration = v.duration; au.inPoint = v.inPoint; }
+      if (mode === 'J') {
+        const can = Math.min(off, (fin(B.inPoint) / (B.speed || 1)), aA.duration - 0.1);
+        if (can < 0.04) throw new Error(`Sem material antes do ponto de entrada de "${B.id}" para antecipar o áudio`);
+        aA.duration = round(aA.duration - can);
+        aB.start = round(aB.start - can); aB.inPoint = round(aB.inPoint - can * (B.speed || 1)); aB.duration = round(aB.duration + can);
+      } else if (mode === 'L') {
+        const avail = fin(A.mediaDuration, Infinity) - (fin(A.inPoint) + A.duration * (A.speed || 1));
+        const can = Math.min(off, avail / (A.speed || 1), aB.duration - 0.1);
+        if (can < 0.04) throw new Error(`Sem material depois do ponto de saída de "${A.id}" para estender o áudio`);
+        aA.duration = round(aA.duration + can);
+        aB.start = round(aB.start + can); aB.inPoint = round(aB.inPoint + can * (B.speed || 1)); aB.duration = round(aB.duration - can);
+      }
+      const fade = 0.04;
+      aA.audio = { ...aA.audio, fadeOut: Math.max(fin(aA.audio?.fadeOut), fade) };
+      aB.audio = { ...aB.audio, fadeIn: Math.max(fin(aB.audio?.fadeIn), fade) };
+      B.jlCut = mode === 'NONE' ? undefined : { mode, offset: off };
+      return mode === 'NONE' ? `Áudio de "${A.id}"/"${B.id}" realinhado ao vídeo` : `${mode}-cut de ${off}s entre "${A.id}" e "${B.id}"`;
+    }
+
     case 'styleAllCaptions': {
       const trackId = op.trackId || null;
       let n = 0;
@@ -745,6 +999,8 @@ function executeExtendedOperation(engine, timeline, op) {
 
 module.exports = {
   executeExtendedOperation,
+  normWords,
+  freeOverlayTrack,
   applyClipPatch,
   splitClipAt,
   normTransition,

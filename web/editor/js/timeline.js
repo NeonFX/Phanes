@@ -192,6 +192,9 @@ function clipElement(clip, track) {
   if (clip.mask) tags.push('máscara');
   if (clip.chromaKey?.enabled) tags.push('chroma');
   if (clip.effects?.length) tags.push('fx');
+  if (clip.cameraMove) tags.push(clip.cameraMove.preset);
+  if (clip.jlCut) tags.push(`${clip.jlCut.mode}-cut`);
+  if (clip.words?.length && clip.style?.kinetic?.mode && clip.style.kinetic.mode !== 'none') tags.push('palavra');
   if (clip.audio?.muted && kind === 'video' && media?.audio) tags.push('sem áudio');
   if (tags.length) el.append(h('div', { class: 'tags' }, tags.map(t => h('i', {}, t))));
   const fin = Math.max(clip.audio?.fadeIn || 0, clip.video?.fadeIn || 0, clip.animation?.in?.duration || 0);

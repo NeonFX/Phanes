@@ -1,0 +1,474 @@
+'use strict';
+
+/**
+ * Biblioteca sonora local para produção autônoma.
+ *
+ * Todos os sons embarcados são SINTETIZADOS aqui, de forma determinística (semente fixa), no
+ * primeiro uso — portanto são originais deste projeto, sem licença de terceiros, sem download e
+ * sem API paga. O catálogo traz metadados (categoria, intensidade, duração, uso recomendado) para
+ * o agente escolher; "sound_library_place" materializa o arquivo como mídia real do projeto e o
+ * insere na timeline. Nada é inserido se o arquivo não existir: o agente nunca recebe um caminho
+ * inventado.
+ *
+ * Paleta sonora orientada pelo playbook do Herk Edit Kit: toques secos, ar, papel e tons quentes;
+ * sem lasers, "zaps" ou quedas de tom caricatas.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { STORAGE_ROOT, safeId } = require('./storage');
+
+const SR = 48000;
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// tabela de seno (síntese de trilhas longas fica ~10x mais rápida que Math.sin)
+const TABLE_N = 8192;
+const SIN = new Float32Array(TABLE_N + 1);
+for (let i = 0; i <= TABLE_N; i++) SIN[i] = Math.sin((i / TABLE_N) * TAU);
+function fsin(phase) {
+  let x = phase - Math.floor(phase);
+  x *= TABLE_N;
+  const i = x | 0;
+  return SIN[i] + (SIN[i + 1] - SIN[i]) * (x - i);
+}
+
+/* ------------------------------------------------------------------ blocos de DSP */
+
+class Buf {
+  constructor(seconds) {
+    this.n = Math.max(1, Math.round(seconds * SR));
+    this.L = new Float32Array(this.n);
+    this.R = new Float32Array(this.n);
+  }
+  add(i, v, pan = 0) {
+    if (i < 0 || i >= this.n) return;
+    const p = (clamp(pan, -1, 1) + 1) * Math.PI / 4;
+    this.L[i] += v * Math.cos(p);
+    this.R[i] += v * Math.sin(p);
+  }
+}
+
+/** Filtro de variável de estado (Chamberlin): passa-baixa/banda/alta com corte variável. */
+function svf() {
+  let low = 0, band = 0;
+  return (x, cutoff, q = 0.7) => {
+    const f = 2 * Math.sin(Math.PI * clamp(cutoff, 20, SR / 6) / SR);
+    low += f * band;
+    const high = x - low - q * band;
+    band += f * high;
+    return { low, band, high };
+  };
+}
+
+const onePoleLP = () => { let y = 0; return (x, a) => (y += a * (x - y)); };
+
+function bell(p) { return Math.sin(Math.PI * clamp(p, 0, 1)); }
+function expDecay(t, tau) { return Math.exp(-t / tau); }
+
+/** Reverb curto (Schroeder: 4 pentes + 2 passa-tudo) para dar cauda natural aos impactos e tons. */
+function reverb(buf, mix = 0.18, size = 1) {
+  const combs = [1557, 1617, 1491, 1422].map(d => Math.round(d * size));
+  const aps = [225, 556];
+  for (const ch of [buf.L, buf.R]) {
+    const out = new Float32Array(ch.length);
+    for (const d of combs) {
+      const line = new Float32Array(d);
+      let idx = 0, lp = 0;
+      for (let i = 0; i < ch.length; i++) {
+        const y = line[idx];
+        lp = y * 0.7 + lp * 0.3;
+        line[idx] = ch[i] + lp * 0.78;
+        out[i] += y * 0.25;
+        idx = (idx + 1) % d;
+      }
+    }
+    for (const d of aps) {
+      const line = new Float32Array(d);
+      let idx = 0;
+      for (let i = 0; i < out.length; i++) {
+        const y = line[idx];
+        const x = out[i];
+        line[idx] = x + y * 0.5;
+        out[i] = y - x * 0.5;
+        idx = (idx + 1) % d;
+      }
+    }
+    for (let i = 0; i < ch.length; i++) ch[i] = ch[i] * (1 - mix) + out[i] * mix;
+  }
+  return buf;
+}
+
+function normalize(buf, peakDb = -3) {
+  let peak = 1e-9;
+  for (let i = 0; i < buf.n; i++) peak = Math.max(peak, Math.abs(buf.L[i]), Math.abs(buf.R[i]));
+  const g = Math.pow(10, peakDb / 20) / peak;
+  for (let i = 0; i < buf.n; i++) { buf.L[i] *= g; buf.R[i] *= g; }
+  // micro-fades evitam estalos nas bordas
+  const f = Math.min(buf.n >> 2, Math.round(0.003 * SR));
+  for (let i = 0; i < f; i++) { const k = i / f; buf.L[i] *= k; buf.R[i] *= k; buf.L[buf.n - 1 - i] *= k; buf.R[buf.n - 1 - i] *= k; }
+  return buf;
+}
+
+function writeWav(file, buf) {
+  const data = Buffer.alloc(buf.n * 4);
+  for (let i = 0; i < buf.n; i++) {
+    data.writeInt16LE(Math.round(clamp(buf.L[i], -1, 1) * 32767), i * 4);
+    data.writeInt16LE(Math.round(clamp(buf.R[i], -1, 1) * 32767), i * 4 + 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22);
+  h.writeUInt32LE(SR, 24); h.writeUInt32LE(SR * 4, 28); h.writeUInt16LE(4, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, Buffer.concat([h, data]));
+  fs.renameSync(tmp, file);
+}
+
+/* ------------------------------------------------------------------ sons */
+
+function whoosh({ dur, f0, f1, f2, q = 1.4, pan = [-0.7, 0.7], seed = 7, air = 0.5 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const flt = svf();
+  const flt2 = svf();
+  for (let i = 0; i < b.n; i++) {
+    const p = i / b.n;
+    const env = Math.pow(bell(Math.pow(p, 0.8)), 1.6);
+    const cut = p < 0.5 ? f0 + (f1 - f0) * (p / 0.5) : f1 + (f2 - f1) * ((p - 0.5) / 0.5);
+    const n = rnd() * 2 - 1;
+    const bp = flt(n, cut, q).band;
+    const hiss = flt2(n, 6000, 0.9).high * air * 0.25;
+    b.add(i, (bp + hiss) * env, pan[0] + (pan[1] - pan[0]) * p);
+  }
+  return normalize(reverb(b, 0.12, 0.8), -4);
+}
+
+function tap({ dur = 0.22, freqs = [880, 2150], decay = 0.035, noise = 0.3, seed = 3, body = 1 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const lp = onePoleLP();
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    let v = 0;
+    freqs.forEach((f, k) => { v += fsin(f * t) * expDecay(t, decay / (1 + k * 0.6)) * (k === 0 ? body : 0.45); });
+    v += lp(rnd() * 2 - 1, 0.25) * expDecay(t, 0.004) * noise * 3;
+    b.add(i, v, 0);
+  }
+  return normalize(reverb(b, 0.08, 0.5), -6);
+}
+
+function click({ dur = 0.07, tone = 3200, seed = 5 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const flt = svf();
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const n = flt(rnd() * 2 - 1, 4500, 0.6).high * expDecay(t, 0.0025);
+    const s = fsin(tone * t) * expDecay(t, 0.006) * 0.5;
+    b.add(i, n + s, 0);
+  }
+  return normalize(b, -6);
+}
+
+function pop({ dur = 0.2, f0 = 320, f1 = 880, seed = 9 }) {
+  const b = new Buf(dur);
+  let ph = 0;
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const f = f0 + (f1 - f0) * (1 - expDecay(t, 0.02));
+    ph += f / SR;
+    b.add(i, fsin(ph) * expDecay(t, 0.045) * Math.min(1, t / 0.002), 0);
+  }
+  return normalize(reverb(b, 0.1, 0.5), -6);
+}
+
+function paper({ dur = 0.55, seed = 11 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const flt = svf();
+  let crackle = 0;
+  for (let i = 0; i < b.n; i++) {
+    const p = i / b.n;
+    if (rnd() < 0.004) crackle = 1;
+    crackle *= 0.995;
+    const n = flt(rnd() * 2 - 1, 2500 + 2500 * p, 0.8).high;
+    b.add(i, n * (0.35 + crackle * 0.8) * bell(Math.pow(p, 0.6)), -0.2 + 0.4 * p);
+  }
+  return normalize(b, -6);
+}
+
+function impact({ dur = 1.4, f0 = 130, f1 = 48, seed = 13, tail = 0.35, weight = 1 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const lp = onePoleLP();
+  let ph = 0;
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const f = f1 + (f0 - f1) * expDecay(t, 0.06);
+    ph += f / SR;
+    const sub = fsin(ph) * expDecay(t, 0.28 * weight) * Math.min(1, t / 0.003);
+    const trans = lp(rnd() * 2 - 1, 0.12) * expDecay(t, 0.02) * 1.6;
+    b.add(i, sub + trans, 0);
+  }
+  return normalize(reverb(b, tail, 1.2), -3);
+}
+
+function riser({ dur = 2.6, seed = 17 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const flt = svf();
+  let ph = 0;
+  for (let i = 0; i < b.n; i++) {
+    const p = i / b.n;
+    const env = Math.pow(p, 2.2) * (p > 0.97 ? (1 - p) / 0.03 : 1);
+    const n = flt(rnd() * 2 - 1, 300 + 5200 * p * p, 2.2).band;
+    ph += (180 + 520 * p * p) / SR;
+    b.add(i, (n * 0.8 + fsin(ph) * 0.18) * env, -0.3 + 0.6 * p);
+  }
+  return normalize(reverb(b, 0.2, 1), -4);
+}
+
+function chime({ dur = 2, f = 659.25, partials = [[1, 1, 1.1], [2.76, 0.35, 0.5], [5.4, 0.14, 0.25], [8.9, 0.05, 0.12]], seed = 19 }) {
+  const b = new Buf(dur);
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    let v = 0;
+    for (const [m, a, tau] of partials) v += fsin(f * m * t) * a * expDecay(t, tau);
+    b.add(i, v * Math.min(1, t / 0.004), 0);
+  }
+  return normalize(reverb(b, 0.25, 1.1), -6);
+}
+
+function twoTone({ dur = 0.7, f1 = 1046.5, f2 = 1318.5 }) {
+  const b = new Buf(dur);
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const a = fsin(f1 * t) * expDecay(t, 0.12) * Math.min(1, t / 0.004);
+    const t2 = t - 0.09;
+    const c = t2 > 0 ? fsin(f2 * t2) * expDecay(t2, 0.22) * Math.min(1, t2 / 0.004) : 0;
+    b.add(i, (a + c) * 0.6, 0);
+  }
+  return normalize(reverb(b, 0.2, 0.8), -8);
+}
+
+function ambience({ dur = 30, kind = 'room', seed = 23 }) {
+  const b = new Buf(dur);
+  const rndL = mulberry32(seed), rndR = mulberry32(seed + 1);
+  const lpL = onePoleLP(), lpR = onePoleLP(), lp2L = onePoleLP(), lp2R = onePoleLP();
+  const fL = svf(), fR = svf();
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const mod = 0.8 + 0.2 * fsin(t * 0.07) * fsin(t * 0.031 + 0.3);
+    let l, r;
+    if (kind === 'air') { l = fL(rndL() * 2 - 1, 5000, 0.7).high * 0.5; r = fR(rndR() * 2 - 1, 5200, 0.7).high * 0.5; } else {
+      l = lp2L(lpL(rndL() * 2 - 1, 0.06), 0.1); r = lp2R(lpR(rndR() * 2 - 1, 0.06), 0.1);
+      l += fsin(t * 50) * 0.02; r += fsin(t * 50) * 0.02;
+    }
+    b.L[i] = l * mod; b.R[i] = r * mod;
+  }
+  const fade = Math.round(Math.min(2, dur / 6) * SR);
+  for (let i = 0; i < fade; i++) { const k = i / fade; b.L[i] *= k; b.R[i] *= k; b.L[b.n - 1 - i] *= k; b.R[b.n - 1 - i] *= k; }
+  return normalize(b, -18);
+}
+
+/* ------------------------------------------------------------------ trilhas (beds) */
+
+const NOTE = n => 440 * Math.pow(2, (n - 69) / 12);
+
+/** Trilha de fundo gerada: pads com progressão harmônica, baixo e (opcional) bateria suave. */
+function musicBed({ dur = 90, bpm = 72, chords, drums = false, arp = false, drone = false, seed = 29, brightness = 0.5 }) {
+  const b = new Buf(dur);
+  const rnd = mulberry32(seed);
+  const beat = 60 / bpm;
+  const bar = beat * 4;
+  const chordDur = bar * 2;
+  const padLP = [onePoleLP(), onePoleLP()];
+  const hatF = svf();
+  const voices = [];
+  // pré-calcula as notas do pad por acorde (4 vozes, 3 parciais suaves, leve desafinação estéreo)
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const ci = Math.floor(t / chordDur) % chords.length;
+    const tc = t % chordDur;
+    const chord = chords[ci];
+    const xf = Math.min(1, tc / 0.8) * Math.min(1, (chordDur - tc) / 0.6 + 0.35);
+    let l = 0, r = 0;
+    for (let v = 0; v < chord.length; v++) {
+      const f = NOTE(chord[v]);
+      const s1 = fsin(f * t * 1.0015) + 0.35 * fsin(f * 2 * t) + 0.12 * fsin(f * 3 * t);
+      const s2 = fsin(f * t * 0.9985 + 0.25) + 0.35 * fsin(f * 2 * t + 0.1) + 0.12 * fsin(f * 3 * t + 0.2);
+      l += s1; r += s2;
+    }
+    const swell = 0.75 + 0.25 * fsin(t / (chordDur * 2));
+    const a = 0.05 + 0.1 * brightness;
+    l = padLP[0](l, a) * 0.16 * xf * swell;
+    r = padLP[1](r, a) * 0.16 * xf * swell;
+    // baixo na fundamental
+    const root = NOTE(chord[0] - 12);
+    const bt = t % beat;
+    const bass = fsin(root * t) * (drums ? 0.32 * expDecay(bt, 0.35) + 0.08 : 0.12) * xf;
+    l += bass; r += bass;
+    if (drone) { const dr = fsin(NOTE(chords[0][0] - 24) * t) * 0.1 * (0.7 + 0.3 * fsin(t * 0.05)); l += dr; r += dr; }
+    if (arp) {
+      const step = beat / 2;
+      const si = Math.floor(t / step);
+      const ts = t - si * step;
+      const nf = NOTE(chord[si % chord.length] + 12);
+      const pl = fsin(nf * t) * expDecay(ts, 0.18) * 0.07;
+      const pan = (si % 2 ? 0.4 : -0.4);
+      l += pl * (1 - pan); r += pl * (1 + pan);
+    }
+    if (drums) {
+      const tb = t % beat;
+      const beatIdx = Math.floor(t / beat) % 4;
+      if (beatIdx === 0 || beatIdx === 2) { const k = fsin((45 + 90 * expDecay(tb, 0.03)) * tb) * expDecay(tb, 0.12) * 0.45; l += k; r += k; }
+      const th = t % (beat / 2);
+      const h = hatF(rnd() * 2 - 1, 8000, 0.8).high * expDecay(th, 0.018) * 0.06;
+      l += h * 0.8; r += h * 1.2;
+      if (beatIdx === 1 || beatIdx === 3) { const sn = (rnd() * 2 - 1) * expDecay(tb, 0.05) * 0.08; l += sn; r += sn; }
+    }
+    voices.length = 0;
+    b.L[i] = l; b.R[i] = r;
+  }
+  const fi = Math.round(1.5 * SR), fo = Math.round(Math.min(4, dur / 5) * SR);
+  for (let i = 0; i < fi; i++) { const k = i / fi; b.L[i] *= k; b.R[i] *= k; }
+  for (let i = 0; i < fo; i++) { const k = i / fo; b.L[b.n - 1 - i] *= k; b.R[b.n - 1 - i] *= k; }
+  return normalize(reverb(b, 0.22, 1.3), -6);
+}
+
+/* ------------------------------------------------------------------ catálogo */
+
+const CATALOG = [
+  { id: 'whoosh-soft', category: 'whoosh', intensity: 2, duration: 0.75, use: 'Movimento espacial real na tela (slide, entrada de cartão, troca de cena). Discreto.', build: () => whoosh({ dur: 0.75, f0: 350, f1: 2600, f2: 700, seed: 7 }) },
+  { id: 'whoosh-fast', category: 'whoosh', intensity: 3, duration: 0.45, use: 'Whip/transição rápida ou entrada enérgica de título.', build: () => whoosh({ dur: 0.45, f0: 500, f1: 4200, f2: 1200, q: 1.1, seed: 8 }) },
+  { id: 'whoosh-air-long', category: 'whoosh', intensity: 2, duration: 1.4, use: 'Transição suave entre blocos ou capítulos.', build: () => whoosh({ dur: 1.4, f0: 250, f1: 1800, f2: 400, q: 1.8, seed: 9, air: 0.8 }) },
+  { id: 'tap-soft', category: 'tap', intensity: 1, duration: 0.22, use: 'Item de lista que aparece, logo que assenta, marcador.', build: () => tap({ freqs: [880, 2150], seed: 3 }) },
+  { id: 'tap-wood', category: 'tap', intensity: 2, duration: 0.22, use: 'Variação de toque para listas (alterne com tap-soft).', build: () => tap({ freqs: [520, 1350], decay: 0.045, seed: 4 }) },
+  { id: 'tap-glass', category: 'tap', intensity: 1, duration: 0.3, use: 'Terceira variação de toque, mais brilhante.', build: () => tap({ freqs: [1560, 3900], decay: 0.06, noise: 0.15, seed: 6 }) },
+  { id: 'click-dry', category: 'click', intensity: 1, duration: 0.07, use: 'Clique de interface, botão, seleção.', build: () => click({ seed: 5 }) },
+  { id: 'click-soft', category: 'click', intensity: 1, duration: 0.07, use: 'Clique mais grave e suave.', build: () => click({ tone: 1900, seed: 12 }) },
+  { id: 'ui-pop', category: 'pop', intensity: 2, duration: 0.2, use: 'Elemento de interface/bolha que surge; destaque de palavra.', build: () => pop({ seed: 9 }) },
+  { id: 'paper-swipe', category: 'paper', intensity: 2, duration: 0.55, use: 'Documento, cartão ou página que entra.', build: () => paper({ seed: 11 }) },
+  { id: 'impact-soft', category: 'impact', intensity: 3, duration: 1.4, use: 'Título que assenta, revelação de número; use com parcimônia.', build: () => impact({ seed: 13 }) },
+  { id: 'impact-deep', category: 'impact', intensity: 4, duration: 2.2, use: 'Clímax, abertura de capítulo importante. No máximo 1–2 por vídeo.', build: () => impact({ dur: 2.2, f0: 110, f1: 38, seed: 14, tail: 0.45, weight: 1.6 }) },
+  { id: 'riser-air', category: 'riser', intensity: 3, duration: 2.6, use: 'Tensão antes de uma revelação; termina no ponto do corte (alinhe o fim).', build: () => riser({ seed: 17 }) },
+  { id: 'chime-warm', category: 'chime', intensity: 2, duration: 2, use: 'Confirmação positiva, resultado alcançado.', build: () => chime({ seed: 19 }) },
+  { id: 'confirm-tone', category: 'chime', intensity: 1, duration: 0.7, use: 'Check/acerto curto; marca de "certo" em comparações.', build: () => twoTone({}) },
+  { id: 'stop-dry', category: 'ui', intensity: 2, duration: 0.3, use: 'Marca de "errado"/X, interrupção seca.', build: () => tap({ dur: 0.3, freqs: [180, 420], decay: 0.05, noise: 0.5, seed: 21, body: 1.2 }) },
+  { id: 'ambience-room', category: 'ambience', intensity: 1, duration: 30, variableDuration: true, use: 'Tom de sala sob B-roll sem som ou para colar cortes secos.', build: d => ambience({ dur: d || 30, kind: 'room' }) },
+  { id: 'ambience-air', category: 'ambience', intensity: 1, duration: 30, variableDuration: true, use: 'Ar/externo suave sob planos abertos.', build: d => ambience({ dur: d || 30, kind: 'air', seed: 31 }) },
+  { id: 'bed-calm', category: 'music', mood: 'calm', bpm: 72, intensity: 1, duration: 90, variableDuration: true, use: 'Fundo calmo para explicações e métodos (pads + arpejo leve).', build: d => musicBed({ dur: d || 90, bpm: 72, chords: [[57, 60, 64, 67], [53, 57, 60, 64], [48, 52, 55, 59], [55, 59, 62, 64]], arp: true, seed: 29 }) },
+  { id: 'bed-drive', category: 'music', mood: 'drive', bpm: 100, intensity: 2, duration: 90, variableDuration: true, use: 'Fundo confiante e pulsante para vídeos dinâmicos e shorts (bateria suave).', build: d => musicBed({ dur: d || 90, bpm: 100, chords: [[50, 57, 60, 65], [46, 53, 58, 62], [53, 57, 60, 64], [48, 55, 60, 64]], drums: true, seed: 41, brightness: 0.7 }) },
+  { id: 'bed-cinematic', category: 'music', mood: 'cinematic', bpm: 60, intensity: 2, duration: 120, variableDuration: true, use: 'Pads largos com drone grave para documentário e aberturas.', build: d => musicBed({ dur: d || 120, bpm: 60, chords: [[50, 57, 62, 65], [46, 53, 58, 62], [53, 57, 60, 65], [48, 55, 60, 64]], drone: true, seed: 53, brightness: 0.35 }) }
+];
+
+const BY_ID = new Map(CATALOG.map(s => [s.id, s]));
+const LIB_DIR = path.join(STORAGE_ROOT, 'library', 'sounds');
+
+function publicEntry(s) {
+  const { build, ...rest } = s;
+  return { ...rest, source: 'generated', license: 'Original — sintetizado localmente pelo Creative Studio (sem restrições de terceiros)' };
+}
+
+function list(filter = {}) {
+  let items = CATALOG.map(publicEntry);
+  if (filter.category) {
+    const cats = String(filter.category).split(',').map(s => s.trim()).filter(Boolean);
+    items = items.filter(s => cats.includes(s.category));
+  }
+  if (filter.mood) items = items.filter(s => s.mood === filter.mood);
+  if (Number.isFinite(+filter.maxIntensity)) items = items.filter(s => s.intensity <= +filter.maxIntensity);
+  return items;
+}
+
+function ffmpegPath() {
+  try { return require('../integrations/tool-locator').getToolCapabilities().ffmpeg?.path || null; } catch { return null; }
+}
+
+/**
+ * Garante o arquivo do som no cache da biblioteca e devolve seu caminho real.
+ * Trilhas e ambientes aceitam duração; trilhas longas são gravadas em AAC.
+ */
+function materialize(soundId, opts = {}) {
+  const s = BY_ID.get(soundId);
+  if (!s) {
+    const err = new Error(`Som inexistente na biblioteca: "${soundId}". Use sound_library_list.`);
+    err.code = 'SOUND_NOT_FOUND';
+    throw err;
+  }
+  fs.mkdirSync(LIB_DIR, { recursive: true });
+  const dur = s.variableDuration ? clamp(Math.round(Number(opts.duration) || s.duration), 5, 1200) : s.duration;
+  const stem = s.variableDuration ? `${s.id}-${dur}s` : s.id;
+  const wav = path.join(LIB_DIR, `${stem}.wav`);
+  const m4a = path.join(LIB_DIR, `${stem}.m4a`);
+  const long = s.variableDuration && dur > 20;
+  if (long && fs.existsSync(m4a)) return { file: m4a, fileName: path.basename(m4a), duration: dur, cached: true, loudness: measure(m4a) };
+  if (!long && fs.existsSync(wav)) return { file: wav, fileName: path.basename(wav), duration: dur, cached: true, loudness: measure(wav) };
+  const started = Date.now();
+  writeWav(wav, s.build(dur));
+  if (long) {
+    const ff = ffmpegPath();
+    if (ff) {
+      const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-c:a', 'aac', '-b:a', '192k', m4a], { windowsHide: true });
+      if (r.status === 0 && fs.existsSync(m4a)) { try { fs.unlinkSync(wav); } catch {} return { file: m4a, fileName: path.basename(m4a), duration: dur, cached: false, synthSeconds: (Date.now() - started) / 1000, loudness: measure(m4a) }; }
+    }
+  }
+  return { file: wav, fileName: path.basename(wav), duration: dur, cached: false, synthSeconds: (Date.now() - started) / 1000, loudness: measure(wav) };
+}
+
+/** Loudness integrada (LUFS) e pico do arquivo gerado, medidos uma vez e guardados ao lado do arquivo. */
+function measure(file) {
+  const meta = `${file}.json`;
+  try { return JSON.parse(fs.readFileSync(meta, 'utf8')); } catch {}
+  const ff = ffmpegPath();
+  if (!ff) return null;
+  const r = spawnSync(ff, ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  const txt = String(r.stderr || '');
+  const sum = txt.slice(txt.lastIndexOf('Summary:'));
+  const I = /I:\s*(-?[0-9.]+)\s*LUFS/.exec(sum);
+  const P = /Peak:\s*(-?[0-9.]+)\s*dBFS/.exec(sum);
+  const out = { integratedLufs: I && +I[1] > -69 ? +I[1] : null, truePeakDbfs: P ? +P[1] : null };
+  try { fs.writeFileSync(meta, JSON.stringify(out)); } catch {}
+  return out;
+}
+
+/** Instante (s) do pico de energia de um efeito curto — usado para alinhar o impacto ao corte. Determinístico. */
+const PEAK_CACHE = new Map();
+function peakTime(soundId) {
+  const s = BY_ID.get(soundId);
+  if (!s || s.variableDuration) return null;
+  if (PEAK_CACHE.has(soundId)) return PEAK_CACHE.get(soundId);
+  const buf = s.build(s.duration);
+  const win = Math.max(1, Math.round(SR * 0.01));
+  let best = 0, at = 0;
+  for (let i = 0; i + win <= buf.n; i += win) {
+    let e = 0;
+    for (let j = i; j < i + win; j++) e += buf.L[j] * buf.L[j] + buf.R[j] * buf.R[j];
+    if (e > best) { best = e; at = i; }
+  }
+  const t = Math.round(((at + win / 2) / SR) * 1000) / 1000;
+  PEAK_CACHE.set(soundId, t);
+  return t;
+}
+
+/** Nome da mídia no projeto para um som da biblioteca (estável: reaproveita a importação). */
+function projectMediaName(soundId, duration) {
+  const s = BY_ID.get(soundId);
+  const stem = s?.variableDuration ? `${soundId}-${clamp(Math.round(Number(duration) || s.duration), 5, 1200)}s` : soundId;
+  return `lib-${safeId(stem)}${s?.variableDuration && (Number(duration) || s.duration) > 20 ? '.m4a' : '.wav'}`;
+}
+
+module.exports = { SOUND_CATALOG: CATALOG, listSounds: list, materializeSound: materialize, measureSound: measure, projectMediaName, peakTime, LIB_DIR, publicEntry, getSound: id => BY_ID.get(id) };

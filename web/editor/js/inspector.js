@@ -3,9 +3,10 @@ import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, sel
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
+import { graphicSections } from './director.js';
 
-const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música' };
-const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)' };
+const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico' };
+const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)' };
 const TRANSITIONS = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
 const ANIMS = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
 const BLEND_LABEL = { normal: 'Normal', multiply: 'Multiplicar', screen: 'Tela', overlay: 'Sobrepor', darken: 'Escurecer', lighten: 'Clarear', 'color-dodge': 'Subexposição', 'color-burn': 'Superexposição', 'hard-light': 'Luz direta', 'soft-light': 'Luz suave', difference: 'Diferença', exclusion: 'Exclusão', hue: 'Matiz', saturation: 'Saturação', color: 'Cor', luminosity: 'Luminosidade', lighter: 'Adicionar' };
@@ -657,7 +658,7 @@ function projectPanel() {
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
       h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (aplicado na exportação)'),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(st.audioNormalize), onchange: e => commit({ type: 'setSettings', audioNormalize: e.target.checked }, 'Normalizar loudness') }), 'Normalizar loudness na exportação (-16 LUFS)'),
+      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(st.audioNormalize), onchange: e => commit({ type: 'setSettings', audioNormalize: e.target.checked }, 'Normalizar loudness') }), `Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`),
       h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: st.clippingProtection !== false, onchange: e => commit({ type: 'setSettings', clippingProtection: e.target.checked }, 'Proteção contra clipping') }), 'Proteção contra clipping (limiter)')
     ]),
     section('history', 'Histórico de Revisões', (historyCache?.items || []).slice(0, 40).map(r => {
@@ -711,7 +712,8 @@ function render() {
   headEl.replaceChildren(h('b', { title: clip.label }, count > 1 ? `${count} clipes selecionados` : (clip.label || clip.mediaName || 'Clipe')), h('span', { class: 'chip', style: { background: KIND_COLOR[kind], color: '#111' } }, KIND_LABEL[kind]));
   const secs = [];
   if (trackById(clip.trackId)?.locked) secs.push(h('div', { class: 'note', style: { padding: '0 12px' } }, 'A faixa deste clipe está bloqueada.'));
-  if (kind === 'audio' || kind === 'music') secs.push(audioSection(clip, kind), speedSection(clip, kind), kfSection(clip));
+  if (kind === 'graphic') secs.push(...graphicSections(clip, section), transformSection(clip, kind), compositeSection(clip), kfSection(clip), trackingSection(clip));
+  else if (kind === 'audio' || kind === 'music') secs.push(audioSection(clip, kind), speedSection(clip, kind), kfSection(clip));
   else if (kind === 'text' || kind === 'caption') secs.push(...textSection(clip, kind), transformSection(clip, kind), animationSection(clip), compositeSection(clip), kind === 'text' ? maskSection(clip) : null, kfSection(clip), trackingSection(clip));
   else {
     secs.push(transformSection(clip, kind), cropSection(clip));

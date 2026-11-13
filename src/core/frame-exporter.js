@@ -18,6 +18,7 @@ function loadCanvas() {
   if (canvasLib) return canvasLib;
   try {
     canvasLib = require('@napi-rs/canvas');
+    require('./fonts').registerBundledFonts(canvasLib);
   } catch (err) {
     throw new Error('Dependência "@napi-rs/canvas" ausente. Execute "npm install" na pasta do Creative Studio.');
   }
@@ -523,10 +524,13 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
     const all = ['[1:a]', ...audio.finals];
     let masterSuffix = '';
     if (audioNormalize) {
-      masterSuffix = ',loudnorm=I=-16:TP=-1.5:LRA=11';
-      if (clippingProtection) masterSuffix += ',alimiter=limit=0.95:attack=5:release=50';
+      const lt = Number.isFinite(Number(timeline.settings?.loudnessTarget)) ? Number(timeline.settings.loudnessTarget) : -16;
+      const tp = Number.isFinite(Number(timeline.settings?.truePeakMax)) ? Number(timeline.settings.truePeakMax) : -1.5;
+      masterSuffix = `,loudnorm=I=${lt}:TP=${tp}:LRA=11`;
+      // limitador no teto de pico do perfil (com 0,3 dB de folga para o encoder AAC)
+      if (clippingProtection) masterSuffix += `,alimiter=limit=${Math.min(0.95, Math.pow(10, (tp - 0.3) / 20)).toFixed(3)}:attack=5:release=50:level=disabled`;
     } else if (clippingProtection) {
-      masterSuffix = ',alimiter=limit=0.98:attack=5:release=50';
+      masterSuffix = ',alimiter=limit=0.98:attack=5:release=50:level=disabled';
     }
     filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
     args.push(

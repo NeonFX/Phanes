@@ -22,6 +22,7 @@ import {
   desktopOpenFile,
   cleanUiErrorMessage,
 } from './store.js';
+import { directorPanel } from './director.js';
 
 const EDITORIAL_TAGS = [
   { id: 'hook', label: 'Hook', tone: 'hook' },
@@ -66,6 +67,7 @@ const PHASE_LABELS = {
   needs_analysis: 'Aguardando análise',
   needs_plan: 'Aguardando plano',
   needs_apply: 'Aguardando montagem',
+  needs_pass: 'Passagens pendentes',
   needs_review: 'Aguardando revisão',
   needs_export: 'Pronto para exportar',
   exported: 'Exportado',
@@ -1464,12 +1466,13 @@ function buildOverviewTab() {
       h(
         'div',
         { class: 'agent-id-row' },
-        h('span', { class: 'muted' }, 'MCP · 104 ferramentas'),
+        h('span', { class: 'muted' }, 'MCP · 115 ferramentas'),
         h('code', { class: 'agent-id-code' }, state.projectId || '—'),
         h('button', { type: 'button', class: 'btn sm', onclick: () => copyText(state.projectId || '', 'ID copiado') }, svgIcon(SVG.copy, 12), h('span', {}, 'Copiar ID')),
         h('button', { type: 'button', class: 'btn sm', onclick: () => openDesktopSettings('mcp') }, 'Configurar MCP'),
       ),
     ),
+    h('div', { class: 'agent-section-card' }, directorPanel(st)),
   );
 }
 

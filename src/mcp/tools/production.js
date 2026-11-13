@@ -238,7 +238,7 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     }
 
     default:
-      return undefined;
+      return require('./director').executeDirectorTool(toolName, args, { clientName, transport });
   }
 }
 

@@ -959,7 +959,7 @@ class MediaIntelligenceService {
     const running = this.activeJob(id);
     if (running) return { job: this.publicJob(running), reused: true };
 
-    let medias = await mediaService.listMedia(id);
+    let medias = (await mediaService.listMedia(id)).filter(m => !/^lib-/.test(m.name)); // sons da biblioteca não são gravações
     if (Array.isArray(opts.mediaNames) && opts.mediaNames.length) {
       const wanted = [];
       for (const n of opts.mediaNames) wanted.push(await this.resolveMedia(id, n));
@@ -1555,6 +1555,8 @@ class MediaIntelligenceService {
     const medias = await mediaService.listMedia(id);
     const ann = this.loadAnnotations(id);
     const items = medias.map(m => {
+      // sons gerados pela biblioteca do Creative Studio não são gravações: não precisam de análise
+      if (/^lib-/.test(m.name)) return { mediaName: m.name, displayName: m.displayName || m.name, kind: m.kind, duration: m.duration || 0, analysis: 'library' };
       const fresh = this.freshness(id, m);
       const rec = fresh.record;
       const item = { mediaName: m.name, displayName: m.displayName || m.name, kind: m.kind, duration: m.duration || 0, width: m.width || null, height: m.height || null, fps: m.kind === 'video' ? m.fps : null, analysis: fresh.state };
@@ -1580,7 +1582,7 @@ class MediaIntelligenceService {
       return item;
     });
     const job = this.getJob(id);
-    const analyzed = items.filter(i => i.analysis === 'fresh').length;
+    const analyzed = items.filter(i => i.analysis === 'fresh' || i.analysis === 'library').length;
     return {
       projectId: id,
       analysisVersion: ANALYSIS_VERSION,

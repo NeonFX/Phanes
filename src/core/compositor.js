@@ -18,7 +18,7 @@
   'use strict';
 
   const VISUAL_TRACK_TYPES = ['video', 'overlay', 'text', 'caption'];
-  const OVERLAP_TRANSITIONS = ['dissolve', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom'];
+  const OVERLAP_TRANSITIONS = ['dissolve', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'whipleft', 'whipright', 'blurdissolve'];
   const TRANSITION_TYPES = ['none', 'dissolve', 'fade', ...OVERLAP_TRANSITIONS.slice(1), 'flash'];
   const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down'];
   const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'lighter'];
@@ -62,6 +62,20 @@
       animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
     }
   };
+
+  // Componentes gráficos nativos (src/core/graphics.js): require no Node, global CSGraphics no navegador.
+  let graphicsLib = null;
+  function graphics() {
+    if (graphicsLib) return graphicsLib;
+    try {
+      if (typeof module === 'object' && module.exports && typeof require === 'function') graphicsLib = require('./graphics');
+    } catch { /* sem módulo */ }
+    if (!graphicsLib && typeof self !== 'undefined' && self.CSGraphics) graphicsLib = self.CSGraphics;
+    if (!graphicsLib && typeof globalThis !== 'undefined' && globalThis.CSGraphics) graphicsLib = globalThis.CSGraphics;
+    return graphicsLib;
+  }
+
+  const KINETIC_MODES = ['none', 'highlight', 'reveal', 'pop', 'karaoke'];
 
   const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
@@ -262,7 +276,7 @@
       scale: prop(c, 'scale', lt),
       rotation: prop(c, 'rotation', lt),
       alpha: clamp(prop(c, 'opacity', lt)),
-      dx: 0, dy: 0, sm: 1, wipe: null, flash: 0
+      dx: 0, dy: 0, sm: 1, wipe: null, flash: 0, blur: 0
     };
 
     const vf = c.video || {};
@@ -299,7 +313,24 @@
         case 'wipeleft': case 'wiperight': case 'wipeup': case 'wipedown': st.wipe = { dir: tr.type.slice(4), p: e }; break;
         case 'zoom': st.alpha *= p; st.sm *= 0.55 + 0.45 * e; break;
         case 'flash': st.flash = 1 - p; break;
+        case 'whipleft': case 'whipright': {
+          const dir = tr.type === 'whipleft' ? 1 : -1;
+          const w = 1 - Math.pow(1 - p, 4);
+          st.dx += dir * (1 - w) * W * 0.9;
+          st.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+          break;
+        }
+        case 'blurdissolve': st.alpha *= p; st.blur = (1 - easeInOut(p)) * 18; break;
       }
+    }
+    if (layer.tail && (layer.tailType === 'whipleft' || layer.tailType === 'whipright')) {
+      const dir = layer.tailType === 'whipleft' ? -1 : 1;
+      const p = layer.tailP;
+      st.dx += dir * Math.pow(p, 2.2) * W * 0.9;
+      st.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+    }
+    if (layer.tail && layer.tailType === 'blurdissolve') {
+      st.blur = easeInOut(layer.tailP) * 18;
     }
     if (layer.tail && layer.tailType === 'zoom') {
       st.sm *= 1 + 0.5 * easeInOut(layer.tailP);
@@ -387,6 +418,11 @@
       ctx.fillStyle = hexToRgba(style.bgColor, num(style.bgOpacity, 0.8));
       roundRect(ctx, left, top, L.w, L.h, num(style.bgRadius, 8));
       ctx.fill();
+      if (style.bgBorderColor && num(style.bgBorderWidth) > 0) {
+        ctx.lineWidth = num(style.bgBorderWidth);
+        ctx.strokeStyle = hexToRgba(style.bgBorderColor, num(style.bgBorderOpacity, 0.35));
+        ctx.stroke();
+      }
     }
     let contentLeft = left + L.pad;
     if (L.bar) {
@@ -433,11 +469,133 @@
     try { ctx.letterSpacing = '0px'; } catch { /* sem suporte */ }
   }
 
+  /* ---------- Legendas cinéticas por palavra ---------- */
+
+  function isKinetic(clip) {
+    const mode = clip.style?.kinetic?.mode;
+    return Array.isArray(clip.words) && clip.words.length > 0 && mode && mode !== 'none' && KINETIC_MODES.includes(mode);
+  }
+
+  /**
+   * Layout palavra a palavra. A caixa tem o tamanho do bloco completo desde o primeiro quadro
+   * (não "cresce" conforme as palavras aparecem), para a legenda não tremer.
+   */
+  function layoutKinetic(ctx, clip, timeline) {
+    const style = clip.style || {};
+    const W = timeline.settings.width;
+    const size = num(style.fontSize, 56);
+    const maxW = W * clamp(num(style.maxWidth, 0.86), 0.1, 1);
+    const spacing = num(style.letterSpacing);
+    try { ctx.letterSpacing = spacing ? `${spacing}px` : '0px'; } catch { /* sem suporte */ }
+    const kin = style.kinetic || {};
+    const emphSize = size * clamp(num(kin.emphasisScale, 1), 0.6, 1.6);
+    const words = clip.words.map((w, i) => {
+      let text = String(w.w ?? w.word ?? '');
+      if (style.uppercase) text = text.toUpperCase();
+      const emph = Boolean(w.e);
+      const f = emph && kin.emphasisFont ? `${style.italic ? 'italic ' : ''}400 ${Math.max(4, emphSize)}px "${kin.emphasisFont}", "Segoe UI", Arial, sans-serif` : fontString(style, emph ? emphSize : size);
+      ctx.font = f;
+      return { i, text, t: num(w.t), d: Math.max(0.04, num(w.d, 0.3)), emph, font: f, width: ctx.measureText(text).width };
+    });
+    ctx.font = fontString(style, size);
+    // espaço mínimo de ~0,28em: a palavra ativa cresce um pouco e não pode encostar na vizinha
+    const space = Math.max(ctx.measureText(' ').width, size * 0.28);
+    for (let i = 0; i < words.length; i++) words[i].next = i + 1 < words.length ? words[i + 1].t : Infinity;
+    const lines = [];
+    let cur = [];
+    let cw = 0;
+    for (const w of words) {
+      if (cur.length && cw + space + w.width > maxW) { lines.push({ words: cur, width: cw }); cur = []; cw = 0; }
+      cw += (cur.length ? space : 0) + w.width;
+      cur.push(w);
+    }
+    if (cur.length) lines.push({ words: cur, width: cw });
+    const lh = num(style.lineHeight, 1.18);
+    let textW = 0;
+    for (const l of lines) textW = Math.max(textW, l.width);
+    const textH = lines.length * size * lh;
+    const pad = style.bgColor && num(style.bgOpacity, 0) > 0 ? num(style.bgPadding, 16) : 0;
+    return { kinetic: true, lines, words, space, size, lh, textW, textH, pad, bar: 0, w: textW + pad * 2, h: textH + pad * 2 };
+  }
+
+  function drawKinetic(ctx, clip, L, lt) {
+    const style = clip.style || {};
+    const kin = style.kinetic || {};
+    const mode = kin.mode;
+    const left = -L.w / 2;
+    const top = -L.h / 2;
+    if (L.pad > 0) {
+      ctx.fillStyle = hexToRgba(style.bgColor, num(style.bgOpacity, 0.8));
+      roundRect(ctx, left, top, L.w, L.h, num(style.bgRadius, 8));
+      ctx.fill();
+      if (style.bgBorderColor && num(style.bgBorderWidth) > 0) {
+        ctx.lineWidth = num(style.bgBorderWidth);
+        ctx.strokeStyle = hexToRgba(style.bgBorderColor, num(style.bgBorderOpacity, 0.35));
+        ctx.stroke();
+      }
+    }
+    const base = style.color || '#ffffff';
+    const active = kin.activeColor || '#E8B04B';
+    const emphColor = kin.emphasisColor || active;
+    const dim = clamp(num(kin.inactiveOpacity, 0.55));
+    const lead = num(kin.lead, 0.06); // a palavra acende ~2 quadros antes do som
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.lineJoin = 'round';
+    let y = top + L.pad;
+    for (const line of L.lines) {
+      const lineH = L.size * L.lh;
+      let x = left + L.pad + (style.align === 'left' ? 0 : style.align === 'right' ? L.textW - line.width : (L.textW - line.width) / 2);
+      const cy = y + lineH / 2;
+      for (const w of line.words) {
+        const on = lt >= w.t - lead;
+        const isActive = on && lt < Math.min(w.t + w.d, w.next - lead); // uma palavra ativa por vez
+        const appear = clamp((lt - (w.t - lead)) / 0.09);
+        let alpha = 1;
+        let scale = 1;
+        let dy = 0;
+        let fill = w.emph ? emphColor : base;
+        if (mode === 'highlight') { if (isActive) { fill = active; scale = 1 + num(kin.activeScale, 0.04); } }
+        else if (mode === 'karaoke') { if (!on) alpha = dim; else if (!w.emph) fill = active; }
+        else if (mode === 'reveal') { alpha = appear; dy = (1 - easeOut(appear)) * L.size * 0.18; }
+        else if (mode === 'pop') {
+          alpha = appear;
+          const q = clamp((lt - (w.t - lead)) / 0.16);
+          const back = 1 + 2.2 * Math.pow(q - 1, 3) + 1.2 * Math.pow(q - 1, 2);
+          scale = on ? 0.72 + 0.28 * back : 0.72;
+          if (isActive && !w.emph) fill = active;
+        }
+        if (alpha > 0.001) {
+          ctx.save();
+          ctx.globalAlpha *= alpha;
+          ctx.font = w.font;
+          ctx.translate(x + w.width / 2, cy + dy);
+          if (scale !== 1) ctx.scale(scale, scale);
+          const sw = num(style.strokeWidth);
+          if (sw > 0) { ctx.strokeStyle = style.strokeColor || '#000000'; ctx.lineWidth = sw * 2; ctx.strokeText(w.text, -w.width / 2, 0); }
+          const shBlur = num(style.shadowBlur);
+          if (style.shadowColor && (shBlur > 0 || num(style.shadowY))) {
+            ctx.shadowColor = hexToRgba(style.shadowColor, num(style.shadowOpacity, 0.6));
+            ctx.shadowBlur = shBlur * (L.shadowScale || 1);
+            ctx.shadowOffsetY = num(style.shadowY) * (L.shadowScale || 1);
+          }
+          ctx.fillStyle = fill;
+          ctx.fillText(w.text, -w.width / 2, 0);
+          ctx.restore();
+        }
+        x += w.width + L.space;
+      }
+      y += lineH;
+    }
+    try { ctx.letterSpacing = '0px'; } catch { /* sem suporte */ }
+  }
+
   /* ---------- Cor, efeitos, chroma key e máscara ---------- */
 
-  function filterString(clip, S) {
+  function filterString(clip, S, extraBlur) {
     const col = clip.color || {};
     const parts = [];
+    if (extraBlur > 0.2) parts.push(`blur(${(extraBlur * S).toFixed(2)}px)`);
     const b = num(col.brightness) / 100;
     const ex = num(col.exposure) / 100;
     const con = num(col.contrast) / 100;
@@ -576,13 +734,17 @@
     const { W, H, S, ox, oy } = vp;
     const st = evalState(timeline, layer);
     const isText = clip.type === 'text' || clip.type === 'caption';
+    const isGraphic = clip.type === 'graphic';
 
     let frame = null;
     let textLayout = null;
     let bw;
     let bh;
-    if (isText) {
-      textLayout = layoutText(ctx, clip, timeline);
+    if (isGraphic) {
+      bw = W;
+      bh = H;
+    } else if (isText) {
+      textLayout = isKinetic(clip) ? layoutKinetic(ctx, clip, timeline) : layoutText(ctx, clip, timeline);
       bw = textLayout.w;
       bh = textLayout.h;
     } else {
@@ -596,8 +758,9 @@
     const sc = Math.max(0.001, st.scale * st.sm);
     const cx = W / 2 + st.x + st.dx;
     const cy = H / 2 + st.y + st.dy;
-    const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2 + st.x, cy: H / 2 + st.y, w: bw * st.scale, h: bh * st.scale, rotation: st.rotation, tail: layer.tail, isText };
-    if ((!isText && !frame) || st.alpha <= 0.001) return box;
+    const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2 + st.x, cy: H / 2 + st.y, w: bw * st.scale, h: bh * st.scale, rotation: st.rotation, tail: layer.tail, isText, isGraphic };
+    if ((!isText && !isGraphic && !frame) || st.alpha <= 0.001) return box;
+    if (isGraphic && !graphics()) return box;
 
     const mask = clip.mask && clip.mask.enabled !== false && clip.mask.type ? clip.mask : null;
     const temp = num(clip.color?.temperature) / 100;
@@ -605,7 +768,7 @@
     const iso = Boolean(mask || temp || vig) && env.createCanvas;
     const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
 
-    if (!isText && clip.chromaKey && clip.chromaKey.enabled && env.createCanvas) {
+    if (!isText && !isGraphic && clip.chromaKey && clip.chromaKey.enabled && env.createCanvas) {
       frame = applyChromaKey(env, frame, clip.chromaKey);
     }
 
@@ -644,10 +807,14 @@
       tc.globalCompositeOperation = blend;
     }
     setLayerTransform(tc);
-    tc.filter = filterString(clip, S);
-    if (isText) {
+    tc.filter = filterString(clip, S, st.blur);
+    if (isGraphic) {
+      tc.translate(-W / 2, -H / 2);
+      graphics().draw(tc, clip, lt, W, H);
+    } else if (isText) {
       textLayout.shadowScale = S * sc;
-      drawTextBlock(tc, clip, textLayout);
+      if (textLayout.kinetic) drawKinetic(tc, clip, textLayout, lt);
+      else drawTextBlock(tc, clip, textLayout);
     } else {
       const tr = clip.transform || {};
       const cl = clamp(num(tr.cropLeft), 0, 0.95);
@@ -760,7 +927,7 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
+    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
     clamp, interpolateKeyframes, baseValue, prop, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     collectLayers, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame
   };

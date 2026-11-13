@@ -388,6 +388,12 @@ class TimelineEngine {
         if (op.clippingProtection !== undefined) {
           timeline.settings.clippingProtection = Boolean(op.clippingProtection);
         }
+        if (op.loudnessTarget !== undefined && Number.isFinite(Number(op.loudnessTarget))) {
+          timeline.settings.loudnessTarget = Math.min(-9, Math.max(-30, Number(op.loudnessTarget)));
+        }
+        if (op.truePeakMax !== undefined && Number.isFinite(Number(op.truePeakMax))) {
+          timeline.settings.truePeakMax = Math.min(-0.5, Math.max(-6, Number(op.truePeakMax)));
+        }
         return `Configurações atualizadas (${timeline.settings.aspectRatio} ${timeline.settings.width}x${timeline.settings.height} @ ${timeline.settings.fps}fps)`;
       }
 
@@ -477,6 +483,7 @@ class TimelineEngine {
           keyframes: {},
           notes: String(op.notes || '').slice(0, 300)
         };
+        if (op.pass) clip.pass = String(op.pass).slice(0, 20);
         const extra = {};
         for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey']) if (op[k] !== undefined) extra[k] = op[k];
         if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
@@ -641,8 +648,11 @@ class TimelineEngine {
             type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration,
             preset: ['caption', 'highlight', 'minimal'].includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : 'caption',
             style: { ...(op.style || {}), ...(item.style || {}), ...(op.fontFamily ? { fontFamily: op.fontFamily } : {}), ...(op.fontSize ? { fontSize: op.fontSize } : {}), ...(op.primaryColor ? { color: op.primaryColor } : {}) },
-            transform: item.transform || op.transform
+            transform: item.transform || op.transform,
+            words: item.words,
+            animation: item.animation || op.animation
           });
+          if (item.pass && timeline.clips.length > before) timeline.clips[timeline.clips.length - 1].pass = String(item.pass).slice(0, 20);
           if (op.sourceMedia && timeline.clips.length > before) timeline.clips[timeline.clips.length - 1].sourceMedia = String(op.sourceMedia).slice(0, 140);
           added++;
         }
@@ -718,6 +728,10 @@ class TimelineEngine {
         throw new Error(`Erro transacional na operação #${i + 1} (${operations[i]?.type || 'unknown'}): ${err.message}. Nenhuma alteração foi persistida.`);
       }
     }
+
+    // áudio separado (J/L-cut) acompanha o clipe de vídeo: se o vídeo foi removido, o áudio vinculado também sai
+    const ids = new Set(working.clips.map(c => c.id));
+    working.clips = working.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
 
     working.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
     working.revision = `revision-${working.revisionNumber}`;

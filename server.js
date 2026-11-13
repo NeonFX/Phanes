@@ -211,7 +211,8 @@ function getMimeType(fileName) {
       '.md': 'text/markdown; charset=utf-8',
       '.html': 'text/html; charset=utf-8',
       '.js': 'text/javascript; charset=utf-8',
-      '.css': 'text/css; charset=utf-8'
+      '.css': 'text/css; charset=utf-8',
+      '.woff2': 'font/woff2'
     }[ext] || 'application/octet-stream'
   );
 }
@@ -977,6 +978,14 @@ function createHttpServer(options = {}) {
       if (pathname === '/core/compositor.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
       }
+      if (pathname === '/core/graphics.js') {
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'graphics.js'), 'graphics.js');
+      }
+      if (pathname.startsWith('/core/fonts/')) {
+        const rel = pathname.slice('/core/fonts/'.length);
+        if (!/^[\w.-]+\.woff2$/.test(rel)) return sendError(res, 400, 'Fonte inválida');
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'assets', 'fonts', rel), rel);
+      }
 
       // 2b. Editor de Vídeo — projetos e modelos
       if (pathname === '/api/editor/projects' && req.method === 'GET') {
@@ -1614,6 +1623,16 @@ function createHttpServer(options = {}) {
         if (sub1 === 'production' && req.method === 'GET') {
           return sendJson(res, 200, await productionService.status(projectId, { activityLimit: Number(url.searchParams.get('activity')) || 40 }));
         }
+        // Diretor de IA: as mesmas tools MCP de estilo, gráficos, sons e evidência, chamadas pela interface
+        if (sub1 === 'director' && sub2 && req.method === 'POST') {
+          const allowed = ['style_list_profiles', 'style_apply_profile', 'style_save_profile', 'sound_library_place', 'graphics_add', 'review_get_evidence', 'speech_find_edit_candidates', 'media_get_overview'];
+          if (!allowed.includes(sub2)) return sendError(res, 404, 'Ação do diretor desconhecida');
+          const body = await readJsonBody(req);
+          const { executeDirectorTool } = require('./src/mcp/tools/director');
+          const out = await executeDirectorTool(sub2, { ...body, projectId }, { clientName: 'web-ui', transport: 'web' });
+          if (out && typeof out === 'object') { delete out._audio; if (!body.images) delete out._images; }
+          return sendJson(res, 200, out);
+        }
         if (sub1 === 'plans' && req.method === 'GET') {
           if (!sub2) return sendJson(res, 200, { plans: creativePlanService.list(projectId) });
           return sendJson(res, 200, creativePlanService.get(projectId, sub2));
@@ -1663,6 +1682,9 @@ function createHttpServer(options = {}) {
       }
 
       // 5. Rotas de Mídia, Upload e Jobs (Compatíveis com Web UI e fluxos existentes)
+      if (pathname === '/api/sound-library' && req.method === 'GET') {
+        return sendJson(res, 200, { sounds: require('./src/core/sound-library').listSounds({ category: url.searchParams.get('category') || undefined }) });
+      }
       if (pathname === '/api/media' && req.method === 'GET') {
         const pid = safeId(url.searchParams.get('project'));
         if (!pid) return sendError(res, 400, 'Projeto inválido');

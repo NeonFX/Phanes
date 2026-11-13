@@ -8,6 +8,15 @@
         "server.js"
       ],
       "port": 4177
+    },
+    {
+      "name": "creative-studio-test",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=C:/Users/cauam/AppData/Local/Temp/claude/a8eb95dfe6c3ecf5/e1cfe206-486b-4804-a618-c82c0da7ba0a/scratchpad/test.env",
+        "server.js"
+      ],
+      "port": 4188
     }
   ]
 }

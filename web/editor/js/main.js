@@ -8,6 +8,7 @@ import { mountInspector } from './inspector.js';
 import { openExport } from './exporter.js';
 import { initShortcuts, openShortcuts } from './shortcuts.js';
 import { renderHome } from './home.js';
+import { ensureFonts } from './director.js';
 
 const app = document.getElementById('app');
 let editorEl = null;
@@ -85,6 +86,7 @@ function buildEditor() {
 
   mountLibrary(library);
   mountPlayer(center);
+  ensureFonts(); // fontes do pacote (Inter, EB Garamond, JetBrains Mono) usadas por legendas e componentes
   mountInspector(inspector);
   mountTimeline(lower);
   initShortcuts();

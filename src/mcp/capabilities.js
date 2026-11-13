@@ -47,6 +47,23 @@ function getStudioCapabilities(forceRefresh = false) {
         requiresExplicitHumanApproval: true
       }
     },
+    director: {
+      workflow: ['A análise (media_analyze_project → media_get_overview)', 'B montagem (creative_plan_apply passes=["assembly"])', 'C visual (passes=["visual"])', 'D áudio (passes=["audio"])', 'E revisão (review_get_evidence + render_frame/render_preview) → correções → render_export'],
+      styleProfiles: require('../core/style-profiles').listProfiles(null).map(p => p.id),
+      graphicsComponents: Object.keys(require('../core/graphics').COMPONENTS),
+      soundLibrary: { count: require('../core/sound-library').SOUND_CATALOG.length, source: 'gerado localmente (sem licença de terceiros)' },
+      kineticCaptionModes: require('../core/compositor').KINETIC_MODES.filter(m => m !== 'none'),
+      cameraMoves: ['push-in', 'pull-out', 'punch-in', 'focus', 'pan-left', 'pan-right', 'ken-burns', 'drift'],
+      transitions: require('../core/compositor').TRANSITION_TYPES,
+      speechEditing: 'hesitações, gaguejos, correções ("quer dizer"), retomadas — heurísticas locais para PT e EN (speech_find_edit_candidates)',
+      internalModel: false
+    },
+    clientMediaSupport: {
+      textOnly: 'Tudo funciona por texto: transcrição com tempos por palavra, eventos de áudio/vídeo, metadados e evidência de revisão (review_get_evidence).',
+      images: 'Clientes com visão: folhas de contato em media_get_overview, media_get_storyboard, render_frame (times) e review_get_evidence (frames).',
+      video: 'Clientes que assistem vídeo: media_get_clip devolve o caminho do MP4 do trecho (gravação ou timeline).',
+      audio: 'Clientes que escutam: media_get_clip com includeAudio=true anexa o áudio do trecho (conteúdo de áudio MCP).'
+    },
     workspaceCount: state.workspaces.length,
     projectCount: state.projects.length
   };

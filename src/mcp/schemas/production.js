@@ -24,17 +24,19 @@ const SEGMENT_REF = 'Referência a material real: { segmentId } (de media_list_s
 
 const PLAN_PROPS = {
   title: { type: 'string' },
+  direction: { type: 'object', description: 'Direção do vídeo (Diretor de IA): { styleProfile (id de style_list_profiles), styleOverrides (ajustes do manifesto), audience, goal, pace, narrative, hook, effectsIntensity, visualIdentity, captionStrategy, music, ambience, broll, explainerMoments, tone, notes, colorGrade (false = não aplicar a cor do perfil) }. O perfil define formato, estilo de legenda, tema dos gráficos, mixagem e limites usados nos avisos.' },
+  graphics: { type: 'array', description: 'Componentes gráficos nativos (graphics_list_components): [{ id?, component, params, atItem + atWord (palavra/expressão dita no item; lead em s, padrão 0,25) | atItem/atBeat + offset | start, duration, trackId, transform, theme, rationale }]. Também podem ir dentro do item (structure[].items[].graphics).', items: { type: 'object' } },
   objective: { type: 'string', description: 'Objetivo do vídeo' },
   audience: { type: 'string', description: 'Público-alvo' },
   format: { type: 'object', description: '{ aspectRatio: "16:9"|"9:16"|"1:1", resolution: "720p"|"1080p"|"4k", fps: 24|30|60, targetDuration: segundos, platform }' },
   structure: {
     type: 'array',
-    description: `Estrutura narrativa em ordem: [{ id?, role: hook|intro|context|development|highlight|climax|cta|outro|other, title, purpose, items: [...] }]. Cada item é um trecho na faixa principal, na ordem em que aparece. ${SEGMENT_REF} Campos do item: id?, removeRanges [{start,end,reason}] (segundos da mídia a cortar de dentro do trecho), trimPauses (true = corta as pausas marcadas como "trim" pela análise, preservando as narrativas), speed, volume, muted, transition {type,duration} (entrada do item), framing {fit: contain|cover|fill, scale, x, y, cropTop…}, broll [{ segmentId|mediaName+start+end, at (segundos após o início do item), duration, volume, framing, transition }], title {text, preset, offset, duration}, rationale (justificativa editorial). Imagens usam "duration".`,
+    description: `Estrutura narrativa em ordem: [{ id?, role: hook|intro|context|development|highlight|climax|cta|outro|other, title, purpose, items: [...] }]. Cada item é um trecho na faixa principal, na ordem em que aparece. ${SEGMENT_REF} Campos do item: id?, removeRanges [{start,end,reason}] (segundos da mídia a cortar de dentro do trecho), trimPauses (true = corta as pausas marcadas como "trim" pela análise, preservando as narrativas), speed, volume, muted, transition {type,duration} (entrada do item), framing {fit: contain|cover|fill, scale, x, y, cropTop…}, broll [{ segmentId|mediaName+start+end, at (segundos após o início do item), duration, volume, framing, transition }], title {text, preset, offset, duration}, rationale (justificativa editorial). Imagens usam "duration". Montagem inteligente: fromText/toText (cita as palavras ditas: o trecho começa/termina exatamente nelas, sem timecode), snapToPhrases (bordas no silêncio entre frases), removeDisfluencies ("recommended" | "high" | "all" | [IDs de speech_find_edit_candidates]), audioLead (J-cut: o som do item entra N s antes da imagem) / audioLag (L-cut: o som do item anterior continua N s), camera {preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift, intensity 0–1, at | atWord, duration, point {x,y}}, graphics [...]; no B-roll: atWord (entra quando a palavra é dita), camera.`,
     items: { type: 'object' }
   },
-  audio: { type: 'array', description: 'Trilhas extras: [{ id?, role: music|sfx|voice, mediaName|segmentId, start (s na timeline) OU atItem/atBeat (+ align: "end", offset em s, pode ser negativo), sourceIn, sourceOut|duration, volume, fadeIn, fadeOut, syncPeak (SFX: alinha o pico do som ao ponto de corte), fitToVideo (música: corta no fim do vídeo; padrão true) }]', items: { type: 'object' } },
+  audio: { type: 'array', description: 'Trilhas extras: [{ id?, role: music|sfx|voice|ambience, library (id de sound_library_list: trilha/efeito gerado localmente) | mediaName|segmentId, atWord + atItem (efeito no instante da palavra), start (s na timeline) OU atItem/atBeat (+ align: "end", offset em s, pode ser negativo), sourceIn, sourceOut|duration, volume, fadeIn, fadeOut, syncPeak (SFX: alinha o pico do som ao ponto de corte), fitToVideo (música: corta no fim do vídeo; padrão true) }]', items: { type: 'object' } },
   titles: { type: 'array', description: 'Títulos/textos: [{ id?, text, preset: minimal|cinematic|highlight|lower-third|caption, start OU atItem/atBeat (+offset), duration, style, transform, animation }]', items: { type: 'object' } },
-  captions: { type: 'object', description: '{ mode: none|transcript|custom, stylePreset: caption|highlight|minimal, maxChars, style, transform, items [{text,start,duration}] (custom) }. "transcript" gera legendas a partir da transcrição já analisada, reposicionadas conforme os cortes.' },
+  captions: { type: 'object', description: '{ mode: none|transcript|custom, stylePreset: caption|highlight|minimal, maxChars, maxWords, kinetic: none|highlight|reveal|pop|karaoke (palavra a palavra, sincronizado com a fala), emphasis [palavras em destaque], useProfileStyle (padrão true com perfil), style, transform, items [{text,start,duration}] (custom) }. "transcript" gera legendas a partir da transcrição já analisada, reposicionadas conforme os cortes.' },
   compositions: { type: 'array', description: 'Composições de motion já criadas: [{ compositionId, start OU atItem/atBeat (+offset), duration, trackId }]', items: { type: 'object' } },
   markers: { type: 'array', description: 'Marcadores extras: [{ label, category, start OU atItem/atBeat (+offset) }]. Cada beat já gera um marcador de capítulo.', items: { type: 'object' } },
   rhythmMarkers: { type: 'object', description: '{ every: N } cria marcadores de ritmo a cada N batidas da música do plano (requer música analisada)' },
@@ -137,14 +139,16 @@ const PRODUCTION_TOOL_DEFINITIONS = [
   def('creative_plan_validate', 'Valida o plano contra o projeto real: mídias e segmentos existentes, timecodes dentro da duração, faixas compatíveis, transições e âncoras válidas, cortes no meio de palavras, trechos com problemas técnicos e duração estimada versus a meta. Devolve erros (bloqueiam a aplicação), avisos e a estimativa por beat.', {
     planId: { type: 'string' }
   }, ['planId']),
-  def('creative_plan_apply', 'Converte um plano válido em operações reais da timeline, em uma única transação: trechos na ordem narrativa, cortes internos, B-roll, áudio, títulos, legendas, composições, transições, enquadramento e marcadores de capítulo/ritmo. Os clipes ficam editáveis e têm IDs determinísticos (prefixo do plano): reaplicar substitui apenas os clipes do próprio plano. A revisão anterior fica como snapshot (timeline_restore_revision). Reaplicar a mesma revisão do plano não faz nada.', {
+  def('creative_plan_apply', 'Converte um plano válido em operações reais da timeline, em uma única transação por chamada (pode ser feito por passagens: montagem, visual, áudio): trechos na ordem narrativa, cortes internos, B-roll, áudio, títulos, legendas, composições, transições, enquadramento e marcadores de capítulo/ritmo. Os clipes ficam editáveis e têm IDs determinísticos (prefixo do plano): reaplicar substitui apenas os clipes do próprio plano. A revisão anterior fica como snapshot (timeline_restore_revision). Reaplicar a mesma revisão do plano não faz nada.', {
     planId: { type: 'string' },
     expectedRevision: { type: 'string', description: 'Revisão da timeline esperada (controle de concorrência)' },
     expectedPlanRevision: { type: 'number' },
     clearTimeline: { type: 'boolean', description: 'Esvaziar a timeline antes (montagem do zero). Padrão: mantém clipes que não são do plano.' },
     startAt: { type: 'number', description: 'Instante da timeline onde o plano começa (padrão 0)' },
     dryRun: { type: 'boolean', description: 'Devolve as operações que seriam aplicadas, sem alterar a timeline' },
-    force: { type: 'boolean', description: 'Reaplicar mesmo que esta revisão do plano já tenha sido aplicada (descarta ajustes feitos nos clipes do plano)' }
+    force: { type: 'boolean', description: 'Reaplicar mesmo que esta revisão do plano já tenha sido aplicada' },
+    discardManualEdits: { type: 'boolean', description: 'Ao reaplicar, descartar ajustes manuais feitos nos clipes do plano depois da última aplicação (padrão: preservar e listar em preservedEdits)' },
+    passes: { type: 'array', items: { type: 'string', enum: ['assembly', 'visual', 'audio'] }, description: 'Passagens a aplicar (padrão: todas). assembly = B montagem (cortes, B-roll, J/L, títulos, marcadores); visual = C (componentes, câmera, legendas, cor); audio = D (música, SFX, ambiente, ducking). Reaplicar uma passagem troca só os clipes dela.' }
   }, ['planId']),
 
   /* ------------------------------------------------------------ produção */
@@ -221,5 +225,9 @@ const PRODUCTION_TOOL_SCOPES = {
   qa_analyze_project: 'read',
   qa_analyze_export: 'read'
 };
+
+const { DIRECTOR_TOOL_DEFINITIONS, DIRECTOR_TOOL_SCOPES } = require('./director');
+PRODUCTION_TOOL_DEFINITIONS.push(...DIRECTOR_TOOL_DEFINITIONS);
+Object.assign(PRODUCTION_TOOL_SCOPES, DIRECTOR_TOOL_SCOPES);
 
 module.exports = { PRODUCTION_TOOL_DEFINITIONS, PRODUCTION_TOOL_SCOPES, HIDDEN_TOOLS };

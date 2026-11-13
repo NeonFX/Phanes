@@ -20,9 +20,16 @@ const { mediaService } = require('./media-service');
 const { mediaIntelligenceService: mi, mergeRanges } = require('./media-intelligence-service');
 const { productionService } = require('./production-service');
 const compositor = require('./compositor');
+const { speechEditingService: speech, fold } = require('./speech-editing');
+const styleProfiles = require('./style-profiles');
+const soundLibrary = require('./sound-library');
+const graphicsLib = require('./graphics');
+const { resolveDimensions } = require('./timeline-engine');
 
+/** Passagens de aplicação do plano (Passagem A = análise, E = revisão acontecem fora do plano). */
+const PASSES = ['assembly', 'visual', 'audio'];
 const BEAT_ROLES = ['hook', 'intro', 'context', 'development', 'highlight', 'climax', 'cta', 'outro', 'other'];
-const AUDIO_TRACK = { voice: 'a1', narration: 'a1', music: 'a2', sfx: 'a3' };
+const AUDIO_TRACK = { voice: 'a1', narration: 'a1', music: 'a2', sfx: 'a3', ambience: 'amb1' };
 const TEXT_PRESETS = ['minimal', 'cinematic', 'highlight', 'lower-third', 'caption'];
 const r3 = v => Math.round((Number(v) || 0) * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -31,6 +38,26 @@ const fin = v => v !== undefined && v !== null && v !== '' && Number.isFinite(+v
 
 function planError(message, code, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
+}
+
+/** Impressão do conteúdo editável de um clipe (chaves ordenadas): detecta ajustes manuais feitos depois de aplicar a passagem. */
+const CLIP_FIELDS = ['trackId', 'start', 'duration', 'inPoint', 'speed', 'mediaName', 'text', 'words', 'style', 'params', 'theme', 'component', 'transform', 'audio', 'effects', 'cameraMove', 'transitionIn', 'keyframes', 'mask'];
+function clipHash(cl) {
+  const canon = v => Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : v;
+  const pick = {};
+  for (const k of CLIP_FIELDS) if (cl[k] !== undefined) pick[k] = cl[k];
+  return require('node:crypto').createHash('sha1').update(JSON.stringify(canon(pick))).digest('hex').slice(0, 12);
+}
+
+/** Assinatura do conteúdo compilado de cada passagem: diz se uma passagem já aplicada ainda corresponde ao plano atual. */
+function passSignatures(c, plan) {
+  const h = v => require('node:crypto').createHash('sha1').update(JSON.stringify(v)).digest('hex').slice(0, 16);
+  const strip = arr => (arr || []).map(({ notes, label, ...x }) => x);
+  return {
+    assembly: h([plan.format || null, c.aspect, strip(c.main), strip(c.broll), c.titleClips, c.compClips, c.markers, c.jlOps]),
+    visual: h([strip(c.gfxClips), c.cameraOps, c.captions, c.capStyle, c.capTransform, c.profile?.color || null, plan.direction?.colorGrade ?? null]),
+    audio: h([strip(c.audioClips), c.profile?.audio?.music?.duckingDb ?? null])
+  };
 }
 
 class CreativePlanService {
@@ -79,6 +106,8 @@ class CreativePlanService {
       valid: plan.lastValidation && plan.lastValidation.planRevision === plan.revision ? plan.lastValidation.valid : null,
       appliedTimelineRevision: plan.appliedTimelineRevision || null,
       appliedPlanRevision: plan.appliedPlanRevision || null,
+      appliedPasses: Object.fromEntries(PASSES.map(x => [x, plan.appliedPasses?.[x] ? { planRevision: plan.appliedPasses[x].planRevision, current: plan.appliedPasses[x].planRevision === plan.revision, at: plan.appliedPasses[x].at } : null])),
+      direction: plan.direction ? { styleProfile: plan.direction.styleProfile || null, audience: plan.direction.audience || null, goal: plan.direction.goal || plan.direction.objective || null, pace: plan.direction.pace || plan.direction.rhythm || null } : null,
       createdAt: plan.createdAt,
       updatedAt: plan.updatedAt,
       updatedBy: plan.updatedBy
@@ -103,6 +132,45 @@ class CreativePlanService {
     if (input.mediaName || input.media) out.mediaName = str(input.mediaName || input.media, 200);
     for (const k of ['start', 'end', 'sourceIn', 'sourceOut', 'duration', 'speed', 'volume', 'fadeIn', 'fadeOut', 'offset', 'at']) if (fin(input[k])) out[k] = +input[k];
     if (input.muted !== undefined) out.muted = Boolean(input.muted);
+    if (input.library) out.library = str(input.library, 60);
+    for (const k of ['fromText', 'toText', 'atWord']) if (input[k]) out[k] = str(input[k], 240);
+    if (fin(input.lead)) out.lead = clamp(+input.lead, -2, 2);
+    return out;
+  }
+
+  normCamera(c) {
+    const src = typeof c === 'string' ? { preset: c } : c || {};
+    const out = { preset: str(src.preset || src.move || 'push-in', 20) };
+    for (const k of ['intensity', 'at', 'duration']) if (fin(src[k])) out[k] = +src[k];
+    if (src.atWord) out.atWord = str(src.atWord, 120);
+    if (src.point && typeof src.point === 'object') out.point = { x: clamp(+src.point.x || 0.5, 0, 1), y: clamp(+src.point.y || 0.5, 0, 1) };
+    return out;
+  }
+
+  normGraphic(g = {}) {
+    const out = { component: str(g.component || g.type, 40) };
+    if (g.id) out.id = safeId(String(g.id).slice(0, 40)) || undefined;
+    if (g.params && typeof g.params === 'object') out.params = JSON.parse(JSON.stringify(g.params));
+    if (g.theme && typeof g.theme === 'object') out.theme = g.theme;
+    for (const k of ['start', 'at', 'offset', 'duration', 'lead']) if (fin(g[k])) out[k] = +g[k];
+    for (const k of ['atItem', 'atBeat', 'trackId']) if (g[k]) out[k] = str(g[k], 60);
+    if (g.atWord) out.atWord = str(g.atWord, 120);
+    if (g.align === 'end') out.align = 'end';
+    if (g.transform && typeof g.transform === 'object') out.transform = g.transform;
+    if (g.rationale || g.reason) out.rationale = str(g.rationale || g.reason, 300);
+    return out;
+  }
+
+  normDirection(d = {}, prev = {}) {
+    const out = { ...(prev || {}) };
+    const sp = d.styleProfile || d.style || d.profile;
+    if (sp) out.styleProfile = safeId(String(sp).slice(0, 40));
+    if (d.styleOverrides && typeof d.styleOverrides === 'object') out.styleOverrides = JSON.parse(JSON.stringify(d.styleOverrides));
+    for (const k of ['audience', 'goal', 'objective', 'pace', 'rhythm', 'narrative', 'effectsIntensity', 'visualIdentity', 'captionStrategy', 'music', 'ambience', 'broll', 'explainerMoments', 'tone', 'hook', 'notes']) {
+      if (d[k] === undefined) continue;
+      out[k] = typeof d[k] === 'string' ? str(d[k], 1200) : JSON.parse(JSON.stringify(d[k]).slice(0, 6000) || 'null');
+    }
+    if (fin(d.targetDuration)) out.targetDuration = +d.targetDuration;
     return out;
   }
 
@@ -122,10 +190,19 @@ class CreativePlanService {
         if (b.framing && typeof b.framing === 'object') br.framing = b.framing;
         if (b.transition) br.transition = typeof b.transition === 'string' ? { type: b.transition } : { type: str(b.transition.type, 20), duration: fin(b.transition.duration) ? +b.transition.duration : undefined };
         if (b.rationale || b.reason) br.rationale = str(b.rationale || b.reason, 300);
+        if (b.camera) br.camera = this.normCamera(b.camera);
         return br;
       });
     }
     if (input.title) item.title = this.normTitle(typeof input.title === 'string' ? { text: input.title } : input.title);
+    if (input.removeDisfluencies !== undefined) {
+      const v = input.removeDisfluencies;
+      item.removeDisfluencies = Array.isArray(v) ? v.map(x => str(x, 60)).slice(0, 200) : ['recommended', 'high', 'all'].includes(v) ? v : v ? 'recommended' : false;
+    }
+    if (input.snapToPhrases !== undefined) item.snapToPhrases = Boolean(input.snapToPhrases);
+    if (input.camera) item.camera = this.normCamera(input.camera);
+    for (const k of ['audioLead', 'audioLag']) if (fin(input[k])) item[k] = clamp(+input[k], 0.04, 3);
+    if (Array.isArray(input.graphics)) item.graphics = input.graphics.slice(0, 20).map(g => this.normGraphic(g));
     return item;
   }
 
@@ -143,6 +220,8 @@ class CreativePlanService {
   normalize(input = {}, prev = {}) {
     const p = { ...prev };
     const set = (k, v) => { if (v !== undefined) p[k] = v; };
+    if (input.direction && typeof input.direction === 'object') p.direction = this.normDirection(input.direction, prev.direction);
+    if (Array.isArray(input.graphics)) p.graphics = input.graphics.slice(0, 150).map(g => this.normGraphic(g));
     set('title', str(input.title, 160));
     set('objective', str(input.objective, 1200));
     set('audience', str(input.audience, 600));
@@ -172,7 +251,7 @@ class CreativePlanService {
     if (Array.isArray(input.audio)) {
       p.audio = input.audio.slice(0, 60).map(a => {
         const e = this.normRef(a);
-        e.role = AUDIO_TRACK[a.role] ? a.role : 'music';
+        e.role = AUDIO_TRACK[a.role] ? a.role : a.library && soundLibrary.getSound(a.library)?.category !== 'music' ? (soundLibrary.getSound(a.library)?.category === 'ambience' ? 'ambience' : 'sfx') : 'music';
         if (a.id) e.id = safeId(String(a.id).slice(0, 40)) || undefined;
         for (const k of ['atBeat', 'atItem']) if (a[k]) e[k] = str(a[k], 60);
         if (a.align === 'end') e.align = 'end';
@@ -188,7 +267,11 @@ class CreativePlanService {
       p.captions = {
         mode: ['none', 'transcript', 'custom'].includes(c.mode) ? c.mode : 'none',
         stylePreset: ['caption', 'highlight', 'minimal'].includes(c.stylePreset) ? c.stylePreset : 'caption',
-        maxChars: fin(c.maxChars) ? clamp(+c.maxChars, 12, 90) : 42,
+        maxChars: fin(c.maxChars) ? clamp(+c.maxChars, 8, 90) : 42,
+        maxWords: fin(c.maxWords) ? clamp(Math.round(+c.maxWords), 1, 16) : undefined,
+        kinetic: compositor.KINETIC_MODES.includes(c.kinetic) ? c.kinetic : undefined,
+        emphasis: Array.isArray(c.emphasis) ? c.emphasis.map(x => str(x, 40)).slice(0, 200) : undefined,
+        useProfileStyle: c.useProfileStyle === false ? false : undefined,
         style: c.style && typeof c.style === 'object' ? c.style : undefined,
         transform: c.transform && typeof c.transform === 'object' ? c.transform : undefined,
         items: Array.isArray(c.items) ? c.items.slice(0, 600).map(i => ({ text: str(i.text, 300) || '', start: +i.start || 0, duration: fin(i.duration) ? +i.duration : fin(i.end) ? +i.end - (+i.start || 0) : 2.5 })) : undefined
@@ -357,20 +440,37 @@ class CreativePlanService {
    */
   async compile(projectId, plan, { startAt = 0 } = {}) {
     const timeline = timelineEngine.getTimeline(projectId);
-    const fps = plan.format?.fps || timeline.settings.fps || 30;
-    const aspect = plan.format?.aspectRatio || timeline.settings.aspectRatio || '16:9';
-    const [aw, ah] = aspect.split(':').map(Number);
-    const medias = await this.mediaMap(projectId);
     const errors = [];
     const warnings = [];
     const err = (code, message, where, extra) => errors.push({ code, severity: 'error', where, message, ...extra });
     const warn = (code, message, where, extra) => warnings.push({ code, severity: 'warning', where, message, ...extra });
     const info = (code, message, where, extra) => warnings.push({ code, severity: 'info', where, message, ...extra });
+    let profile = null;
+    if (plan.direction?.styleProfile) {
+      try { profile = styleProfiles.resolveProfile(plan.direction.styleProfile, plan.direction.styleOverrides, styleProfiles.workspaceOf(projectId)); }
+      catch (e) { err('STYLE_PROFILE_NOT_FOUND', e.message, 'direction.styleProfile'); }
+    }
+    const fps = plan.format?.fps || timeline.settings.fps || 30;
+    const aspect = plan.format?.aspectRatio || (profile?.formats?.[0]) || timeline.settings.aspectRatio || '16:9';
+    const resolution = plan.format?.resolution || timeline.settings.resolution || '1080p';
+    const [dimW, dimH] = resolveDimensions(aspect, resolution);
+    const dims = { width: dimW, height: dimH };
+    const [aw, ah] = aspect.split(':').map(Number);
+    const medias = await this.mediaMap(projectId);
+    const speechWarned = new Set();
     const T = f => r3(f / fps);
     const F = s => Math.round(s * fps);
     const pid = plan.id;
 
     const resolve = (ref, where, { needVisual = false, needAudio = false } = {}) => {
+      if (ref.library) {
+        const snd = soundLibrary.getSound(ref.library);
+        if (!snd) { err('SOUND_NOT_FOUND', `Som inexistente na biblioteca: "${ref.library}". Use sound_library_list (nunca invente arquivos).`, where); return null; }
+        if (needVisual) { err('MEDIA_HAS_NO_VIDEO', `"${ref.library}" é um som e não pode ir para uma faixa de vídeo.`, where); return null; }
+        const dur = snd.variableDuration ? clamp(Math.round(fin(ref.duration) ? +ref.duration : snd.duration), 5, 1200) : snd.duration;
+        const name = soundLibrary.projectMediaName(snd.id, dur);
+        return { media: { name, displayName: snd.id, duration: dur, audio: true }, mediaName: name, isImage: false, start: 0, end: dur, segment: null, library: snd.id, libraryDuration: dur, category: snd.category };
+      }
       let mediaName = ref.mediaName;
       let start = ref.start;
       let end = ref.end;
@@ -395,6 +495,15 @@ class CreativePlanService {
       const D = media.duration || 0;
       if (fin(ref.sourceIn)) start = +ref.sourceIn;
       if (fin(ref.sourceOut)) end = +ref.sourceOut;
+      let quote = null;
+      if (ref.fromText || ref.toText) {
+        if (!mi.loadRecord(projectId, media.name)?.transcript?.file) { err('QUOTE_WITHOUT_TRANSCRIPT', `"${media.name}" não tem transcrição; fromText/toText exigem media_analyze_project com transcrição.`, where); return null; }
+        const lo = segment ? segment.start - 0.05 : fin(ref.start) ? +ref.start - 0.05 : 0;
+        const hi = segment ? segment.end + 0.05 : fin(ref.end) ? +ref.end + 0.05 : 1e9;
+        const q = speech.findQuote(projectId, media.name, ref.fromText, ref.toText, { after: lo, before: hi });
+        if (!q) { err('QUOTE_NOT_FOUND', `Trecho citado não encontrado na fala de "${media.name}": "${ref.fromText || '…'}" → "${ref.toText || '…'}". Confira o texto exato com media_search_transcript ou media_get_transcript_range.`, where); return null; }
+        start = q.start; end = q.end; quote = q.text;
+      }
       if (!fin(start)) start = 0;
       if (!fin(end)) end = fin(ref.duration) && !ref.segmentId ? +start + +ref.duration * (ref.speed || 1) : D;
       start = +start; end = +end;
@@ -402,7 +511,7 @@ class CreativePlanService {
       end = Math.min(end, D);
       start = Math.max(0, start);
       if (!(end - start >= 0.08)) { err('EMPTY_RANGE', `Intervalo vazio ou invertido em "${media.name}": ${r3(start)}–${r3(end)}s.`, where); return null; }
-      return { media, mediaName: media.name, isImage: false, start, end, segment };
+      return { media, mediaName: media.name, isImage: false, start, end, segment, quote };
     };
 
     const transitionOf = (tr, where) => {
@@ -417,6 +526,29 @@ class CreativePlanService {
     const beatsOut = [];
     const itemPos = new Map(); // itemId -> { startF, endF }
     const beatPos = new Map();
+    const itemSrc = new Map(); // itemId -> trecho de origem resolvido
+    const disfluencyCuts = [];
+    const brollUse = [];
+    // tempo da mídia de origem (dentro de um item) -> quadro da timeline, respeitando os cortes internos
+    const mapSrc = (itemId, srcT) => {
+      for (const m of main) if (m.itemId === itemId && srcT >= m.srcIn - 0.001 && srcT <= m.srcOut + 0.001) return { clipId: m.clipId, f: m.startF + Math.round(((srcT - m.srcIn) / m.speed) * fps), part: m };
+      return null;
+    };
+    const wordF = (itemId, word, where) => {
+      const src = itemSrc.get(itemId);
+      if (!src || src.isImage) { warn('WORD_ANCHOR_UNAVAILABLE', `atWord "${word}" exige um item de vídeo com fala.`, where); return null; }
+      if (!mi.loadRecord(projectId, src.mediaName)?.transcript?.file) { if (!speechWarned.has(src.mediaName)) warn('WORD_ANCHOR_WITHOUT_TRANSCRIPT', `"${src.mediaName}" não tem transcrição; âncoras por palavra (atWord) foram ignoradas.`, where); speechWarned.add(src.mediaName); return null; }
+      // primeira ocorrência que sobreviveu aos cortes internos do item
+      let wt = speech.wordTime(projectId, src.mediaName, word, src.start, src.end);
+      if (!wt) { warn('WORD_NOT_FOUND', `A expressão "${word}" não é dita no trecho do item ${itemId}.`, where); return null; }
+      let m = mapSrc(itemId, wt.time);
+      for (let guard = 0; !m && wt && guard < 20; guard++) {
+        wt = speech.wordTime(projectId, src.mediaName, word, Math.max(wt.end, wt.time + 0.1), src.end);
+        if (wt) m = mapSrc(itemId, wt.time);
+      }
+      if (!m) { warn('WORD_CUT_OUT', `"${word}" só aparece em trechos removidos do item ${itemId}.`, where); return null; }
+      return { f: m.f, clipId: m.clipId, part: m.part, text: wt.text, srcTime: wt.time };
+    };
     let cursor = F(Math.max(0, +startAt || 0));
 
     if (!Array.isArray(plan.structure) || !plan.structure.some(b => b.items?.length)) {
@@ -429,6 +561,15 @@ class CreativePlanService {
         const where = `structure.${beat.id}.${item.id}`;
         const src = resolve(item, where, { needVisual: true });
         if (!src) continue;
+        if (item.snapToPhrases && !src.isImage) {
+          if (!mi.loadRecord(projectId, src.mediaName)?.transcript?.file) info('SNAP_WITHOUT_TRANSCRIPT', `snapToPhrases ignorado: "${src.mediaName}" não tem transcrição.`, where);
+          else {
+            const a = speech.snap(projectId, src.mediaName, src.start, 'in');
+            const b = speech.snap(projectId, src.mediaName, src.end, 'out');
+            if (b.time - a.time >= 0.1) { src.start = Math.max(0, a.time); src.end = Math.min(src.media.duration || b.time, b.time); }
+          }
+        }
+        itemSrc.set(item.id, src);
         const speed = clamp(fin(item.speed) ? +item.speed : 1, 0.1, 8);
         let parts;
         if (src.isImage) parts = [{ in: 0, out: src.end }];
@@ -439,7 +580,15 @@ class CreativePlanService {
             if (b - a > 0.02) cuts.push({ start: a, end: b });
             else warn('REMOVE_RANGE_OUTSIDE_ITEM', `removeRanges ${r.start}–${r.end}s está fora do trecho usado (${r3(src.start)}–${r3(src.end)}s) e foi ignorado. Os tempos são da mídia de origem.`, where);
           }
-          if (item.trimPauses) {
+          if (item.removeDisfluencies) {
+            if (!mi.loadRecord(projectId, src.mediaName)?.transcript?.file) info('DISFLUENCIES_WITHOUT_TRANSCRIPT', `removeDisfluencies ignorado: "${src.mediaName}" não tem transcrição.`, where);
+            else for (const r of speech.rangesToRemove(projectId, src.mediaName, src.start, src.end, item.removeDisfluencies)) {
+              const a = Math.max(src.start, r.start), b = Math.min(src.end, r.end);
+              if (b - a > 0.03 && a > src.start + 0.01 && b < src.end - 0.01) { cuts.push({ start: a, end: b }); disfluencyCuts.push({ item: item.id, ...r }); }
+            }
+          }
+          // sem valor explícito no item, vale o perfil de estilo (pacing.trimPauses)
+          if (item.trimPauses ?? (src.isImage ? false : profile?.pacing?.trimPauses)) {
             const rec = mi.loadRecord(projectId, src.mediaName);
             if (!rec) info('TRIM_PAUSES_WITHOUT_ANALYSIS', `trimPauses ignorado: "${src.mediaName}" não foi analisada.`, where);
             for (const p of rec?.pauses || []) {
@@ -488,7 +637,7 @@ class CreativePlanService {
             fadeIn: item.fadeIn, fadeOut: item.fadeOut,
             framing: item.framing, transition: pi === 0 ? tr : null,
             label: item.label || src.segment?.transcript?.text?.slice(0, 60) || src.media.displayName || src.mediaName,
-            notes: item.rationale || '', hasAudio: Boolean(src.media.audio)
+            notes: item.rationale || '', hasAudio: Boolean(src.media.audio), mediaDuration: src.media.duration
           });
           cursor += durF;
         });
@@ -499,13 +648,26 @@ class CreativePlanService {
           const bs = resolve(b, bw, { needVisual: true });
           if (!bs) continue;
           const bSpeed = clamp(fin(b.speed) ? +b.speed : 1, 0.1, 8);
-          const offF = F(Math.max(0, fin(b.at) ? +b.at : fin(b.offset) ? +b.offset : 0));
+          let offF = F(Math.max(0, fin(b.at) ? +b.at : fin(b.offset) ? +b.offset : 0));
+          if (b.atWord) {
+            const wa = wordF(item.id, b.atWord, bw);
+            if (wa) offF = Math.max(0, wa.f - itemStart + F(fin(b.lead) ? -b.lead : 0));
+          }
           const avail = cursor - itemStart - offF;
           if (avail <= 1) { warn('BROLL_OUTSIDE_ITEM', `B-roll começa após o fim do item (at=${b.at}s; o item dura ${T(cursor - itemStart)}s) e foi ignorado.`, bw); continue; }
           let durF = Math.max(1, Math.round((fin(b.duration) ? +b.duration : (bs.end - bs.start) / bSpeed) * fps));
           if (!bs.isImage) durF = Math.min(durF, Math.max(1, Math.floor(((bs.end - bs.start) / bSpeed) * fps)));
           if (durF > avail) { info('BROLL_CLAMPED', `B-roll encurtado para caber no item (${T(durF)}s → ${T(avail)}s).`, bw); durF = avail; }
+          if (durF < F(0.7)) warn('BROLL_TOO_SHORT', `B-roll de ${T(durF)}s é curto demais para ser lido (mínimo ~0,7 s).`, bw);
+          const maxB = profile?.broll?.maxSeconds;
+          if (maxB && T(durF) > maxB * 1.5) info('BROLL_LONGER_THAN_STYLE', `B-roll de ${T(durF)}s; o estilo "${profile.name}" sugere até ${maxB}s.`, bw);
+          if (!bs.isImage) {
+            const dup = brollUse.find(u => u.mediaName === bs.mediaName && Math.min(u.end, bs.start + (durF / fps) * bSpeed) - Math.max(u.start, bs.start) > 0.3);
+            if (dup && profile?.broll?.oncePerVideo !== false) warn('BROLL_REUSED', `O mesmo trecho de "${bs.mediaName}" já foi usado como B-roll em ${dup.where}.`, bw);
+            brollUse.push({ mediaName: bs.mediaName, start: bs.start, end: bs.start + (durF / fps) * bSpeed, where: bw });
+          }
           broll.push({
+            camera: b.camera, isBroll: true,
             clipId: `${pid}.${b.id}`, mediaName: bs.mediaName, isImage: bs.isImage, startF: itemStart + offF, durF,
             srcIn: bs.isImage ? 0 : bs.start, speed: bs.isImage ? 1 : bSpeed,
             volume: fin(b.volume) ? clamp(+b.volume, 0, 3) : 0, muted: b.muted !== undefined ? b.muted : !(fin(b.volume) && +b.volume > 0),
@@ -549,7 +711,13 @@ class CreativePlanService {
 
     const audioClips = [];
     let hasMusic = false;
-    for (const a of plan.audio || []) {
+    const voiceLufs = (() => {
+      const vals = [...new Set(main.filter(m => m.hasAudio && !m.muted).map(m => m.mediaName))].map(n => mi.loadRecord(projectId, n)?.audio?.loudness?.integratedLufs).filter(Number.isFinite);
+      return vals.length ? vals.sort((a, b) => a - b)[Math.floor(vals.length / 2)] : null;
+    })();
+    for (const a0 of plan.audio || []) {
+      const snd = a0.library ? soundLibrary.getSound(a0.library) : null;
+      const a = snd?.variableDuration && !fin(a0.duration) ? { ...a0, duration: Math.max(5, Math.ceil(totalF / fps) + 1) } : a0;
       const where = `audio.${a.id}`;
       const src = resolve(a, where, { needAudio: true });
       if (!src) continue;
@@ -559,10 +727,16 @@ class CreativePlanService {
       let srcIn = src.start;
       let durF = Math.max(1, Math.round((fin(a.duration) ? +a.duration : (src.end - src.start) / speed) * fps));
       durF = Math.min(durF, Math.max(1, Math.floor(((src.end - srcIn) / speed) * fps)));
+      if (a.atWord) {
+        const owner = a.atItem;
+        const wa = owner ? wordF(owner, a.atWord, where) : null;
+        if (!owner) err('ANCHOR_NOT_FOUND', 'atWord exige atItem.', where);
+        if (wa) f = wa.f + F(fin(a.offset) ? +a.offset : 0);
+      }
       if (a.syncPeak) {
         // alinha o pico do efeito sonoro ao ponto de corte
-        const rec = mi.loadRecord(projectId, src.mediaName);
-        const pk = rec?.audio?.maxPeakTime;
+        const rec = src.library ? null : mi.loadRecord(projectId, src.mediaName);
+        const pk = src.library ? soundLibrary.peakTime(src.library) : rec?.audio?.maxPeakTime;
         if (fin(pk) && pk >= srcIn && pk <= src.end) f -= Math.round(((pk - srcIn) / speed) * fps);
         else info('SYNC_PEAK_UNAVAILABLE', `syncPeak ignorado: "${src.mediaName}" não tem pico medido (analise a mídia).`, where);
       }
@@ -572,14 +746,136 @@ class CreativePlanService {
         if (a.fitToVideo !== false && totalF > 0 && f + durF > totalF) durF = Math.max(1, totalF - f);
       }
       if (durF < 1 || (totalF > 0 && f >= totalF)) { warn('AUDIO_AFTER_END', `O áudio "${a.id}" começa depois do fim do vídeo e foi ignorado.`, where); continue; }
+      let volume = fin(a.volume) ? clamp(+a.volume, 0, 3) : null;
+      let mixNote;
+      if (volume === null && a.role === 'music') {
+        // nível pela meta do estilo: música N dB abaixo da voz durante a fala (já contando o ducking)
+        const musicLufs = src.library ? soundLibrary.getSound(src.library) && this.libraryLoudness(src.library, src.libraryDuration) : mi.loadRecord(projectId, src.mediaName)?.audio?.loudness?.integratedLufs;
+        const under = profile?.audio?.music?.levelUnderVoiceDb ?? 12;
+        const duck = Math.abs(plan.ducking?.reductionDb ?? profile?.audio?.music?.duckingDb ?? -12);
+        if (Number.isFinite(musicLufs) && Number.isFinite(voiceLufs)) {
+          volume = clamp(Math.pow(10, ((voiceLufs - under + duck) - musicLufs) / 20), 0.02, 1.5);
+          mixNote = `volume calculado: voz ${voiceLufs} LUFS, música ${musicLufs} LUFS, alvo ${under} dB abaixo da voz com ducking de ${duck} dB`;
+        } else volume = 0.3;
+      }
+      if (volume === null) volume = a.role === 'sfx' && src.library ? 0.5 : a.role === 'ambience' ? (profile?.audio?.ambience?.level ?? 0.12) : 1;
+      const prof = profile?.audio?.music || {};
       audioClips.push({
-        clipId: `${pid}.${a.id}`, role: a.role, trackId: AUDIO_TRACK[a.role], mediaName: src.mediaName, startF: f, durF, srcIn, speed,
-        volume: fin(a.volume) ? clamp(+a.volume, 0, 3) : a.role === 'music' ? 0.3 : 1,
-        fadeIn: fin(a.fadeIn) ? +a.fadeIn : a.role === 'music' ? 0.5 : 0,
-        fadeOut: fin(a.fadeOut) ? +a.fadeOut : a.role === 'music' ? 1.5 : 0,
-        label: `${a.role === 'music' ? 'Música' : a.role === 'sfx' ? 'SFX' : 'Voz'} · ${src.media.displayName || src.mediaName}`, notes: a.rationale || ''
+        clipId: `${pid}.${a.id}`, role: a.role, trackId: AUDIO_TRACK[a.role], mediaName: src.mediaName, startF: f, durF, srcIn, speed, library: src.library, libraryDuration: src.libraryDuration, category: src.category,
+        volume: r3(volume), mixNote,
+        fadeIn: fin(a.fadeIn) ? +a.fadeIn : a.role === 'music' ? (prof.fadeIn ?? 0.5) : a.role === 'ambience' ? 1 : 0,
+        fadeOut: fin(a.fadeOut) ? +a.fadeOut : a.role === 'music' ? (prof.fadeOut ?? 1.5) : a.role === 'ambience' ? 1 : 0,
+        label: `${a.role === 'music' ? 'Música' : a.role === 'sfx' ? 'SFX' : a.role === 'ambience' ? 'Ambiente' : 'Voz'} · ${src.media.displayName || src.mediaName}`, notes: a.rationale || ''
       });
     }
+
+    // componentes gráficos nativos (itens e lista geral)
+    const theme = profile ? styleProfiles.graphicsTheme(profile) : undefined;
+    const gfxClips = [];
+    const gfxSpecs = [];
+    for (const beat of plan.structure || []) for (const item of beat.items || []) for (const g of item.graphics || []) gfxSpecs.push({ g, item });
+    for (const g of plan.graphics || []) gfxSpecs.push({ g, item: null });
+    gfxSpecs.forEach(({ g, item }, gi) => {
+      const gid = g.id || `g${gi + 1}`;
+      const where = item ? `structure.${item.id}.graphics.${gid}` : `graphics.${gid}`;
+      const comp = graphicsLib.COMPONENTS[g.component];
+      if (!comp) { err('COMPONENT_UNKNOWN', `Componente gráfico desconhecido: "${g.component}". Disponíveis: ${Object.keys(graphicsLib.COMPONENTS).join(', ')}.`, where); return; }
+      let f = null;
+      const ownerItem = item ? item.id : g.atItem;
+      if (g.atWord) {
+        if (!ownerItem) { err('ANCHOR_NOT_FOUND', 'atWord exige atItem (ou o gráfico dentro de um item).', where); return; }
+        const wa = wordF(ownerItem, g.atWord, where);
+        if (!wa) return;
+        f = wa.f - F(fin(g.lead) ? +g.lead : 0.25) + F(fin(g.offset) ? +g.offset : 0);
+      } else if (item) {
+        const ip = itemPos.get(item.id);
+        if (!ip) return;
+        f = ip.startF + F(fin(g.at) ? +g.at : fin(g.offset) ? +g.offset : fin(g.start) ? +g.start : 0);
+      } else {
+        f = anchor(g, where);
+        if (f === null) return;
+      }
+      f = Math.max(0, f);
+      const durF = Math.max(F(0.5), F(fin(g.duration) ? +g.duration : comp.defaultDuration));
+      if (totalF > 0 && f >= totalF) { warn('GRAPHIC_AFTER_END', `O componente ${gid} começa depois do fim do vídeo.`, where); return; }
+      let params;
+      try { params = graphicsLib.normalizeParams(comp.id, g.params || {}); } catch (e) { err('COMPONENT_PARAMS_INVALID', e.message, where); return; }
+      const unknown = graphicsLib.unknownParams(comp.id, g.params);
+      if (unknown.length) warn('COMPONENT_PARAM_UNKNOWN', `"${comp.id}" não tem o(s) parâmetro(s) ${unknown.join(', ')} (ignorados). Válidos: ${Object.keys(comp.params).join(', ')}.`, where);
+      if (profile?.graphics?.avoid?.includes(comp.id)) info('COMPONENT_OFF_STYLE', `"${comp.id}" não combina com o estilo "${profile.name}" (lista "avoid").`, where);
+      gfxClips.push({ clipId: `${pid}.gfx-${gid}`, component: comp.id, category: comp.category, params, theme: g.theme || theme, startF: f, durF: Math.min(durF, totalF > 0 ? Math.max(F(0.5), totalF - f) : durF), trackId: g.trackId, transform: g.transform, label: comp.label, notes: g.rationale || '', userY: g.params?.y });
+    });
+    gfxClips.sort((a, b) => a.startF - b.startF);
+    for (let i = 1; i < gfxClips.length; i++) {
+      const a = gfxClips[i - 1], b = gfxClips[i];
+      const heavy = x => ['data', 'explainer'].includes(x.category) || x.component === 'chapter-card';
+      if (b.startF < a.startF + a.durF && heavy(a) && heavy(b)) warn('GRAPHICS_OVERLAP', `"${a.clipId}" e "${b.clipId}" ocupam a tela ao mesmo tempo (${T(b.startF)}s).`, b.clipId);
+      else if (b.startF < a.startF + a.durF) info('GRAPHICS_SIMULTANEOUS', `"${a.clipId}" e "${b.clipId}" se sobrepõem por ${r3(T(a.startF + a.durF - b.startF))}s em ${T(b.startF)}s; confira se disputam atenção.`, b.clipId);
+      const minGap = profile?.graphics?.minGapSeconds;
+      if (minGap && b.startF - (a.startF + a.durF) >= 0 && b.startF - (a.startF + a.durF) < F(minGap) * 0.5) info('GRAPHICS_TOO_CLOSE', `Pouco respiro entre "${a.clipId}" e "${b.clipId}" (estilo sugere ≥ ${minGap}s).`, b.clipId);
+    }
+    if (profile && totalF > 0) {
+      const perMin = gfxClips.length / Math.max(1, T(totalF) / 60);
+      if (perMin > profile.graphics.maxPerMinute * 1.25) warn('GRAPHICS_DENSITY_HIGH', `${gfxClips.length} componente(s) em ${r3(T(totalF))}s (${r3(perMin)}/min); o estilo "${profile.name}" sugere até ${profile.graphics.maxPerMinute}/min.`, 'graphics');
+    }
+
+    // movimentos de câmera (itens e B-roll)
+    const cameraOps = [];
+    const addCamera = (cam, itemId, partList, where) => {
+      if (!cam || !partList.length) return;
+      let f;
+      if (cam.atWord) { const wa = wordF(itemId, cam.atWord, where); if (!wa) return; f = wa.f - F(0.08); }
+      else f = partList[0].startF + F(fin(cam.at) ? +cam.at : 0);
+      const part = partList.find(p0 => f >= p0.startF && f < p0.startF + p0.durF) || partList[0];
+      const local = Math.max(0, (f - part.startF) / fps);
+      const remaining = part.durF / fps - local;
+      const dflt = cam.preset === 'punch-in' ? Math.min(remaining, 1.8) : remaining;
+      cameraOps.push({ type: 'applyCameraMove', clipId: part.clipId, preset: cam.preset, intensity: fin(cam.intensity) ? +cam.intensity : (cam.preset === 'punch-in' ? profile?.camera?.punchIn?.intensity : profile?.camera?.pushIn?.intensity) ?? 0.4, at: r3(local), duration: r3(Math.max(0.2, Math.min(remaining, fin(cam.duration) ? +cam.duration : dflt))), point: cam.point });
+    };
+    for (const beat of plan.structure || []) for (const item of beat.items || []) {
+      if (item.camera) addCamera(item.camera, item.id, main.filter(m => m.itemId === item.id), `structure.${item.id}.camera`);
+    }
+    for (const b of broll) if (b.camera) cameraOps.push({ type: 'applyCameraMove', clipId: b.clipId, preset: b.camera.preset, intensity: fin(b.camera.intensity) ? +b.camera.intensity : 0.4, at: 0, duration: r3(b.durF / fps), point: b.camera.point });
+    const punches = cameraOps.filter(o => o.preset === 'punch-in').length;
+    if (profile && totalF > 0 && punches / Math.max(1, T(totalF) / 60) > profile.camera.punchIn.perMinute * 1.5) warn('CAMERA_DENSITY_HIGH', `${punches} punch-in(s) em ${r3(T(totalF))}s; o estilo sugere até ${profile.camera.punchIn.perMinute}/min.`, 'camera');
+
+    // J-cuts e L-cuts
+    const jlOps = [];
+    const order = [];
+    for (const beat of plan.structure || []) for (const item of beat.items || []) if (itemPos.has(item.id)) order.push(item);
+    order.forEach((item, idx) => {
+      const mode = item.audioLead ? 'J' : item.audioLag ? 'L' : null;
+      if (!mode) return;
+      const where = `structure.${item.id}`;
+      const first = main.find(m => m.itemId === item.id);
+      const prevItem = order[idx - 1];
+      const prevLast = prevItem ? [...main].reverse().find(m => m.itemId === prevItem.id) : null;
+      if (!first || !prevLast || prevLast.startF + prevLast.durF !== first.startF) { warn('JL_WITHOUT_PREVIOUS', `${mode}-cut ignorado: o item ${item.id} não vem logo depois de outro trecho na faixa principal.`, where); return; }
+      if (!first.hasAudio || !prevLast.hasAudio || first.isImage || prevLast.isImage) { warn('JL_WITHOUT_AUDIO', `${mode}-cut ignorado: os dois trechos precisam ter áudio.`, where); return; }
+      if (first.transition) info('JL_WITH_TRANSITION', `${mode}-cut combinado com transição em ${item.id}; confira o resultado.`, where);
+      // material disponível: J precisa de áudio antes da entrada do item; L precisa de áudio depois da saída do anterior
+      const want = item.audioLead || item.audioLag;
+      const handle = mode === 'J' ? first.srcIn / (first.speed || 1) : (fin(prevLast.mediaDuration) ? (prevLast.mediaDuration - prevLast.srcOut) / (prevLast.speed || 1) : want);
+      const offset = r3(Math.min(want, handle));
+      if (offset < 0.04) { warn('JL_NO_HANDLE', `${mode}-cut ignorado em ${item.id}: não há material ${mode === 'J' ? `antes de ${r3(first.srcIn)}s em "${first.mediaName}"` : `depois de ${r3(prevLast.srcOut)}s em "${prevLast.mediaName}"`} para ${mode === 'J' ? 'antecipar' : 'estender'} o áudio. Use ${mode === 'J' ? 'audioLag no item anterior ou comece o item mais cedo' : 'audioLead neste item'}.`, where); return; }
+      if (offset < want - 0.01) info('JL_SHORTENED', `${mode}-cut em ${item.id} reduzido de ${want}s para ${offset}s (material disponível).`, where);
+      jlOps.push({ type: 'jlCut', clipId: first.clipId, mode, offset });
+    });
+
+    // faixas de SFX sem sobreposição (efeitos próximos vão para faixas extras) e validadores sonoros
+    const lanes = {};
+    for (const a of audioClips.filter(x => x.role === 'sfx').sort((x, y) => x.startF - y.startF)) {
+      let lane = 0;
+      while ((lanes[lane] || []).some(o => a.startF < o.startF + o.durF && o.startF < a.startF + a.durF)) lane++;
+      (lanes[lane] = lanes[lane] || []).push(a);
+      if (lane > 0) a.trackId = `a3${String.fromCharCode(97 + lane)}`;
+    }
+    const sfx = audioClips.filter(x => x.role === 'sfx').sort((x, y) => x.startF - y.startF);
+    for (let i = 2; i < sfx.length; i++) {
+      if (sfx[i].mediaName === sfx[i - 1].mediaName && sfx[i].mediaName === sfx[i - 2].mediaName) { warn('SFX_REPEATED_FILE', `O mesmo efeito "${sfx[i].mediaName}" toca 3 vezes seguidas; alterne arquivos (ex.: tap-soft, tap-wood, tap-glass).`, sfx[i].clipId); break; }
+    }
+    if (profile && totalF > 0 && sfx.length / Math.max(1, T(totalF) / 60) > (profile.audio?.sfx?.perMinuteMax || 6) * 1.25) warn('SFX_DENSITY_HIGH', `${sfx.length} efeito(s) sonoro(s) em ${r3(T(totalF))}s; o estilo sugere até ${profile.audio.sfx.perMinuteMax}/min.`, 'audio');
+    for (const a of sfx) if (a.category && profile?.audio?.sfx?.avoid?.includes(a.category)) info('SFX_OFF_STYLE', `Efeito da categoria "${a.category}" fora do estilo "${profile.name}".`, a.clipId);
 
     const compClips = [];
     if (plan.compositions?.length) {
@@ -598,6 +894,66 @@ class CreativePlanService {
     // legendas
     let captions = [];
     const cap = plan.captions || { mode: 'none' };
+    const capKinetic = cap.kinetic ?? (profile && cap.useProfileStyle !== false ? profile.captions?.kinetic : undefined) ?? 'none';
+    const capMaxWords = cap.maxWords || (profile && cap.useProfileStyle !== false ? profile.captions?.maxWords : 0) || 0;
+    const capMaxChars = cap.maxChars && plan.captions?.maxChars !== 42 ? cap.maxChars : (profile?.captions?.maxChars || cap.maxChars || 42);
+    const wordLevel = cap.mode === 'transcript' && (capKinetic !== 'none' || capMaxWords > 0);
+    let capStyle = cap.style;
+    let capTransform = cap.transform;
+    if (profile && cap.useProfileStyle !== false && cap.mode !== 'none') {
+      const cs = styleProfiles.captionStyle(profile, dims);
+      capStyle = { ...cs.style, ...(cap.style || {}) };
+      capTransform = cap.transform || cs.transform;
+    }
+    if (capKinetic !== 'none') capStyle = { ...(capStyle || {}), kinetic: { ...(capStyle?.kinetic || {}), mode: capKinetic } };
+    if (wordLevel) {
+      const emph = new Set((cap.emphasis || []).map(w => fold(w).replace(/[^\w%$]/g, '')));
+      const autoNumbers = (profile?.captions?.emphasisRatio || 0) > 0;
+      const all = [];
+      const missing = new Set();
+      const wsources = [
+        ...main.filter(m => !m.isImage && !m.muted && m.hasAudio),
+        ...audioClips.filter(a => a.role === 'voice' || a.role === 'narration').map(a => ({ ...a, srcOut: a.srcIn + (a.durF / fps) * a.speed }))
+      ];
+      for (const c of wsources) {
+        const rec = mi.loadRecord(projectId, c.mediaName);
+        if (!rec?.transcript?.file) { missing.add(c.mediaName); continue; }
+        const t0 = c.startF / fps, t1 = (c.startF + c.durF) / fps;
+        for (const w of mi.wordsInRange(projectId, c.mediaName, c.srcIn, c.srcOut)) {
+          const ts = Math.max(t0, t0 + (w.start - c.srcIn) / c.speed);
+          const te = Math.min(t1, t0 + (w.end - c.srcIn) / c.speed);
+          if (te - ts < 0.02) continue;
+          const tok = fold(w.word).replace(/[^\w%$]/g, '');
+          all.push({ text: String(w.word).trim(), ts, te, clip: c.clipId, e: emph.has(tok) || (autoNumbers && /\d/.test(tok)) });
+        }
+      }
+      if (missing.size) warn('TRANSCRIPT_MISSING', `Sem transcrição para: ${[...missing].join(', ')}. Execute media_analyze_project (transcribe=true) para legendar esses trechos.`, 'captions');
+      all.sort((a, b) => a.ts - b.ts);
+      const maxW = capMaxWords || 7;
+      let cur = [];
+      const flush = () => {
+        if (!cur.length) return;
+        const start = cur[0].ts;
+        const end = cur[cur.length - 1].te + 0.08;
+        captions.push({ text: cur.map(w => w.text).join(' '), start: r3(start), duration: r3(Math.max(0.3, end - start)), words: cur.map(w => ({ w: w.text, t: r3(w.ts - start), d: r3(Math.max(0.05, w.te - w.ts)), e: w.e ? 1 : undefined })) });
+        cur = [];
+      };
+      for (const w of all) {
+        const prev = cur[cur.length - 1];
+        if (prev) {
+          const chars = cur.reduce((n, x) => n + x.text.length + 1, 0) + w.text.length;
+          const brk = cur.length >= maxW || chars > capMaxChars || w.ts - prev.te > 0.35 || /[.!?…]$/.test(prev.text) || (/[,;:]$/.test(prev.text) && cur.length >= Math.ceil(maxW / 2)) || prev.clip !== w.clip && w.ts - prev.te > 0.05;
+          if (brk) flush();
+        }
+        cur.push(w);
+      }
+      flush();
+      for (let i = 0; i < captions.length - 1; i++) {
+        const gap = captions[i + 1].start - captions[i].start;
+        if (captions[i].duration > gap - 0.02) captions[i].duration = r3(Math.max(0.2, gap - 0.02));
+      }
+      if (!captions.length && !missing.size) info('NO_SPEECH_FOR_CAPTIONS', 'Nenhuma fala encontrada nos trechos selecionados; nenhuma legenda será criada.', 'captions');
+    } else
     if (cap.mode === 'custom') {
       captions = (cap.items || []).filter(i => i.text.trim()).map(i => ({ text: i.text, start: r3((+startAt || 0) + i.start), duration: r3(Math.max(0.25, i.duration)) }));
       if (!captions.length) warn('NO_CAPTIONS', 'captions.mode="custom" sem itens: nenhuma legenda será criada.', 'captions');
@@ -630,6 +986,19 @@ class CreativePlanService {
     }
     captions = captions.map((c, i) => ({ ...c, id: `${pid}.cap${String(i + 1).padStart(3, '0')}` }));
 
+    // área das legendas: componentes com posição vertical (lower-third etc.) sobem para não colidir com elas
+    if (captions.length && fin(capTransform?.y) && capTransform.y > 0) {
+      const capTop = 0.5 + capTransform.y / dims.height - 0.07;
+      for (const g of gfxClips) {
+        const spec = graphicsLib.COMPONENTS[g.component]?.params?.y;
+        if (!spec || g.userY !== undefined || !fin(g.params.y) || g.params.y <= capTop - 0.08) continue;
+        if (captions.some(cp => cp.start < T(g.startF + g.durF) && cp.start + cp.duration > T(g.startF))) {
+          g.params = { ...g.params, y: r3(Math.max(0.5, capTop - 0.1)) };
+          info('GRAPHIC_MOVED_ABOVE_CAPTIONS', `${g.component} (${g.clipId}) subiu para y=${g.params.y} para não cobrir as legendas.`, g.clipId);
+        }
+      }
+    }
+
     // marcadores
     const markers = beatsOut.filter(b => b.marker).map(b => ({ markerId: `${pid}.mk-${b.id}`, time: b.start, label: b.title, category: 'chapter', color: '#7aa2f7' }));
     (plan.markers || []).forEach((m, i) => {
@@ -660,13 +1029,23 @@ class CreativePlanService {
 
     return {
       fps, errors, warnings, main, broll, titleClips, audioClips, compClips, captions, markers, hasMusic, totalF, T,
+      aspect, resolution, profile, gfxClips, cameraOps, jlOps, capStyle, capTransform, disfluencyCuts,
       estimate: {
+        styleProfile: profile ? { id: profile.id, name: profile.name } : null,
+        graphics: gfxClips.length, cameraMoves: cameraOps.length, jlCuts: jlOps.length, disfluencyCuts: disfluencyCuts.length,
+        disfluencySeconds: r3(disfluencyCuts.reduce((n, c) => n + (c.end - c.start), 0)),
+        librarySounds: [...new Set(audioClips.filter(a => a.library).map(a => a.library))],
         duration: r3(duration), targetDuration: fin(target) ? +target : null, fps,
         mainClips: main.length, brollClips: broll.length, audioClips: audioClips.length, titles: titleClips.length, captions: captions.length, compositions: compClips.length, markers: markers.length,
         beats: beatsOut.map(({ marker, ...b }) => b),
         sourcesUsed: [...new Set([...main, ...broll, ...audioClips].map(c => c.mediaName))]
       }
     };
+  }
+
+  /** LUFS de um som da biblioteca (sintetiza/mede uma vez; fica em cache no disco). */
+  libraryLoudness(soundId, duration) {
+    try { return soundLibrary.materializeSound(soundId, { duration }).loudness?.integratedLufs ?? null; } catch { return null; }
   }
 
   /* ------------------------------------------------------------ validar / aplicar */
@@ -702,17 +1081,24 @@ class CreativePlanService {
     if (opts.expectedPlanRevision !== undefined && opts.expectedPlanRevision !== null && +opts.expectedPlanRevision !== plan.revision) {
       throw planError(`Conflito de revisão do plano: esperado ${opts.expectedPlanRevision}, atual ${plan.revision}.`, 'PLAN_REVISION_CONFLICT', { expectedRevision: opts.expectedPlanRevision, currentRevision: plan.revision });
     }
+    // passagens: assembly (B: montagem), visual (C: gráficos, câmera, legendas, cor), audio (D: música, SFX, ambiente, mixagem)
+    const requested = Array.isArray(opts.passes) && opts.passes.length ? opts.passes : typeof opts.passes === 'string' ? [opts.passes] : PASSES;
+    const bad = requested.filter(x => !PASSES.includes(x));
+    if (bad.length) throw planError(`Passagem desconhecida: ${bad.join(', ')}. Use ${PASSES.join(', ')}.`, 'UNKNOWN_PASS');
+    const passes = PASSES.filter(x => requested.includes(x));
+    const has = x => passes.includes(x);
     const timeline = timelineEngine.getTimeline(id);
     const prefix = `${plan.id}.`;
-    const samePlan = plan.status === 'applied' && plan.appliedPlanRevision === plan.revision;
-    if (samePlan && !opts.force && !opts.dryRun) {
+    const applied = plan.appliedPasses || (plan.status === 'applied' && plan.appliedPlanRevision ? Object.fromEntries(PASSES.map(x => [x, { planRevision: plan.appliedPlanRevision, timelineRevision: plan.appliedTimelineRevision }])) : {});
+    const passCurrent = x => applied[x]?.planRevision === plan.revision;
+    if (passes.every(passCurrent) && !opts.force && !opts.dryRun) {
       const unchanged = timeline.revision === plan.appliedTimelineRevision;
       return {
-        ok: true, alreadyApplied: true, applied: false, planId: plan.id, planRevision: plan.revision,
+        ok: true, alreadyApplied: true, applied: false, planId: plan.id, planRevision: plan.revision, passes,
         timelineRevision: timeline.revision, appliedTimelineRevision: plan.appliedTimelineRevision,
         note: unchanged
-          ? 'Esta revisão do plano já está aplicada e a timeline não mudou desde então; nada a fazer.'
-          : 'Esta revisão do plano já foi aplicada e a timeline recebeu ajustes depois. Nada foi alterado para não descartar esses ajustes. Para reconstruir a partir do plano, atualize o plano ou use force=true.'
+          ? 'Estas passagens já estão aplicadas nesta revisão do plano e a timeline não mudou; nada a fazer.'
+          : 'Estas passagens já foram aplicadas nesta revisão do plano e a timeline recebeu ajustes depois. Nada foi alterado para não descartar esses ajustes. Para reconstruir, atualize o plano ou use force=true.'
       };
     }
 
@@ -722,20 +1108,44 @@ class CreativePlanService {
     }
 
     const ops = [];
-    const fmt = plan.format || {};
-    if ((fmt.aspectRatio && fmt.aspectRatio !== timeline.settings.aspectRatio) || (fmt.resolution && fmt.resolution !== timeline.settings.resolution) || (fmt.fps && fmt.fps !== timeline.settings.fps)) {
-      ops.push({ type: 'setSettings', aspectRatio: fmt.aspectRatio, resolution: fmt.resolution, fps: fmt.fps });
-    }
     const notes = [];
-    if (opts.clearTimeline) {
+    const passOf = cl => cl.pass || (cl.type === 'graphic' || cl.type === 'caption' ? 'visual' : cl.type === 'audio' ? 'audio' : 'assembly');
+    if (has('assembly')) {
+      const fmt = plan.format || {};
+      const wantAspect = fmt.aspectRatio || (c.profile ? c.aspect : null);
+      if ((wantAspect && wantAspect !== timeline.settings.aspectRatio) || (fmt.resolution && fmt.resolution !== timeline.settings.resolution) || (fmt.fps && fmt.fps !== timeline.settings.fps)) {
+        ops.push({ type: 'setSettings', aspectRatio: wantAspect || undefined, resolution: fmt.resolution, fps: fmt.fps });
+      }
+      // loudness final do perfil (ex.: -14 LUFS para YouTube) aplicado na exportação
+      const pa = c.profile?.audio;
+      if (pa && pa.normalize !== undefined && (Boolean(pa.normalize) !== Boolean(timeline.settings.audioNormalize) || (pa.normalize && (pa.loudnessTarget !== timeline.settings.loudnessTarget || pa.truePeakMax !== timeline.settings.truePeakMax)))) {
+        ops.push({ type: 'setSettings', audioNormalize: Boolean(pa.normalize), loudnessTarget: pa.loudnessTarget, truePeakMax: pa.truePeakMax, clippingProtection: pa.clippingProtection });
+      }
+    }
+    if (opts.clearTimeline && has('assembly')) {
       for (const tr of timeline.tracks) if (timeline.clips.some(cl => cl.trackId === tr.id)) ops.push({ type: 'clearTrack', trackId: tr.id });
       for (const m of timeline.markers) ops.push({ type: 'removeMarker', markerId: m.id });
     } else {
-      const old = timeline.clips.filter(cl => String(cl.id).startsWith(prefix)).map(cl => cl.id);
+      // troca só os clipes deste plano que pertencem às passagens pedidas
+      const old = timeline.clips.filter(cl => String(cl.id).startsWith(prefix) && !cl.linkedTo && passes.includes(passOf(cl))).map(cl => cl.id);
       if (old.length) ops.push({ type: 'deleteClips', clipIds: old });
-      for (const m of timeline.markers) if (String(m.id).startsWith(prefix)) ops.push({ type: 'removeMarker', markerId: m.id });
-      const foreign = timeline.clips.filter(cl => !String(cl.id).startsWith(prefix) && ['v1'].includes(cl.trackId));
-      if (foreign.length && c.main.length) notes.push(`A faixa principal já tem ${foreign.length} clipe(s) que não pertencem a este plano; eles foram mantidos e podem se sobrepor ao plano. Use clearTimeline=true para montar do zero.`);
+      if (has('assembly')) {
+        for (const m of timeline.markers) if (String(m.id).startsWith(prefix)) ops.push({ type: 'removeMarker', markerId: m.id });
+        const foreign = timeline.clips.filter(cl => !String(cl.id).startsWith(prefix) && ['v1'].includes(cl.trackId));
+        if (foreign.length && c.main.length) notes.push(`A faixa principal já tem ${foreign.length} clipe(s) que não pertencem a este plano; eles foram mantidos e podem se sobrepor ao plano. Use clearTimeline=true para montar do zero.`);
+      } else if (has('visual')) {
+        // a montagem fica; limpa os movimentos de câmera anteriores do plano antes de reaplicar
+        for (const cl of timeline.clips) if (String(cl.id).startsWith(prefix) && cl.cameraMove && passOf(cl) === 'assembly') ops.push({ type: 'applyCameraMove', clipId: cl.id, preset: 'none' });
+      }
+    }
+    if (!has('assembly')) {
+      const missing = c.main.filter(m => !timeline.clips.some(cl => cl.id === m.clipId));
+      if (missing.length) throw planError(`A montagem deste plano não está na timeline (${missing.length} clipe(s) ausentes). Aplique a passagem "assembly" primeiro.`, 'PASS_ORDER', { missing: missing.slice(0, 5).map(m => m.clipId) });
+      const moved = c.main.filter(m => { const cl = timeline.clips.find(x => x.id === m.clipId); return cl && Math.abs(cl.start - c.T(m.startF)) > 0.02; });
+      if (moved.length) notes.push(`${moved.length} clipe(s) da montagem foram movidos manualmente; âncoras de palavras e gráficos usam os tempos do plano. Reaplique "assembly" para realinhar tudo.`);
+    } else {
+      const stale = PASSES.filter(x => x !== 'assembly' && !has(x) && applied[x]);
+      if (stale.length) notes.push(`A montagem foi refeita; reaplique também ${stale.join(', ')} para que gráficos, legendas e sons sigam os novos tempos.`);
     }
 
     const { T } = c;
@@ -746,74 +1156,151 @@ class CreativePlanService {
       for (const k of ['fit', 'scale', 'x', 'y', 'rotation', 'opacity', 'cropTop', 'cropBottom', 'cropLeft', 'cropRight']) if (fr[k] !== undefined) t[k] = fr[k];
       return Object.keys(t).length ? t : undefined;
     };
-    const addVisual = (cl, trackId) => {
+    const addVisual = (cl, trackId, pass) => {
       ops.push({
         type: 'addMedia', clipId: cl.clipId, mediaName: cl.mediaName, trackId, ...span(cl), inPoint: r3(cl.srcIn), speed: cl.speed,
         audio: { volume: cl.volume, muted: Boolean(cl.muted), fadeIn: cl.fadeIn, fadeOut: cl.fadeOut },
-        transform: transform(cl.framing), label: cl.label, notes: cl.notes
+        transform: transform(cl.framing), label: cl.label, notes: cl.notes, pass
       });
     };
-    for (const cl of c.main) addVisual(cl, 'v1');
-    for (const cl of c.main) if (cl.transition) ops.push({ type: 'addTransition', clipId: cl.clipId, transitionType: cl.transition.type, duration: cl.transition.duration });
-    for (const cl of c.broll) {
-      addVisual(cl, 'v2');
-      if (cl.transition) ops.push({ type: 'addTransition', clipId: cl.clipId, transitionType: cl.transition.type, duration: cl.transition.duration });
-    }
-    for (const a of c.audioClips) {
-      ops.push({ type: 'addMedia', clipId: a.clipId, mediaName: a.mediaName, trackId: a.trackId, ...span(a), inPoint: r3(a.srcIn), speed: a.speed, audio: { volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut }, label: a.label, notes: a.notes });
-    }
-    if (c.compClips.length && !opts.dryRun) {
-      const { motionService } = require('./motion-service');
-      for (const cc of c.compClips) {
-        let comp = motionService.listCompositions(id).find(x => x.id === cc.compositionId);
-        if (!comp.renderedMediaName || !fs.existsSync(path.join(storage.projectPaths(id).raw, comp.renderedMediaName))) {
-          await motionService.renderComposition(id, cc.compositionId);
-          comp = motionService.listCompositions(id).find(x => x.id === cc.compositionId);
+
+    if (has('assembly')) {
+      for (const cl of c.main) addVisual(cl, 'v1', 'assembly');
+      for (const cl of c.main) if (cl.transition) ops.push({ type: 'addTransition', clipId: cl.clipId, transitionType: cl.transition.type, duration: cl.transition.duration });
+      for (const cl of c.broll) {
+        addVisual(cl, 'v2', 'assembly');
+        if (cl.transition) ops.push({ type: 'addTransition', clipId: cl.clipId, transitionType: cl.transition.type, duration: cl.transition.duration });
+      }
+      for (const op of c.jlOps) ops.push(op);
+      if (c.compClips.length && !opts.dryRun) {
+        const { motionService } = require('./motion-service');
+        for (const cc of c.compClips) {
+          let comp = motionService.listCompositions(id).find(x => x.id === cc.compositionId);
+          if (!comp.renderedMediaName || !fs.existsSync(path.join(storage.projectPaths(id).raw, comp.renderedMediaName))) {
+            await motionService.renderComposition(id, cc.compositionId);
+            comp = motionService.listCompositions(id).find(x => x.id === cc.compositionId);
+          }
+          cc.mediaName = comp.renderedMediaName;
         }
-        cc.mediaName = comp.renderedMediaName;
+      }
+      for (const cc of c.compClips) ops.push({ type: 'addClip', clipId: cc.clipId, trackId: cc.trackId, clipType: 'composition', compositionId: cc.compositionId, mediaName: cc.mediaName, label: cc.label, ...span(cc) });
+      for (const t of c.titleClips) ops.push({ type: 'addText', clipId: t.clipId, text: t.text, preset: t.preset, ...span(t), style: t.style, transform: t.transform, animation: t.animation, pass: 'assembly' });
+      for (const m of c.markers) ops.push({ type: 'addMarker', ...m });
+    }
+
+    if (has('visual')) {
+      for (const g of c.gfxClips) ops.push({ type: 'addGraphic', clipId: g.clipId, component: g.component, params: g.params, theme: g.theme, ...span(g), trackId: g.trackId, transform: g.transform, notes: g.notes, pass: 'visual' });
+      for (const op of c.cameraOps) ops.push(op);
+      if (c.captions.length) {
+        const cap = plan.captions || {};
+        ops.push({ type: 'addCaptions', trackId: 'cap1', replaceExisting: Boolean(opts.clearTimeline), stylePreset: cap.stylePreset || 'caption', style: c.capStyle, transform: c.capTransform, captions: c.captions.map(x => ({ ...x, pass: 'visual' })) });
+      }
+      const grade = c.profile?.color;
+      if (grade && plan.direction?.colorGrade !== false) {
+        for (const cl of [...c.main, ...c.broll]) if (!cl.isImage) ops.push({ type: 'setEffects', clipId: cl.clipId, color: grade });
       }
     }
-    for (const cc of c.compClips) ops.push({ type: 'addClip', clipId: cc.clipId, trackId: cc.trackId, clipType: 'composition', compositionId: cc.compositionId, mediaName: cc.mediaName, label: cc.label, ...span(cc) });
-    for (const t of c.titleClips) ops.push({ type: 'addText', clipId: t.clipId, text: t.text, preset: t.preset, ...span(t), style: t.style, transform: t.transform, animation: t.animation });
-    if (c.captions.length) {
-      const cap = plan.captions || {};
-      ops.push({ type: 'addCaptions', trackId: 'cap1', replaceExisting: Boolean(opts.clearTimeline), stylePreset: cap.stylePreset || 'caption', style: cap.style, transform: cap.transform, captions: c.captions });
+
+    const imports = [];
+    if (has('audio')) {
+      const trackIds = new Set(timeline.tracks.map(t => t.id));
+      const needTracks = [...new Set(c.audioClips.map(a => a.trackId))].filter(t => !trackIds.has(t));
+      for (const t of needTracks) ops.push({ type: 'addTrack', trackId: t, kind: 'audio', name: t === 'amb1' ? 'Ambiente' : `SFX ${t.slice(2).toUpperCase()}` });
+      for (const a of c.audioClips) {
+        ops.push({ type: 'addMedia', clipId: a.clipId, mediaName: a.mediaName, trackId: a.trackId, ...span(a), inPoint: r3(a.srcIn), speed: a.speed, audio: { volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut }, label: a.label, notes: [a.notes, a.mixNote].filter(Boolean).join(' · ').slice(0, 300), pass: 'audio' });
+        if (a.library && !imports.some(x => x.mediaName === a.mediaName)) imports.push({ soundId: a.library, duration: a.libraryDuration, mediaName: a.mediaName });
+      }
+      const duck = plan.ducking;
+      const duckDb = duck?.reductionDb ?? c.profile?.audio?.music?.duckingDb ?? -15;
+      if (duck ? duck.enabled !== false : c.hasMusic) ops.push({ type: 'configureDucking', enabled: true, reductionDb: duckDb });
     }
-    for (const m of c.markers) ops.push({ type: 'addMarker', ...m });
-    const duck = plan.ducking;
-    if (duck ? duck.enabled !== false : c.hasMusic) ops.push({ type: 'configureDucking', enabled: true, reductionDb: duck?.reductionDb ?? -15 });
+
+    // ajustes manuais (interface ou timeline_apply_operations) em clipes do plano são preservados ao reaplicar a passagem
+    const preserved = new Set();
+    if (!opts.discardManualEdits && !opts.clearTimeline) {
+      for (const x of passes) {
+        const stored = applied[x]?.clips;
+        if (!stored) continue;
+        for (const cl of timeline.clips) if (stored[cl.id] && !cl.linkedTo && passOf(cl) === x && clipHash(cl) !== stored[cl.id]) preserved.add(cl.id);
+      }
+      if (preserved.size) {
+        for (let i = ops.length - 1; i >= 0; i--) {
+          const op = ops[i];
+          if (op.type === 'deleteClips') { op.clipIds = op.clipIds.filter(cid => !preserved.has(cid)); if (!op.clipIds.length) ops.splice(i, 1); }
+          else if (op.type === 'addCaptions') op.captions = op.captions.filter(x => !preserved.has(x.id));
+          else if (op.clipId && preserved.has(op.clipId)) ops.splice(i, 1);
+        }
+        notes.push(`${preserved.size} clipe(s) do plano foram ajustados depois de aplicados e foram mantidos como estão: ${[...preserved].slice(0, 8).join(', ')}. Para descartar esses ajustes e usar o plano, reaplique com discardManualEdits=true.`);
+      }
+    }
 
     if (opts.dryRun) {
-      return { ok: true, dryRun: true, planId: plan.id, planRevision: plan.revision, operationCount: ops.length, estimate: c.estimate, warnings: c.warnings, notes, operations: ops };
+      return { ok: true, dryRun: true, planId: plan.id, planRevision: plan.revision, passes, operationCount: ops.length, preservedEdits: [...preserved], estimate: c.estimate, warnings: c.warnings, notes, libraryImports: imports, operations: ops };
     }
 
+    // sons da biblioteca: gerados localmente e copiados para a pasta de mídia do projeto (gravações originais nunca são tocadas)
+    if (imports.length) {
+      const mediaNow = await mediaService.listMedia(id);
+      for (const im of imports) {
+        if (mediaNow.some(m => m.name === im.mediaName)) continue;
+        const out = soundLibrary.materializeSound(im.soundId, { duration: im.duration });
+        await mediaService.importLocalMedia(id, out.file, { targetName: im.mediaName });
+      }
+    }
+
+    const parts = [];
+    if (has('assembly')) parts.push(`${c.main.length} clipe(s), ${c.broll.length} B-roll`);
+    if (has('visual')) parts.push(`${c.gfxClips.length} gráfico(s), ${c.cameraOps.length} câmera(s), ${c.captions.length} legenda(s)`);
+    if (has('audio')) parts.push(`${c.audioClips.length} áudio(s)`);
     const result = timelineEngine.applyOperations(id, ops, {
       expectedRevision: opts.expectedRevision,
-      summary: `Plano "${plan.title}" (rev. ${plan.revision}) aplicado: ${c.main.length} clipe(s), ${c.broll.length} B-roll, ${c.titleClips.length} título(s), ${c.captions.length} legenda(s)`,
+      summary: `Plano "${plan.title}" (rev. ${plan.revision}) · ${passes.join(' + ')}: ${parts.join('; ')}`,
       client, transport: opts.transport, tool: 'creative_plan_apply'
     });
 
-    plan.status = 'applied';
-    plan.appliedAt = new Date().toISOString();
-    plan.appliedPlanRevision = plan.revision;
+    const at = new Date().toISOString();
+    plan.appliedPasses = { ...applied };
+    const sigs = passSignatures(c, plan);
+    const after = timelineEngine.getTimeline(id);
+    for (const x of passes) {
+      const clips = {};
+      for (const cl of after.clips) if (String(cl.id).startsWith(prefix) && !cl.linkedTo && passOf(cl) === x) clips[cl.id] = preserved.has(cl.id) ? applied[x].clips[cl.id] : clipHash(cl);
+      plan.appliedPasses[x] = { planRevision: plan.revision, timelineRevision: result.revision, at, by: client, sig: sigs[x], clips };
+    }
+    // passagem não reaplicada cujo conteúdo compilado não mudou continua em dia (ex.: só os gráficos mudaram → a montagem segue válida)
+    for (const x of PASSES) if (!passes.includes(x) && applied[x]?.sig && applied[x].sig === sigs[x]) plan.appliedPasses[x] = { ...applied[x], planRevision: plan.revision };
+    const complete = PASSES.every(x => plan.appliedPasses[x]?.planRevision === plan.revision);
+    plan.status = complete ? 'applied' : 'partial';
+    plan.appliedAt = at;
+    if (complete) plan.appliedPlanRevision = plan.revision;
     plan.appliedTimelineRevision = result.revision;
     plan.snapshotRevision = result.previousRevision;
-    plan.history = [...(plan.history || []), { revision: plan.revision, at: plan.appliedAt, by: client, summary: `Aplicado na timeline (${result.previousRevision} → ${result.revision})` }].slice(-60);
+    plan.history = [...(plan.history || []), { revision: plan.revision, at, by: client, summary: `Passagens ${passes.join(', ')} aplicadas (${result.previousRevision} → ${result.revision})` }].slice(-60);
     this.save(plan);
-    productionService.startRound(id, { planId: plan.id, planRevision: plan.revision, timelineRevision: result.revision, snapshotRevision: result.previousRevision, client, maxReviewCycles: plan.review?.maxCycles });
+    productionService.recordPasses(id, { planId: plan.id, planRevision: plan.revision, passes, timelineRevision: result.revision, snapshotRevision: result.previousRevision, client });
+    if (complete) productionService.startRound(id, { planId: plan.id, planRevision: plan.revision, timelineRevision: result.revision, snapshotRevision: result.previousRevision, client, maxReviewCycles: plan.review?.maxCycles });
 
+    const pending = PASSES.filter(x => plan.appliedPasses[x]?.planRevision !== plan.revision);
     return {
-      ok: true, applied: true, planId: plan.id, planRevision: plan.revision,
+      ok: true, applied: true, planId: plan.id, planRevision: plan.revision, passes, pendingPasses: pending, preservedEdits: [...preserved],
       previousRevision: result.previousRevision, revision: result.revision,
       snapshot: { revision: result.previousRevision, restoreWith: 'timeline_restore_revision' },
       operationsApplied: result.operationsApplied, duration: result.duration,
-      created: { mainClips: c.main.length, brollClips: c.broll.length, audioClips: c.audioClips.length, titles: c.titleClips.length, captions: c.captions.length, compositions: c.compClips.length, markers: c.markers.length },
-      clipIdPrefix: prefix, beats: c.estimate.beats, warnings: c.warnings, notes,
-      next: 'Revise: qa_analyze_project, render_frame em pontos-chave e render_preview (range para trechos curtos). Ajustes finos: timeline_apply_operations.'
+      created: {
+        mainClips: has('assembly') ? c.main.length : 0, brollClips: has('assembly') ? c.broll.length : 0, jlCuts: has('assembly') ? c.jlOps.length : 0,
+        titles: has('assembly') ? c.titleClips.length : 0, compositions: has('assembly') ? c.compClips.length : 0, markers: has('assembly') ? c.markers.length : 0,
+        graphics: has('visual') ? c.gfxClips.length : 0, cameraMoves: has('visual') ? c.cameraOps.length : 0, captions: has('visual') ? c.captions.length : 0,
+        audioClips: has('audio') ? c.audioClips.length : 0, librarySoundsImported: imports.length
+      },
+      styleProfile: c.estimate.styleProfile, clipIdPrefix: prefix, beats: c.estimate.beats, warnings: c.warnings, notes,
+      next: pending.length
+        ? `Aplique as próximas passagens: creative_plan_apply com passes=${JSON.stringify(pending)} (revise esta antes, se quiser, com review_get_evidence).`
+        : 'Passagem E (revisão): review_get_evidence, qa_analyze_project, render_frame em pontos-chave e render_preview com range. Ajustes finos: timeline_apply_operations.'
     };
   }
+
 }
 
 const creativePlanService = new CreativePlanService();
 
-module.exports = { creativePlanService, CreativePlanService, BEAT_ROLES, RevisionConflictError };
+module.exports = { creativePlanService, CreativePlanService, BEAT_ROLES, PASSES, RevisionConflictError };

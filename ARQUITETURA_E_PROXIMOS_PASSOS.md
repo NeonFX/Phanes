@@ -58,12 +58,13 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
 
 ## 3. Catálogo de Capacidades MCP
 
-### Tools (104 ferramentas; a lista abaixo resume os grupos, o catálogo completo vem de `tools/list`)
+### Tools (115 ferramentas; a lista abaixo resume os grupos, o catálogo completo vem de `tools/list`)
 - **Sistema, Workspaces & Projetos (9):** `studio_get_capabilities`, `workspace_list`, `workspace_create`, `project_list`, `project_create`, `project_get`, `project_update_brief`, `editor_get_context`, `editor_set_selection`.
 - **Mídia & Análise Audiovisual:** `media_import`, `media_list`, `media_inspect`, `media_analyze`, `media_transcribe`, `media_detect_scenes`, `media_extract_segment`.
 - **Inteligência de Mídia:** `media_analyze_project`, `media_get_analysis_status`, `media_cancel_analysis`, `media_list_segments`, `media_get_segment`, `media_get_storyboard`, `media_get_frame`, `media_get_transcript_range`, `media_search_transcript`, `media_get_audio_events`, `media_get_visual_events`, `media_tag_segments`.
 - **Plano Criativo & Produção:** `creative_plan_create`, `creative_plan_get`, `creative_plan_update`, `creative_plan_validate`, `creative_plan_apply`, `production_get_status`.
 - **Timeline Multicamadas & Revisões (11):** `timeline_get`, `timeline_apply_operations`, `timeline_add_clip`, `timeline_trim_clip`, `timeline_split_clip`, `timeline_move_clip`, `timeline_delete_clip`, `timeline_set_transition`, `timeline_add_caption_track`, `timeline_create_snapshot`, `timeline_restore_revision`, `timeline_compare_revisions`.
+- **Diretor de IA (11):** `media_get_overview`, `speech_find_edit_candidates`, `media_get_clip`, `style_list_profiles`, `style_save_profile`, `style_apply_profile`, `graphics_list_components`, `graphics_add`, `sound_library_list`, `sound_library_place`, `review_get_evidence`.
 - **Motion Graphics 2D/3D (3):** `motion_list_templates`, `motion_create_composition`, `motion_update_parameters`.
 - **Áudio & Mixagem (4):** `audio_analyze_loudness`, `audio_detect_beats`, `audio_configure_ducking`, `audio_set_clip_volume`.
 - **Renderização & Revisão Técnica:** `render_frame`, `render_preview`, `render_export`, `render_get_status`, `qa_analyze_project`, `qa_analyze_export`.
@@ -97,6 +98,15 @@ Três serviços do Core sustentam a produção por agente externo. Nenhum deles 
 - **`media-intelligence-service.js`**: jobs assíncronos de análise por projeto, com cache por arquivo (tamanho e data de modificação), cancelamento e marcação de jobs interrompidos. Grava em `analysis/intelligence/` o registro de cada mídia e o índice de segmentos com IDs estáveis. As anotações do agente ficam separadas das medições e sobrevivem a reanálises.
 - **`creative-plan-service.js`**: planos em `plans/`, com revisão própria. `validate` confere cada mídia, segmento e timecode; `apply` compila o plano em operações e chama o motor de timeline existente em uma única transação, com IDs de clipe determinísticos.
 - **`production-service.js`**: estado em `production/state.json` e registro de operações em `production/activity.jsonl`. Calcula a fase, o próximo passo, os ciclos de revisão e se o export corresponde à timeline atual.
+
+Camada do Diretor de IA (também sem decisão editorial; só medição, catálogo e regras determinísticas):
+
+- **`speech-editing.js`**: candidatos de corte na fala (hesitações, gaguejos, correções, retomadas) e frases com pontos de corte seguros, a partir da transcrição local.
+- **`style-profiles.js`**: quatro perfis embutidos e perfis próprios por workspace (`extends`), com ritmo, câmera, legendas, tipografia, paleta, áudio e limites de revisão.
+- **`graphics.js`**: catálogo de componentes gráficos com parâmetros tipados, desenhados pelo `compositor.js` compartilhado (preview no navegador e exportação no Node). Fontes OFL embutidas em `src/assets/fonts` (`fonts.js`).
+- **`sound-library.js`**: sons sintetizados localmente, medidos (LUFS, pico) e materializados sob demanda em `STORAGE/library/sounds`.
+- **`review-evidence.js`**: medições objetivas da timeline (editorial, visual e áudio) para a passagem E.
+- **`creative-plan-service.js`** compila também a direção: citação por texto, âncora por palavra, J/L, câmera, gráficos, legendas palavra a palavra e sons da biblioteca, e aplica em passagens (`assembly`, `visual`, `audio`) registradas no plano e em `production-service.js`.
 
 Nada disso substitui o editor: o plano vira a mesma timeline que a interface edita, pelo mesmo `applyOperations`, com o mesmo controle de `expectedRevision`.
 
