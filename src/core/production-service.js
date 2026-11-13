@@ -114,10 +114,41 @@ class ProductionService {
     };
   }
 
-  /** Registra um ciclo de revisão (análise técnica da timeline ou de um arquivo renderizado). */
-  recordReview(projectId, { kind, report, client, maxReviewCycles }) {
+  /** Verifica se um novo ciclo de revisão é permitido nesta rodada; lança 409 REVIEW_CYCLE_LIMIT_REACHED quando esgotado. */
+  assertReviewAllowed(projectId, { maxCycles, maxReviewCycles } = {}) {
     const st = this.loadState(projectId);
-    if (Number.isInteger(+maxReviewCycles) && +maxReviewCycles >= 0) st.maxReviewCycles = Math.min(10, +maxReviewCycles);
+    const mc = maxCycles !== undefined ? maxCycles : maxReviewCycles;
+    if (mc !== undefined && mc !== null && mc !== '' && Number.isInteger(+mc) && +mc >= 0) {
+      st.maxReviewCycles = Math.max(0, Math.min(10, +mc));
+      this.saveState(projectId, st);
+    }
+    const used = st.reviews.filter(r => r.round === st.round).length;
+    if (used >= st.maxReviewCycles) {
+      const err = new Error(`Limite de ciclos de revisão atingido (${used}/${st.maxReviewCycles}) nesta rodada (REVIEW_CYCLE_LIMIT_REACHED). Exporte o vídeo final (render_export + qa_analyze_export com reviewCycle: false), aplique um novo plano criativo (creative_plan_apply) ou aumente explicitamente maxReviewCycles.`);
+      err.code = 'REVIEW_CYCLE_LIMIT_REACHED';
+      err.statusCode = 409;
+      err.review = { round: st.round, cyclesUsed: used, maxCycles: st.maxReviewCycles, remaining: 0, limitReached: true };
+      throw err;
+    }
+    return this.reviewSummary(projectId, st);
+  }
+
+  /** Registra um ciclo de revisão (análise técnica da timeline ou de um arquivo renderizado). */
+  recordReview(projectId, arg2 = {}, opts = {}) {
+    const isWrapped = arg2 && typeof arg2 === 'object' && ('report' in arg2 || ('kind' in arg2 && !('issues' in arg2)));
+    const report = (isWrapped ? arg2.report : arg2) || {};
+    const kind = (isWrapped ? arg2.kind : opts.kind) || (report.exportKind === 'preview' ? 'preview' : report.kind) || 'timeline';
+    const client = (isWrapped ? arg2.client : opts.client) || 'mcp-client';
+    const maxCycles = isWrapped ? (arg2.maxCycles ?? arg2.maxReviewCycles) : (opts.maxCycles ?? opts.maxReviewCycles);
+    const enforce = isWrapped ? arg2.enforce : opts.enforce;
+
+    if (enforce !== false) {
+      this.assertReviewAllowed(projectId, { maxCycles });
+    }
+    const st = this.loadState(projectId);
+    if (maxCycles !== undefined && maxCycles !== null && maxCycles !== '' && Number.isInteger(+maxCycles) && +maxCycles >= 0) {
+      st.maxReviewCycles = Math.max(0, Math.min(10, +maxCycles));
+    }
     const issues = report.issues || [];
     const count = sev => issues.filter(i => i.severity === sev).length;
     st.reviews.push({

@@ -69,6 +69,7 @@ export function initShortcuts() {
     if (document.querySelector('.shade')) return;
     const c = combo(ev);
     if (!c) return;
+    if (ev.repeat && c === 'Space') { ev.preventDefault(); return; }
     const id = Object.keys(ACTIONS).find(k => binding(k) === c);
     if (!id) return;
     ev.preventDefault();

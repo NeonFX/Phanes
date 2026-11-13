@@ -257,6 +257,8 @@ async function main() {
   const qa2 = await call('qa_analyze_export', { projectId, jobId: pv.data.job.id });
   check('inspeção do preview com quadros para revisão visual', qa2.data.validVideo && qa2.images.length === 1 && !qa2.data.issues.some(i => i.code === 'TEXT_OUT_OF_FRAME'), `ciclo ${qa2.data.review.cycle}/${qa2.data.review.maxCycles}, limite atingido=${qa2.data.review.limitReached}; erros=${qa2.data.metrics.errorCount}`);
   check('limite padrão de dois ciclos de revisão informado ao cliente', qa2.data.review.limitReached === true && qa2.data.review.maxCycles === 2, qa2.data.review.guidance);
+  const overCycle = await call('qa_analyze_project', { projectId, reviewCycle: true }, { allowError: true });
+  check('servidor bloqueia novo ciclo de revisão após atingir maxCycles (REVIEW_CYCLE_LIMIT_REACHED)', overCycle.isError && overCycle.data.code === 'REVIEW_CYCLE_LIMIT_REACHED', overCycle.data.message);
 
   /* ================================================================ 6. exportar */
   console.log('\nF. Exportar');

@@ -67,6 +67,7 @@
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
   const easeOut = p => 1 - Math.pow(1 - p, 3);
   const easeInOut = p => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+  const chromaCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 
   /* ---------- Keyframes ---------- */
 
@@ -138,6 +139,34 @@
   }
   function easeInOutQuad(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
 
+  function instantSpeed(clip, localTime) {
+    if (!clip) return 1;
+    if (clip.freeze) return clip.audio?.playDuringFreeze ? clamp(Number(clip.speed) || 1, 0.1, 16) : 0;
+    const pts = rampPoints(clip);
+    if (pts) {
+      const ptT = p => (Array.isArray(p) ? num(p[0]) : num(p?.t));
+      const ptS = p => {
+        const v = Array.isArray(p) ? Number(p[1]) : Number(p?.speed);
+        return Number.isFinite(v) ? v : 1;
+      };
+      const sorted = [...pts].sort((a, b) => ptT(a) - ptT(b));
+      const u = clamp((Number(localTime) || 0) / Math.max(0.01, Number(clip.duration) || 1), 0, 1);
+      if (u <= ptT(sorted[0])) return clamp(ptS(sorted[0]), 0.1, 16);
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const t0 = ptT(sorted[i]);
+        const t1 = ptT(sorted[i + 1]);
+        if (u <= t1) {
+          const s0 = ptS(sorted[i]);
+          const s1 = ptS(sorted[i + 1]);
+          const p = t1 > t0 ? (u - t0) / (t1 - t0) : 1;
+          return clamp(s0 + (s1 - s0) * p, 0.1, 16);
+        }
+      }
+      return clamp(ptS(sorted[sorted.length - 1]), 0.1, 16);
+    }
+    return clamp(Number(clip.speed) || 1, 0.1, 16);
+  }
+
   // Integral numérica da velocidade (precisa o bastante com 64 passos por clipe).
   function sourceOffset(clip, localT) {
     if (clip.freeze) return 0;
@@ -208,7 +237,9 @@
   }
 
   function audioGain(clip, track, localT) {
-    if (!track || track.muted || clip.audio?.muted || clip.freeze || rampPoints(clip)) return 0;
+    if (!track || track.muted || clip.muted || clip.audio?.muted) return 0;
+    if (clip.freeze && !clip.audio?.playDuringFreeze) return 0;
+    if (rampPoints(clip) && clip.audio?.muteOnSpeedRamp) return 0;
     let g = prop(clip, 'volume', localT) * num(track.volume, 1);
     const fi = num(clip.audio?.fadeIn);
     const fo = num(clip.audio?.fadeOut);
@@ -432,13 +463,41 @@
     return fx ? num(fx.amount, 50) / 100 : 0;
   }
 
+  function getChromaScratch(env, w, h) {
+    const sc = env.scratch ? env.scratch('chroma', w, h) : null;
+    if (sc) {
+      const cv = sc.canvas || sc;
+      if (cv && cv.width === w && cv.height === h) {
+        return { cv, cx: sc.ctx || cv.getContext('2d', { willReadFrequently: true }) };
+      }
+    }
+    if (chromaCache) {
+      let bySize = chromaCache.get(env);
+      if (!bySize) { bySize = new Map(); chromaCache.set(env, bySize); }
+      const k = `${w}x${h}`;
+      let entry = bySize.get(k);
+      if (!entry) {
+        const cv = env.createCanvas(w, h);
+        entry = { cv, cx: cv.getContext('2d', { willReadFrequently: true }) };
+        bySize.set(k, entry);
+      }
+      return entry;
+    }
+    const cv = env.createCanvas(w, h);
+    return { cv, cx: cv.getContext('2d', { willReadFrequently: true }) };
+  }
+
   function applyChromaKey(env, frame, key) {
     const maxSide = env.maxKeySize || 1920;
     const k = Math.min(1, maxSide / Math.max(frame.width, frame.height));
     const w = Math.max(2, Math.round(frame.width * k));
     const h = Math.max(2, Math.round(frame.height * k));
-    const cv = env.createCanvas(w, h);
-    const cx = cv.getContext('2d', { willReadFrequently: true });
+    const { cv, cx } = getChromaScratch(env, w, h);
+    cx.setTransform(1, 0, 0, 1, 0, 0);
+    cx.globalAlpha = 1;
+    cx.globalCompositeOperation = 'source-over';
+    cx.filter = 'none';
+    cx.clearRect(0, 0, w, h);
     cx.drawImage(frame.image, 0, 0, w, h);
     const img = cx.getImageData(0, 0, w, h);
     const d = img.data;
@@ -702,7 +761,7 @@
 
   return {
     VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
-    clamp, interpolateKeyframes, baseValue, prop, speedAt, sourceOffset, sourceTime, sourceSpan,
+    clamp, interpolateKeyframes, baseValue, prop, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     collectLayers, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame
   };
 });

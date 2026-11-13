@@ -101,11 +101,53 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > maxBytes) throw new Error('Payload da requisição excede o limite permitido');
+    if (total > maxBytes) {
+      const err = new Error('Payload da requisição excede o limite permitido');
+      err.statusCode = 413;
+      err.code = 'PAYLOAD_TOO_LARGE';
+      throw err;
+    }
     chunks.push(chunk);
   }
   if (!chunks.length) return {};
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error('JSON inválido no corpo da requisição'), { statusCode: 400, code: 'INVALID_JSON' });
+  }
+}
+
+function mapErrorStatus(err) {
+  if (Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600) {
+    return err.statusCode;
+  }
+  const code = err?.code || '';
+  const msg = String(err?.message || '');
+  if (
+    err?.name === 'RevisionConflictError' ||
+    ['REVISION_CONFLICT', 'PLAN_REVISION_CONFLICT', 'REVIEW_CYCLE_LIMIT_REACHED'].includes(code) ||
+    /em uso|conflito/i.test(msg)
+  ) {
+    return 409;
+  }
+  if (
+    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND'].includes(code) ||
+    /não encontrad[oa]|not found/i.test(msg)
+  ) {
+    return 404;
+  }
+  if (code === 'PAYLOAD_TOO_LARGE') {
+    return 413;
+  }
+  if (
+    ['UNKNOWN_OPERATION', 'INVALID_PROJECT', 'INVALID_PLAN_ID', 'BEAT_NOT_FOUND', 'ITEM_NOT_FOUND', 'INVALID_JSON', 'INVALID_PLAN'].includes(code) ||
+    /inválid[oa]|obrigatóri[oa]|bloqueada|fora do clipe|Selecione|Informe|desconhecida|vazia/i.test(msg)
+  ) {
+    return 400;
+  }
+  return 500;
 }
 
 function getMimeType(fileName) {
@@ -349,7 +391,16 @@ function createHttpServer() {
           if (req.method === 'PATCH' || req.method === 'PUT') {
             const body = await readJsonBody(req);
             const updated = storage.updateProject(projectId, body);
-            return sendJson(res, 200, { project: updated });
+            if (body.format || body.resolution || body.fps) {
+              try {
+                timelineEngine.applyOperations(
+                  updated.id,
+                  [{ type: 'setSettings', aspectRatio: body.format, resolution: body.resolution, fps: body.fps }],
+                  { client: 'web-ui', transport: 'rest-api', summary: 'Configurações de formato sincronizadas' }
+                );
+              } catch {}
+            }
+            return sendJson(res, 200, { ok: true, project: updated, summary: editorProjectSummary(updated) });
           }
           if (req.method === 'DELETE') {
             const removed = storage.deleteProject(projectId);
@@ -394,12 +445,23 @@ function createHttpServer() {
           }
           if (sub2 === 'restore' && req.method === 'POST') {
             const body = await readJsonBody(req);
-            const result = timelineEngine.restoreRevision(projectId, body.targetRevision, {
-              expectedRevision: body.expectedRevision,
-              client: body.client || 'web-ui',
-              transport: 'rest-api'
-            });
-            return sendJson(res, 200, result);
+            try {
+              const result = timelineEngine.restoreRevision(projectId, body.targetRevision || body.revision, {
+                expectedRevision: body.expectedRevision,
+                client: body.client || 'web-ui',
+                transport: 'rest-api'
+              });
+              return sendJson(res, 200, result);
+            } catch (err) {
+              if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') {
+                return sendError(res, 409, err.message, {
+                  code: err.code || 'REVISION_CONFLICT',
+                  expectedRevision: err.expectedRevision,
+                  currentRevision: err.currentRevision
+                });
+              }
+              throw err;
+            }
           }
           if (sub2 === 'compare' && req.method === 'GET') {
             const fromRev = url.searchParams.get('from') || 'revision-1';
@@ -557,14 +619,7 @@ function createHttpServer() {
             }));
           }
           if (sub2 === 'media' && req.method === 'GET') {
-            const record = mediaIntelligenceService.requireRecord(projectId, q.get('media'));
-            return sendJson(res, 200, {
-              mediaName: record.mediaName, displayName: record.displayName, info: record.info, analyzedAt: record.analyzedAt,
-              transcript: record.transcript || null, utterances: record.utterances || [],
-              pauses: record.pauses || [], silences: record.audio?.silences || [], scenes: record.visual?.scenes || [],
-              black: record.visual?.black || [], frozen: record.visual?.frozen || [], frames: record.frames || [],
-              loudness: record.audio?.loudness || null, rhythm: record.audio ? { bpm: record.audio.rhythm.bpm, kind: record.audio.rhythm.kind } : null
-            });
+            return sendJson(res, 200, mediaIntelligenceService.getMediaAnalysis(projectId, q.get('media')));
           }
           if (sub2 === 'frame' && req.method === 'GET') {
             const media = await mediaIntelligenceService.resolveMedia(projectId, q.get('media'));
@@ -594,9 +649,21 @@ function createHttpServer() {
           }
           if (req.method === 'POST') {
             const body = await readJsonBody(req);
+            const maxCycles = body.maxReviewCycles ?? body.maxCycles;
+            if (body.reviewCycle === true) {
+              productionService.assertReviewAllowed(projectId, { maxCycles });
+            }
             const report = body.analyzeExport
               ? await qaService.analyzeExport(projectId, body.exportFileName || null)
               : await qaService.analyzeProject(projectId);
+            if (body.reviewCycle === true) {
+              report.review = productionService.recordReview(projectId, report, {
+                kind: body.analyzeExport ? (report.exportKind === 'preview' ? 'preview' : 'export') : 'timeline',
+                client: body.client || 'web-ui',
+                maxCycles,
+                enforce: false
+              });
+            }
             return sendJson(res, 200, report);
           }
         }
@@ -845,9 +912,17 @@ function createHttpServer() {
 
       return sendError(res, 404, `Endpoint não encontrado: ${pathname}`);
     } catch (err) {
-      console.error('[Creative Studio Server]', err);
+      const statusCode = mapErrorStatus(err);
+      if (statusCode >= 500) {
+        console.error('[Creative Studio Server]', err);
+      }
       if (!res.headersSent) {
-        sendError(res, err.statusCode || 500, err.message || 'Erro interno no servidor');
+        const extra = {};
+        if (err.code) extra.code = err.code;
+        if (err.review !== undefined) extra.review = err.review;
+        if (err.expectedRevision !== undefined) extra.expectedRevision = err.expectedRevision;
+        if (err.currentRevision !== undefined) extra.currentRevision = err.currentRevision;
+        sendError(res, statusCode, err.message || 'Erro interno no servidor', extra);
       } else {
         res.end();
       }

@@ -223,13 +223,15 @@ function applyClipPatch(clip, p = {}) {
     };
     mark('transform');
   }
-  if (p.audio) {
+  if (p.audio && typeof p.audio === 'object') {
     const a = { ...clip.audio, ...p.audio };
     clip.audio = {
       volume: clamp(fin(a.volume, 1), 0, 4), muted: Boolean(a.muted),
       fadeIn: clamp(fin(a.fadeIn), 0, 30), fadeOut: clamp(fin(a.fadeOut), 0, 30),
       pan: clamp(fin(a.pan), -1, 1)
     };
+    if (a.playDuringFreeze !== undefined) clip.audio.playDuringFreeze = Boolean(a.playDuringFreeze);
+    if (a.muteOnSpeedRamp !== undefined) clip.audio.muteOnSpeedRamp = Boolean(a.muteOnSpeedRamp);
     mark('audio');
   }
   if (p.video) {
@@ -382,7 +384,7 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'setVolume': {
       const clip = findClip(timeline, op.clipId, 'ajuste de volume');
       const audio = {};
-      for (const k of ['volume', 'muted', 'fadeIn', 'fadeOut', 'pan']) if (op[k] !== undefined) audio[k] = op[k];
+      for (const k of ['volume', 'muted', 'fadeIn', 'fadeOut', 'pan', 'playDuringFreeze', 'muteOnSpeedRamp']) if (op[k] !== undefined) audio[k] = op[k];
       applyClipPatch(clip, { audio });
       return `Áudio ajustado em "${clip.id}" (vol=${clip.audio.volume}, mute=${clip.audio.muted}, fadeIn=${clip.audio.fadeIn}s, fadeOut=${clip.audio.fadeOut}s)`;
     }
@@ -551,7 +553,7 @@ function executeExtendedOperation(engine, timeline, op) {
         id: uid('clip'), start: round(insertAt), duration: round(dur), inPoint: framePoint, freeze: true, speed: 1, speedRamp: null,
         keyframes: {}, transitionIn: normTransition(), transitionOut: normTransition(), label: `${clip.label} (congelado)`
       });
-      still.audio = { ...(still.audio || {}), muted: true };
+      still.audio = { ...clone(clip.audio || {}), playDuringFreeze: Boolean(op.playDuringFreeze ?? clip.audio?.playDuringFreeze ?? false) };
       timeline.clips.push(still);
       return `Freeze frame de ${dur}s inserido em ${insertAt}s (quadro de origem ${framePoint}s)`;
     }

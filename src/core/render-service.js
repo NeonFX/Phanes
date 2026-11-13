@@ -26,12 +26,148 @@ function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+const TEMP_EXT_RE = /\.(ppm|wav|rgba|tmp|part)$/i;
+const STALE_ORPHAN_MS = 90 * 1000;
+
 class RenderService {
   constructor() {
     this.activeControllers = new Map();
     this.runningCount = 0;
     this.maxConcurrency = 1;
     this.queue = [];
+    try {
+      this.cleanupOrphanedJobs();
+    } catch {}
+  }
+
+  cleanupJobFiles(job) {
+    if (!job || !job.projectId || !job.id) return 0;
+    let removed = 0;
+    let paths;
+    try { paths = storage.projectPaths(job.projectId); } catch { return 0; }
+    if (job.status !== 'completed') {
+      const candidates = [
+        job.outputPath,
+        path.join(paths.exports, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
+        path.join(paths.exports, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`),
+        path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
+        path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`)
+      ].filter(Boolean);
+      for (const f of candidates) {
+        try {
+          if (fs.existsSync(f)) { fs.rmSync(f, { force: true }); removed++; }
+        } catch {}
+      }
+      const compDir = job.compositionDir || path.join(paths.compositions, `hyperframes-${job.id}`);
+      if (compDir && fs.existsSync(compDir)) {
+        try { fs.rmSync(compDir, { recursive: true, force: true }); removed++; } catch {}
+      }
+    }
+    for (const dir of [paths.temp, paths.renders, paths.exports, paths.legacyOutputs].filter(d => d && fs.existsSync(d))) {
+      let entries = [];
+      try { entries = fs.readdirSync(dir); } catch { continue; }
+      for (const name of entries) {
+        if (!name.includes(job.id)) continue;
+        if (job.status === 'completed' && name.endsWith('.mp4')) continue;
+        try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); removed++; } catch {}
+      }
+    }
+    return removed;
+  }
+
+  cleanupOrphanedTempFiles(projectId = null) {
+    let removed = 0;
+    let state;
+    try { state = storage.getState(); } catch { return 0; }
+    const jobs = Array.isArray(state.jobs) ? state.jobs : [];
+    const activeIds = new Set([...this.activeControllers.keys(), ...this.queue.map(q => q.job.id)]);
+    const deadJobIds = new Set(jobs.filter(j => ['interrupted', 'cancelled', 'failed'].includes(j.status) && !activeIds.has(j.id)).map(j => j.id));
+    const liveJobIds = new Set(jobs.filter(j => ['running', 'queued'].includes(j.status)).map(j => j.id));
+    const projectIds = projectId
+      ? [safeId(projectId)].filter(Boolean)
+      : [...new Set([...(state.projects || []).map(p => p.id), ...jobs.map(j => j.projectId).filter(Boolean)])];
+
+    const now = Date.now();
+    for (const pid of projectIds) {
+      let paths;
+      try { paths = storage.projectPaths(pid); } catch { continue; }
+      for (const dir of [paths.temp, paths.renders].filter(d => d && fs.existsSync(d))) {
+        let entries = [];
+        try { entries = fs.readdirSync(dir); } catch { continue; }
+        for (const name of entries) {
+          const full = path.join(dir, name);
+          if ([...activeIds].some(id => name.includes(id))) continue;
+          const isDead = [...deadJobIds].some(id => name.includes(id));
+          const isLiveOther = [...liveJobIds].some(id => name.includes(id));
+          let stale = false;
+          try { stale = now - fs.statSync(full).mtimeMs > STALE_ORPHAN_MS; } catch {}
+          if (isDead || (!isLiveOther && (TEMP_EXT_RE.test(name) || stale))) {
+            try { fs.rmSync(full, { recursive: true, force: true }); removed++; } catch {}
+          }
+        }
+      }
+      for (const dir of [paths.exports, paths.legacyOutputs].filter(d => d && fs.existsSync(d))) {
+        let entries = [];
+        try { entries = fs.readdirSync(dir); } catch { continue; }
+        for (const name of entries) {
+          const full = path.join(dir, name);
+          if ([...activeIds].some(id => name.includes(id))) continue;
+          if (/\.(tmp|part)$/i.test(name)) {
+            let stale = false;
+            try { stale = now - fs.statSync(full).mtimeMs > STALE_ORPHAN_MS; } catch {}
+            if (stale || [...deadJobIds].some(id => name.includes(id))) {
+              try { fs.rmSync(full, { force: true }); removed++; } catch {}
+            }
+            continue;
+          }
+          const m = /-(?:export|preview)-(job-[^.]+)\.mp4$/i.exec(name);
+          if (m && deadJobIds.has(m[1])) {
+            try { fs.rmSync(full, { force: true }); removed++; } catch {}
+          }
+        }
+      }
+    }
+    return removed;
+  }
+
+  cleanupOrphanedJobs() {
+    let state;
+    try { state = storage.getState(); } catch { return { cleanedJobs: 0, cleanedFiles: 0 }; }
+    const activeIds = new Set([...this.activeControllers.keys(), ...this.queue.map(q => q.job.id)]);
+    const now = Date.now();
+    const iso = new Date(now).toISOString();
+    let cleanedJobs = 0;
+    for (const job of state.jobs || []) {
+      if (['running', 'queued'].includes(job.status) && !activeIds.has(job.id)) {
+        const ageMs = now - Date.parse(job.updatedAt || job.createdAt || 0);
+        const ownerDead = job.pid ? (job.pid === process.pid || !isPidAlive(job.pid)) : ageMs > STALE_ORPHAN_MS;
+        if (ownerDead || ageMs > STALE_ORPHAN_MS) {
+          job.status = 'interrupted';
+          job.step = 'Interrompido pelo reinício do servidor';
+          job.updatedAt = iso;
+          job.completedAt = job.completedAt || iso;
+          cleanedJobs++;
+          this.cleanupJobFiles(job);
+        }
+      } else if (['interrupted', 'cancelled', 'failed'].includes(job.status)) {
+        this.cleanupJobFiles(job);
+      }
+    }
+    if (cleanedJobs > 0) {
+      try { storage.saveStateSync(); } catch {}
+    }
+    const cleanedFiles = this.cleanupOrphanedTempFiles();
+    return { cleanedJobs, cleanedFiles };
   }
 
   listJobs(projectId = null) {
@@ -76,6 +212,7 @@ class RenderService {
       job.step = 'Cancelado na fila';
       job.completedAt = new Date().toISOString();
       this.queue = this.queue.filter(q => q.job.id !== jobId);
+      this.cleanupJobFiles(job);
       storage.saveStateSync();
       return job;
     }
@@ -86,6 +223,7 @@ class RenderService {
       job.status = 'cancelled';
       job.step = 'Cancelado pelo usuário/MCP';
       job.completedAt = new Date().toISOString();
+      this.cleanupJobFiles(job);
       storage.saveStateSync();
       return job;
     }
@@ -251,6 +389,7 @@ class RenderService {
     const mediaMap = new Map(medias.map(m => [m.name, m]));
 
     job.status = 'running';
+    job.pid = process.pid;
     job.progress = 5;
     job.step = 'Preparando composições e validando mídias da timeline';
     job.startedAt = new Date().toISOString();
@@ -342,6 +481,7 @@ class RenderService {
         this.pushJobLog(job, job.error);
       }
       job.completedAt = new Date().toISOString();
+      this.cleanupJobFiles(job);
       storage.saveStateSync();
       throw err;
     }

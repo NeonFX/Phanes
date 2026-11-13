@@ -209,6 +209,9 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     }
 
     case 'qa_analyze_project': {
+      if (args.reviewCycle) {
+        productionService.assertReviewAllowed(pid, { maxCycles: args.maxReviewCycles });
+      }
       const report = await qaService.analyzeProject(pid);
       const out = filterSeverity(report, args.severity);
       if (args.reviewCycle) out.review = productionService.recordReview(pid, { kind: 'timeline', report, client: clientName, maxReviewCycles: args.maxReviewCycles });
@@ -217,6 +220,9 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     }
 
     case 'qa_analyze_export': {
+      if (args.reviewCycle !== false) {
+        productionService.assertReviewAllowed(pid, { maxCycles: args.maxReviewCycles });
+      }
       const report = await qaService.analyzeExport(pid, { exportFileName: args.exportFileName || null, jobId: args.jobId || null, frames: args.frames });
       const out = filterSeverity(report, args.severity);
       if (args.reviewCycle !== false) out.review = productionService.recordReview(pid, { kind: report.exportKind === 'preview' ? 'preview' : 'export', report, client: clientName, maxReviewCycles: args.maxReviewCycles });

@@ -56,7 +56,9 @@ function defaultAudioProps(overrides = {}) {
     muted: Boolean(overrides.muted),
     fadeIn: Math.max(0, Math.min(10, Number(overrides.fadeIn) || 0)),
     fadeOut: Math.max(0, Math.min(10, Number(overrides.fadeOut) || 0)),
-    pan: Math.max(-1, Math.min(1, Number(overrides.pan) || 0))
+    pan: Math.max(-1, Math.min(1, Number(overrides.pan) || 0)),
+    playDuringFreeze: Boolean(overrides.playDuringFreeze),
+    muteOnSpeedRamp: Boolean(overrides.muteOnSpeedRamp)
   };
 }
 
@@ -114,6 +116,8 @@ class TimelineEngine {
         height,
         fps: proj?.fps || 30,
         backgroundColor: '#0a0a09',
+        audioNormalize: false,
+        clippingProtection: true,
         audioDucking: {
           enabled: false,
           voiceTrackId: 'a1',
@@ -377,6 +381,12 @@ class TimelineEngine {
         }
         if (op.backgroundColor) {
           timeline.settings.backgroundColor = String(op.backgroundColor).slice(0, 20);
+        }
+        if (op.audioNormalize !== undefined) {
+          timeline.settings.audioNormalize = Boolean(op.audioNormalize);
+        }
+        if (op.clippingProtection !== undefined) {
+          timeline.settings.clippingProtection = Boolean(op.clippingProtection);
         }
         return `Configurações atualizadas (${timeline.settings.aspectRatio} ${timeline.settings.width}x${timeline.settings.height} @ ${timeline.settings.fps}fps)`;
       }

@@ -1,7 +1,8 @@
 // Inspetor: propriedades contextuais do clipe selecionado (com keyframes) ou do projeto.
-import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, selectedClips, clipKind, mediaByName, trackById, sortedTracks, reloadTimeline, localTime, hasKeyframes, keyframeAt, valueNow, setLocal, animatableOps, toggleKeyframe, fmtTime, fps, select } from './store.js';
+import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, selectedClips, clipKind, mediaByName, trackById, sortedTracks, reloadTimeline, localTime, hasKeyframes, keyframeAt, valueNow, setLocal, animatableOps, toggleKeyframe, fmtTime, fps, select, setPlayhead } from './store.js';
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
+import { pasteKeyframeAtPlayhead } from './timeline.js';
 
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)' };
@@ -41,6 +42,24 @@ function section(id, title, children, { open = true, extra = null } = {}) {
   return el;
 }
 
+const PROP_LABELS = {
+  x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotation: 'Rotação', opacity: 'Opacidade', volume: 'Volume',
+  'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara Larg.', 'mask.h': 'Máscara Alt.', 'mask.feather': 'Suavização'
+};
+const PROP_STEP = { scale: 0.01, opacity: 0.01, volume: 0.01, rotation: 0.5, 'mask.x': 0.01, 'mask.y': 0.01, 'mask.w': 0.01, 'mask.h': 0.01, 'mask.feather': 1 };
+
+function jumpKf(clip, prop, dir) {
+  const list = [...(clip.keyframes?.[prop] || [])].sort((a, b) => a.t - b.t);
+  if (!list.length) return;
+  const lt = localTime(clip);
+  const eps = 0.02;
+  const target = dir < 0
+    ? ([...list].reverse().find(k => k.t < lt - eps) || list[list.length - 1])
+    : (list.find(k => k.t > lt + eps) || list[0]);
+  state.activeKf = { clipId: clip.id, prop, t: target.t };
+  setPlayhead(clip.start + target.t);
+}
+
 /** Controle numérico: slider + campo. opts: min,max,step,get,set(v),done(),kf,scale,digits */
 function ctl(label, o) {
   const scale = o.scale || 1;
@@ -60,21 +79,30 @@ function ctl(label, o) {
   range.addEventListener('input', () => apply(range.value, range));
   field.addEventListener('change', () => apply(field.value, field));
   range.addEventListener('dblclick', () => { if (o.reset !== undefined) apply(o.reset * scale, null); });
+  let kfNav = null;
   let kfBtn = null;
+  let prevKfBtn = null;
+  let nextKfBtn = null;
   if (o.kf) {
+    prevKfBtn = h('button', { class: 'kf-nav-btn', title: 'Keyframe anterior', onclick: () => jumpKf(o.kf.clip, o.kf.prop, -1) }, '‹');
     kfBtn = h('button', { class: 'kf', title: 'Adicionar/remover keyframe no playhead', onclick: () => toggleKeyframe(o.kf.clip, o.kf.prop) });
+    nextKfBtn = h('button', { class: 'kf-nav-btn', title: 'Próximo keyframe', onclick: () => jumpKf(o.kf.clip, o.kf.prop, 1) }, '›');
+    kfNav = h('div', { class: 'kf-nav' }, prevKfBtn, kfBtn, nextKfBtn);
   }
   const sync = () => {
     if (document.activeElement !== field) field.value = shown();
     range.value = shown();
     if (kfBtn) {
-      kfBtn.classList.toggle('has', hasKeyframes(o.kf.clip, o.kf.prop));
+      const has = hasKeyframes(o.kf.clip, o.kf.prop);
+      kfBtn.classList.toggle('has', has);
       kfBtn.classList.toggle('at', keyframeAt(o.kf.clip, o.kf.prop) >= 0);
+      prevKfBtn.style.display = has ? '' : 'none';
+      nextKfBtn.style.display = has ? '' : 'none';
     }
   };
   sync();
   refreshers.push(sync);
-  return h('div', { class: `ctl${o.kf ? '' : ' nokf'}` }, h('label', { title: label }, label), range, field, kfBtn);
+  return h('div', { class: `ctl${o.kf ? '' : ' nokf'}` }, h('label', { title: label }, label), range, field, kfNav);
 }
 
 /** Propriedade animável (transform/volume/mask.*) com auto-keyframe. */
@@ -141,8 +169,17 @@ function speedSection(clip, kind) {
   const isVideo = kind === 'video';
   const ramp = clip.speedRamp;
   const children = [];
-  if (clip.freeze) children.push(h('div', { class: 'note' }, 'Quadro congelado: ajuste a duração pela borda do clipe na timeline.'));
-  else {
+  if (clip.freeze) {
+    children.push(h('div', { class: 'note' }, 'Quadro congelado: ajuste a duração pela borda do clipe na timeline.'));
+    children.push(h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } },
+      h('input', {
+        type: 'checkbox',
+        checked: Boolean(clip.audio?.playDuringFreeze),
+        onchange: e => commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: e.target.checked }, 'Áudio no quadro congelado')
+      }),
+      'Manter áudio original durante quadro congelado'
+    ));
+  } else {
     children.push(ctl('Velocidade', {
       min: 0.1, max: 4, step: 0.05, digits: 2, reset: 1, hardMin: 0.1, hardMax: 8, get: () => clip.speed || 1,
       set: v => { commitSoon(`${clip.id}:speed`, { type: 'setSpeed', clipId: clip.id, speed: v }, 'Velocidade', 450); }
@@ -157,27 +194,151 @@ function speedSection(clip, kind) {
     if (ramp) {
       const pts = ramp.points;
       const send = () => commitSoon(`${clip.id}:ramp`, { type: 'setSpeedRamp', clipId: clip.id, points: pts, preset: 'Personalizada' }, 'Editar rampa', 500);
-      children.push(rampCurve(pts));
-      pts.forEach((p, i) => children.push(h('div', { class: 'fx-row' },
-        h('input', { type: 'number', class: 'field', min: 0, max: 100, step: 1, value: Math.round(p.t * 100), disabled: i === 0 || i === pts.length - 1, title: 'Posição no clipe (%)', onchange: e => { p.t = Math.max(0, Math.min(1, +e.target.value / 100)); send(); } }),
-        h('input', { type: 'range', min: 0.1, max: 4, step: 0.05, value: p.speed, title: `${p.speed}x`, oninput: e => { p.speed = +e.target.value; e.target.title = `${p.speed}x`; send(); } }),
-        i > 0 && i < pts.length - 1 ? h('button', { class: 'ib', style: { width: '22px', height: '22px' }, title: 'Remover ponto', html: icon('x', 12), onclick: () => commit({ type: 'setSpeedRamp', clipId: clip.id, points: pts.filter(x => x !== p), preset: 'Personalizada' }, 'Editar rampa') }) : h('span'))));
+      const rowRefs = [];
+      let syncCurve = () => {};
+      const curveEl = rampCurve(clip, pts, (idx, pt) => {
+        const ref = rowRefs[idx];
+        if (ref) {
+          ref.tEl.value = Math.round(pt.t * 100);
+          ref.sEl.value = pt.speed;
+          ref.sEl.title = `${pt.speed.toFixed(2)}x`;
+        }
+      });
+      syncCurve = curveEl._syncCurve;
+      children.push(curveEl);
+      pts.forEach((p, i) => {
+        const tEl = h('input', {
+          type: 'number', class: 'field', min: 0, max: 100, step: 1, value: Math.round(p.t * 100),
+          disabled: i === 0 || i === pts.length - 1, title: 'Posição no clipe (%)',
+          onchange: e => {
+            const minT = i === 0 ? 0 : pts[i - 1].t + 0.01;
+            const maxT = i === pts.length - 1 ? 1 : pts[i + 1].t - 0.01;
+            p.t = Math.max(minT, Math.min(maxT, +e.target.value / 100));
+            e.target.value = Math.round(p.t * 100);
+            syncCurve();
+            send();
+          }
+        });
+        const sEl = h('input', {
+          type: 'range', min: 0.1, max: 8, step: 0.05, value: p.speed, title: `${p.speed}x`,
+          oninput: e => { p.speed = +e.target.value; e.target.title = `${p.speed.toFixed(2)}x`; syncCurve(); send(); }
+        });
+        rowRefs.push({ tEl, sEl });
+        children.push(h('div', { class: 'fx-row' },
+          tEl, sEl,
+          i > 0 && i < pts.length - 1 ? h('button', { class: 'ib', style: { width: '22px', height: '22px' }, title: 'Remover ponto', html: icon('x', 12), onclick: () => commit({ type: 'setSpeedRamp', clipId: clip.id, points: pts.filter(x => x !== p), preset: 'Personalizada' }, 'Editar rampa') }) : h('span')));
+      });
       children.push(h('button', { class: 'btn sm', disabled: pts.length >= 16, onclick: () => {
         let gi = 0; for (let i = 1; i < pts.length; i++) if (pts[i].t - pts[i - 1].t > pts[gi + 1].t - pts[gi].t) gi = i - 1;
         const np = { t: (pts[gi].t + pts[gi + 1].t) / 2, speed: (pts[gi].speed + pts[gi + 1].speed) / 2 };
         commit({ type: 'setSpeedRamp', clipId: clip.id, points: [...pts, np], preset: 'Personalizada' }, 'Adicionar ponto de rampa');
       } }, 'Adicionar ponto'));
-      children.push(h('div', { class: 'note' }, 'Clipes com rampa de velocidade são exportados sem o áudio original.'));
+      children.push(h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } },
+        h('input', {
+          type: 'checkbox',
+          checked: !clip.audio?.muteOnSpeedRamp,
+          onchange: e => commit({ type: 'setAudio', clipId: clip.id, muteOnSpeedRamp: !e.target.checked }, 'Áudio na rampa')
+        }),
+        'Preservar áudio na rampa (time-stretch)'
+      ));
     }
   }
-  return section('speed', 'Velocidade', children, { open: Boolean(ramp) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze) || Math.abs((clip.speed || 1) - 1) > 0.01 });
 }
 
-function rampCurve(pts) {
-  const w = 260, hgt = 54;
-  const y = s => hgt - 4 - (Math.log2(Math.max(0.1, Math.min(8, s)) / 0.1) / Math.log2(80)) * (hgt - 8);
-  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${(p.t * w).toFixed(1)},${y(p.speed).toFixed(1)}`).join(' ');
-  return h('div', { html: `<svg viewBox="0 0 ${w} ${hgt}" style="width:100%;height:${hgt}px;background:#0f0f12;border:1px solid var(--line);border-radius:5px"><line x1="0" x2="${w}" y1="${y(1)}" y2="${y(1)}" stroke="#3a3a45" stroke-dasharray="3 3"/><path d="${d}" fill="none" stroke="#eeb879" stroke-width="1.6"/>${pts.map(p => `<circle cx="${p.t * w}" cy="${y(p.speed)}" r="3" fill="#eeb879"/>`).join('')}</svg>` });
+function rampCurve(clip, pts, onPointLive) {
+  const w = 260, hgt = 64;
+  const padX = 8, padY = 6, innerW = w - padX * 2, innerH = hgt - padY * 2;
+  const xOf = t => padX + Math.max(0, Math.min(1, t)) * innerW;
+  const tOf = x => Math.max(0, Math.min(1, (x - padX) / innerW));
+  const yOf = s => padY + (1 - Math.log2(Math.max(0.1, Math.min(8, s)) / 0.1) / Math.log2(80)) * innerH;
+  const sOf = y => {
+    const u = Math.max(0, Math.min(1, 1 - (y - padY) / innerH));
+    return Math.round(0.1 * (80 ** u) * 100) / 100;
+  };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const mk = (tag, attrs = {}) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  };
+  const svg = mk('svg', { viewBox: `0 0 ${w} ${hgt}`, class: 'ramp-svg' });
+  svg.append(mk('line', { x1: padX, x2: w - padX, y1: yOf(1).toFixed(1), y2: yOf(1).toFixed(1), stroke: '#3a3a45', 'stroke-dasharray': '3 3' }));
+  const path = mk('path', { class: 'ramp-path', fill: 'none', stroke: '#eeb879', 'stroke-width': '1.8' });
+  svg.append(path);
+  const circles = pts.map((p, i) => {
+    const c = mk('circle', { class: 'ramp-pt', 'data-idx': i, cx: xOf(p.t).toFixed(1), cy: yOf(p.speed).toFixed(1), r: 4.5 });
+    c.append(Object.assign(document.createElementNS(SVG_NS, 'title'), { textContent: `${Math.round(p.t * 100)}% · ${p.speed.toFixed(2)}x` }));
+    svg.append(c);
+    return c;
+  });
+  const syncCurve = () => {
+    path.setAttribute('d', pts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.t).toFixed(1)},${yOf(p.speed).toFixed(1)}`).join(' '));
+    pts.forEach((p, i) => {
+      const c = circles[i];
+      if (!c) return;
+      c.setAttribute('cx', xOf(p.t).toFixed(1));
+      c.setAttribute('cy', yOf(p.speed).toFixed(1));
+      if (c.firstChild) c.firstChild.textContent = `${Math.round(p.t * 100)}% · ${p.speed.toFixed(2)}x`;
+    });
+  };
+  syncCurve();
+  const toSvgPt = ev => {
+    const r = svg.getBoundingClientRect();
+    return { x: ((ev.clientX - r.left) / Math.max(1, r.width)) * w, y: ((ev.clientY - r.top) / Math.max(1, r.height)) * hgt };
+  };
+  let dragIdx = -1;
+  let moved = false;
+  svg.addEventListener('pointerdown', ev => {
+    const c = ev.target.closest('.ramp-pt');
+    if (!c || ev.button !== 0) return;
+    ev.preventDefault();
+    dragIdx = Number(c.dataset.idx);
+    moved = false;
+    interacting = true;
+    c.classList.add('active');
+    svg.setPointerCapture(ev.pointerId);
+  });
+  svg.addEventListener('pointermove', ev => {
+    if (dragIdx < 0) return;
+    moved = true;
+    const { x, y } = toSvgPt(ev);
+    const p = pts[dragIdx];
+    if (dragIdx > 0 && dragIdx < pts.length - 1) {
+      const minT = pts[dragIdx - 1].t + 0.01;
+      const maxT = pts[dragIdx + 1].t - 0.01;
+      p.t = Math.max(minT, Math.min(maxT, Math.round(tOf(x) * 100) / 100));
+    }
+    p.speed = Math.max(0.1, Math.min(8, sOf(y)));
+    syncCurve();
+    onPointLive?.(dragIdx, p);
+    live(clip);
+  });
+  const endDrag = () => {
+    if (dragIdx < 0) return;
+    circles[dragIdx]?.classList.remove('active');
+    const wasMoved = moved;
+    dragIdx = -1;
+    moved = false;
+    interacting = false;
+    if (wasMoved) {
+      commit({ type: 'setSpeedRamp', clipId: clip.id, points: pts, preset: 'Personalizada' }, 'Editar rampa');
+    }
+  };
+  svg.addEventListener('pointerup', endDrag);
+  svg.addEventListener('pointercancel', endDrag);
+  svg.addEventListener('dblclick', ev => {
+    if (ev.target.closest('.ramp-pt') || pts.length >= 16) return;
+    const { x, y } = toSvgPt(ev);
+    const nt = Math.max(0.01, Math.min(0.99, Math.round(tOf(x) * 100) / 100));
+    const ns = Math.max(0.1, Math.min(8, sOf(y)));
+    const nextPts = [...pts, { t: nt, speed: ns }].sort((a, b) => a.t - b.t);
+    commit({ type: 'setSpeedRamp', clipId: clip.id, points: nextPts, preset: 'Personalizada' }, 'Adicionar ponto de rampa');
+  });
+  const wrap = h('div', { class: 'ramp-wrap', title: 'Arraste os pontos para ajustar; clique duplo para inserir novo ponto' });
+  wrap.append(svg);
+  wrap._syncCurve = syncCurve;
+  return wrap;
 }
 
 function audioSection(clip, kind) {
@@ -300,10 +461,90 @@ function chromaSection(clip) {
   return section('chroma', 'Chroma key', children, { open: Boolean(ck) });
 }
 
+function kfSection(clip) {
+  const entries = [];
+  for (const [prop, list] of Object.entries(clip.keyframes || {})) {
+    if (!Array.isArray(list)) continue;
+    list.forEach((k, idx) => entries.push({ prop, idx, k }));
+  }
+  entries.sort((a, b) => a.k.t - b.k.t || a.prop.localeCompare(b.prop));
+  const lt = localTime(clip);
+  const children = [
+    h('div', { class: 'row', style: { flexWrap: 'wrap' } },
+      h('button', {
+        class: 'btn sm',
+        disabled: !state.kfClipboard,
+        title: state.kfClipboard ? `Colar ${PROP_LABELS[state.kfClipboard.prop] || state.kfClipboard.prop} no playhead` : 'Nenhum keyframe copiado',
+        onclick: () => pasteKeyframeAtPlayhead()
+      }, 'Colar no playhead'),
+      entries.length ? h('button', {
+        class: 'btn sm',
+        onclick: () => commit({ type: 'clearKeyframes', clipId: clip.id }, 'Limpar keyframes')
+      }, 'Limpar todos') : null
+    )
+  ];
+  if (!entries.length) {
+    children.push(h('div', { class: 'note', style: { margin: 0 } }, 'Sem keyframes neste clipe. Clique no losango ◇ ao lado de uma propriedade para animar.'));
+  } else {
+    const listEl = h('div', { class: 'kf-table' });
+    for (const { prop, idx, k } of entries) {
+      const step = PROP_STEP[prop] || 1;
+      const isAt = Math.abs(lt - k.t) < 0.025;
+      const isSel = state.activeKf?.clipId === clip.id && state.activeKf?.prop === prop && Math.abs(state.activeKf.t - k.t) < 0.025;
+      const propBtn = h('button', {
+        class: `kf-prop${isSel ? ' sel' : ''}`,
+        title: 'Ir para este keyframe',
+        onclick: () => { state.activeKf = { clipId: clip.id, prop, t: k.t }; setPlayhead(clip.start + k.t); render(); }
+      }, PROP_LABELS[prop] || prop);
+      const tIn = h('input', {
+        type: 'number', class: 'field kf-num', min: 0, max: clip.duration, step: 0.01, value: num(k.t, 2), title: 'Tempo no clipe (s)',
+        onchange: e => {
+          const nt = Math.max(0, Math.min(clip.duration, +e.target.value));
+          if (!Number.isFinite(nt)) return;
+          commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, newT: nt }, 'Mover keyframe');
+        }
+      });
+      const vIn = h('input', {
+        type: 'number', class: 'field kf-num', step, value: num(k.v, 2), title: 'Valor',
+        onchange: e => {
+          const nv = +e.target.value;
+          if (!Number.isFinite(nv)) return;
+          commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, value: nv }, 'Editar keyframe');
+        }
+      });
+      const eSel = h('select', {
+        class: 'field kf-ease', title: 'Interpolação',
+        onchange: e => commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, easing: e.target.value }, 'Interpolação do keyframe')
+      }, [['linear', 'Linear'], ['ease', 'Suave'], ['hold', 'Manter']].map(([val, lbl]) => h('option', { value: val, selected: (k.e || 'linear') === val }, lbl)));
+      const copyBtn = h('button', {
+        class: 'ib', style: { width: '20px', height: '20px' }, title: 'Copiar keyframe', html: icon('copy', 11),
+        onclick: () => {
+          state.activeKf = { clipId: clip.id, prop, t: k.t };
+          state.kfClipboard = { prop, v: k.v, e: k.e || 'linear' };
+          state.lastCopyKind = 'kf';
+          toast(`Keyframe ${PROP_LABELS[prop] || prop} copiado`);
+          render();
+        }
+      });
+      const delBtn = h('button', {
+        class: 'ib', style: { width: '20px', height: '20px' }, title: 'Remover keyframe', html: icon('x', 11),
+        onclick: () => commit({ type: 'removeKeyframe', clipId: clip.id, property: prop, index: idx }, 'Remover keyframe')
+      });
+      listEl.append(h('div', { class: `kf-row${isAt ? ' at' : ''}` }, propBtn, tIn, vIn, eSel, copyBtn, delBtn));
+    }
+    children.push(listEl);
+  }
+  const badge = entries.length ? h('span', { class: 'muted', style: { fontSize: '10px' } }, `${entries.length}`) : null;
+  return section('keyframes', 'Keyframes', children, { open: false, extra: badge });
+}
+
 function trackingSection(clip) {
   const t = state.playhead;
   const source = state.timeline.clips.filter(c => c.id !== clip.id && clipKind(c) === 'video' && !c.freeze && !c.speedRamp && t >= c.start && t < c.start + c.duration)
     .sort((a, b) => (trackById(b.trackId)?.index || 0) - (trackById(a.trackId)?.index || 0))[0];
+  const stats = clip.trackingInfo || state.trackingStats?.[clip.id] || null;
+  const kx = clip.keyframes?.x?.length || 0;
+  const ky = clip.keyframes?.y?.length || 0;
   const run = () => {
     if (!source) return toast('Posicione o playhead sobre o vídeo que contém o objeto');
     startPick('region', 'Arraste um retângulo sobre o objeto a seguir', async region => {
@@ -316,16 +557,44 @@ function trackingSection(clip) {
       toast('Rastreando movimento…');
       try {
         const res = await api(`/projects/${state.projectId}/tracking`, { json: { clipId: source.id, targetClipId: clip.id, region: norm, at: Math.max(t, clip.start), until: clip.start + clip.duration, offsetX, offsetY } });
-        toast(`Tracking aplicado: ${res.keyframes} keyframes (confiança ${Math.round(res.averageScore * 100)}%)`);
+        state.trackingStats[clip.id] = {
+          pointCount: res.pointCount ?? res.keyframes,
+          keyframes: res.keyframes,
+          averageScore: res.averageScore,
+          sourceName: source.label || source.mediaName
+        };
+        openState.tracking = true;
+        toast(`Tracking aplicado: ${res.keyframes} keyframes (confiança ${Math.round((res.averageScore || 0) * 100)}%)`);
         state.showKf = true;
         await reloadTimeline(true);
       } catch (err) { toast(err.message, true); }
     });
   };
-  return section('tracking', 'Tracking de movimento', [
+  const children = [
     h('div', { class: 'note', style: { margin: 0 } }, source ? `Faz este elemento seguir um objeto de "${source.label || source.mediaName}" a partir do playhead, gravando keyframes de posição.` : 'Posicione o playhead onde este elemento aparece sobre um clipe de vídeo.'),
-    h('button', { class: 'btn sm', disabled: !source, onclick: run, html: `${icon('target', 13)} Seguir objeto do vídeo` })
-  ], { open: false });
+    h('div', { class: 'note', style: { margin: 0, opacity: 0.85 } }, 'Limites do tracking 2D (template matching): estima apenas deslocamento X/Y no plano. Não acompanha escala, rotação ou perspectiva 3D e pode perder o alvo em oclusões ou cortes.'),
+    h('div', { class: 'row', style: { flexWrap: 'wrap' } },
+      h('button', { class: 'btn sm', disabled: !source, onclick: run, html: `${icon('target', 13)} Seguir objeto do vídeo` }),
+      (stats || kx || ky) ? h('button', {
+        class: 'btn sm',
+        onclick: () => {
+          delete state.trackingStats[clip.id];
+          commit({ type: 'clearKeyframes', clipId: clip.id, properties: ['x', 'y'] }, 'Limpar tracking');
+        }
+      }, 'Limpar tracking') : null
+    )
+  ];
+  if (stats || kx || ky) {
+    const score = stats?.averageScore;
+    const lostCount = Array.isArray(stats?.lostFrames) ? stats.lostFrames.length : 0;
+    const lowConf = (score != null && score < 0.55) || lostCount > 0;
+    const ptsCount = stats?.pointCount ?? stats?.keyframes ?? Math.max(kx, ky);
+    children.push(h('div', { class: `track-stats${lowConf ? ' warn' : ''}` },
+      h('div', {}, `Pontos X/Y: ${ptsCount} · Confiança: ${score != null ? `${Math.round(score * 100)}%` : '—'}${lostCount ? ` · Perdas: ${lostCount}` : ''}`),
+      lowConf ? h('div', { class: 'track-warn-msg' }, 'Confiança baixa detectada em trechos; segmentos perdidos ficam destacados no canvas para ajuste manual.') : null
+    ));
+  }
+  return section('tracking', 'Tracking de movimento', children, { open: Boolean(stats) });
 }
 
 function textSection(clip, kind) {
@@ -387,12 +656,31 @@ function projectPanel() {
     ]),
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (aplicado na exportação)')
+      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (aplicado na exportação)'),
+      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(st.audioNormalize), onchange: e => commit({ type: 'setSettings', audioNormalize: e.target.checked }, 'Normalizar loudness') }), 'Normalizar loudness na exportação (-16 LUFS)'),
+      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: st.clippingProtection !== false, onchange: e => commit({ type: 'setSettings', clippingProtection: e.target.checked }, 'Proteção contra clipping') }), 'Proteção contra clipping (limiter)')
     ]),
-    section('history', 'Histórico de operações', (historyCache?.items || []).slice(0, 40).map(r => h('div', { class: 'hist-item', style: { cursor: 'pointer', padding: '5px 0' }, title: 'Clique para restaurar esta versão', onclick: async () => {
-      if (r.revision === tl.revision || !confirm(`Restaurar a timeline para "${r.summary || r.revision}"?`)) return;
-      try { await api(`/projects/${state.projectId}/timeline/restore`, { json: { targetRevision: r.revision } }); await reloadTimeline(true); toast('Versão restaurada'); } catch (err) { toast(err.message, true); }
-    } }, h('b', {}, r.summary || r.revision), `${r.revision.replace('revision-', '#')} · ${r.updatedBy}${r.savedAt ? ' · ' + new Date(r.savedAt).toLocaleTimeString() : ''}`)), { open: false })
+    section('history', 'Histórico de Revisões', (historyCache?.items || []).slice(0, 40).map(r => {
+      const isCur = r.revision === tl.revision;
+      return h('div', { class: 'hist-item hist-row' },
+        h('div', { class: 'hist-info' },
+          h('b', {}, r.summary || r.revision),
+          `${r.revision.replace('revision-', '#')} · ${r.updatedBy}${r.savedAt ? ' · ' + new Date(r.savedAt).toLocaleTimeString() : ''}`
+        ),
+        isCur ? h('span', { class: 'chip', style: { background: 'var(--panel-2)', color: 'var(--muted)' } }, 'Atual') : h('button', {
+          class: 'btn sm',
+          onclick: async () => {
+            if (!confirm(`Restaurar a timeline para "${r.summary || r.revision}"?`)) return;
+            try {
+              await api(`/projects/${state.projectId}/timeline/restore`, { json: { targetRevision: r.revision, expectedRevision: tl.revision } });
+              await reloadTimeline(true);
+              loadHistory();
+              toast('Revisão restaurada');
+            } catch (err) { toast(err.message, true); }
+          }
+        }, 'Restaurar')
+      );
+    }), { open: false })
   ];
   return out;
 }
@@ -423,13 +711,13 @@ function render() {
   headEl.replaceChildren(h('b', { title: clip.label }, count > 1 ? `${count} clipes selecionados` : (clip.label || clip.mediaName || 'Clipe')), h('span', { class: 'chip', style: { background: KIND_COLOR[kind], color: '#111' } }, KIND_LABEL[kind]));
   const secs = [];
   if (trackById(clip.trackId)?.locked) secs.push(h('div', { class: 'note', style: { padding: '0 12px' } }, 'A faixa deste clipe está bloqueada.'));
-  if (kind === 'audio' || kind === 'music') secs.push(audioSection(clip, kind), speedSection(clip, kind));
-  else if (kind === 'text' || kind === 'caption') secs.push(...textSection(clip, kind), transformSection(clip, kind), animationSection(clip), compositeSection(clip), kind === 'text' ? maskSection(clip) : null, trackingSection(clip));
+  if (kind === 'audio' || kind === 'music') secs.push(audioSection(clip, kind), speedSection(clip, kind), kfSection(clip));
+  else if (kind === 'text' || kind === 'caption') secs.push(...textSection(clip, kind), transformSection(clip, kind), animationSection(clip), compositeSection(clip), kind === 'text' ? maskSection(clip) : null, kfSection(clip), trackingSection(clip));
   else {
     secs.push(transformSection(clip, kind), cropSection(clip));
     if (kind === 'video') secs.push(speedSection(clip, kind));
     if (kind === 'video' && media?.audio !== false) secs.push(audioSection(clip, kind));
-    secs.push(colorSection(clip), fadeSection(clip), transitionSection(clip), animationSection(clip), compositeSection(clip), maskSection(clip), chromaSection(clip), trackingSection(clip));
+    secs.push(colorSection(clip), fadeSection(clip), transitionSection(clip), animationSection(clip), compositeSection(clip), maskSection(clip), chromaSection(clip), kfSection(clip), trackingSection(clip));
   }
   if (kind === 'text') secs.splice(4, 0, transitionSection(clip));
   bodyEl.replaceChildren(...secs.filter(Boolean));

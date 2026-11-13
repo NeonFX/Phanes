@@ -259,7 +259,11 @@ class QAService {
       const voice = timeline.clips.some(c => { const t = trackMap.get(c.trackId); return t && !['music', 'sfx'].includes(t.role) && c.mediaName && !c.audio?.muted && mediaMap.get(c.mediaName)?.audio; });
       if (voice) issues.push({ severity: 'warning', code: 'MUSIC_WITHOUT_DUCKING', category: 'audio', timeRange: [0, timeline.duration], message: 'Há trilha musical e fala, mas o ducking automático está desativado; a música pode encobrir a voz.', suggestedOperation: { type: 'configureDucking', enabled: true, reductionDb: -15 } });
     }
-    const audible = timeline.clips.filter(c => { const t = trackMap.get(c.trackId); const m = mediaMap.get(c.mediaName); return t && !t.muted && !c.audio?.muted && m?.audio && !c.speedRamp && !c.freeze; }).sort((a, b) => a.start - b.start);
+    const audible = timeline.clips.filter(c => {
+      const t = trackMap.get(c.trackId);
+      const m = mediaMap.get(c.mediaName);
+      return t && !t.muted && !c.muted && !c.audio?.muted && m?.audio && (!c.freeze || c.audio?.playDuringFreeze) && (!c.speedRamp || !c.audio?.muteOnSpeedRamp);
+    }).sort((a, b) => a.start - b.start);
     if (audible.length && timeline.duration > 0) {
       let at = 0;
       const gaps = [];
@@ -268,8 +272,26 @@ class QAService {
       for (const [a, b] of gaps) issues.push({ severity: 'warning', code: 'NO_AUDIO', category: 'audio', timeRange: [r2(a), r2(b)], message: `Nenhum áudio entre ${a.toFixed(2)}s e ${b.toFixed(2)}s (${(b - a).toFixed(1)}s de silêncio total).` });
     }
     for (const c of timeline.clips) {
-      if ((c.speedRamp || c.freeze) && mediaMap.get(c.mediaName)?.audio && !c.audio?.muted && trackMap.get(c.trackId)?.type !== 'audio') {
-        issues.push({ severity: 'info', code: 'AUDIO_DROPPED_SPEED_RAMP', category: 'audio', clipId: c.id, timeRange: [c.start, r2(c.start + c.duration)], message: `O clipe "${c.id}" usa ${c.freeze ? 'quadro congelado' : 'rampa de velocidade'}: o áudio original dele não é exportado (limitação do renderizador).` });
+      const t = trackMap.get(c.trackId);
+      if (!t || t.muted || !mediaMap.get(c.mediaName)?.audio || c.muted || c.audio?.muted) continue;
+      if (c.freeze && !c.audio?.playDuringFreeze) {
+        issues.push({
+          severity: 'info',
+          code: 'AUDIO_MUTED_FREEZE_FRAME',
+          category: 'audio',
+          clipId: c.id,
+          timeRange: [c.start, r2(c.start + c.duration)],
+          message: `O clipe "${c.id}" está em quadro congelado: o áudio permanece silenciado a menos que audio.playDuringFreeze seja habilitado.`
+        });
+      } else if (c.speedRamp && c.audio?.muteOnSpeedRamp) {
+        issues.push({
+          severity: 'info',
+          code: 'AUDIO_DROPPED_SPEED_RAMP',
+          category: 'audio',
+          clipId: c.id,
+          timeRange: [c.start, r2(c.start + c.duration)],
+          message: `O clipe "${c.id}" usa rampa de velocidade com audio.muteOnSpeedRamp ativado: o áudio original não é exportado.`
+        });
       }
     }
 

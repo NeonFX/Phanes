@@ -1,6 +1,7 @@
 // Biblioteca: mídia, áudio, textos, legendas, transições e efeitos.
-import { state, C, on, emit, h, toast, api, fmtDur, thumbUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks } from './store.js';
+import { state, C, on, emit, h, toast, api, fmtDur, snapFrame, thumbUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks } from './store.js';
 import { icon } from './icons.js';
+import { openModal } from './ui.js';
 import * as A from './actions.js';
 import { setDragItem } from './timeline.js';
 import { requestRender } from './player.js';
@@ -9,7 +10,21 @@ import { intelligenceTab, agentTab, mountIntelligence, refreshIntelligenceTab } 
 const TABS = [
   ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['text', 'text', 'Texto'],
   ['captions', 'captions', 'Legendas'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
-  ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
+  ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
+];
+const MOTION_TEMPLATES = [
+  { id: 'cinematic-title', name: 'Título Cinematográfico 3D', category: '3D / Títulos', defaultDuration: 4.0 },
+  { id: 'system-architecture-3d', name: 'Arquitetura 3D (Nodes)', category: '3D / Explicativo', defaultDuration: 6.0 },
+  { id: 'animated-bar-chart', name: 'Gráfico de Barras Animado', category: '2D / Dados', defaultDuration: 5.0 },
+  { id: 'before-after-comparison', name: 'Comparativo Antes vs Depois', category: '2D / Comparação', defaultDuration: 4.5 },
+  { id: 'lower-third-minimal', name: 'Lower-Third Editorial', category: '2D / Overlay', defaultDuration: 3.5 },
+  { id: 'chapter-card', name: 'Cartão de Capítulo', category: '2D / Estrutura', defaultDuration: 3.0 }
+];
+const MOTION_PALETTES = [
+  ['warm-dark', 'Warm Dark'],
+  ['cyber-blue', 'Cyber Blue'],
+  ['emerald-tech', 'Emerald Tech'],
+  ['crimson-boss', 'Crimson']
 ];
 const TRANSITIONS = [
   ['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'],
@@ -23,6 +38,30 @@ let importMsg = null;
 let capJob = null;
 let whisper = null;
 let transDur = 0.5;
+const motionDraft = {
+  template: 'cinematic-title',
+  text: 'Creative Studio',
+  subtitle: 'Motor editorial 2D/3D em camada',
+  eyebrow: 'DESTAQUE',
+  beforeLabel: 'ANTES',
+  afterLabel: 'DEPOIS',
+  metricDelta: '+42%',
+  chapterNumber: '01',
+  palette: 'warm-dark',
+  duration: 4.0,
+  busy: false
+};
+let motionLoadedRev = null;
+
+async function refreshCompositions() {
+  if (!state.projectId) return;
+  try {
+    const res = await api(`/projects/${state.projectId}/compositions`);
+    state.compositions = res.compositions || [];
+    motionLoadedRev = state.projectId;
+    if (state.libraryTab === 'motion') render();
+  } catch { /* silêncio */ }
+}
 
 const draggable = (el, item) => {
   el.draggable = true;
@@ -267,11 +306,116 @@ function effectsTab() {
   ];
 }
 
+function motionTab() {
+  if (state.projectId && motionLoadedRev !== state.projectId) {
+    motionLoadedRev = state.projectId;
+    refreshCompositions();
+  }
+  const tpl = MOTION_TEMPLATES.find(t => t.id === motionDraft.template) || MOTION_TEMPLATES[0];
+  const attachComp = async (comp, startSec = snapFrame(state.playhead)) => {
+    try {
+      toast(`Inserindo "${comp.name || comp.id}" na faixa ov1…`);
+      await api(`/projects/${state.projectId}/compositions/${encodeURIComponent(comp.id)}/attach`, {
+        json: {
+          trackId: 'ov1',
+          start: Math.max(0, startSec),
+          duration: comp.duration || 4,
+          expectedRevision: state.timeline?.revision
+        }
+      });
+      await Promise.all([refreshMedias(), reloadTimeline(true), refreshCompositions()]);
+      toast('Composição inserida em ov1');
+    } catch (err) { toast(err.message, true); }
+  };
+  const createAndAttach = async () => {
+    if (motionDraft.busy) return;
+    motionDraft.busy = true;
+    render();
+    try {
+      const created = await api(`/projects/${state.projectId}/compositions`, {
+        json: {
+          template: motionDraft.template,
+          name: motionDraft.text || tpl.name,
+          text: motionDraft.text || 'Creative Studio',
+          title: motionDraft.text || 'Creative Studio',
+          subtitle: motionDraft.subtitle,
+          eyebrow: motionDraft.eyebrow,
+          tag: motionDraft.eyebrow,
+          beforeLabel: motionDraft.beforeLabel,
+          afterLabel: motionDraft.afterLabel,
+          metricDelta: motionDraft.metricDelta,
+          chapterNumber: motionDraft.chapterNumber,
+          duration: Math.max(0.5, Math.min(30, Number(motionDraft.duration) || tpl.defaultDuration)),
+          style: { palette: motionDraft.palette }
+        }
+      });
+      await attachComp(created.composition, snapFrame(state.playhead));
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      motionDraft.busy = false;
+      render();
+    }
+  };
+  const previewComp = comp => {
+    const src = `/api/projects/${encodeURIComponent(state.projectId)}/compositions/${encodeURIComponent(comp.id)}/html`;
+    openModal({
+      title: comp.name || comp.template,
+      width: 760,
+      body: h('iframe', { src, class: 'motion-preview-frame', sandbox: 'allow-scripts' })
+    });
+  };
+  const comps = state.compositions || [];
+  const form = h('div', { class: 'motion-form' },
+    h('input', { type: 'text', class: 'field', placeholder: 'Título / Texto principal', value: motionDraft.text, oninput: e => { motionDraft.text = e.target.value; } }),
+    motionDraft.template === 'before-after-comparison'
+      ? h('div', { class: 'motion-pair' },
+          h('input', { type: 'text', class: 'field', placeholder: 'Antes', value: motionDraft.beforeLabel, oninput: e => { motionDraft.beforeLabel = e.target.value; } }),
+          h('input', { type: 'text', class: 'field', placeholder: 'Depois', value: motionDraft.afterLabel, oninput: e => { motionDraft.afterLabel = e.target.value; } }),
+          h('input', { type: 'text', class: 'field', placeholder: 'Delta (+42%)', value: motionDraft.metricDelta, oninput: e => { motionDraft.metricDelta = e.target.value; } })
+        )
+      : h('input', { type: 'text', class: 'field', placeholder: 'Subtítulo / Descrição', value: motionDraft.subtitle, oninput: e => { motionDraft.subtitle = e.target.value; } }),
+    (motionDraft.template === 'cinematic-title' || motionDraft.template === 'lower-third-minimal')
+      ? h('input', { type: 'text', class: 'field', placeholder: 'Eyebrow / Tag', value: motionDraft.eyebrow, oninput: e => { motionDraft.eyebrow = e.target.value; } })
+      : motionDraft.template === 'chapter-card'
+        ? h('input', { type: 'text', class: 'field', placeholder: 'Número do capítulo (ex: 01)', value: motionDraft.chapterNumber, oninput: e => { motionDraft.chapterNumber = e.target.value; } })
+        : null,
+    h('div', { class: 'motion-opts' },
+      h('select', { class: 'field', title: 'Paleta de cores', onchange: e => { motionDraft.palette = e.target.value; } },
+        MOTION_PALETTES.map(([v, l]) => h('option', { value: v, selected: v === motionDraft.palette }, l))),
+      h('input', { type: 'number', class: 'field', min: 0.5, max: 30, step: 0.5, value: motionDraft.duration, title: 'Duração (s)', onchange: e => { motionDraft.duration = Math.max(0.5, Math.min(30, +e.target.value || tpl.defaultDuration)); } })
+    ),
+    h('button', { class: 'btn primary', style: { width: '100%' }, disabled: motionDraft.busy, onclick: createAndAttach },
+      motionDraft.busy ? 'Gerando composição…' : 'Criar e inserir em ov1 no playhead')
+  );
+  return [
+    head('Motion 2D/3D', h('button', { class: 'ib', title: 'Atualizar lista', html: icon('reset', 13), onclick: refreshCompositions })),
+    h('div', { class: 'preset-grid' }, MOTION_TEMPLATES.map(t =>
+      h('button', {
+        class: `preset${motionDraft.template === t.id ? ' on' : ''}`,
+        onclick: () => { motionDraft.template = t.id; motionDraft.duration = t.defaultDuration; render(); }
+      },
+      h('div', { class: 'pv', style: { height: '42px' } }, h('span', { class: 'muted', html: icon('motion', 18) })),
+      h('div', { class: 'nm', title: t.name }, t.name),
+      h('div', { class: 'motion-cat' }, `${t.category} · ${t.defaultDuration}s`)))),
+    form,
+    h('div', { class: 'lib-head', style: { marginTop: '14px' } }, h('b', {}, `Composições do projeto (${comps.length})`)),
+    comps.length
+      ? comps.map(c => h('div', { class: 'motion-comp' },
+          h('div', { class: 'motion-comp-info' }, h('b', {}, c.name || c.template), h('span', {}, `${c.template} · ${c.duration}s`)),
+          h('div', { class: 'row' },
+            h('button', { class: 'btn sm ghost', title: 'Pré-visualizar HTML', onclick: () => previewComp(c) }, 'HTML'),
+            h('button', { class: 'btn sm', title: 'Inserir em ov1 no playhead', onclick: () => attachComp(c, snapFrame(state.playhead)) }, '+ ov1')
+          )))
+      : h('div', { class: 'note' }, 'Nenhuma composição criada neste projeto ainda.')
+  ];
+}
+
 function render() {
   if (!bodyEl || !state.timeline) return;
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
-  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, motion: motionTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   bodyEl.replaceChildren(...fn().flat().filter(Boolean));
   bodyEl.scrollTop = top;
@@ -289,10 +433,10 @@ export function mountLibrary(root) {
 
   mountIntelligence();
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
-  on('project', () => { capJob = null; whisper = null; state.libraryTab = 'media'; });
+  on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });
   let lastCap = null;
   on('playhead', () => {
     if (state.libraryTab !== 'captions') return;

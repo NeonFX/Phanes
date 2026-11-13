@@ -284,6 +284,8 @@ class StorageManager {
     this.ensureDirectories();
     this.state = null;
     this.lastLoadedMtime = 0;
+    this._startupJobsCleaned = false;
+    this._needsStartupSave = false;
     this.loadStateFromDisk(true);
   }
 
@@ -326,6 +328,10 @@ class StorageManager {
         const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
         this.state = this.migrateState(raw);
         this.lastLoadedMtime = stat.mtimeMs;
+        if (this._needsStartupSave) {
+          this._needsStartupSave = false;
+          this.saveStateSync();
+        }
         return this.state;
       }
     } catch (err) {
@@ -333,6 +339,7 @@ class StorageManager {
     }
 
     const initial = this.createInitialState();
+    this._startupJobsCleaned = true;
     this.state = initial;
     this.saveStateSync();
     return this.state;
@@ -346,10 +353,12 @@ class StorageManager {
         if (!Array.isArray(legacyJobs)) legacyJobs = [];
       } catch {}
     }
+    const now = new Date().toISOString();
     for (const j of legacyJobs) {
       if (['running', 'queued'].includes(j.status)) {
-        j.status = 'failed';
-        j.error = 'Servidor reiniciado durante a execução';
+        j.status = 'interrupted';
+        j.step = 'Interrompido pelo reinício do servidor';
+        j.updatedAt = now;
       }
     }
 
@@ -385,6 +394,20 @@ class StorageManager {
       if (!Array.isArray(raw.library[key])) raw.library[key] = defaultLibrary()[key] || [];
     }
     if (!Array.isArray(raw.jobs)) raw.jobs = [];
+    if (!this._startupJobsCleaned) {
+      this._startupJobsCleaned = true;
+      const now = new Date().toISOString();
+      let cleaned = false;
+      for (const j of raw.jobs) {
+        if (j && ['running', 'queued'].includes(j.status)) {
+          j.status = 'interrupted';
+          j.step = 'Interrompido pelo reinício do servidor';
+          j.updatedAt = now;
+          cleaned = true;
+        }
+      }
+      if (cleaned) this._needsStartupSave = true;
+    }
     if (!raw.editorContexts || typeof raw.editorContexts !== 'object') raw.editorContexts = {};
     if (!Array.isArray(raw.auditLog)) raw.auditLog = [];
     if (!Array.isArray(raw.pendingApprovals)) raw.pendingApprovals = [];
@@ -626,17 +649,35 @@ class StorageManager {
   updateProject(projectId, patch = {}) {
     const state = this.getState();
     const project = state.projects.find(p => p.id === safeId(projectId));
-    if (!project) throw new Error(`Projeto não encontrado: ${projectId}`);
+    if (!project) {
+      const err = new Error(`Projeto não encontrado: ${projectId}`);
+      err.code = 'PROJECT_NOT_FOUND';
+      err.statusCode = 404;
+      throw err;
+    }
 
     const allowedScalar = [
       'title', 'type', 'format', 'resolution', 'fps', 'topic', 'hook', 'stage',
-      'duration', 'targetDurationSeconds', 'editingNotes', 'thumbStatus',
-      'thumbConcept', 'thumbUrl', 'altTitle', 'expectedRetention', 'publishDate',
-      'publishUrl', 'workspaceId'
+      'duration', 'targetDurationSeconds', 'editingNotes', 'notes', 'archived',
+      'thumbStatus', 'thumbConcept', 'thumbUrl', 'altTitle', 'expectedRetention',
+      'publishDate', 'publishUrl', 'workspaceId'
     ];
     for (const key of allowedScalar) {
       if (patch[key] !== undefined) project[key] = patch[key];
     }
+    if (patch.title !== undefined) {
+      const trimmed = String(patch.title).trim().slice(0, 160);
+      if (!trimmed) {
+        const err = new Error('Título do projeto é obrigatório');
+        err.code = 'INVALID_PROJECT';
+        err.statusCode = 400;
+        throw err;
+      }
+      project.title = trimmed;
+    }
+    if (patch.archived !== undefined) project.archived = Boolean(patch.archived);
+    if (patch.notes !== undefined && patch.editingNotes === undefined) project.editingNotes = String(patch.notes);
+    if (patch.editingNotes !== undefined && patch.notes === undefined) project.notes = String(patch.editingNotes);
     if (Array.isArray(patch.scenes)) project.scenes = patch.scenes;
     if (patch.capture && typeof patch.capture === 'object') project.capture = { ...project.capture, ...patch.capture };
     if (patch.editing && typeof patch.editing === 'object') project.editing = { ...project.editing, ...patch.editing };
@@ -653,7 +694,12 @@ class StorageManager {
     const state = this.getState();
     const id = safeId(projectId);
     const idx = state.projects.findIndex(p => p.id === id);
-    if (idx === -1) throw new Error(`Projeto não encontrado: ${projectId}`);
+    if (idx === -1) {
+      const err = new Error(`Projeto não encontrado: ${projectId}`);
+      err.code = 'PROJECT_NOT_FOUND';
+      err.statusCode = 404;
+      throw err;
+    }
     const [removed] = state.projects.splice(idx, 1);
     this.saveStateSync();
     return removed;

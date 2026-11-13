@@ -211,7 +211,10 @@ function makeEnv(source, width, height) {
     height,
     getFrame: clip => source.getFrame(clip),
     createCanvas: (w, h) => createCanvas(w, h),
-    scratch: name => (scratch[name] || (scratch[name] = createCanvas(width, height))),
+    scratch: (name, w = width, h = height) => {
+      const key = w === width && h === height ? name : `${name}:${w}x${h}`;
+      return scratch[key] || (scratch[key] = createCanvas(w, h));
+    },
     smoothing: 'high'
   };
 }
@@ -246,11 +249,15 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
   const filters = [];
   const buses = { voice: [], music: [], other: [] };
   const trackMap = new Map(timeline.tracks.map(t => [t.id, t]));
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   let n = 0;
   for (const clip of timeline.clips) {
     if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption' || IMAGE_RE.test(clip.mediaName)) continue;
     const track = trackMap.get(clip.trackId);
-    if (!track || track.muted || clip.audio?.muted || clip.freeze || clip.speedRamp) continue;
+    if (!track || track.muted || clip.muted || clip.audio?.muted) continue;
+    if (clip.freeze && !clip.audio?.playDuringFreeze) continue;
+    const hasRamp = Boolean(clip.speedRamp && Array.isArray(clip.speedRamp.points) && clip.speedRamp.points.length >= 2);
+    if (hasRamp && clip.audio?.muteOnSpeedRamp) continue;
     const info = mediaService.lookupMediaSync(projectId, clip.mediaName);
     if (info && !info.audio) continue;
     let file;
@@ -259,18 +266,99 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
     const baseVol = Number(clip.audio?.volume ?? 1);
     const kf = clip.keyframes?.volume;
     if (!kf?.length && baseVol * trackVol <= 0.0005) continue;
-    if (clip.start >= total) continue;
+    const start = Math.max(0, Number(clip.start) || 0);
+    if (start >= total) continue;
 
-    const speed = Number(clip.speed) || 1;
-    const dur = Math.min(clip.duration, total - clip.start);
+    const dur = Math.min(Number(clip.duration) || 0, total - start);
+    if (dur <= 0.01) continue;
+    const inP = Math.max(0, Number(clip.inPoint) || 0);
+    const mediaDur = Number(info?.duration) || Number(clip.mediaDuration) || 0;
+    if (mediaDur > 0 && inP >= mediaDur - 0.005) continue;
+
     const idx = firstInputIndex + inputs.length / 2;
-    inputs.push('-i', file);
-    const chain = [
-      `atrim=start=${clip.inPoint.toFixed(3)}:end=${(clip.inPoint + dur * speed).toFixed(3)}`,
-      'asetpts=PTS-STARTPTS',
-      ...atempoChain(speed),
-      'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
-    ];
+    const clipNum = n;
+    let preLabel = null;
+    const chain = [];
+
+    if (hasRamp) {
+      if (dur < 0.4) {
+        const srcStart = Math.max(0, compositor.sourceTime(clip, 0));
+        let srcEnd = Math.max(srcStart + 0.02, compositor.sourceTime(clip, dur));
+        if (mediaDur > 0) srcEnd = Math.min(mediaDur, srcEnd);
+        if (srcEnd <= srcStart + 0.005) continue;
+        const avgSpeed = clamp((srcEnd - srcStart) / Math.max(0.02, dur), 0.1, 16);
+        inputs.push('-i', file);
+        preLabel = `[${idx}:a:0]`;
+        chain.push(
+          `atrim=start=${srcStart.toFixed(4)}:end=${srcEnd.toFixed(4)}`,
+          'asetpts=PTS-STARTPTS',
+          ...atempoChain(avgSpeed),
+          `apad=whole_dur=${dur.toFixed(4)}`,
+          `atrim=0:${dur.toFixed(4)}`,
+          'asetpts=PTS-STARTPTS',
+          'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+        );
+      } else {
+        const safeDur = Math.max(0.05, dur);
+        const K = Math.max(4, Math.min(16, Math.ceil(safeDur / 0.35)));
+        const segLabels = [];
+        const segFilters = [];
+        for (let sIdx = 0; sIdx < K; sIdx++) {
+          const t0 = (sIdx / K) * safeDur;
+          const t1 = ((sIdx + 1) / K) * safeDur;
+          const segDur = Math.max(0.02, t1 - t0);
+          const src0 = Math.max(0, compositor.sourceTime(clip, t0));
+          let src1 = Math.max(src0 + 0.01, compositor.sourceTime(clip, t1));
+          if (mediaDur > 0) {
+            if (src0 >= mediaDur - 0.005) break;
+            src1 = Math.min(mediaDur, src1);
+            if (src0 >= src1 - 0.005) break;
+          }
+          const segSpeed = clamp((src1 - src0) / segDur, 0.1, 16);
+          const segLabel = `[ars_${clipNum}_${sIdx}]`;
+          const segChain = [
+            `atrim=start=${src0.toFixed(4)}:end=${src1.toFixed(4)}`,
+            'asetpts=PTS-STARTPTS',
+            ...atempoChain(segSpeed),
+            'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+          ];
+          segFilters.push(`[${idx}:a:0]${segChain.join(',')}${segLabel}`);
+          segLabels.push(segLabel);
+        }
+        if (!segLabels.length) continue;
+        inputs.push('-i', file);
+        filters.push(...segFilters);
+        if (segLabels.length === 1) {
+          preLabel = segLabels[0];
+        } else {
+          const concatLabel = `[arc_${clipNum}]`;
+          filters.push(`${segLabels.join('')}concat=n=${segLabels.length}:v=0:a=1${concatLabel}`);
+          preLabel = concatLabel;
+        }
+        chain.push(
+          `apad=whole_dur=${safeDur.toFixed(4)}`,
+          `atrim=0:${safeDur.toFixed(4)}`,
+          'asetpts=PTS-STARTPTS',
+          'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+        );
+      }
+    } else {
+      const speed = clamp(Number(clip.speed) || 1, 0.1, 16);
+      let endSrc = inP + dur * speed;
+      if (mediaDur > 0) endSrc = Math.min(mediaDur, endSrc);
+      if (endSrc <= inP + 0.005) continue;
+      inputs.push('-i', file);
+      preLabel = `[${idx}:a:0]`;
+      chain.push(
+        `atrim=start=${inP.toFixed(3)}:end=${endSrc.toFixed(3)}`,
+        'asetpts=PTS-STARTPTS',
+        ...atempoChain(speed),
+        ...(clip.freeze ? [`apad=whole_dur=${dur.toFixed(4)}`, `atrim=0:${dur.toFixed(4)}`, 'asetpts=PTS-STARTPTS'] : []),
+        'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'
+      );
+    }
+
+    n++;
     if (kf?.length) chain.push(`volume='${volumeExpr(kf, trackVol)}':eval=frame`);
     else chain.push(`volume=${(baseVol * trackVol).toFixed(4)}`);
     const fi = Math.min(dur, Number(clip.audio?.fadeIn) || 0);
@@ -279,10 +367,10 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex) {
     if (fo > 0.005) chain.push(`afade=t=out:st=${Math.max(0, dur - fo).toFixed(3)}:d=${fo.toFixed(3)}`);
     const pan = Math.max(-1, Math.min(1, Number(clip.audio?.pan) || 0));
     if (Math.abs(pan) > 0.01) chain.push(`pan=stereo|c0=${(pan > 0 ? 1 - pan : 1).toFixed(3)}*c0|c1=${(pan < 0 ? 1 + pan : 1).toFixed(3)}*c1`);
-    const delay = Math.round(clip.start * 1000);
+    const delay = Math.round(start * 1000);
     if (delay > 0) chain.push(`adelay=${delay}:all=1`);
-    const label = `[au${n++}]`;
-    filters.push(`[${idx}:a:0]${chain.join(',')}${label}`);
+    const label = `[au${clipNum}]`;
+    filters.push(`${preLabel}${chain.join(',')}${label}`);
     const bus = track.role === 'music' ? 'music' : track.role === 'voice' || track.type !== 'audio' ? 'voice' : 'other';
     buses[bus].push(label);
   }
@@ -327,7 +415,13 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   const audio = buildAudioGraph(projectId, timeline, timeline.duration, 2);
   const filterParts = [...audio.filters];
   const all = ['[1:a]', ...audio.finals];
-  filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS,alimiter=limit=0.97[aout]`);
+  let masterSuffix = '';
+  if (timeline.settings?.audioNormalize) {
+    masterSuffix = ',loudnorm=I=-16:TP=-1.5:LRA=11,alimiter=limit=0.95:attack=5:release=50';
+  } else if (timeline.settings?.clippingProtection !== false) {
+    masterSuffix = ',alimiter=limit=0.98:attack=5:release=50';
+  }
+  filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
 
   const quality = ['low', 'medium', 'high'].includes(opts.quality) ? opts.quality : 'high';
   const useNvenc = opts.encoder !== 'cpu' && caps.ffmpeg.preferredVideoEncoder === 'h264_nvenc' && width <= 4096 && height <= 4096;

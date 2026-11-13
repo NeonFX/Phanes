@@ -8,6 +8,8 @@
   const state = {
     projectId: '',
     projectData: null,
+    projects: [],
+    workspaces: [],
     timeline: null,
     medias: [],
     compositions: [],
@@ -75,6 +77,47 @@
     } catch {}
   }
 
+  function renderProjectActions() {
+    const projectSelect = $('studio-project');
+    if (!projectSelect || !projectSelect.parentElement) return;
+    let bar = $('studio-project-actions');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'studio-project-actions';
+      bar.className = 'inline';
+      bar.style.gap = '6px';
+      projectSelect.parentElement.appendChild(bar);
+    }
+    const isArchived = Boolean(state.projectData?.archived);
+    bar.innerHTML = `
+      <button class="btn sm primary" data-nle-action="project-new" title="Criar novo projeto">+ Novo</button>
+      <button class="btn sm" data-nle-action="project-rename" title="Renomear projeto ativo" ${!state.projectId ? 'disabled' : ''}>Renomear</button>
+      <button class="btn sm" data-nle-action="project-duplicate" title="Duplicar projeto ativo" ${!state.projectId ? 'disabled' : ''}>Duplicar</button>
+      <button class="btn sm ghost" data-nle-action="project-archive" title="${isArchived ? 'Desarquivar projeto' : 'Arquivar projeto'}" ${!state.projectId ? 'disabled' : ''}>${isArchived ? 'Desarquivar' : 'Arquivar'}</button>
+      <button class="btn sm ghost" style="color:#dda89c" data-nle-action="project-delete" title="Excluir projeto permanentemente" ${!state.projectId ? 'disabled' : ''}>Excluir</button>
+    `;
+  }
+
+  async function refreshProjectsList(preferredId) {
+    const projectSelect = $('studio-project');
+    try {
+      const [serverProjects, wsData] = await Promise.all([
+        api('/projects'),
+        api('/workspaces').catch(() => ({ workspaces: [] }))
+      ]);
+      state.projects = Array.isArray(serverProjects.projects) ? serverProjects.projects : [];
+      state.workspaces = Array.isArray(wsData.workspaces) ? wsData.workspaces : [];
+      if (projectSelect && state.projects.length) {
+        const target = preferredId || state.projectId || localStorage.getItem('dc.studio.project') || state.projects[0].id;
+        projectSelect.innerHTML = state.projects
+          .map(p => `<option value="${esc(p.id)}" ${p.id === target ? 'selected' : ''}>${esc(p.title)}${p.archived ? ' [Arquivado]' : ''} · ${esc(p.format || '16:9')}</option>`)
+          .join('');
+      }
+    } catch {}
+    renderProjectActions();
+    return state.projects;
+  }
+
   async function loadProjectBundle(projectId) {
     if (!projectId) return;
     state.projectId = projectId;
@@ -109,21 +152,24 @@
       state.selectedClipId = state.timeline.clips[0].id;
     }
 
+    renderProjectActions();
     renderWorkstation();
   }
 
   async function refreshLiveStatus() {
     if (!state.projectId || !$('nle-workstation-root')) return;
     try {
-      const [bundle, jobs, monitor, hist] = await Promise.all([
+      const [bundle, jobs, monitor, hist, status] = await Promise.all([
         api(`/projects/${encodeURIComponent(state.projectId)}`),
         api(`/jobs?project=${encodeURIComponent(state.projectId)}`),
         api('/mcp/monitor'),
-        api(`/projects/${encodeURIComponent(state.projectId)}/timeline/history`)
+        api(`/projects/${encodeURIComponent(state.projectId)}/timeline/history`),
+        api('/status').catch(() => state.status)
       ]);
 
       const revChanged = state.timeline?.revision !== bundle.timeline?.revision;
       const mediaChanged = state.medias.length !== (bundle.medias || []).length;
+      const titleChanged = state.projectData?.title !== bundle.project?.title || state.projectData?.archived !== bundle.project?.archived;
       state.projectData = bundle.project;
       state.timeline = bundle.timeline;
       state.medias = bundle.medias || [];
@@ -131,6 +177,11 @@
       state.jobs = jobs || [];
       state.mcpMonitor = monitor;
       state.history = hist.revisions || [];
+      if (status) state.status = status;
+
+      if (titleChanged) {
+        await refreshProjectsList(state.projectId);
+      }
 
       if (revChanged || mediaChanged) {
         renderWorkstation();
@@ -187,18 +238,29 @@
   }
 
   function renderStatusHeader() {
+    renderProjectActions();
     const el = $('studio-status');
     if (!el || !state.status) return;
-    const s = state.status;
+    const s = state.status || {};
     const mcp = s.mcp || {};
-    const sessions = mcp.activeSessions || [];
+    const sessions = Array.isArray(mcp.activeSessions) ? mcp.activeSessions : [];
+    const ffmpegVer = s.ffmpegVersion ? String(s.ffmpegVersion).split(' ')[0] : '';
+    const hasNvenc = Boolean(s.ffmpegEncoders?.h264_nvenc || s.preferredVideoEncoder === 'h264_nvenc');
+    const encoderLabel = s.preferredVideoEncoder || (hasNvenc ? 'h264_nvenc' : 'libx264');
+    const filtersOk = Boolean(s.ffmpegFilters?.drawtext && s.ffmpegFilters?.subtitles);
+    const whisperOk = typeof s.fasterWhisper === 'object' ? Boolean(s.fasterWhisper?.available) : Boolean(s.fasterWhisper);
+    const mcpEnabled = mcp.enabled !== false;
+    const httpEndpoint = mcp.httpEndpoint || 'http://127.0.0.1:4177/mcp';
+    const stdioCmd = mcp.stdioCommand || 'node src/mcp/stdio.js';
+
     const badges = [
-      ['FFmpeg 9.0.2', s.ffmpeg],
-      [`Encoder (${s.preferredVideoEncoder || 'CPU'})`, s.ffmpeg],
-      ['Legendas & Filtros', s.ffmpegFilters?.drawtext && s.ffmpegFilters?.subtitles],
-      ['HyperFrames', s.hyperframes],
-      ['MCP HTTP (/mcp)', mcp.enabled],
-      ['MCP stdio', mcp.enabled],
+      [`FFmpeg${ffmpegVer ? ` ${ffmpegVer}` : ''}`, Boolean(s.ffmpeg)],
+      [`NVENC / Encoder (${encoderLabel})`, Boolean(s.ffmpeg)],
+      ['Filtros (drawtext/subtitles)', filtersOk],
+      [`Faster-Whisper (${whisperOk ? 'Local' : 'Ausente'})`, whisperOk],
+      ['HyperFrames', Boolean(s.hyperframes)],
+      ['MCP HTTP (/mcp)', mcpEnabled],
+      [`MCP stdio (${stdioCmd})`, mcpEnabled],
       [`Clientes MCP (${sessions.length})`, true]
     ];
 
@@ -209,7 +271,7 @@
           ${badges.map(([label, ok]) => `<span style="margin-left:8px;color:${ok ? '#a8cba6' : '#dca292'}">${ok ? '●' : '○'} ${esc(label)}</span>`).join('')}
         </div>
         <div style="font-size:11px;color:#eeb879" id="studio-banner-msg">
-          Revisão ativa: <strong>${esc(state.timeline?.revision || 'revision-1')}</strong> · Endpoint MCP: <code>http://127.0.0.1:4177/mcp</code>
+          Revisão ativa: <strong>${esc(state.timeline?.revision || 'revision-1')}</strong> · Endpoint MCP: <code>${esc(httpEndpoint)}</code>
         </div>
       </div>`;
   }
@@ -717,7 +779,7 @@
           ${state.jobs.map(j => {
             const active = ['running', 'queued'].includes(j.status);
             const done = ['completed', 'done'].includes(j.status);
-            const bad = ['failed', 'error', 'cancelled'].includes(j.status);
+            const bad = ['failed', 'error', 'cancelled', 'interrupted'].includes(j.status);
             return `
               <div class="studio-item" style="padding:10px">
                 <div class="inline" style="justify-content:space-between;margin:0">
@@ -1250,6 +1312,118 @@
           body: JSON.stringify({ sequence: 'deepcore_cinematic' })
         });
         if (out) out.textContent = `Gerado: ${r.scriptPath} (${r.shotCount} tomadas)`;
+        return;
+      }
+
+      if (action === 'project-new') {
+        const title = prompt('Título do novo projeto:', 'Novo Projeto Audiovisual');
+        if (!title || !title.trim()) return;
+        try {
+          const format = state.timeline?.settings?.aspectRatio || '16:9';
+          const fps = state.timeline?.settings?.fps || 30;
+          const created = await api('/projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: title.trim(),
+              format,
+              fps,
+              workspaceId: state.projectData?.workspaceId || state.status?.activeWorkspaceId || undefined
+            })
+          });
+          const newId = created.project?.id;
+          await refreshProjectsList(newId);
+          if (newId) await loadProjectBundle(newId);
+          notify(`Projeto "${created.project?.title || title.trim()}" criado.`);
+        } catch (err) {
+          notify(err.message, true);
+        }
+        return;
+      }
+
+      if (action === 'project-rename') {
+        if (!state.projectId) return;
+        const currentTitle = state.projectData?.title || state.projectId;
+        const nextTitle = prompt('Novo título para o projeto:', currentTitle);
+        if (!nextTitle || !nextTitle.trim() || nextTitle.trim() === currentTitle) return;
+        try {
+          const res = await api(`/projects/${encodeURIComponent(state.projectId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: nextTitle.trim() })
+          });
+          state.projectData = res.project || { ...state.projectData, title: nextTitle.trim() };
+          await refreshProjectsList(state.projectId);
+          renderWorkstation();
+          notify(`Projeto renomeado para "${state.projectData.title}".`);
+        } catch (err) {
+          notify(err.message, true);
+        }
+        return;
+      }
+
+      if (action === 'project-duplicate') {
+        if (!state.projectId) return;
+        try {
+          notify('Duplicando projeto e timeline...');
+          const res = await api(`/projects/${encodeURIComponent(state.projectId)}/duplicate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+          });
+          const copyId = res.project?.id;
+          await refreshProjectsList(copyId);
+          if (copyId) await loadProjectBundle(copyId);
+          notify(`Projeto duplicado: "${res.project?.title || copyId}".`);
+        } catch (err) {
+          notify(err.message, true);
+        }
+        return;
+      }
+
+      if (action === 'project-archive') {
+        if (!state.projectId) return;
+        const nextArchived = !state.projectData?.archived;
+        const title = state.projectData?.title || state.projectId;
+        if (!confirm(`${nextArchived ? 'Arquivar' : 'Desarquivar'} o projeto "${title}"?`)) return;
+        try {
+          const res = await api(`/projects/${encodeURIComponent(state.projectId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ archived: nextArchived })
+          });
+          state.projectData = res.project || { ...state.projectData, archived: nextArchived };
+          await refreshProjectsList(state.projectId);
+          renderWorkstation();
+          notify(nextArchived ? `Projeto "${title}" arquivado.` : `Projeto "${title}" restaurado.`);
+        } catch (err) {
+          notify(err.message, true);
+        }
+        return;
+      }
+
+      if (action === 'project-delete') {
+        if (!state.projectId) return;
+        const title = state.projectData?.title || state.projectId;
+        if (!confirm(`Excluir permanentemente o projeto "${title}" (${state.projectId})? Esta ação não pode ser desfeita.`)) return;
+        try {
+          const deletedId = state.projectId;
+          await api(`/projects/${encodeURIComponent(deletedId)}`, { method: 'DELETE' });
+          state.projectId = '';
+          const remaining = await refreshProjectsList('');
+          const nextId = remaining[0]?.id || '';
+          if (nextId) {
+            await loadProjectBundle(nextId);
+          } else {
+            state.projectData = null;
+            state.timeline = null;
+            renderWorkstation();
+          }
+          notify(`Projeto "${title}" excluído.`);
+        } catch (err) {
+          notify(err.message, true);
+        }
+        return;
       }
     });
   }
@@ -1265,16 +1439,8 @@
     bindEventsOnce();
     await migrateBrowserLegacyOnce();
 
-    // Populate project selector from server state so projects created via MCP also appear!
-    try {
-      const serverProjects = await api('/projects');
-      if (Array.isArray(serverProjects.projects) && serverProjects.projects.length) {
-        const stored = localStorage.getItem('dc.studio.project') || serverProjects.projects[0].id;
-        projectSelect.innerHTML = serverProjects.projects
-          .map(p => `<option value="${esc(p.id)}" ${p.id === stored ? 'selected' : ''}>${esc(p.title)} · ${esc(p.format || '16:9')}</option>`)
-          .join('');
-      }
-    } catch {}
+    // Populate project selector and quick actions from server state so projects created via MCP also appear
+    await refreshProjectsList(localStorage.getItem('dc.studio.project'));
 
     const targetPid = projectSelect.value || 'proj-deepcore-boss';
     await loadProjectBundle(targetPid);

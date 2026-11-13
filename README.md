@@ -35,19 +35,20 @@ node src/mcp/stdio.js
 ## Arquitetura em 4 Camadas Independentes
 
 1. **`Creative Studio Core` (`src/core/`)**
-   - Persistência atômica multi-processo (`workspace/db/studio-state.json`) com sincronização automática entre processos `stdio` e `HTTP`.
+   - Persistência atômica multi-processo (`workspace/db/studio-state.json`) com sincronização automática entre processos `stdio` e `HTTP` e limpeza automática no startup de jobs órfãos (`running`/`queued` marcados como `'interrupted'`).
    - Múltiplos Workspaces (`DeepCore · Roblox & Game Trailers`, `YouTube & Documentários`, `Shorts, Reels & Clips`).
-   - **Motor de Timeline Canônico (`timeline-engine.js`)**: 7 trilhas (`ov1`, `cap1`, `v2`, `v1`, `a1`, `a2`, `a3`), controle de concorrência otimista (`expectedRevision`), snapshots de revisão, diff estrutural e rollback instantâneo.
+   - **Motor de Timeline Canônico (`timeline-engine.js`, `timeline-ops-ext.js`)**: 7 trilhas (`ov1`, `cap1`, `v2`, `v1`, `a1`, `a2`, `a3`), controle de concorrência otimista (`expectedRevision` / HTTP `409 REVISION_CONFLICT`), snapshots de revisão, diff estrutural e rollback instantâneo.
    - **Análise Audiovisual (`media-service.js`)**: indexação `ffprobe`, waveform PCM, detecção de silêncios e trechos ativos (`silencedetect`), detecção de mudanças de cena, storyboard, transcrição (`Faster-Whisper` ou fallback acústico/SRT) e extração de subclips.
-   - **Áudio & Mixagem (`audio-service.js`)**: medição de loudness/pico (`ebur128`), detecção de batidas musicais (`audio_detect_beats`) com inserção opcional de marcadores na timeline e sidechain ducking (`a2` sob `a1`/`v1`).
+   - **Áudio & Mixagem (`audio-service.js`, `frame-exporter.js`)**: medição de loudness/pico (`ebur128`), detecção de batidas musicais (`audio_detect_beats`), sidechain ducking (`a2` sob `a1`/`v1`), preservação de áudio em `speedRamp` via time-stretching segmentado (`atempo`), áudio opcional em freeze frames (`playDuringFreeze`), proteção contra clipping (`alimiter`) e normalização EBU R128 (`loudnorm`).
    - **Motion Graphics 2D/3D (`motion-service.js`)**: templates parametrizados (`cinematic-title`, `system-architecture-3d`, `animated-bar-chart`, `before-after-comparison`, `lower-third-minimal`, `chapter-card`, `custom-html-safe`) com geração de HTML HyperFrames + renderização de asset MP4 e inserção automática na trilha `ov1`.
-   - **Renderização & Revisão Técnica (`render-service.js`, `qa-service.js`)**: compilação FFmpeg multicamadas (`16:9`, `9:16`, `1:1`, `720p`/`1080p`, `h264_nvenc` / `libx264`), espelho HyperFrames (`index.html`) e revisão determinística por problema, intervalo e severidade (lacunas, texto fora do quadro, corte no meio de palavra, quadros pretos, silêncio, clipping, loudness), sem notas de qualidade.
+   - **Renderização & Revisão Técnica (`render-service.js`, `qa-service.js`)**: compilação FFmpeg multicamadas (`16:9`, `9:16`, `1:1`, `720p`/`1080p`/`4K`, `h264_nvenc` / `libx264`), espelho HyperFrames (`index.html`) e revisão determinística por problema, intervalo e severidade (lacunas, texto fora do quadro, corte no meio de palavra, quadros pretos, silêncio, clipping, loudness), sem notas fictícias de qualidade.
    - **Inteligência de Mídia (`media-intelligence-service.js`)**: análise assíncrona com cache por arquivo e índice persistente de segmentos (cenas, fala, pausas, eventos de áudio e vídeo), com anotações feitas pelo agente.
-   - **Produção por Agente (`creative-plan-service.js`, `production-service.js`)**: plano criativo persistente, validado contra o material real e aplicado à timeline em uma transação; estado de produção consultável e retomável.
+   - **Produção por Agente (`creative-plan-service.js`, `production-service.js`)**: plano criativo persistente, validado contra o material real e aplicado à timeline em uma transação; estado de produção consultável/retomável e **limite de ciclos de revisão (`maxReviewCycles`) imposto no servidor** (`REVIEW_CYCLE_LIMIT_REACHED`, HTTP `409`).
 
-2. **`Creative Studio Web` (`index.html`, `studio-ui.js`)**
+2. **`Creative Studio Web` (`index.html`, `studio-ui.js`, `web/editor/`)**
    - Preserva integralmente o organizador editorial, pipeline Kanban, roteiro por cenas, biblioteca e métricas.
-   - **Estação de Edição NLE (`Editor NLE & MCP`)**: biblioteca de mídia com upload e análise com 1 clique, monitor de vídeo sincronizado com timecode/aspecto, inspetor de propriedades e **Timeline Multicamadas interativa** (zoom, playhead, split na agulha, trim, ducking, snapshots/rollback e diff).
+   - **Estação de Edição NLE (`Editor NLE & MCP`)**: ações rápidas de projeto (Novo, Renomear `PATCH /api/projects/:id`, Duplicar, Arquivar e Excluir), cabeçalho de diagnóstico completo (`FFmpeg`, `NVENC`, filtros `drawtext`/`subtitles`, `Faster-Whisper`, `HyperFrames` e transportes MCP `HTTP`/`stdio`), biblioteca de mídia com upload e análise com 1 clique, monitor de vídeo sincronizado, inspetor e **Timeline Multicamadas interativa**.
+   - **Editor de Vídeo Dedicado (`/editor`)**: edição direta de vértices de máscara poligonal no canvas, curva de speed ramp interativa arrastável, copiar/colar keyframes (`Ctrl+Alt+C`/`Ctrl+Alt+V`), zoom do canvas, aba Motion 2D/3D na biblioteca, sincronização automática em conflito de revisão (`409`) e restauração de snapshots no inspetor.
    - **Painel de Conexões & Operações MCP**: exibe os snippets prontos para conectar qualquer cliente MCP (`stdio` e `Streamable HTTP`), catálogo das 104 tools, histórico de auditoria em tempo real e aprovações humanas pendentes.
 
 3. **`Creative Studio MCP Server` (`src/mcp/`)**
@@ -63,7 +64,7 @@ node src/mcp/stdio.js
 
 ## Produção autônoma por agente MCP
 
-Um cliente MCP externo pode levar gravações brutas até um vídeo exportado: analisar, planejar, montar a timeline, revisar e exportar. O Creative Studio fornece dados, ferramentas e execução; as decisões editoriais ficam no cliente. Não há modelo de IA interno nem execução de CLIs de agentes.
+Um cliente MCP externo pode levar gravações brutas até um vídeo exportado: analisar, planejar, montar a timeline, revisar (com teto de ciclos imposto pelo servidor via `REVIEW_CYCLE_LIMIT_REACHED`) e exportar. Na inicialização do servidor, jobs de render órfãos de execuções anteriores são marcados automaticamente como `interrupted` para retomada limpa. O Creative Studio fornece dados, ferramentas e execução; as decisões editoriais ficam no cliente. Não há modelo de IA interno nem execução de CLIs de agentes.
 
 O fluxo, as tools, o prompt de referência, o que está pronto e as limitações estão em [docs/AGENT_VIDEO_PRODUCTION.md](docs/AGENT_VIDEO_PRODUCTION.md).
 
@@ -71,7 +72,7 @@ O fluxo, as tools, o prompt de referência, o que está pronto e as limitações
 npm run acceptance -- --media <pasta-com-gravações>
 ```
 
-O comando acima roda o aceite com um cliente MCP real em armazenamento isolado. Ele valida o funcionamento de ponta a ponta com mídias de teste; a qualidade editorial com gravações reais e um agente de IA real ainda não foi avaliada.
+O comando acima roda o aceite (`scripts/agent-production-acceptance.js`, 41 verificações) com um cliente MCP real (`@modelcontextprotocol/sdk` via `stdio` + sincronização HTTP) em armazenamento isolado, validando todo o pipeline técnico de ponta a ponta (incluindo `REVISION_CONFLICT`, `REVIEW_CYCLE_LIMIT_REACHED` e inspeção do MP4 exportado) com mídias de teste e regras determinísticas; a qualidade criativa com gravações reais e um agente de IA real é avaliada separadamente.
 
 ---
 

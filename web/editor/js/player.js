@@ -1,13 +1,13 @@
 // Player: preview em tempo real composto com o MESMO compositor da exportação.
 // Nenhum MP4 é renderizado para pré-visualizar: vídeos/áudios tocam em elementos de mídia
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
-import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, commit, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
+import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
-const pool = new Map(); // clipId -> { el, mediaName, gain, pan, lastUsed }
+const pool = new Map(); // clipId -> { el, mediaName, node, gain, pan, lastUsed, freezeSnap }
 const images = new Map(); // mediaName -> HTMLImageElement
-let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, playBtn;
+let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, playBtn, zoomSel;
 let dirty = true;
 let boxes = [];
 let audioCtx = null;
@@ -16,6 +16,7 @@ let buses = null; // { voice, music, other, duck, analyser, buf } — mesmos bar
 let monitorVolume = 1;
 let clock = { wall: 0, at: 0 };
 let pickMode = null; // { type: 'color'|'region', cb, hint }
+let panX = 0, panY = 0;
 const scratch = {};
 
 const env = {
@@ -33,6 +34,9 @@ const env = {
       return img.complete && img.naturalWidth ? { image: img, width: img.naturalWidth, height: img.naturalHeight } : null;
     }
     const entry = pool.get(clip.id);
+    if (clip.freeze && clip.audio?.playDuringFreeze && entry?.freezeSnap && entry.freezeSnap.inPoint === clip.inPoint) {
+      return { image: entry.freezeSnap.canvas, width: entry.freezeSnap.width, height: entry.freezeSnap.height };
+    }
     const el = entry?.el;
     return el && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
   },
@@ -73,6 +77,7 @@ function connectAudio(entry) {
   if (!audioCtx || entry.gain) return;
   try {
     const src = audioCtx.createMediaElementSource(entry.el);
+    entry.node = src;
     entry.gain = audioCtx.createGain();
     entry.pan = audioCtx.createStereoPanner();
     src.connect(entry.gain).connect(entry.pan);
@@ -126,7 +131,7 @@ function ensureElement(clip) {
     el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
     el.addEventListener('loadeddata', requestRender);
     el.addEventListener('canplay', requestRender);
-    entry = { el, mediaName: clip.mediaName, gain: null, pan: null, lastUsed: 0, seeking: false, pendingSeek: null };
+    entry = { el, mediaName: clip.mediaName, node: null, gain: null, pan: null, lastUsed: 0, seeking: false, pendingSeek: null, freezeSnap: null };
     pool.set(clip.id, entry);
     connectAudio(entry);
   }
@@ -142,9 +147,13 @@ function seek(entry, t) {
 }
 
 function disposeEntry(id) {
-  const entry = pool.get(id);
-  if (!entry) return;
-  try { entry.el.pause(); entry.el.removeAttribute('src'); entry.el.load(); } catch {}
+  const e = pool.get(id);
+  if (!e) return;
+  try { e.gain?.disconnect(); } catch {}
+  try { e.pan?.disconnect(); } catch {}
+  try { e.node?.disconnect(); } catch {}
+  e.freezeSnap = null;
+  try { e.el.pause(); e.el.removeAttribute('src'); e.el.load(); e.el.remove?.(); } catch {}
   pool.delete(id);
 }
 
@@ -181,16 +190,44 @@ function syncMedia(t) {
     if (ahead > 0 && ahead < 1.5) needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
   }
 
+  const clampRate = (v, a, b) => Math.max(a, Math.min(b, v));
   for (const [id, n] of needed) {
     const entry = ensureElement(n.clip);
     const el = entry.el;
     // nunca busca além do último quadro (a cauda de uma transição segura o quadro final)
     const maxT = (n.clip.mediaDuration || mediaByName(n.clip.mediaName)?.duration || Infinity) - 0.05;
     const desired = Math.max(0, Math.min(C.sourceTime(n.clip, n.lt), maxT));
-    const rate = Math.max(0.0625, Math.min(16, C.speedAt(n.clip, n.clip.duration ? n.lt / n.clip.duration : 0)));
+    const spd = C.instantSpeed?.(n.clip, n.lt)
+      ?? (n.clip.speedRamp
+        ? C.speedAt(n.clip, n.clip.duration ? n.lt / n.clip.duration : 0)
+        : (n.clip.freeze && !n.clip.audio?.playDuringFreeze ? 0 : (Number(n.clip.speed) || 1)));
+    const rate = clampRate(spd || 1, 0.25, 4);
+    const allowAudio = (!n.clip.freeze || n.clip.audio?.playDuringFreeze)
+      && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
+      && spd >= 0.25 && spd <= 4;
     routeEntry(entry, busOf(trackById(n.clip.trackId)));
-    setGain(entry, state.playing ? n.gain : 0, n.clip.audio?.pan);
-    if (!state.playing || n.preroll || n.clip.freeze) {
+    setGain(entry, state.playing && allowAudio ? n.gain : 0, n.clip.audio?.pan);
+
+    if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
+      if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - n.clip.inPoint) < 0.08) {
+        const fc = env.createCanvas(el.videoWidth, el.videoHeight);
+        fc.getContext('2d').drawImage(el, 0, 0, el.videoWidth, el.videoHeight);
+        entry.freezeSnap = { inPoint: n.clip.inPoint, canvas: fc, width: el.videoWidth, height: el.videoHeight };
+      }
+      if (!state.playing || n.preroll || !entry.freezeSnap) {
+        if (!el.paused) el.pause();
+        seek(entry, Math.max(0, Math.min(n.clip.inPoint, maxT)));
+      } else {
+        const audioDesired = Math.max(0, Math.min(n.clip.inPoint + n.lt * rate, maxT));
+        if (el.playbackRate !== rate) el.playbackRate = rate;
+        if (el.paused) {
+          if (Math.abs(el.currentTime - audioDesired) > 0.06) { try { el.currentTime = audioDesired; } catch {} }
+          if (!el.ended) el.play().catch(() => {});
+        } else if (Math.abs(el.currentTime - audioDesired) > 0.28 * Math.max(1, rate)) {
+          try { el.currentTime = audioDesired; } catch {}
+        }
+      }
+    } else if (!state.playing || n.preroll || n.clip.freeze) {
       if (!el.paused) el.pause();
       seek(entry, desired);
     } else {
@@ -272,6 +309,31 @@ export function stepFrame(n) {
 
 /* ---------- Layout do palco ---------- */
 
+function currentZoom() {
+  const z = state.canvasZoom;
+  return z === 'fit' || !z ? 'fit' : Math.max(0.25, Math.min(4, Number(z) || 1));
+}
+
+function isZoomed() {
+  const z = currentZoom();
+  if (z !== 'fit' && z > 1) return true;
+  return Boolean(stageEl && frameEl && (frameEl.clientWidth > stageEl.clientWidth - 20 || frameEl.clientHeight > stageEl.clientHeight - 20));
+}
+
+function clampPan() {
+  if (!stageEl || !frameEl) return;
+  if (!isZoomed()) {
+    panX = 0;
+    panY = 0;
+  } else {
+    const maxX = Math.max(80, (frameEl.clientWidth - stageEl.clientWidth) / 2 + 120);
+    const maxY = Math.max(80, (frameEl.clientHeight - stageEl.clientHeight) / 2 + 120);
+    panX = Math.max(-maxX, Math.min(maxX, panX));
+    panY = Math.max(-maxY, Math.min(maxY, panY));
+  }
+  frameEl.style.transform = panX || panY ? `translate(${Math.round(panX)}px, ${Math.round(panY)}px)` : '';
+}
+
 function layoutStage() {
   const tl = state.timeline;
   if (!tl || !stageEl) return;
@@ -279,14 +341,19 @@ function layoutStage() {
   const aw = Math.max(40, stageEl.clientWidth - pad * 2);
   const ah = Math.max(40, stageEl.clientHeight - pad * 2);
   const ratio = tl.settings.width / tl.settings.height;
-  let w = aw;
-  let hgt = w / ratio;
-  if (hgt > ah) { hgt = ah; w = hgt * ratio; }
+  let fitW = aw;
+  let fitH = fitW / ratio;
+  if (fitH > ah) { fitH = ah; fitW = fitH * ratio; }
+  const z = currentZoom();
+  const w = z === 'fit' ? fitW : fitW * z;
+  const hgt = z === 'fit' ? fitH : fitH * z;
   frameEl.style.width = `${Math.round(w)}px`;
   frameEl.style.height = `${Math.round(hgt)}px`;
+  clampPan();
+  if (zoomSel) zoomSel.value = String(z);
   const q = { auto: Math.min(1.5, window.devicePixelRatio || 1), high: Math.max(1, window.devicePixelRatio || 1), medium: 0.6, low: 0.35 }[state.quality] || 1;
   let cw = Math.round(w * q);
-  if (state.quality === 'auto' && cw > 1280) cw = 1280;
+  if (state.quality === 'auto' && cw > (z !== 'fit' && z > 1 ? tl.settings.width : 1280)) cw = z !== 'fit' && z > 1 ? tl.settings.width : 1280;
   cw = Math.max(160, Math.min(cw, tl.settings.width));
   canvas.width = cw;
   canvas.height = Math.round(cw / ratio);
@@ -325,13 +392,188 @@ function hitTest(pt) {
 let selBox = null;
 let guideV = null;
 let guideH = null;
+let polySvg = null;
+let trackSvg = null;
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs = {}, children = []) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, String(v));
+  for (const c of children) if (c) el.append(c);
+  return el;
+}
+
+function maskFrame(clip, box) {
+  const lt = Math.max(0, state.playhead - clip.start);
+  const st = C.evalState(state.timeline, { clip, localT: lt, tail: false, transition: null });
+  const sm = st.sm || 1;
+  const BW = Math.max(1, box.w * sm);
+  const BH = Math.max(1, box.h * sm);
+  return {
+    cx: box.cx + st.dx,
+    cy: box.cy + st.dy,
+    clipRad: (box.rotation * Math.PI) / 180,
+    mx: C.prop(clip, 'mask.x', lt) * BW,
+    my: C.prop(clip, 'mask.y', lt) * BH,
+    mw: Math.max(1, C.prop(clip, 'mask.w', lt) * BW),
+    mh: Math.max(1, C.prop(clip, 'mask.h', lt) * BH),
+    maskRad: ((Number(clip.mask?.rotation) || 0) * Math.PI) / 180
+  };
+}
+
+function maskPtToProject(clip, box, pt) {
+  const f = maskFrame(clip, box);
+  const x1 = (Number(pt[0]) || 0) * f.mw;
+  const y1 = (Number(pt[1]) || 0) * f.mh;
+  const cm = Math.cos(f.maskRad), sm = Math.sin(f.maskRad);
+  const x2 = f.mx + x1 * cm - y1 * sm;
+  const y2 = f.my + x1 * sm + y1 * cm;
+  const cc = Math.cos(f.clipRad), sc = Math.sin(f.clipRad);
+  return { x: f.cx + x2 * cc - y2 * sc, y: f.cy + x2 * sc + y2 * cc };
+}
+
+function projectToMaskPt(clip, box, pt) {
+  const f = maskFrame(clip, box);
+  const dx = pt.x - f.cx;
+  const dy = pt.y - f.cy;
+  const cc = Math.cos(-f.clipRad), sc = Math.sin(-f.clipRad);
+  const x2 = dx * cc - dy * sc;
+  const y2 = dx * sc + dy * cc;
+  const ux = x2 - f.mx;
+  const uy = y2 - f.my;
+  const cm = Math.cos(-f.maskRad), sm = Math.sin(-f.maskRad);
+  const x1 = ux * cm - uy * sm;
+  const y1 = ux * sm + uy * cm;
+  const clampNorm = v => Math.round(Math.max(-2, Math.min(2, v)) * 1000) / 1000;
+  return [clampNorm(x1 / f.mw), clampNorm(y1 / f.mh)];
+}
+
+function drawPolygonOverlay(clip, box, W, H, inv) {
+  const mask = clip?.mask;
+  if (!polySvg) return;
+  if (!clip || !box || state.playing || pickMode || mask?.type !== 'polygon' || mask.enabled === false || !Array.isArray(mask.points) || mask.points.length < 3) {
+    polySvg.style.display = 'none';
+    polySvg.replaceChildren();
+    return;
+  }
+  polySvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  polySvg.style.display = 'block';
+  const pts = mask.points.map(p => maskPtToProject(clip, box, p));
+  const nodes = [
+    svgEl('polygon', { class: 'poly-shape', 'vector-effect': 'non-scaling-stroke', points: pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') })
+  ];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    nodes.push(svgEl('line', {
+      class: 'poly-edge', 'data-idx': i, x1: a.x.toFixed(1), y1: a.y.toFixed(1), x2: b.x.toFixed(1), y2: b.y.toFixed(1),
+      'stroke-width': (12 * inv).toFixed(2)
+    }));
+    nodes.push(svgEl('circle', {
+      class: 'poly-mid', 'data-idx': i, cx: ((a.x + b.x) / 2).toFixed(1), cy: ((a.y + b.y) / 2).toFixed(1), r: (4 * inv).toFixed(2)
+    }));
+  }
+  pts.forEach((p, i) => {
+    nodes.push(svgEl('circle', {
+      class: 'poly-pt', 'data-idx': i, cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: (5.5 * inv).toFixed(2)
+    }));
+  });
+  polySvg.replaceChildren(...nodes);
+}
+
+function isLostAt(info, t, idx) {
+  const lost = info?.lostFrames;
+  if (!Array.isArray(lost) || !lost.length) return false;
+  const fDur = frameDur();
+  return lost.some(item => {
+    if (typeof item === 'number') return Math.abs(item - t) <= fDur * 0.75 || item === idx;
+    if (item && typeof item === 'object') {
+      if (item.start != null && item.end != null) return t >= item.start - 1e-4 && t <= item.end + 1e-4;
+      const it = item.at ?? item.t;
+      if (it != null && Math.abs(it - t) <= fDur * 0.75) return true;
+      if (item.frame != null && item.frame === idx) return true;
+    }
+    return false;
+  });
+}
+
+function drawTrackingOverlay(clip, W, H, inv) {
+  if (!trackSvg) return;
+  const kxs = clip?.keyframes?.x || [];
+  const kys = clip?.keyframes?.y || [];
+  const info = clip?.trackingInfo || null;
+  if (!clip || state.selection.size !== 1 || state.playing || pickMode || (!kxs.length && !kys.length && !info)) {
+    trackSvg.style.display = 'none';
+    trackSvg.replaceChildren();
+    return;
+  }
+  const timeSet = new Set();
+  kxs.forEach(k => timeSet.add(Number(k.t)));
+  kys.forEach(k => timeSet.add(Number(k.t)));
+  (info?.points || []).forEach(p => { if (p?.t != null) timeSet.add(Number(p.t)); });
+  const times = [...timeSet].filter(t => Number.isFinite(t) && t >= 0 && t <= clip.duration + 1e-4).sort((a, b) => a - b);
+  if (!times.length && !info) {
+    trackSvg.style.display = 'none';
+    trackSvg.replaceChildren();
+    return;
+  }
+  trackSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  trackSvg.style.display = 'block';
+  const infoByT = new Map((info?.points || []).map(p => [Math.round(Number(p.t) * 1000), p]));
+  const samples = times.map((t, idx) => {
+    const pInfo = infoByT.get(Math.round(t * 1000));
+    const lost = isLostAt(info, t, idx) || Boolean(pInfo?.lost) || (pInfo?.score != null && pInfo.score < 0.45);
+    return { t, x: W / 2 + C.prop(clip, 'x', t), y: H / 2 + C.prop(clip, 'y', t), lost };
+  });
+  const nodes = [];
+  if (samples.length >= 2) {
+    nodes.push(svgEl('polyline', {
+      class: 'track-path', 'vector-effect': 'non-scaling-stroke',
+      points: samples.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+    }));
+    for (let i = 1; i < samples.length; i++) {
+      if (samples[i].lost || samples[i - 1].lost) {
+        nodes.push(svgEl('line', {
+          class: 'track-lost', 'vector-effect': 'non-scaling-stroke',
+          x1: samples[i - 1].x.toFixed(1), y1: samples[i - 1].y.toFixed(1), x2: samples[i].x.toFixed(1), y2: samples[i].y.toFixed(1)
+        }));
+      }
+    }
+  }
+  const stride = Math.max(1, Math.ceil(samples.length / 160));
+  samples.forEach((p, idx) => {
+    if (!p.lost && idx % stride !== 0) return;
+    nodes.push(svgEl('circle', {
+      class: p.lost ? 'track-lost-pt' : 'track-pt',
+      cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: ((p.lost ? 4 : 2.3) * inv).toFixed(2)
+    }));
+  });
+  const lt = state.playhead - clip.start;
+  if (lt >= -1e-4 && lt <= clip.duration + 1e-4) {
+    const cx = W / 2 + C.prop(clip, 'x', Math.max(0, Math.min(clip.duration, lt)));
+    const cy = H / 2 + C.prop(clip, 'y', Math.max(0, Math.min(clip.duration, lt)));
+    const r = 9 * inv;
+    const tick = 14 * inv;
+    nodes.push(svgEl('g', { class: 'track-reticle' }, [
+      svgEl('circle', { cx: cx.toFixed(1), cy: cy.toFixed(1), r: r.toFixed(2), 'vector-effect': 'non-scaling-stroke' }),
+      svgEl('line', { x1: (cx - tick).toFixed(1), y1: cy.toFixed(1), x2: (cx + tick).toFixed(1), y2: cy.toFixed(1), 'vector-effect': 'non-scaling-stroke' }),
+      svgEl('line', { x1: cx.toFixed(1), y1: (cy - tick).toFixed(1), x2: cx.toFixed(1), y2: (cy + tick).toFixed(1), 'vector-effect': 'non-scaling-stroke' })
+    ]));
+  }
+  trackSvg.replaceChildren(...nodes);
+}
 
 function drawOverlay() {
-  if (!overlay) return;
+  if (!overlay || !state.timeline) return;
+  const W = state.timeline.settings.width;
+  const H = state.timeline.settings.height;
   const clip = primaryClip();
   const box = clip && state.selection.size === 1 ? boxes.find(b => b.clipId === clip.id) : null;
+  const s = projScale() || 1;
+  const inv = 1 / Math.max(0.05, s);
+  drawTrackingOverlay(clip, W, H, inv);
+  drawPolygonOverlay(clip, box, W, H, inv);
   if (!box || state.playing || pickMode) { selBox.style.display = 'none'; return; }
-  const s = projScale();
   selBox.style.display = 'block';
   selBox.style.width = `${box.w * s}px`;
   selBox.style.height = `${box.h * s}px`;
@@ -344,6 +586,66 @@ function bindOverlay() {
   let drag = null;
   let pickStart = null;
   let pickRect = null;
+  let panDrag = null;
+  let spaceDown = false;
+
+  const updatePanClass = () => { if (stageEl) stageEl.classList.toggle('pan-ready', spaceDown && isZoomed()); };
+  window.addEventListener('keydown', ev => {
+    if (ev.code !== 'Space' || ev.repeat) return;
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target.tagName) || ev.target.isContentEditable) return;
+    spaceDown = true;
+    updatePanClass();
+  });
+  window.addEventListener('keyup', ev => {
+    if (ev.code === 'Space') { spaceDown = false; updatePanClass(); }
+  });
+  window.addEventListener('blur', () => { spaceDown = false; updatePanClass(); });
+
+  stageEl.addEventListener('mousedown', ev => { if (ev.button === 1 && isZoomed()) ev.preventDefault(); }, true);
+  stageEl.addEventListener('pointerdown', ev => {
+    if (!isZoomed()) return;
+    if (ev.button === 1 || (ev.button === 0 && spaceDown)) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      stageEl.setPointerCapture(ev.pointerId);
+      stageEl.classList.add('panning');
+      panDrag = { x0: ev.clientX, y0: ev.clientY, px0: panX, py0: panY };
+    }
+  }, true);
+  stageEl.addEventListener('pointermove', ev => {
+    if (!panDrag) return;
+    panX = panDrag.px0 + (ev.clientX - panDrag.x0);
+    panY = panDrag.py0 + (ev.clientY - panDrag.y0);
+    clampPan();
+  });
+  const endPan = () => {
+    if (!panDrag) return;
+    panDrag = null;
+    stageEl.classList.remove('panning');
+  };
+  stageEl.addEventListener('pointerup', endPan);
+  stageEl.addEventListener('pointercancel', endPan);
+  stageEl.addEventListener('wheel', ev => {
+    if (!isZoomed() || ev.ctrlKey || ev.metaKey) return;
+    ev.preventDefault();
+    panX -= ev.deltaX || (ev.shiftKey ? ev.deltaY : 0);
+    panY -= ev.shiftKey ? 0 : ev.deltaY;
+    clampPan();
+  }, { passive: false });
+
+  overlay.addEventListener('contextmenu', ev => {
+    const ptEl = ev.target.closest('.poly-pt');
+    if (!ptEl || !state.timeline) return;
+    ev.preventDefault();
+    const clip = primaryClip();
+    if (!clip?.mask?.points || trackById(clip.trackId)?.locked) return;
+    if (clip.mask.points.length <= 3) return toast('Polígono precisa de pelo menos 3 vértices', true);
+    const idx = Number(ptEl.dataset.idx);
+    clip.mask.points = clip.mask.points.filter((_, i) => i !== idx);
+    requestRender();
+    sendRaw([{ type: 'setMask', clipId: clip.id, mask: clip.mask }], 'Remover vértice de máscara');
+    emit('livechange', { clipId: clip.id });
+  });
 
   overlay.addEventListener('pointerdown', ev => {
     if (ev.button !== 0 || !state.timeline) return;
@@ -365,9 +667,45 @@ function bindOverlay() {
       return;
     }
     if (state.playing) pause();
-    const handle = ev.target.closest('.hd, .rot');
+    const polyPtEl = ev.target.closest('.poly-pt');
+    const polyMidEl = ev.target.closest('.poly-mid');
     let clip = primaryClip();
     let box = clip ? boxes.find(b => b.clipId === clip.id) : null;
+    if ((polyPtEl || polyMidEl) && clip?.mask?.type === 'polygon' && Array.isArray(clip.mask.points) && box) {
+      if (trackById(clip.trackId)?.locked) return;
+      if (polyPtEl) {
+        const idx = Number(polyPtEl.dataset.idx);
+        if (ev.altKey) {
+          ev.preventDefault();
+          if (clip.mask.points.length <= 3) return toast('Polígono precisa de pelo menos 3 vértices', true);
+          clip.mask.points = clip.mask.points.filter((_, i) => i !== idx);
+          requestRender();
+          sendRaw([{ type: 'setMask', clipId: clip.id, mask: clip.mask }], 'Remover vértice de máscara');
+          emit('livechange', { clipId: clip.id });
+          return;
+        }
+        overlay.setPointerCapture(ev.pointerId);
+        state.busy = true;
+        drag = { mode: 'poly-pt', clip, box, polyIdx: idx, start: pt, moved: false };
+        return;
+      }
+      if (polyMidEl) {
+        const idx = Number(polyMidEl.dataset.idx);
+        const pts = clip.mask.points;
+        const a = pts[idx];
+        const b = pts[(idx + 1) % pts.length];
+        const midPt = [Math.round(((Number(a[0]) + Number(b[0])) / 2) * 1000) / 1000, Math.round(((Number(a[1]) + Number(b[1])) / 2) * 1000) / 1000];
+        const nextPts = [...pts];
+        nextPts.splice(idx + 1, 0, midPt);
+        clip.mask.points = nextPts;
+        requestRender();
+        overlay.setPointerCapture(ev.pointerId);
+        state.busy = true;
+        drag = { mode: 'poly-pt', clip, box, polyIdx: idx + 1, start: pt, moved: false, added: true };
+        return;
+      }
+    }
+    const handle = ev.target.closest('.hd, .rot');
     let mode = 'move';
     if (handle && box) mode = handle.classList.contains('rot') ? 'rotate' : 'scale';
     else {
@@ -406,6 +744,12 @@ function bindOverlay() {
     const dy = pt.y - drag.start.y;
     if (!drag.moved && Math.hypot(dx, dy) * projScale() < 3) return;
     drag.moved = true;
+    if (drag.mode === 'poly-pt') {
+      clip.mask.points[drag.polyIdx] = projectToMaskPt(clip, drag.box, pt);
+      requestRender();
+      emit('livechange', { clipId: clip.id });
+      return;
+    }
     if (drag.mode === 'move') {
       let nx = drag.x0 + dx;
       let ny = drag.y0 + dy;
@@ -449,6 +793,13 @@ function bindOverlay() {
     state.busy = false;
     const d = drag;
     drag = null;
+    if (d.mode === 'poly-pt') {
+      if (d.moved || d.added) {
+        sendRaw([{ type: 'setMask', clipId: d.clip.id, mask: d.clip.mask }], 'Editar vértice de máscara');
+        emit('livechange', { clipId: d.clip.id });
+      }
+      return;
+    }
     if (!d.moved) return;
     const props = d.mode === 'move' ? ['x', 'y'] : d.mode === 'scale' ? ['scale'] : ['rotation'];
     commit(animatableOps(d.clip, props), { move: 'Mover no canvas', scale: 'Redimensionar', rotate: 'Girar' }[d.mode]);
@@ -456,6 +807,20 @@ function bindOverlay() {
   overlay.addEventListener('pointerup', finish);
   overlay.addEventListener('pointercancel', finish);
   overlay.addEventListener('dblclick', ev => {
+    const edge = ev.target.closest('.poly-edge');
+    if (edge) {
+      const clip = primaryClip();
+      const box = clip ? boxes.find(b => b.clipId === clip.id) : null;
+      if (clip?.mask?.type === 'polygon' && Array.isArray(clip.mask.points) && box && !trackById(clip.trackId)?.locked) {
+        const idx = Number(edge.dataset.idx);
+        const np = projectToMaskPt(clip, box, toProject(ev));
+        clip.mask.points.splice(idx + 1, 0, np);
+        requestRender();
+        sendRaw([{ type: 'setMask', clipId: clip.id, mask: clip.mask }], 'Editar vértice de máscara');
+        emit('livechange', { clipId: clip.id });
+        return;
+      }
+    }
     const hit = hitTest(toProject(ev));
     if (hit && hit.isText) emit('focus-text', { clipId: hit.clipId });
   });
@@ -501,7 +866,9 @@ export function mountPlayer(root) {
     h('div', { class: 'rot', title: 'Girar' }), h('div', { class: 'hd nw' }), h('div', { class: 'hd ne' }), h('div', { class: 'hd sw' }), h('div', { class: 'hd se' }));
   guideV = h('div', { class: 'guide v', style: { display: 'none' } });
   guideH = h('div', { class: 'guide h', style: { display: 'none' } });
-  overlay = h('div', { class: 'overlay' }, guideV, guideH, selBox);
+  trackSvg = svgEl('svg', { class: 'track-overlay', preserveAspectRatio: 'none' });
+  polySvg = svgEl('svg', { class: 'poly-overlay', preserveAspectRatio: 'none' });
+  overlay = h('div', { class: 'overlay' }, guideV, guideH, trackSvg, selBox, polySvg);
   frameEl = h('div', { class: 'frame' }, canvas, overlay);
   emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { html: icon('film', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
   stageEl = h('div', { class: 'stage' }, frameEl, emptyEl);
@@ -514,6 +881,17 @@ export function mountPlayer(root) {
     [['auto', 'Preview: Auto'], ['high', 'Alta'], ['medium', 'Média'], ['low', 'Baixa']].map(([v, l]) => h('option', { value: v }, l)));
   state.quality = localStorage.getItem('cs.editor.quality') || 'auto';
   quality.value = state.quality;
+  zoomSel = h('select', {
+    class: 'zoom-sel',
+    title: 'Zoom do preview (pan com botão do meio ou Espaço+arraste quando > 100%)',
+    onchange: e => {
+      state.canvasZoom = e.target.value === 'fit' ? 'fit' : Number(e.target.value);
+      panX = 0;
+      panY = 0;
+      layoutStage();
+    }
+  }, [['fit', 'Ajustar'], ['0.5', '50%'], ['1', '100%'], ['1.5', '150%'], ['2', '200%']].map(([v, l]) => h('option', { value: v }, l)));
+  zoomSel.value = String(state.canvasZoom || 'fit');
   const vol = h('input', { type: 'range', class: 'vol', min: 0, max: 1, step: 0.01, value: 1, title: 'Volume de monitoramento', oninput: e => { monitorVolume = +e.target.value; if (master) master.gain.value = monitorVolume; requestRender(); } });
   const transport = h('div', { class: 'transport' },
     tcEl, h('div', { class: 'sp' }),
@@ -521,7 +899,7 @@ export function mountPlayer(root) {
     playBtn,
     h('button', { class: 'ib', title: 'Próximo quadro (→)', onclick: () => stepFrame(1), html: icon('next') }),
     h('div', { class: 'sp' }),
-    h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, quality,
+    h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, zoomSel, quality,
     h('button', { class: 'ib', title: 'Visualização ampliada (F)', onclick: () => emit('toggle-full'), html: icon('expand') })
   );
   root.append(stageEl, transport);

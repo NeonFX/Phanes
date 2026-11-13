@@ -41,7 +41,7 @@ function getWave(name) {
   if (!waveCache.has(name)) {
     waveCache.set(name, null);
     api(`/media/waveform?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`)
-      .then(w => { waveCache.set(name, w); drawWaves(); }).catch(() => waveCache.set(name, { peaks: [], samplesPerSecond: 20 }));
+      .then(w => { waveCache.set(name, w); scheduleDrawWaves(); }).catch(() => waveCache.set(name, { peaks: [], samplesPerSecond: 20 }));
   }
   return waveCache.get(name);
 }
@@ -72,13 +72,34 @@ function applyStrips() {
   }
 }
 
+let waveRaf = null;
+let lastScrollLeft = 0;
+
+function scheduleDrawWaves() {
+  if (waveRaf) return;
+  waveRaf = requestAnimationFrame(() => {
+    waveRaf = null;
+    drawWaves();
+  });
+}
+
 function drawWaves() {
+  if (!scrollEl || !lanesEl) return;
+  const viewLeft = scrollEl.scrollLeft - 200;
+  const viewRight = scrollEl.scrollLeft + (scrollEl.clientWidth || 1200) + 200;
   for (const cv of lanesEl.querySelectorAll('canvas.wave')) {
-    const clip = clipById(cv.closest('.clip').dataset.id);
+    const clipEl = cv.closest('.clip');
+    const clip = clipEl && clipById(clipEl.dataset.id);
     const wave = clip && waveCache.get(clip.mediaName);
     if (!clip || !wave || !wave.peaks?.length) continue;
-    const w = Math.max(2, Math.min(4096, Math.round(px(clip.duration))));
+    const leftPx = px(clip.start);
+    const durPx = Math.max(2, px(clip.duration));
+    if (leftPx + durPx < viewLeft || leftPx > viewRight) continue;
+    const w = Math.max(2, Math.min(4096, Math.round(durPx)));
     const hgt = cv.parentElement.clientHeight || 40;
+    const drawKey = `${w}x${hgt}:${clip.inPoint}:${clip.duration}:${clip.speed || 1}:${Boolean(clip.speedRamp)}:${wave.peaks.length}`;
+    if (cv.dataset.drawn === drawKey) continue;
+    cv.dataset.drawn = drawKey;
     cv.width = w;
     cv.height = hgt;
     cv.style.width = '100%';
@@ -86,7 +107,7 @@ function drawWaves() {
     g.clearRect(0, 0, w, hgt);
     g.fillStyle = 'rgba(255,255,255,.72)';
     const sps = wave.samplesPerSecond || 20;
-    const span = C.sourceSpan(clip);
+    const span = clip.freeze ? (clip.duration || 1) * (Number(clip.speed) || 1) : C.sourceSpan(clip);
     const mid = hgt * (clip.type === 'audio' ? 0.56 : 0.78);
     const amp = clip.type === 'audio' ? hgt * 0.4 : hgt * 0.2;
     for (let x = 0; x < w; x++) {
@@ -147,7 +168,7 @@ function clipElement(clip, track) {
   if (kind === 'video') { el.append(h('div', { class: 'strip' })); getStrip(clip.mediaName); }
   if (kind === 'image') el.append(h('div', { class: 'strip', style: { backgroundImage: `url(${thumbUrl(clip.mediaName)})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } }));
   const media = clip.mediaName ? mediaByName(clip.mediaName) : null;
-  if ((kind === 'audio' || kind === 'music' || (kind === 'video' && media?.audio && !clip.audio?.muted)) && !clip.freeze) {
+  if ((kind === 'audio' || kind === 'music' || (kind === 'video' && media?.audio && !clip.audio?.muted)) && (!clip.freeze || clip.audio?.playDuringFreeze)) {
     el.append(h('canvas', { class: 'wave' }));
     getWave(clip.mediaName);
   }
@@ -234,7 +255,7 @@ function render() {
   drawRuler();
   updatePlayhead();
   applyStrips();
-  requestAnimationFrame(drawWaves);
+  scheduleDrawWaves();
   updateBar();
 }
 
@@ -592,10 +613,26 @@ function bindPointer() {
     if (kfd) {
       const r = kfd.closest('.kfl');
       const base = { clipId: r.dataset.kfclip, property: r.dataset.prop, index: +kfd.dataset.index };
+      activeKf = { clipId: base.clipId, prop: base.property, index: base.index };
+      lanesEl.querySelectorAll('.kfd.on').forEach(e => e.classList.remove('on'));
+      kfd.classList.add('on');
+      const clip = clipById(base.clipId);
+      const kf = clip?.keyframes?.[base.property]?.[base.index];
       const ease = e => () => commit({ type: 'moveKeyframe', ...base, easing: e }, 'Interpolação do keyframe');
       return openMenu(ev.clientX, ev.clientY, [
+        { label: 'Editar valor…', action: () => {
+          if (!kf) return;
+          const raw = prompt(`Valor de ${KF_LABELS[base.property] || base.property} em ${kf.t.toFixed(2)}s:`, String(kf.v));
+          if (raw === null) return;
+          const v = Number(raw);
+          if (!Number.isFinite(v)) return toast('Valor numérico inválido', true);
+          commit({ type: 'moveKeyframe', ...base, value: v }, 'Editar valor do keyframe');
+        } },
+        { label: 'Copiar keyframe', icon: 'copy', kbd: 'Ctrl+C', action: () => copyActiveKeyframe() },
+        { label: 'Colar keyframe no playhead', kbd: 'Ctrl+V', disabled: !state.kfClipboard, action: () => pasteKeyframeAtPlayhead(clip) },
+        '-',
         { label: 'Interpolação linear', action: ease('linear') }, { label: 'Suavizar (ease)', action: ease('ease') }, { label: 'Manter valor (hold)', action: ease('hold') }, '-',
-        { label: 'Remover keyframe', icon: 'trash', action: () => commit({ type: 'removeKeyframe', ...base }, 'Remover keyframe') }
+        { label: 'Remover keyframe', icon: 'trash', action: () => { activeKf = null; commit({ type: 'removeKeyframe', ...base }, 'Remover keyframe'); } }
       ]);
     }
     const marker = ev.target.closest('.marker');
@@ -641,6 +678,10 @@ function bindPointer() {
   scrollEl.addEventListener('scroll', () => {
     headsInner.style.transform = `translateY(${-scrollEl.scrollTop}px)`;
     drawRuler();
+    if (scrollEl.scrollLeft !== lastScrollLeft) {
+      lastScrollLeft = scrollEl.scrollLeft;
+      scheduleDrawWaves();
+    }
   });
 }
 
@@ -726,6 +767,41 @@ function bindDrop() {
       return A.applyTransition(item.type, 0.5, el.dataset.id);
     }
   });
+}
+
+export function getActiveKeyframe() {
+  if (!activeKf) return null;
+  const clip = clipById(activeKf.clipId);
+  const kf = clip?.keyframes?.[activeKf.prop]?.[activeKf.index];
+  if (!clip || !kf) { activeKf = null; return null; }
+  return { clipId: clip.id, prop: activeKf.prop, index: activeKf.index, clip, keyframe: kf };
+}
+
+export function copyActiveKeyframe() {
+  const ak = getActiveKeyframe();
+  if (!ak) return false;
+  state.kfClipboard = { prop: ak.prop, value: ak.keyframe.v, easing: ak.keyframe.e || 'linear' };
+  state.lastCopyKind = 'kf';
+  toast(`Keyframe de ${KF_LABELS[ak.prop] || ak.prop} copiado`);
+  return true;
+}
+
+export function pasteKeyframeAtPlayhead(targetClip = null) {
+  const src = state.kfClipboard;
+  if (!src) return false;
+  const clip = targetClip || primaryClip() || (activeKf ? clipById(activeKf.clipId) : null);
+  if (!clip) { toast('Selecione um clipe para colar o keyframe'); return false; }
+  if (trackById(clip.trackId)?.locked) { toast('A faixa deste clipe está bloqueada', true); return false; }
+  if (src.prop === 'volume' && clip.type !== 'audio' && !(clip.mediaName && clipKind(clip) === 'video')) {
+    toast('Este clipe não suporta keyframes de volume', true);
+    return false;
+  }
+  if (src.prop.startsWith('mask.') && !clip.mask) {
+    toast('Ative uma máscara neste clipe antes de colar keyframes de máscara', true);
+    return false;
+  }
+  const t = Math.round(Math.max(0, Math.min(clip.duration, snapFrame(state.playhead) - clip.start)) * 1000) / 1000;
+  return commit({ type: 'setKeyframe', clipId: clip.id, property: src.prop, t, value: src.value, easing: src.easing || 'linear' }, `Colar keyframe (${KF_LABELS[src.prop] || src.prop})`);
 }
 
 export function deleteActiveKeyframe() {

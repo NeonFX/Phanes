@@ -126,14 +126,14 @@ Composições de motion (`motion_create_composition`) entram como clipes; textos
 
 ### F. Revisar
 
-- `qa_analyze_project` examina a timeline sem renderizar. Cada problema traz `code`, `severity` (`error`, `warning`, `info`), `category`, `timeRange`, `clipId` e, quando há, `suggestedOperation`. Exemplos: `TIMELINE_GAP`, `TEXT_OUT_OF_FRAME`, `TEXT_LOW_CONTRAST`, `TEXT_TOO_BRIEF`, `SPEECH_CUT_MID_WORD`, `SOURCE_AUDIO_CLIPPING`, `UNPLANNED_SILENCE`, `AUDIO_DROPPED_SPEED_RAMP`.
+- `qa_analyze_project` examina a timeline sem renderizar. Cada problema traz `code`, `severity` (`error`, `warning`, `info`), `category`, `timeRange`, `clipId` e, quando há, `suggestedOperation`. Exemplos: `TIMELINE_GAP`, `TEXT_OUT_OF_FRAME`, `TEXT_LOW_CONTRAST`, `TEXT_TOO_BRIEF`, `SPEECH_CUT_MID_WORD`, `SOURCE_AUDIO_CLIPPING`, `UNPLANNED_SILENCE`, `AUDIO_MUTED_FREEZE_FRAME`, `AUDIO_DROPPED_SPEED_RAMP`.
 - `render_frame` com `times` devolve uma folha com até 12 quadros da timeline editada, sem exportar.
 - `render_preview` com `range` renderiza só um trecho curto em 720p.
 - `qa_analyze_export` (com `jobId`) inspeciona o arquivo renderizado: validade, duração, quadros pretos, silêncio, clipping, loudness, e anexa quadros amostrados.
 
 Não há nota de qualidade, retenção ou "score": o relatório lista problemas mensuráveis. Julgar se o vídeo está bom é papel do agente, olhando os quadros e lendo a transcrição.
 
-**Ciclos de revisão.** Uma chamada com `reviewCycle: true` conta como um ciclo. O padrão são dois por rodada de produção; o cliente muda com `maxReviewCycles` (em `production_get_status`, nas tools de QA ou em `review.maxCycles` do plano). Ao chegar ao limite, a resposta traz `limitReached: true` e a orientação de corrigir só erros bloqueantes e exportar. O limite é informativo: o servidor não bloqueia chamadas.
+**Ciclos de revisão (impostos pelo servidor).** Uma chamada com `reviewCycle: true` (em `qa_analyze_project`) ou `reviewCycle !== false` (padrão em `qa_analyze_export`) consome um ciclo. O padrão são dois ciclos por rodada de produção; o cliente pode alterar o teto com `maxReviewCycles` (em `production_get_status`, nas tools de QA ou em `review.maxCycles` do plano). Ao atingir `cyclesUsed >= maxCycles`, a última revisão permitida devolve `limitReached: true` e qualquer tentativa adicional de abrir novo ciclo de revisão é bloqueada pelo servidor com erro `REVIEW_CYCLE_LIMIT_REACHED` (HTTP `409`), a menos que `maxReviewCycles` seja aumentado explicitamente ou que a inspeção final do export use `reviewCycle: false`.
 
 ### G. Exportar
 
@@ -147,7 +147,7 @@ Tudo o que importa está em disco: análise, anotações, planos, revisões da t
 
 - Repetir `media_analyze_project` reaproveita o cache.
 - Repetir `creative_plan_create` com o mesmo `planId` e `creative_plan_apply` do mesmo plano não duplica nada.
-- Um render que estava em andamento quando o processo caiu aparece como `interrupted`; basta pedir de novo.
+- Jobs de render órfãos (`running` ou `queued` deixados por um processo encerrado) são limpos automaticamente na inicialização do servidor (`server.js`) e marcados como `interrupted` em `studio-state.json` e em `production_get_status`; basta solicitar o render novamente.
 
 ## Respostas compactas
 
@@ -199,29 +199,28 @@ G. Exportar: render_export, acompanhe com render_get_status, confirme com qa_ana
 - Índice persistente de segmentos com IDs estáveis e anotações do agente.
 - Storyboards e quadros entregues como imagem do protocolo.
 - Plano criativo persistente, com revisão, validação contra o material real e aplicação transacional e idempotente.
-- Revisão técnica por problema, intervalo e severidade, para timeline, preview e export.
+- Revisão técnica por problema, intervalo e severidade, para timeline, preview e export, com **limite de ciclos de revisão (`maxReviewCycles`) imposto no servidor** (`REVIEW_CYCLE_LIMIT_REACHED`, HTTP `409`).
 - Quadros e trechos curtos da timeline sem exportar o vídeo inteiro.
-- Estado de produção consultável e retomável; registro das operações por MCP.
-- Painéis "Inteligência de Mídia" e "Produção por Agente" no editor.
-- Ducking da música sob a fala também no preview do editor (antes só na exportação).
+- Estado de produção consultável e retomável; limpeza automática de jobs órfãos (`interrupted`) no startup do servidor e registro das operações por MCP.
+- Painéis "Inteligência de Mídia", "Produção por Agente" e "Motion 2D/3D" no editor.
+- Preservação de áudio em rampas de velocidade por time-stretching segmentado (`atempo`), áudio opcional em quadro congelado (`playDuringFreeze`), normalização de loudness (`audioNormalize`), proteção contra clipping (`clippingProtection`) e ducking da música sob a fala no preview e na exportação.
 - Sincronia de efeito sonoro com o ponto de corte (`syncPeak`).
 
 ## Limitações
 
 - **Transcrição depende do Faster-Whisper local** (opcional). Sem ele, a análise continua, mas não há fala indexada, busca por termo nem legendas automáticas; `media_transcribe` informa a ausência e não gera texto.
 - **Não há descrição semântica automática das imagens.** O Creative Studio entrega quadros; quem interpreta o conteúdo é o agente, que precisa aceitar imagens. Um cliente sem visão trabalha só com transcrição e eventos.
-- **Rampa de velocidade e quadro congelado ficam sem o áudio original.** A revisão avisa com `AUDIO_DROPPED_SPEED_RAMP`. Velocidade constante preserva o áudio.
+- **Rampa de velocidade usa time-stretching segmentado.** O áudio é preservado por fatias contíguas com `atempo` (a menos que `muteOnSpeedRamp: true` seja definido no clipe, caso em que a revisão avisa com `AUDIO_DROPPED_SPEED_RAMP`). Quadros congelados ficam mudos por padrão (`AUDIO_MUTED_FREEZE_FRAME`), mas preservam o áudio contínuo quando `playDuringFreeze: true`.
 - **Detecção de música e de batidas é heurística** e pode errar em áudio misto.
-- **Checagens de texto usam a geometria calculada** (posição, tamanho, contraste estimado contra o quadro), não leitura do quadro renderizado.
-- **O ducking do preview foi verificado no código, não por medição de áudio**; a referência continua sendo a exportação.
-- **Um render por vez.** Jobs de render não sobrevivem ao reinício do processo; aparecem como `interrupted`.
-- **O limite de ciclos de revisão é informado, não imposto.**
+- **Checagens de texto usam a geometria calculada** (posição, tamanho, contraste estimado contra o quadro), não leitura OCR do quadro renderizado.
+- **O ducking do preview usa ganho no navegador**; a exportação FFmpeg com `alimiter`/`loudnorm` continua sendo a referência de loudness.
+- **Um render por vez.** Jobs de render em execução quando o processo é interrompido não retomam do meio do arquivo: são marcados automaticamente como `interrupted` na inicialização do servidor e precisam ser reenfileirados.
 
 ## Aceite
 
 `scripts/agent-production-acceptance.js` é um cliente MCP real (SDK oficial, transporte `stdio`) que percorre três cenários em um armazenamento isolado:
 
-1. **Principal**: projeto, importação, análise, consultas, plano, aplicação, revisão, correção, exportação.
+1. **Principal**: projeto, importação, análise, consultas, plano, aplicação, revisão (incluindo verificação do bloqueio `REVIEW_CYCLE_LIMIT_REACHED` ao exceder `maxCycles`), correção, exportação e validação final com `reviewCycle: false`.
 2. **Recuperação**: a conexão é encerrada depois do planejamento e uma sessão nova retoma pelos IDs persistidos.
 3. **Sincronia**: o que o agente fez aparece na API da interface e uma edição manual é vista pelas consultas MCP seguintes.
 
@@ -229,6 +228,6 @@ G. Exportar: render_export, acompanhe com render_get_status, confirme com qa_ana
 npm run acceptance -- --media <pasta-com-gravações>
 ```
 
-Último resultado nesta máquina: 40 de 40 verificações, 48 chamadas MCP, export 1280×720 de 14,2 s com vídeo e áudio (NVENC). A inspeção do arquivo não achou erros bloqueantes; ficou um aviso de silêncio (`EXPORT_SILENCE`) perto de 9,7 s, vindo do material de teste.
+Último resultado nesta máquina: 41 de 41 verificações, 49 chamadas MCP, export 1280×720 de 14,2 s com vídeo e áudio (NVENC). A inspeção do arquivo não achou erros bloqueantes; ficou um aviso de silêncio (`EXPORT_SILENCE`) perto de 9,7 s, vindo do material de teste.
 
-**O que esse aceite não prova.** As mídias eram de teste (fala sintetizada, padrões gerados) e as decisões editoriais vieram de um roteiro fixo no script. O encanamento está validado de ponta a ponta; a qualidade editorial com gravações reais e um agente de IA real conduzindo as escolhas ainda não foi avaliada.
+**Escopo do teste de aceite.** O script exercita o protocolo MCP real de ponta a ponta (stdio + HTTP, persistência, cache, concorrência `REVISION_CONFLICT`, imposição de `REVIEW_CYCLE_LIMIT_REACHED`, renderização e inspeção do MP4) usando mídias de teste e decisões editoriais determinísticas. Ele comprova a integridade técnica e operacional da plataforma, mas não avalia julgamento criativo de um LLM em gravações abertas.

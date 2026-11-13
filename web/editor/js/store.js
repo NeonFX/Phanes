@@ -7,16 +7,22 @@ export const state = {
   project: null,
   timeline: null,
   medias: [],
+  compositions: [],
   playhead: 0,
   playing: false,
   selection: new Set(),
   zoom: 60, // px por segundo
+  canvasZoom: 'fit',
   snap: true,
   saveState: 'saved', // saved | saving | error
   libraryTab: 'media',
   busy: false, // arraste em andamento (pausa a sincronização externa)
   clipboard: null,
   propsClipboard: null,
+  kfClipboard: null,
+  lastCopyKind: 'clip',
+  activeKf: null,
+  trackingStats: {},
   fonts: ['Segoe UI', 'Arial', 'Georgia', 'Impact', 'Verdana'],
   quality: 'auto'
 };
@@ -151,24 +157,38 @@ function enqueue(fn) {
   return run;
 }
 
+async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
+  try {
+    const res = await api(`/projects/${state.projectId}/timeline/operations`, {
+      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision }
+    });
+    if (!isContinuous || (pendingCount <= 1 && !debounced.size)) applyTimeline(res.timeline);
+    else { state.timeline.revision = res.timeline.revision; state.timeline.history = res.timeline.history; }
+    return res.timeline;
+  } catch (err) {
+    if (err.status === 409 || err.data?.code === 'REVISION_CONFLICT') {
+      await loadProject(state.projectId, { resetView: false }).catch(() => reloadTimeline(true));
+      toast('A timeline foi alterada externamente; revisão sincronizada');
+      setSave('saved');
+      return null;
+    }
+    setSave('error');
+    const msg = String(err.message || err)
+      .replace(/Erro transacional na operação #\d+ \([^)]*\): /, '')
+      .replace(' Nenhuma alteração foi persistida.', '');
+    toast(msg, true);
+    await reloadTimeline(true).catch(() => {});
+    setSave('saved');
+    return null;
+  }
+}
+
 /** Envia operações ao Core. Retorna a timeline resultante (ou null em erro). */
 export function commit(ops, summary = '') {
   flushDebounced();
   const list = (Array.isArray(ops) ? ops : [ops]).filter(Boolean);
   if (!list.length) return Promise.resolve(state.timeline);
-  return enqueue(async () => {
-    try {
-      const res = await api(`/projects/${state.projectId}/timeline/ops`, { json: { operations: list, summary, client: 'web-ui' } });
-      applyTimeline(res.timeline);
-      return res.timeline;
-    } catch (err) {
-      setSave('error');
-      toast(String(err.message || err).replace(/Erro transacional na operação #\d+ \([^)]*\): /, '').replace(' Nenhuma alteração foi persistida.', ''), true);
-      await reloadTimeline(true);
-      setSave('saved');
-      return null;
-    }
-  });
+  return enqueue(() => postTimelineOps(list, summary, { isContinuous: false }));
 }
 
 /** Agrupa edições contínuas (sliders) em um único envio. `ops` já deve conter os valores finais. */
@@ -180,21 +200,10 @@ export function commitSoon(key, ops, summary = '', delay = 350) {
   debounced.set(key, entry);
 }
 
-function sendRaw(ops, summary) {
+export function sendRaw(ops, summary) {
   const list = (Array.isArray(ops) ? ops : [ops]).filter(Boolean);
-  return enqueue(async () => {
-    try {
-      const res = await api(`/projects/${state.projectId}/timeline/ops`, { json: { operations: list, summary, client: 'web-ui' } });
-      // Durante edição contínua preservamos o estado local se ainda há envios pendentes
-      if (pendingCount <= 1 && !debounced.size) applyTimeline(res.timeline);
-      else { state.timeline.revision = res.timeline.revision; state.timeline.history = res.timeline.history; }
-    } catch (err) {
-      setSave('error');
-      toast(String(err.message || err), true);
-      await reloadTimeline(true);
-      setSave('saved');
-    }
-  });
+  if (!list.length) return Promise.resolve(state.timeline);
+  return enqueue(() => postTimelineOps(list, summary, { isContinuous: true }));
 }
 
 export function flushDebounced() {
@@ -238,20 +247,30 @@ export async function refreshMedias() {
   return state.medias;
 }
 
-export async function openProject(id) {
+export async function loadProject(id, { resetView = true } = {}) {
   const bundle = await api(`/projects/${encodeURIComponent(id)}`);
   state.projectId = id;
   state.project = bundle.project;
   state.medias = bundle.medias || [];
-  state.selection = new Set();
-  state.playhead = 0;
-  state.playing = false;
-  state.timeline = bundle.timeline;
-  api('/editor/fonts').then(r => { state.fonts = r.families; }).catch(() => {});
-  emit('project');
-  emit('timeline');
-  emit('medias');
+  state.compositions = bundle.compositions || [];
+  if (resetView) {
+    state.selection = new Set();
+    state.playhead = 0;
+    state.playing = false;
+    state.activeKf = null;
+    state.trackingStats = {};
+    state.timeline = bundle.timeline;
+    api('/editor/fonts').then(r => { state.fonts = r.families; }).catch(() => {});
+    emit('project');
+    emit('timeline');
+    emit('medias');
+  } else {
+    applyTimeline(bundle.timeline);
+    emit('medias');
+  }
 }
+
+export const openProject = id => loadProject(id, { resetView: true });
 
 // Sincronização com alterações externas (ex.: agente MCP editando o mesmo projeto).
 setInterval(() => {

@@ -24,6 +24,7 @@ const { getToolCapabilities, killProcessTree } = require('../integrations/tool-l
 
 const SCHEMA = 2;
 const SEGMENT_VERSION = 3; // muda quando a regra de segmentação muda: os segmentos são regerados sem reanalisar o arquivo
+const ANALYSIS_VERSION = `${SCHEMA}.${SEGMENT_VERSION}`;
 const PCM_RATE = 16000;
 const WIN = 320; // 20 ms
 const WIN_HZ = PCM_RATE / WIN; // 50 janelas/s
@@ -136,6 +137,7 @@ class MediaIntelligenceService {
     if (hit && hit.mtimeMs === stat.mtimeMs) return hit.record;
     const record = readJson(file);
     if (!record || record.schema !== SCHEMA) return null;
+    record.analysisVersion = record.analysisVersion || `${record.schema}.${record.segmentVersion || SEGMENT_VERSION}`;
     this.recordCache.set(file, { mtimeMs: stat.mtimeMs, record });
     return record;
   }
@@ -796,6 +798,7 @@ class MediaIntelligenceService {
     if (!record) {
       record = {
         schema: SCHEMA,
+        analysisVersion: ANALYSIS_VERSION,
         mediaName: media.name,
         displayName: media.displayName || media.name,
         mediaKey: mediaKeyOf(media.name),
@@ -892,6 +895,7 @@ class MediaIntelligenceService {
       for (const f of frames) { if (!bySeg.has(f.segmentId)) bySeg.set(f.segmentId, []); bySeg.get(f.segmentId).push(f.id); }
       for (const s of record.segments) s.frames = bySeg.get(s.id) || [];
       record.segmentVersion = SEGMENT_VERSION;
+      record.analysisVersion = ANALYSIS_VERSION;
       record.analyzedAt = new Date().toISOString();
     });
     this.remapAnnotations(projectId, record);
@@ -1558,6 +1562,7 @@ class MediaIntelligenceService {
       if (!rec || fresh.state === 'stale') return item;
       const segs = rec.segments || [];
       const count = k => segs.filter(s => s.kind === k).length;
+      item.analysisVersion = rec.analysisVersion || `${rec.schema || SCHEMA}.${rec.segmentVersion || SEGMENT_VERSION}`;
       item.analyzedAt = rec.analyzedAt || rec.updatedAt;
       item.orientation = rec.info.orientation;
       item.segments = { total: segs.filter(s => s.kind !== 'pause').length, speech: count('speech'), visual: count('visual'), audio: count('audio'), pauses: count('pause') };
@@ -1578,6 +1583,7 @@ class MediaIntelligenceService {
     const analyzed = items.filter(i => i.analysis === 'fresh').length;
     return {
       projectId: id,
+      analysisVersion: ANALYSIS_VERSION,
       status: job?.status === 'running' ? 'running' : !items.length ? 'no_media' : analyzed === items.length ? 'ready' : analyzed ? 'partial' : 'not_analyzed',
       mediaCount: items.length,
       analyzedCount: analyzed,
@@ -1586,6 +1592,33 @@ class MediaIntelligenceService {
       taggedSegments: Object.keys(ann).length,
       job,
       medias: items
+    };
+  }
+
+  async getOverview(projectId) {
+    return this.overview(projectId);
+  }
+
+  getMediaAnalysis(projectId, mediaName) {
+    const record = this.requireRecord(projectId, mediaName);
+    return {
+      analysisVersion: record.analysisVersion || `${record.schema || SCHEMA}.${record.segmentVersion || SEGMENT_VERSION}`,
+      schema: record.schema || SCHEMA,
+      segmentVersion: record.segmentVersion || SEGMENT_VERSION,
+      mediaName: record.mediaName,
+      displayName: record.displayName,
+      info: record.info,
+      analyzedAt: record.analyzedAt,
+      transcript: record.transcript || null,
+      utterances: record.utterances || [],
+      pauses: record.pauses || [],
+      silences: record.audio?.silences || [],
+      scenes: record.visual?.scenes || [],
+      black: record.visual?.black || [],
+      frozen: record.visual?.frozen || [],
+      frames: record.frames || [],
+      loudness: record.audio?.loudness || null,
+      rhythm: record.audio ? { bpm: record.audio.rhythm.bpm, kind: record.audio.rhythm.kind } : null
     };
   }
 
@@ -1599,4 +1632,4 @@ class MediaIntelligenceService {
 
 const mediaIntelligenceService = new MediaIntelligenceService();
 
-module.exports = { mediaIntelligenceService, MediaIntelligenceService, mediaKeyOf, mergeRanges };
+module.exports = { mediaIntelligenceService, MediaIntelligenceService, mediaKeyOf, mergeRanges, ANALYSIS_VERSION };

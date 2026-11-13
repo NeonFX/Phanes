@@ -1,5 +1,6 @@
 // Ações de edição compartilhadas por barra de ferramentas, atalhos e menus.
 import { state, C, commit, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind } from './store.js';
+import { getActiveKeyframe, copyActiveKeyframe, pasteKeyframeAtPlayhead } from './timeline.js';
 
 const unlocked = clip => !trackById(clip.trackId)?.locked;
 const under = t => state.timeline.clips.filter(c => t > c.start + 0.04 && t < c.start + c.duration - 0.04 && unlocked(c));
@@ -25,14 +26,22 @@ export function duplicateSelected() {
 }
 
 export function copySelected() {
+  if (getActiveKeyframe() && copyActiveKeyframe()) return;
   const clips = selectedClips();
   if (!clips.length) return;
   state.clipboard = { base: Math.min(...clips.map(c => c.start)), clips: JSON.parse(JSON.stringify(clips)) };
+  state.lastCopyKind = 'clip';
   toast(`${clips.length} clipe(s) copiado(s)`);
 }
 
 export function paste() {
-  if (!state.clipboard) return;
+  if (state.lastCopyKind === 'kf' && state.kfClipboard && primaryClip()) {
+    return pasteKeyframeAtPlayhead();
+  }
+  if (!state.clipboard) {
+    if (state.kfClipboard && primaryClip()) return pasteKeyframeAtPlayhead();
+    return;
+  }
   const at = snapFrame(state.playhead);
   const ops = state.clipboard.clips.map(c => ({ type: 'pasteClip', clip: c, trackId: trackById(c.trackId) ? c.trackId : undefined, start: at + (c.start - state.clipboard.base) }));
   return commit(ops, 'Colar');
