@@ -1,0 +1,87 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { storage, timelineEngine, renderService, captionService, trackingService } = require('../../core');
+
+/** Mapeia cada tool de edição para operações do modelo canônico de timeline. */
+const OPS = {
+  timeline_add_text: a => [{ type: 'addText', text: a.text, preset: a.preset, start: a.start, duration: a.duration, trackId: a.trackId, style: a.style, transform: a.transform, asCaption: a.asCaption }],
+  timeline_delete_clips: a => [{ type: 'deleteClips', clipIds: a.clipIds, ripple: Boolean(a.ripple) }],
+  timeline_duplicate_clip: a => [{ type: 'duplicateClip', clipId: a.clipId, start: a.start, trackId: a.trackId }],
+  timeline_trim_edge: a => [{ type: 'trimEdge', clipId: a.clipId, edge: a.edge, to: a.to, ripple: Boolean(a.ripple) }],
+  timeline_set_clip_properties: a => [{ type: 'setClip', clipId: a.clipId, props: a.properties || {} }],
+  timeline_set_volume: a => {
+    const audio = {};
+    for (const k of ['volume', 'muted', 'fadeIn', 'fadeOut', 'pan']) if (a[k] !== undefined) audio[k] = a[k];
+    return [{ type: 'setClip', clipId: a.clipId, props: { audio } }];
+  },
+  timeline_set_speed: a => [{ type: 'setSpeed', clipId: a.clipId, speed: a.speed }],
+  timeline_set_speed_ramp: a => [a.points ? { type: 'setSpeedRamp', clipId: a.clipId, points: a.points } : { type: 'setSpeedRamp', clipId: a.clipId, speedRamp: null }],
+  timeline_freeze_frame: a => [{ type: 'freezeFrame', clipId: a.clipId, at: a.at, duration: a.duration || 2 }],
+  timeline_detach_audio: a => [{ type: 'detachAudio', clipId: a.clipId }],
+  timeline_add_transition: a => [a.transitionType === 'none' ? { type: 'removeTransition', clipId: a.clipId } : { type: 'addTransition', clipId: a.clipId, transitionType: a.transitionType, duration: a.duration }],
+  timeline_set_keyframe: a => [{ type: 'setKeyframe', clipId: a.clipId, property: a.property, t: a.time, value: a.value, easing: a.easing }],
+  timeline_remove_keyframe: a => [a.index === undefined && a.time === undefined
+    ? { type: 'clearKeyframes', clipId: a.clipId, properties: [a.property] }
+    : { type: 'removeKeyframe', clipId: a.clipId, property: a.property, index: a.index, t: a.time }],
+  timeline_apply_keyframes: a => [{ type: 'applyKeyframes', clipId: a.clipId, keyframes: a.keyframes, replace: Boolean(a.replace) }],
+  timeline_set_mask: a => [{ type: 'setMask', clipId: a.clipId, mask: a.mask ?? null }],
+  timeline_set_chroma_key: a => [{ type: 'setChromaKey', clipId: a.clipId, chromaKey: a.chromaKey ?? null }],
+  timeline_set_compositing: a => {
+    const props = {};
+    if (a.blendMode !== undefined) props.blendMode = a.blendMode;
+    if (a.effects !== undefined) props.effects = a.effects;
+    if (a.opacity !== undefined) props.transform = { opacity: a.opacity };
+    return [{ type: 'setClip', clipId: a.clipId, props }];
+  },
+  timeline_group_clips: a => [{ type: a.ungroup ? 'ungroupClips' : 'groupClips', clipIds: a.clipIds }],
+  timeline_style_captions: a => [{ type: 'styleAllCaptions', style: a.style, transform: a.transform, animation: a.animation }]
+};
+
+/** Retorna undefined quando a tool não pertence ao editor. */
+async function executeEditorTool(toolName, args = {}, { clientName, transport } = {}) {
+  const meta = { client: clientName, transport, tool: toolName };
+
+  if (OPS[toolName]) {
+    return timelineEngine.applyOperations(args.projectId, OPS[toolName](args), { ...meta, expectedRevision: args.expectedRevision });
+  }
+
+  switch (toolName) {
+    case 'timeline_undo':
+      return timelineEngine.undo(args.projectId, meta);
+    case 'timeline_redo':
+      return timelineEngine.redo(args.projectId, meta);
+
+    case 'captions_import_srt': {
+      const { timeline, ...rest } = captionService.importSrt(args.projectId, args.srt || '', { ...args, ...meta });
+      return { ...rest, duration: timeline?.duration };
+    }
+    case 'captions_export_srt':
+      return { srt: captionService.exportSrt(args.projectId) };
+    case 'captions_generate': {
+      const { timeline, ...rest } = await captionService.generateCaptions(args.projectId, { ...args, ...meta });
+      return { ...rest, captions: timeline.clips.filter(c => c.type === 'caption').map(c => ({ id: c.id, start: c.start, duration: c.duration, text: c.text })) };
+    }
+
+    case 'tracking_attach': {
+      const { timeline, ...rest } = await trackingService.trackAndAttach(args.projectId, { ...args, ...meta });
+      return rest;
+    }
+
+    case 'render_frame': {
+      const format = args.format === 'png' ? 'png' : 'jpeg';
+      const still = await renderService.renderStill(args.projectId, Number(args.time) || 0, { width: Number(args.width) || 960, format });
+      const dir = path.join(storage.projectPaths(args.projectId).analysis, 'frames');
+      fs.mkdirSync(dir, { recursive: true });
+      const file = path.join(dir, `frame-${String(Math.round((Number(args.time) || 0) * 1000)).padStart(7, '0')}.${format === 'png' ? 'png' : 'jpg'}`);
+      fs.writeFileSync(file, still.buffer);
+      return { ok: true, path: file, mime: still.mime, bytes: still.buffer.length, url: `/api/projects/${args.projectId}/frame?t=${Number(args.time) || 0}&w=${Number(args.width) || 960}` };
+    }
+
+    default:
+      return undefined;
+  }
+}
+
+module.exports = { executeEditorTool };

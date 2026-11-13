@@ -1,0 +1,111 @@
+// Atalhos de teclado configuráveis (salvos no navegador).
+import { state, h, undo, redo, select, setPlayhead } from './store.js';
+import { openModal, closeMenu } from './ui.js';
+import * as A from './actions.js';
+import { togglePlay, stepFrame } from './player.js';
+import { zoomBy, zoomFit, deleteActiveKeyframe } from './timeline.js';
+import { emit, hasPending, whenIdle } from './store.js';
+
+const ACTIONS = {
+  play: ['Reproduzir / pausar', 'Space', togglePlay],
+  split: ['Dividir no playhead', 'Ctrl+B', A.splitAtPlayhead],
+  delete: ['Excluir', 'Delete', () => { if (!deleteActiveKeyframe()) A.deleteSelected(false); }],
+  ripple: ['Excluir e fechar espaço', 'Shift+Delete', () => A.deleteSelected(true)],
+  undo: ['Desfazer', 'Ctrl+Z', undo],
+  redo: ['Refazer', 'Ctrl+Shift+Z', redo],
+  copy: ['Copiar', 'Ctrl+C', A.copySelected],
+  cut: ['Recortar', 'Ctrl+X', A.cutSelected],
+  paste: ['Colar', 'Ctrl+V', A.paste],
+  duplicate: ['Duplicar', 'Ctrl+D', A.duplicateSelected],
+  selectAll: ['Selecionar tudo', 'Ctrl+A', A.selectAll],
+  group: ['Agrupar', 'Ctrl+G', A.groupSelected],
+  ungroup: ['Desagrupar', 'Ctrl+Shift+G', A.ungroupSelected],
+  copyProps: ['Copiar propriedades', 'Ctrl+Alt+C', A.copyProps],
+  pasteProps: ['Colar propriedades', 'Ctrl+Alt+V', A.pasteProps],
+  trimStart: ['Aparar início até o playhead', 'Q', () => A.trimToPlayhead('left')],
+  trimEnd: ['Aparar fim até o playhead', 'W', () => A.trimToPlayhead('right')],
+  keyframe: ['Adicionar keyframes no playhead', 'K', A.addKeyframesAtPlayhead],
+  marker: ['Adicionar marcador', 'M', A.addMarker],
+  snap: ['Alternar snapping', 'N', () => { state.snap = !state.snap; emit('timeline'); }],
+  frameBack: ['Quadro anterior', 'ArrowLeft', () => stepFrame(-1)],
+  frameFwd: ['Próximo quadro', 'ArrowRight', () => stepFrame(1)],
+  secBack: ['Voltar 1 segundo', 'Shift+ArrowLeft', () => setPlayhead(state.playhead - 1)],
+  secFwd: ['Avançar 1 segundo', 'Shift+ArrowRight', () => setPlayhead(state.playhead + 1)],
+  prevEdit: ['Corte anterior', 'ArrowUp', () => A.jumpEdit(-1)],
+  nextEdit: ['Próximo corte', 'ArrowDown', () => A.jumpEdit(1)],
+  home: ['Ir para o início', 'Home', () => setPlayhead(0)],
+  end: ['Ir para o fim', 'End', () => setPlayhead(state.timeline.duration)],
+  zoomIn: ['Aumentar zoom', '=', () => zoomBy(1.3)],
+  zoomOut: ['Reduzir zoom', '-', () => zoomBy(1 / 1.3)],
+  zoomFit: ['Ajustar timeline à janela', 'Shift+Z', zoomFit],
+  full: ['Visualização ampliada', 'F', () => emit('toggle-full')],
+  freeze: ['Congelar quadro', 'Shift+F', A.freezeFrame],
+  text: ['Adicionar texto', 'T', () => A.addText('minimal')],
+  deselect: ['Limpar seleção', 'Escape', () => select([])]
+};
+
+const KEY = 'cs-editor-shortcuts';
+let custom = {};
+try { custom = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch {}
+const binding = id => custom[id] || ACTIONS[id][1];
+
+function combo(ev) {
+  let key = ev.key;
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(key)) return null;
+  if (key === ' ') key = 'Space';
+  else if (key === '+') key = '=';
+  else if (key.length === 1) key = key.toUpperCase();
+  return `${ev.ctrlKey || ev.metaKey ? 'Ctrl+' : ''}${ev.shiftKey ? 'Shift+' : ''}${ev.altKey ? 'Alt+' : ''}${key}`;
+}
+
+let recording = null;
+
+export function initShortcuts() {
+  window.addEventListener('keydown', ev => {
+    if (!state.timeline || recording) return;
+    const t = ev.target;
+    const typing = t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && !['range', 'checkbox', 'color'].includes(t.type)) || t.isContentEditable;
+    if (typing) { if (ev.key === 'Escape') t.blur(); return; }
+    if (document.querySelector('.shade')) return;
+    const c = combo(ev);
+    if (!c) return;
+    const id = Object.keys(ACTIONS).find(k => binding(k) === c);
+    if (!id) return;
+    ev.preventDefault();
+    closeMenu();
+    if (t.tagName === 'INPUT' || t.tagName === 'BUTTON') t.blur();
+    if (hasPending()) whenIdle().then(() => ACTIONS[id][2]()); else ACTIONS[id][2]();
+  });
+}
+
+export function openShortcuts() {
+  const grid = h('div', { class: 'keys' });
+  const draw = () => {
+    grid.replaceChildren(...Object.entries(ACTIONS).flatMap(([id, [label]]) => {
+      const btn = h('button', { title: 'Clique e pressione a nova combinação', onclick: () => {
+        btn.classList.add('rec'); btn.textContent = 'Pressione…';
+        recording = ev => {
+          ev.preventDefault(); ev.stopPropagation();
+          if (ev.key === 'Escape') { recording = null; window.removeEventListener('keydown', onKey, true); return draw(); }
+          const c = combo(ev);
+          if (!c) return;
+          for (const other of Object.keys(ACTIONS)) if (other !== id && binding(other) === c) custom[other] = '';
+          custom[id] = c;
+          try { localStorage.setItem(KEY, JSON.stringify(custom)); } catch {}
+          recording = null;
+          window.removeEventListener('keydown', onKey, true);
+          draw();
+        };
+        const onKey = ev => recording?.(ev);
+        window.addEventListener('keydown', onKey, true);
+      } }, binding(id) || '—');
+      return [h('span', {}, label), btn];
+    }));
+  };
+  draw();
+  const m = openModal({
+    title: 'Atalhos de teclado', body: [h('div', { class: 'note', style: { margin: 0 } }, 'Clique em um atalho para redefinir. Ctrl+roda do mouse dá zoom na timeline; Alt desativa o snapping durante o arraste; Alt+clique no clipe cria keyframes.'), grid],
+    footer: [h('button', { class: 'btn', onclick: () => { custom = {}; try { localStorage.removeItem(KEY); } catch {} draw(); } }, 'Restaurar padrão'), h('button', { class: 'btn primary', onclick: () => m.close() }, 'Concluir')],
+    onClose: () => { recording = null; }
+  });
+}

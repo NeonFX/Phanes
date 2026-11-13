@@ -4,6 +4,7 @@ workspace/
 node_modules/
 __pycache__/
 *.pyc
+.venv
 # Segredos e configurações pessoais
 .env
 .env.*

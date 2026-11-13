@@ -1,0 +1,906 @@
+'use strict';
+
+const TOOL_DEFINITIONS = [
+  // 1. Sistema e projetos
+  {
+    name: 'studio_get_capabilities',
+    description: 'Retorna todas as capacidades disponíveis no Creative Studio (FFmpeg, filtros, encoders NVENC/CPU, HyperFrames, análise de mídia, áudio, QA e integrações).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean', description: 'Forçar re-inspeção dos binários locais' }
+      }
+    }
+  },
+  {
+    name: 'studio_get_status',
+    description: 'Retorna o estado operacional atual do Creative Studio, incluindo workspace ativo, projeto ativo, fila de jobs, sessões MCP conectadas e aprovações pendentes.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'workspace_list',
+    description: 'Lista todos os workspaces configurados na plataforma (ex.: DeepCore, YouTube & Documentários, Shorts & Anúncios).',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'workspace_create',
+    description: 'Cria um novo workspace com identidade visual, guia de estilo e formato padrão.',
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string' },
+        category: { type: 'string' },
+        description: { type: 'string' },
+        brand: { type: 'object' },
+        styleGuide: { type: 'object' }
+      }
+    }
+  },
+  {
+    name: 'project_list',
+    description: 'Lista os projetos de produção audiovisual, permitindo filtrar por workspaceId, stage, type ou termo de busca.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspaceId: { type: 'string' },
+        stage: { type: 'string' },
+        type: { type: 'string' },
+        search: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_create',
+    description: 'Cria um novo projeto audiovisual com ficha editorial e inicializa sua timeline multicamadas.',
+    inputSchema: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        title: { type: 'string' },
+        workspaceId: { type: 'string' },
+        type: { type: 'string', enum: ['longo', 'trailer', 'short', 'documentario', 'educacional', 'anuncio'] },
+        format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        resolution: { type: 'string', enum: ['720p', '1080p'] },
+        fps: { type: 'number', enum: [24, 30, 60] },
+        topic: { type: 'string' },
+        hook: { type: 'string' },
+        targetDurationSeconds: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'project_get',
+    description: 'Obtém os metadados completos de um projeto, resumo de mídias, revisão atual da timeline e status de jobs.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_update',
+    description: 'Atualiza os metadados editoriais, cenas, etapa do pipeline, notas ou configurações de um projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        title: { type: 'string' },
+        type: { type: 'string' },
+        format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        resolution: { type: 'string', enum: ['720p', '1080p'] },
+        fps: { type: 'number' },
+        topic: { type: 'string' },
+        hook: { type: 'string' },
+        stage: { type: 'string' },
+        targetDurationSeconds: { type: 'number' },
+        editingNotes: { type: 'string' },
+        scenes: { type: 'array' }
+      }
+    }
+  },
+  {
+    name: 'project_get_editor_context',
+    description: 'Consulta o contexto ativo do editor web (projeto selecionado, intervalo temporal selecionado na timeline, playhead, clipes envolvidos, faixas, transformações, marcadores e histórico recente).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'ID do projeto (se omitido, usa o projeto ativo na interface)' }
+      }
+    }
+  },
+  {
+    name: 'project_set_editor_context',
+    description: 'Sincroniza ou atualiza a seleção ativa do editor (intervalo temporal, playhead, clipes selecionados) para um projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        playheadTime: { type: 'number' },
+        selectedRange: {
+          type: 'object',
+          properties: { start: { type: 'number' }, end: { type: 'number' } }
+        },
+        selectedClipIds: { type: 'array', items: { type: 'string' } },
+        selectedTrackId: { type: 'string' },
+        notes: { type: 'string' }
+      }
+    }
+  },
+
+  // 2. Mídia e análise
+  {
+    name: 'media_import',
+    description: 'Importa um arquivo de vídeo, áudio ou imagem do computador local para a biblioteca do projeto e indexa seus metadados via FFprobe.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'filePath'],
+      properties: {
+        projectId: { type: 'string' },
+        filePath: { type: 'string', description: 'Caminho local do arquivo de mídia' },
+        targetName: { type: 'string', description: 'Nome opcional de destino dentro do projeto' }
+      }
+    }
+  },
+  {
+    name: 'media_list',
+    description: 'Lista todos os arquivos de mídia importados em um projeto com duração, resolução, FPS, codecs e status de análise.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'media_get_info',
+    description: 'Obtém metadados detalhados, intervalos de silêncio/fala, cenas detectadas, transcrição e resumo de waveform de um arquivo de mídia.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'media_analyze',
+    description: 'Executa análise automática completa nas mídias do projeto (waveform, detecção de silêncios e trechos ativos de fala, detecção de mudanças de cena e geração de storyboard).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string', description: 'Nome do arquivo específico ou omitir para analisar todas as mídias do projeto' },
+        noiseDb: { type: 'number', description: 'Limiar de silêncio em dB (padrão -32)' },
+        minDuration: { type: 'number', description: 'Duração mínima de silêncio em segundos (padrão 0.35)' },
+        threshold: { type: 'number', description: 'Sensibilidade de mudança de cena (0.08 a 0.85, padrão 0.26)' }
+      }
+    }
+  },
+  {
+    name: 'media_transcribe',
+    description: 'Gera ou atualiza a transcrição com timestamps das mídias do projeto (usando Faster-Whisper local quando instalado ou segmentação acústica VAD/SRT).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        segments: {
+          type: 'array',
+          description: 'Opcional: fornecer segmentos transcritos [{start, end, text}] para indexar no projeto'
+        }
+      }
+    }
+  },
+  {
+    name: 'media_detect_silences',
+    description: 'Detecta intervalos de silêncio e retorna também os segmentos ativos de fala (activeSegments) prontos para corte na timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        noiseDb: { type: 'number' },
+        minDuration: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'media_detect_scenes',
+    description: 'Detecta cortes e mudanças visuais de cena em um vídeo usando análise de quadros do FFmpeg.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        threshold: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'media_get_storyboard',
+    description: 'Extrai e retorna os frames representativos de storyboard de um vídeo do projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        count: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'media_search_segments',
+    description: 'Pesquisa trechos nas transcrições, cenas detectadas e segmentos de fala ativa do projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        query: { type: 'string' },
+        limit: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'media_extract_segment',
+    description: 'Extrai um sub-trecho físico de um arquivo de mídia para reutilização como clipe ou B-roll.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName', 'start', 'duration'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        start: { type: 'number' },
+        duration: { type: 'number' },
+        label: { type: 'string' }
+      }
+    }
+  },
+
+  // 3. Timeline profissional
+  {
+    name: 'timeline_get',
+    description: 'Obtém a representação estruturada completa da timeline multicamadas atual do projeto, incluindo revisão, faixas, clipes, transformações, transições e marcadores.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_get_selection',
+    description: 'Obtém os clipes, faixas e marcadores contidos na seleção ativa (ou em um intervalo [start, end] informado).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        start: { type: 'number' },
+        end: { type: 'number' }
+      }
+    }
+  },
+  {
+    name: 'timeline_apply_operations',
+    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips) com verificação de revisão (expectedRevision).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'operations'],
+      properties: {
+        projectId: { type: 'string' },
+        expectedRevision: { type: 'string', description: 'Revisão base esperada (ex.: "revision-1") para evitar conflitos concorrentes' },
+        summary: { type: 'string', description: 'Resumo editorial das alterações realizadas' },
+        operations: {
+          type: 'array',
+          items: { type: 'object' }
+        }
+      }
+    }
+  },
+  {
+    name: 'timeline_split_clip',
+    description: 'Divide um clipe da timeline em duas partes no instante temporal especificado (at).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'clipId', 'at'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        at: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_trim_clip',
+    description: 'Ajusta os pontos de entrada (inPoint), início na timeline (start), duração (duration) ou velocidade (speed) de um clipe.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'clipId'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        start: { type: 'number' },
+        inPoint: { type: 'number' },
+        duration: { type: 'number' },
+        speed: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_move_clip',
+    description: 'Move um clipe para um novo instante (start) e/ou outra faixa (trackId).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'clipId'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        start: { type: 'number' },
+        trackId: { type: 'string' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_add_track',
+    description: 'Adiciona uma nova faixa de vídeo, overlay, legenda ou áudio à timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'name'],
+      properties: {
+        projectId: { type: 'string' },
+        trackId: { type: 'string' },
+        name: { type: 'string' },
+        trackType: { type: 'string', enum: ['video', 'overlay', 'caption', 'audio'] },
+        role: { type: 'string' },
+        volume: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_add_media',
+    description: 'Insere um arquivo de mídia (vídeo principal em v1, B-roll em v2 ou áudio em a1/a2/a3) na timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        trackId: { type: 'string', description: 'Ex.: v1 (principal), v2 (B-roll), a1 (voz), a2 (música), a3 (SFX)' },
+        start: { type: 'number', description: 'Posição na timeline em segundos (se omitido, adiciona ao final da faixa)' },
+        inPoint: { type: 'number', description: 'Instante inicial no arquivo de origem em segundos' },
+        duration: { type: 'number', description: 'Duração do trecho em segundos' },
+        label: { type: 'string' },
+        volume: { type: 'number' },
+        transform: { type: 'object' },
+        transition: { type: 'string' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_set_transform',
+    description: 'Altera propriedades espaciais de um clipe (scale, x, y, rotation, opacity, cropTop, cropBottom, cropLeft, cropRight).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'clipId'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        scale: { type: 'number' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        rotation: { type: 'number' },
+        opacity: { type: 'number' },
+        cropTop: { type: 'number' },
+        cropBottom: { type: 'number' },
+        cropLeft: { type: 'number' },
+        cropRight: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_set_transition',
+    description: 'Configura a transição de entrada ou saída de um clipe (none, fade, dissolve, wipeleft, wiperight, slideup, zoom).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'clipId', 'transitionType'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        transitionType: { type: 'string', enum: ['none', 'fade', 'dissolve', 'wipeleft', 'wiperight', 'slideup', 'slidedown', 'zoom'] },
+        duration: { type: 'number' },
+        side: { type: 'string', enum: ['in', 'out'] },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_add_captions',
+    description: 'Insere legendas estilizadas na faixa de legendas (cap1) da timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'captions'],
+      properties: {
+        projectId: { type: 'string' },
+        trackId: { type: 'string' },
+        stylePreset: { type: 'string', enum: ['clean-documentary', 'cinematic-gold', 'karaoke-highlight'] },
+        replaceExisting: { type: 'boolean' },
+        captions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['start', 'text'],
+            properties: {
+              start: { type: 'number' },
+              duration: { type: 'number' },
+              end: { type: 'number' },
+              text: { type: 'string' }
+            }
+          }
+        },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_add_marker',
+    description: 'Adiciona um marcador temporal (capítulo, batida musical, ponto de tensão ou nota de revisão) na timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'time', 'label'],
+      properties: {
+        projectId: { type: 'string' },
+        time: { type: 'number' },
+        duration: { type: 'number' },
+        label: { type: 'string' },
+        color: { type: 'string' },
+        category: { type: 'string' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_get_history',
+    description: 'Lista o histórico completo de revisões e snapshots da timeline do projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_restore_revision',
+    description: 'Reverte (rollback) a timeline para uma revisão anterior preservando o histórico.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'targetRevision'],
+      properties: {
+        projectId: { type: 'string' },
+        targetRevision: { type: 'string' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'timeline_compare_revisions',
+    description: 'Compara duas revisões da timeline (Antes vs Depois) retornando os clipes adicionados, removidos, modificados e variação de duração.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'fromRevision'],
+      properties: {
+        projectId: { type: 'string' },
+        fromRevision: { type: 'string' },
+        toRevision: { type: 'string', description: 'Revisão final ou "current"' }
+      }
+    }
+  },
+
+  // 4. Motion graphics
+  {
+    name: 'motion_list_templates',
+    description: 'Lista os templates e motores 2D/3D disponíveis para criação de motion graphics (títulos cinematográficos, diagramas 3D de arquitetura, gráficos animados, comparativos antes/depois, lower-thirds).',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'motion_create_composition',
+    description: 'Cria uma composição 2D/3D (HyperFrames / Three.js / GSAP / Canvas) a partir de uma especificação estruturada.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        template: {
+          type: 'string',
+          enum: ['cinematic-title', 'system-architecture-3d', 'animated-bar-chart', 'before-after-comparison', 'lower-third-minimal', 'chapter-card', 'custom-html-safe']
+        },
+        name: { type: 'string' },
+        text: { type: 'string' },
+        subtitle: { type: 'string' },
+        eyebrow: { type: 'string' },
+        duration: { type: 'number' },
+        animation: { type: 'string' },
+        series: { type: 'array', description: 'Dados para animated-bar-chart: [{label, value}]' },
+        nodes: { type: 'array', description: 'Nós para system-architecture-3d' },
+        beforeLabel: { type: 'string' },
+        afterLabel: { type: 'string' },
+        metricDelta: { type: 'string' },
+        style: {
+          type: 'object',
+          properties: {
+            palette: { type: 'string', enum: ['warm-dark', 'cyber-blue', 'emerald-tech', 'crimson-boss'] },
+            depth: { type: 'number' }
+          }
+        },
+        rationale: { type: 'string', description: 'Justificativa narrativa/visual para uso da animação' },
+        customHtml: { type: 'string', description: 'HTML/CSS/SVG/Canvas isolado opcional' },
+        attachToTimeline: { type: 'boolean', description: 'Se true, renderiza e anexa automaticamente à timeline' },
+        trackId: { type: 'string', description: 'Faixa de destino quando attachToTimeline=true (padrão ov1)' },
+        start: { type: 'number', description: 'Instante inicial na timeline quando attachToTimeline=true' }
+      }
+    }
+  },
+  {
+    name: 'motion_update_composition',
+    description: 'Atualiza os parâmetros, textos, dados ou estilo de uma composição 2D/3D existente.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'compositionId'],
+      properties: {
+        projectId: { type: 'string' },
+        compositionId: { type: 'string' },
+        text: { type: 'string' },
+        subtitle: { type: 'string' },
+        eyebrow: { type: 'string' },
+        duration: { type: 'number' },
+        series: { type: 'array' },
+        nodes: { type: 'array' },
+        style: { type: 'object' }
+      }
+    }
+  },
+  {
+    name: 'motion_render_composition',
+    description: 'Renderiza uma composição 2D/3D em um ativo de vídeo MP4 pronto para uso na timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'compositionId'],
+      properties: {
+        projectId: { type: 'string' },
+        compositionId: { type: 'string' },
+        preferHyperframes: { type: 'boolean' }
+      }
+    }
+  },
+  {
+    name: 'motion_attach_to_timeline',
+    description: 'Renderiza (se necessário) e anexa uma composição 2D/3D diretamente a uma faixa da timeline do projeto (ex.: ov1 ou v1).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'compositionId'],
+      properties: {
+        projectId: { type: 'string' },
+        compositionId: { type: 'string' },
+        trackId: { type: 'string', description: 'Faixa de destino (padrão: ov1)' },
+        start: { type: 'number' },
+        duration: { type: 'number' },
+        transform: { type: 'object' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+
+  // 5. Áudio
+  {
+    name: 'audio_analyze',
+    description: 'Analisa sonoridade EBU R128 (LUFS, True Peak dBFS), clipping e silêncios de um arquivo de mídia.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'audio_detect_beats',
+    description: 'Detecta batidas, picos de energia rítmica e BPM estimado de uma faixa de áudio, podendo inserir marcadores na timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'mediaName'],
+      properties: {
+        projectId: { type: 'string' },
+        mediaName: { type: 'string' },
+        minInterval: { type: 'number' },
+        sensitivity: { type: 'number' },
+        addMarkersToTimeline: { type: 'boolean' }
+      }
+    }
+  },
+  {
+    name: 'audio_add_track',
+    description: 'Adiciona uma nova faixa de áudio (voz, trilha musical ou efeitos sonoros) à timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'name'],
+      properties: {
+        projectId: { type: 'string' },
+        trackId: { type: 'string' },
+        name: { type: 'string' },
+        role: { type: 'string', enum: ['voice', 'music', 'sfx'] },
+        volume: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'audio_set_volume',
+    description: 'Ajusta o ganho de volume (0.0 a 3.0) ou mute de um clipe específico ou de uma faixa inteira.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        trackId: { type: 'string' },
+        volume: { type: 'number' },
+        muted: { type: 'boolean' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'audio_apply_fades',
+    description: 'Configura fade-in e fade-out suaves no áudio de um clipe.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'clipId'],
+      properties: {
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        fadeIn: { type: 'number' },
+        fadeOut: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'audio_configure_ducking',
+    description: 'Configura o ducking automático da trilha musical (a2) quando houver fala ativa na narração/vídeo principal.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        enabled: { type: 'boolean' },
+        thresholdDb: { type: 'number' },
+        reductionDb: { type: 'number' },
+        attackMs: { type: 'number' },
+        releaseMs: { type: 'number' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'audio_mix_project',
+    description: 'Consolida os parâmetros de mixagem do projeto e retorna o estado das fontes de áudio e ducking.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        normalizeMusicVolume: { type: 'number' }
+      }
+    }
+  },
+
+  // 6. Renderização e revisão
+  {
+    name: 'render_preview',
+    description: 'Inicia a renderização de um preview rápido (720p) da timeline atual. Retorna o job (e aguarda conclusão opcional se waitForCompletion=true).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        fps: { type: 'number', enum: [24, 30, 60] },
+        waitForCompletion: { type: 'boolean', description: 'Se true, aguarda o término de renders curtos antes de responder' }
+      }
+    }
+  },
+  {
+    name: 'render_export',
+    description: 'Inicia a renderização de exportação final em alta qualidade (MP4/H.264 em 720p, 1080p ou 4K; 16:9, 9:16 ou 1:1) com suporte a NVENC/libx264.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
+        fps: { type: 'number', enum: [24, 30, 60] },
+        quality: { type: 'string', enum: ['draft', 'standard', 'high', 'max'] },
+        engine: { type: 'string', enum: ['canvas', 'ffmpeg-legacy'], description: 'canvas (padrão): mesmo compositor do preview do editor' },
+        waitForCompletion: { type: 'boolean' }
+      }
+    }
+  },
+  {
+    name: 'render_get_status',
+    description: 'Consulta o estado, progresso percentual (0–100%), logs e arquivo gerado de um job de renderização (ou lista os jobs do projeto).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jobId: { type: 'string' },
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'render_cancel',
+    description: 'Cancela com segurança um job de renderização em execução ou na fila.',
+    inputSchema: {
+      type: 'object',
+      required: ['jobId'],
+      properties: {
+        jobId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'qa_analyze_project',
+    description: 'Executa a verificação técnica e estrutural determinística da timeline (buracos/frames vazios, limites de mídia, sobreposição de textos, CPS de legendas, ritmo e ducking de áudio).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'qa_analyze_export',
+    description: 'Inspeciona tecnicamente o arquivo MP4 renderizado usando FFmpeg (blackdetect, silencedetect, ebur128 True Peak/LUFS e extração de frames de amostra).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        exportFileName: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'qa_get_report',
+    description: 'Obtém o último relatório consolidado de revisão técnica (QA) do projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+
+  // 7. Captação e publicação
+  {
+    name: 'capture_get_capabilities',
+    description: 'Retorna o estado dos adaptadores de captura externa (OBS Studio WebSocket e módulo opcional Roblox Studio / DeepCore).',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'obs_get_status',
+    description: 'Verifica conexão, estado de gravação, timecode e tamanho do arquivo atual no OBS Studio via obs-websocket.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'obs_list_scenes',
+    description: 'Lista as cenas configuradas no OBS Studio e permite alternar a cena ativa se sceneName for informado.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sceneName: { type: 'string', description: 'Opcional: nome da cena para ativar no OBS' }
+      }
+    }
+  },
+  {
+    name: 'obs_start_recording',
+    description: 'Inicia a gravação no OBS Studio e registra a sessão no projeto.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'obs_stop_recording',
+    description: 'Encerra a gravação no OBS Studio e importa automaticamente o arquivo gerado para a pasta raw/ do projeto quando disponível.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string' },
+        importToProject: { type: 'boolean' }
+      }
+    }
+  },
+  {
+    name: 'roblox_generate_cinematic',
+    description: 'Módulo especializado opcional DeepCore: gera script CinematicDirector.luau e manifesto de tomadas de câmera para Roblox Studio.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        sequence: { type: 'string' },
+        shots: { type: 'array', items: { type: 'object' } }
+      }
+    }
+  },
+  {
+    name: 'publish_prepare_package',
+    description: 'Prepara o pacote editorial de publicação (títulos, descrição com capítulos automáticos da timeline, tags, conceito de thumbnail, exportações) e cria uma solicitação de aprovação humana explícita.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        title: { type: 'string' },
+        altTitle: { type: 'string' },
+        description: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        thumbConcept: { type: 'string' },
+        thumbStatus: { type: 'string' },
+        publishDate: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'publish_get_status',
+    description: 'Consulta o estado do pacote de publicação, métricas registradas e aprovações humanas pendentes do projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  }
+];
+
+TOOL_DEFINITIONS.push(...require('./editor').EDITOR_TOOL_DEFINITIONS);
+
+// Inteligência de mídia, planos criativos e produção: definições novas substituem as antigas de mesmo nome.
+const { PRODUCTION_TOOL_DEFINITIONS, HIDDEN_TOOLS } = require('./production');
+const overridden = new Set([...PRODUCTION_TOOL_DEFINITIONS.map(t => t.name), ...HIDDEN_TOOLS]);
+for (let i = TOOL_DEFINITIONS.length - 1; i >= 0; i--) if (overridden.has(TOOL_DEFINITIONS[i].name)) TOOL_DEFINITIONS.splice(i, 1);
+TOOL_DEFINITIONS.push(...PRODUCTION_TOOL_DEFINITIONS);
+for (const t of TOOL_DEFINITIONS) {
+  if (t.name === 'media_analyze' || t.name === 'media_detect_silences' || t.name === 'media_detect_scenes') t.description += ' (Baixo nível, por arquivo. Para o índice completo de segmentos use media_analyze_project.)';
+}
+
+module.exports = {
+  TOOL_DEFINITIONS
+};

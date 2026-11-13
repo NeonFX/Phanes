@@ -1,0 +1,223 @@
+'use strict';
+
+/**
+ * Legendas: importação de SRT e geração local com Faster-Whisper.
+ * As legendas viram clipes "caption" no modelo canônico da timeline (faixa cap1),
+ * portanto aparecem no preview, são editáveis e entram na exportação.
+ */
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const { storage, uid } = require('./storage');
+const { timelineEngine } = require('./timeline-engine');
+const { mediaService } = require('./media-service');
+const compositor = require('./compositor');
+const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
+
+const round = v => Math.round(v * 1000) / 1000;
+
+class CaptionService {
+  constructor() {
+    this.jobs = new Map();
+  }
+
+  /** Importa texto SRT como legendas na timeline. `offset` desloca todos os tempos (segundos). */
+  importSrt(projectId, srtText, options = {}) {
+    const segments = mediaService.parseSrt(srtText);
+    if (!segments.length) throw new Error('Nenhuma legenda válida encontrada no arquivo SRT');
+    const offset = Number(options.offset) || 0;
+    const captions = segments
+      .map(s => ({ text: s.text, start: Math.max(0, s.start + offset), duration: Math.max(0.2, s.end - s.start) }))
+      .filter(c => c.start >= 0);
+    const result = timelineEngine.applyOperations(
+      projectId,
+      [{ type: 'addCaptions', trackId: options.trackId || 'cap1', replaceExisting: Boolean(options.replaceExisting), stylePreset: options.stylePreset || 'caption', style: options.style, captions }],
+      { expectedRevision: options.expectedRevision, client: options.client || 'web-ui', transport: options.transport, tool: 'captions_import_srt', summary: `${captions.length} legendas importadas de SRT` }
+    );
+    return { ...result, imported: captions.length };
+  }
+
+  /** Exporta as legendas atuais da timeline em formato SRT. */
+  exportSrt(projectId) {
+    const tl = timelineEngine.getTimeline(projectId);
+    const fmt = s => {
+      const ms = Math.round(s * 1000);
+      const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000), sec = Math.floor((ms % 60000) / 1000);
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`;
+    };
+    return tl.clips
+      .filter(c => c.type === 'caption')
+      .sort((a, b) => a.start - b.start)
+      .map((c, i) => `${i + 1}\n${fmt(c.start)} --> ${fmt(c.start + c.duration)}\n${c.text}\n`)
+      .join('\n');
+  }
+
+  whisperStatus() {
+    const caps = getToolCapabilities();
+    return { available: Boolean(caps.python.available && caps.python.fasterWhisper), python: caps.python.path || null };
+  }
+
+  /** Transcreve uma mídia (com cache em analysis/<nome>.whisper.json). */
+  async transcribeFile(projectId, mediaName, { language = 'auto', model = 'small', signal, onProgress } = {}) {
+    const status = this.whisperStatus();
+    if (!status.available) {
+      throw new Error('Faster-Whisper não está disponível. Instale com: .venv\\Scripts\\python -m pip install faster-whisper (ou importe um arquivo SRT).');
+    }
+    const paths = storage.projectPaths(projectId);
+    const filePath = mediaService.resolveMediaFile(projectId, mediaName);
+    const outFile = path.join(paths.analysis, `${path.basename(mediaName)}.whisper.${model}.${language}.json`);
+    if (fs.existsSync(outFile)) {
+      try { return JSON.parse(await fsp.readFile(outFile, 'utf8')); } catch {}
+    }
+    const script = path.resolve(__dirname, '..', '..', 'transcribe_json.py');
+    const tmp = `${outFile}.${process.pid}.tmp`;
+    await runExecutable(status.python, [script, filePath, tmp, language, model], {
+      timeout: 2 * 60 * 60 * 1000,
+      signal,
+      env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg' },
+      onStdoutLine: line => {
+        const m = /^PROGRESS\s+([0-9.]+)/.exec(line.trim());
+        if (m && onProgress) onProgress(Math.min(1, +m[1]), null);
+        else if (onProgress && line.trim()) onProgress(null, line.trim().slice(0, 160));
+      }
+    });
+    await fsp.rename(tmp, outFile);
+    return JSON.parse(await fsp.readFile(outFile, 'utf8'));
+  }
+
+  /** Quebra segmentos longos em legendas curtas usando os tempos por palavra. */
+  chunkSegments(segments, maxChars = 42) {
+    const out = [];
+    for (const seg of segments) {
+      const words = Array.isArray(seg.words) ? seg.words : [];
+      if (!words.length || seg.text.length <= maxChars) {
+        out.push({ start: seg.start, end: seg.end, text: seg.text });
+        continue;
+      }
+      let cur = [];
+      const flush = () => {
+        if (!cur.length) return;
+        out.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map(w => w.word).join(' ').replace(/\s+([,.!?;:])/g, '$1').replace(/ -(?=\p{L})/gu, '-') });
+        cur = [];
+      };
+      for (const w of words) {
+        const len = cur.reduce((n, x) => n + x.word.length + 1, 0) + w.word.length;
+        // uma última palavra curta que fecha a frase fica na mesma legenda em vez de virar órfã
+        if (cur.length && len > maxChars && !(/[.!?]$/.test(w.word) && len <= maxChars + 12)) flush();
+        cur.push(w);
+        if (/[.!?]$/.test(w.word) && len > maxChars * 0.55) flush();
+      }
+      flush();
+    }
+    return out;
+  }
+
+  /** Clipes da timeline cujo áudio deve ser transcrito. */
+  resolveTargets(timeline, options = {}) {
+    const trackMap = new Map(timeline.tracks.map(t => [t.id, t]));
+    let clips = timeline.clips.filter(c => c.mediaName && c.mediaKind !== 'image' && c.type !== 'text' && c.type !== 'caption' && !c.freeze && !c.speedRamp);
+    if (options.clipId) clips = clips.filter(c => c.id === options.clipId);
+    else if (Array.isArray(options.clipIds) && options.clipIds.length) clips = clips.filter(c => options.clipIds.includes(c.id));
+    else if (options.trackId) clips = clips.filter(c => c.trackId === options.trackId);
+    else {
+      clips = clips.filter(c => {
+        const tr = trackMap.get(c.trackId);
+        return tr && !tr.muted && !c.audio?.muted && !['music', 'sfx'].includes(tr.role);
+      });
+    }
+    return clips.filter(c => {
+      const info = mediaService.lookupMediaSync(timeline.projectId, c.mediaName);
+      return !info || info.audio;
+    });
+  }
+
+  async generateCaptions(projectId, options = {}, hooks = {}) {
+    const timeline = timelineEngine.getTimeline(projectId);
+    const targets = this.resolveTargets(timeline, options);
+    if (!targets.length) throw new Error('Nenhum clipe com áudio de fala encontrado na timeline para gerar legendas');
+    const medias = [...new Set(targets.map(c => c.mediaName))];
+    const transcripts = new Map();
+    for (let i = 0; i < medias.length; i++) {
+      hooks.onProgress?.(i / medias.length, `Transcrevendo ${medias[i]}`);
+      const tr = await this.transcribeFile(projectId, medias[i], {
+        language: options.language || 'auto',
+        model: options.model || 'small',
+        signal: hooks.signal,
+        onProgress: (p, msg) => hooks.onProgress?.(p !== null ? (i + p) / medias.length : null, msg)
+      });
+      transcripts.set(medias[i], tr);
+    }
+
+    const captions = [];
+    for (const clip of targets) {
+      const tr = transcripts.get(clip.mediaName);
+      const speed = Number(clip.speed) || 1;
+      const srcIn = clip.inPoint;
+      const srcOut = clip.inPoint + compositor.sourceSpan(clip);
+      for (const seg of this.chunkSegments(tr.segments || [], Number(options.maxChars) || 42)) {
+        if (seg.end <= srcIn + 0.05 || seg.start >= srcOut - 0.05) continue;
+        const s = Math.max(seg.start, srcIn);
+        const e = Math.min(seg.end, srcOut);
+        const start = clip.start + (s - srcIn) / speed;
+        const duration = Math.max(0.25, (e - s) / speed);
+        captions.push({ text: seg.text, start: round(start), duration: round(duration) });
+      }
+    }
+    captions.sort((a, b) => a.start - b.start);
+    // evita sobreposição entre legendas consecutivas
+    for (let i = 0; i < captions.length - 1; i++) {
+      const gap = captions[i + 1].start - captions[i].start;
+      if (captions[i].duration > gap) captions[i].duration = Math.max(0.2, round(gap - 0.02));
+    }
+    if (!captions.length) throw new Error('A transcrição não encontrou fala nos trechos usados na timeline');
+
+    const result = timelineEngine.applyOperations(
+      projectId,
+      [{ type: 'addCaptions', trackId: options.trackId && timeline.tracks.find(t => t.id === options.trackId)?.type === 'caption' ? options.trackId : 'cap1', replaceExisting: options.replaceExisting !== false, stylePreset: options.stylePreset || 'caption', style: options.style, captions }],
+      { client: options.client || 'web-ui', transport: options.transport, tool: 'captions_generate', summary: `${captions.length} legendas geradas com Faster-Whisper` }
+    );
+    return { ok: true, generated: captions.length, language: [...transcripts.values()][0]?.language || null, revision: result.revision, timeline: result.timeline };
+  }
+
+  /** Versão assíncrona com acompanhamento (usada pela interface web). */
+  startGenerateJob(projectId, options = {}) {
+    const job = { id: uid('capjob'), projectId, status: 'running', progress: 0, step: 'Preparando transcrição', error: null, result: null, createdAt: new Date().toISOString() };
+    const controller = new AbortController();
+    job.cancel = () => controller.abort();
+    this.jobs.set(job.id, job);
+    this.generateCaptions(projectId, options, {
+      signal: controller.signal,
+      onProgress: (p, msg) => {
+        if (p !== null && Number.isFinite(p)) job.progress = Math.round(p * 100);
+        if (msg) job.step = msg;
+      }
+    }).then(res => {
+      job.status = 'completed';
+      job.progress = 100;
+      job.step = `${res.generated} legendas geradas`;
+      job.result = { generated: res.generated, language: res.language, revision: res.revision };
+    }).catch(err => {
+      job.status = controller.signal.aborted ? 'cancelled' : 'failed';
+      job.error = String(err.message || err).slice(0, 600);
+      job.step = job.status === 'cancelled' ? 'Cancelado' : 'Falha na geração de legendas';
+    });
+    return this.publicJob(job);
+  }
+
+  publicJob(job) {
+    if (!job) return null;
+    const { cancel, ...rest } = job;
+    return rest;
+  }
+
+  getJob(id) { return this.publicJob(this.jobs.get(id)); }
+
+  cancelJob(id) {
+    const job = this.jobs.get(id);
+    if (job && job.status === 'running') job.cancel();
+    return this.publicJob(job);
+  }
+}
+
+const captionService = new CaptionService();
+module.exports = { captionService, CaptionService };

@@ -1,0 +1,164 @@
+'use strict';
+
+const { storage, uid } = require('../core');
+
+const DEFAULT_SCOPES = ['read', 'edit', 'render', 'capture', 'publish'];
+
+const TOOL_REQUIRED_SCOPE = {
+  ...require('./schemas/editor').EDITOR_TOOL_SCOPES,
+  studio_get_capabilities: 'read',
+  studio_get_status: 'read',
+  workspace_list: 'read',
+  workspace_create: 'edit',
+  project_list: 'read',
+  project_create: 'edit',
+  project_get: 'read',
+  project_update: 'edit',
+  project_get_editor_context: 'read',
+  project_set_editor_context: 'edit',
+
+  media_import: 'edit',
+  media_list: 'read',
+  media_get_info: 'read',
+  media_analyze: 'edit',
+  media_transcribe: 'edit',
+  media_detect_silences: 'edit',
+  media_detect_scenes: 'edit',
+  media_get_storyboard: 'edit',
+  media_search_segments: 'read',
+  media_extract_segment: 'edit',
+
+  timeline_get: 'read',
+  timeline_get_selection: 'read',
+  timeline_apply_operations: 'edit',
+  timeline_split_clip: 'edit',
+  timeline_trim_clip: 'edit',
+  timeline_move_clip: 'edit',
+  timeline_add_track: 'edit',
+  timeline_add_media: 'edit',
+  timeline_set_transform: 'edit',
+  timeline_set_transition: 'edit',
+  timeline_add_captions: 'edit',
+  timeline_add_marker: 'edit',
+  timeline_get_history: 'read',
+  timeline_restore_revision: 'edit',
+  timeline_compare_revisions: 'read',
+
+  motion_list_templates: 'read',
+  motion_create_composition: 'edit',
+  motion_update_composition: 'edit',
+  motion_render_composition: 'render',
+  motion_attach_to_timeline: 'edit',
+
+  audio_analyze: 'edit',
+  audio_detect_beats: 'edit',
+  audio_add_track: 'edit',
+  audio_set_volume: 'edit',
+  audio_apply_fades: 'edit',
+  audio_configure_ducking: 'edit',
+  audio_mix_project: 'edit',
+
+  render_preview: 'render',
+  render_export: 'render',
+  render_get_status: 'read',
+  render_cancel: 'render',
+  qa_analyze_project: 'read',
+  qa_analyze_export: 'read',
+  qa_get_report: 'read',
+
+  capture_get_capabilities: 'read',
+  obs_get_status: 'read',
+  obs_list_scenes: 'read',
+  obs_start_recording: 'capture',
+  obs_stop_recording: 'capture',
+  roblox_generate_cinematic: 'capture',
+  publish_prepare_package: 'publish',
+  publish_get_status: 'read',
+  ...require('./schemas/production').PRODUCTION_TOOL_SCOPES
+};
+
+const activeConnections = new Map();
+
+function registerMcpSession(info = {}) {
+  const sessionId = info.sessionId || uid('mcp-sess');
+  const entry = {
+    sessionId,
+    clientName: info.clientName || 'mcp-client',
+    transport: info.transport || 'stdio',
+    scopes: Array.isArray(info.scopes) ? info.scopes : DEFAULT_SCOPES,
+    connectedAt: new Date().toISOString(),
+    lastActiveAt: new Date().toISOString(),
+    requestCount: 0
+  };
+  activeConnections.set(sessionId, entry);
+  return entry;
+}
+
+function touchMcpSession(sessionId, clientName = null) {
+  const entry = activeConnections.get(sessionId);
+  if (entry) {
+    entry.lastActiveAt = new Date().toISOString();
+    entry.requestCount++;
+    if (clientName) entry.clientName = clientName;
+  }
+}
+
+function removeMcpSession(sessionId) {
+  activeConnections.delete(sessionId);
+}
+
+function listActiveMcpSessions() {
+  return [...activeConnections.values()];
+}
+
+function validateHttpOriginAndHost(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) {
+    throw new Error(`Acesso bloqueado por proteção DNS rebinding (Host inválido: ${host})`);
+  }
+
+  const origin = req.headers.origin;
+  if (origin) {
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      throw new Error('Origin HTTP malformado');
+    }
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) {
+      throw new Error(`Origin não autorizado para o servidor MCP local: ${origin}`);
+    }
+  }
+
+  // Optional token verification if CREATIVE_STUDIO_MCP_TOKEN is configured
+  const requiredToken = process.env.CREATIVE_STUDIO_MCP_TOKEN;
+  if (requiredToken) {
+    const authHeader = String(req.headers.authorization || '');
+    const customHeader = String(req.headers['x-mcp-token'] || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (bearer !== requiredToken && customHeader !== requiredToken) {
+      const err = new Error('Token de autenticação MCP inválido ou ausente');
+      err.statusCode = 401;
+      throw err;
+    }
+  }
+}
+
+function authorizeToolCall(toolName, sessionScopes = DEFAULT_SCOPES) {
+  const needed = TOOL_REQUIRED_SCOPE[toolName] || 'read';
+  if (!sessionScopes.includes(needed)) {
+    throw new Error(`Permissão negada para a ferramenta "${toolName}". Escopo exigido: "${needed}".`);
+  }
+  return true;
+}
+
+module.exports = {
+  DEFAULT_SCOPES,
+  TOOL_REQUIRED_SCOPE,
+  registerMcpSession,
+  touchMcpSession,
+  removeMcpSession,
+  listActiveMcpSessions,
+  validateHttpOriginAndHost,
+  authorizeToolCall
+};

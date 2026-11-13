@@ -1,0 +1,855 @@
+'use strict';
+
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { storage, safeId, cleanFileName, uid } = require('./storage');
+const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
+
+const SUPPORTED_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
+const AUDIO_EXT_RE = /\.(mp3|wav|m4a|ogg|aac|flac)$/i;
+const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
+const BROWSER_VIDEO_CODECS = ['h264', 'vp8', 'vp9', 'av1'];
+
+class MediaService {
+  resolveMediaFile(projectId, mediaName) {
+    const paths = storage.projectPaths(projectId);
+    const clean = path.basename(String(mediaName || ''));
+    if (!clean || clean !== mediaName || clean.includes('..')) {
+      throw new Error(`Nome de arquivo inválido: ${mediaName}`);
+    }
+    const rawCandidate = path.join(paths.raw, clean);
+    if (fs.existsSync(rawCandidate)) return rawCandidate;
+    const legacyCandidate = path.join(paths.legacyMedia, clean);
+    if (fs.existsSync(legacyCandidate)) return legacyCandidate;
+    throw new Error(`Arquivo de mídia "${clean}" não encontrado no projeto "${projectId}"`);
+  }
+
+  getIndexFilePath(projectId) {
+    const paths = storage.projectPaths(projectId);
+    return path.join(paths.analysis, 'media-index.json');
+  }
+
+  loadIndex(projectId) {
+    const file = this.getIndexFilePath(projectId);
+    if (!fs.existsSync(file)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  saveIndex(projectId, indexObj) {
+    const file = this.getIndexFilePath(projectId);
+    fs.writeFileSync(file, JSON.stringify(indexObj, null, 2), 'utf8');
+  }
+
+  async probeFile(filePath) {
+    const caps = getToolCapabilities();
+    if (!caps.ffprobe.available) {
+      return { duration: 0, video: VIDEO_EXT_RE.test(filePath), audio: AUDIO_EXT_RE.test(filePath), width: null, height: null, fps: 30 };
+    }
+    try {
+      const { stdout } = await runExecutable(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels', '-of', 'json', filePath],
+        { timeout: 25000 }
+      );
+      const parsed = JSON.parse(stdout);
+      const streams = parsed.streams || [];
+      const vStream = streams.find(s => s.codec_type === 'video');
+      const aStream = streams.find(s => s.codec_type === 'audio');
+
+      let fps = 30;
+      if (vStream?.r_frame_rate) {
+        const [num, den] = String(vStream.r_frame_rate).split('/').map(Number);
+        if (num && den) fps = Math.round((num / den) * 100) / 100;
+      }
+
+      return {
+        duration: Math.round((+parsed.format?.duration || 0) * 1000) / 1000,
+        bitRate: +parsed.format?.bit_rate || null,
+        video: Boolean(vStream),
+        audio: Boolean(aStream),
+        videoCodec: vStream?.codec_name || null,
+        audioCodec: aStream?.codec_name || null,
+        width: vStream?.width || null,
+        height: vStream?.height || null,
+        fps,
+        sampleRate: aStream?.sample_rate ? +aStream.sample_rate : null,
+        channels: aStream?.channels ? +aStream.channels : null
+      };
+    } catch {
+      return { duration: 0, video: VIDEO_EXT_RE.test(filePath), audio: AUDIO_EXT_RE.test(filePath), width: null, height: null, fps: 30 };
+    }
+  }
+
+  async importLocalMedia(projectId, sourcePath, options = {}) {
+    const id = safeId(projectId);
+    if (!id) throw new Error(`Projeto inválido: ${projectId}`);
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      throw new Error(`Arquivo de origem não encontrado: ${sourcePath}`);
+    }
+    const paths = storage.projectPaths(id);
+    const targetName = cleanFileName(options.targetName || path.basename(sourcePath));
+    const destPath = path.join(paths.raw, targetName);
+    if (path.resolve(sourcePath) !== path.resolve(destPath)) {
+      fs.copyFileSync(sourcePath, destPath);
+    }
+    const list = await this.listMedia(id);
+    const found = list.find(m => m.name === targetName);
+    return {
+      ok: true,
+      media: {
+        ...(found || { name: targetName }),
+        id: targetName,
+        mediaName: targetName,
+        filePath: destPath
+      }
+    };
+  }
+
+  async listMedia(projectId) {
+    const id = safeId(projectId);
+    if (!id) throw new Error(`Projeto inválido: ${projectId}`);
+    const paths = storage.projectPaths(id);
+    const index = this.loadIndex(id);
+    let dirtyIndex = false;
+
+    const dirsToScan = [paths.raw];
+    if (fs.existsSync(paths.legacyMedia)) dirsToScan.push(paths.legacyMedia);
+
+    const seen = new Set();
+    const items = [];
+
+    for (const dir of dirsToScan) {
+      let names = [];
+      try {
+        names = await fsp.readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (seen.has(name) || !SUPPORTED_EXT_RE.test(name)) continue;
+        const fullPath = path.join(dir, name);
+        let stat;
+        try {
+          stat = await fsp.stat(fullPath);
+          if (!stat.isFile()) continue;
+        } catch {
+          continue;
+        }
+        seen.add(name);
+
+        let cached = index[name];
+        if (!cached || cached.bytes !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+          const probed = await this.probeFile(fullPath);
+          const isImage = IMAGE_EXT_RE.test(name);
+          cached = {
+            name,
+            displayName: name.replace(/^(m|seg)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
+            bytes: stat.size,
+            mtimeMs: stat.mtimeMs,
+            ...probed,
+            isImage,
+            video: isImage ? false : probed.video,
+            audio: isImage ? false : probed.audio,
+            duration: isImage ? 0 : probed.duration,
+            kind: isImage ? 'image' : probed.video ? 'video' : 'audio'
+          };
+          index[name] = cached;
+          dirtyIndex = true;
+        }
+
+        const waveformFile = path.join(paths.proxies, `${name}.waveform.json`);
+        const silencesFile = path.join(paths.analysis, `${name}.silences.json`);
+        const scenesFile = path.join(paths.analysis, `${name}.scenes.json`);
+        const transcriptFile = path.join(paths.analysis, `${name}.transcript.json`);
+
+        items.push({
+          ...cached,
+          kind: cached.kind || (cached.isImage ? 'image' : cached.video ? 'video' : 'audio'),
+          proxy: this.proxyState(id, cached),
+          hasWaveform: fs.existsSync(waveformFile),
+          hasSilencesAnalysis: fs.existsSync(silencesFile),
+          hasScenesAnalysis: fs.existsSync(scenesFile),
+          hasTranscript: fs.existsSync(transcriptFile)
+        });
+      }
+    }
+
+    if (dirtyIndex) this.saveIndex(id, index);
+    return items;
+  }
+
+  async getMediaInfo(projectId, mediaName) {
+    const list = await this.listMedia(projectId);
+    const found = list.find(m => m.name === mediaName || m.displayName === mediaName);
+    if (!found) throw new Error(`Mídia não encontrada: ${mediaName}`);
+    const paths = storage.projectPaths(projectId);
+
+    const readJsonIfExists = p => {
+      try {
+        return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    return {
+      ...found,
+      silences: readJsonIfExists(path.join(paths.analysis, `${found.name}.silences.json`)),
+      scenes: readJsonIfExists(path.join(paths.analysis, `${found.name}.scenes.json`)),
+      transcript: readJsonIfExists(path.join(paths.analysis, `${found.name}.transcript.json`)),
+      waveformSummary: readJsonIfExists(path.join(paths.proxies, `${found.name}.waveform.json`))?.summary || null
+    };
+  }
+
+  async generateWaveform(projectId, mediaName, samplesPerSecond = 20) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    const paths = storage.projectPaths(projectId);
+    const outFile = path.join(paths.proxies, `${path.basename(mediaName)}.waveform.json`);
+
+    const caps = getToolCapabilities();
+    if (!caps.ffmpeg.available) throw new Error('FFmpeg não disponível para gerar waveform');
+
+    const sampleRate = 800;
+    const windowSize = Math.max(1, Math.floor(sampleRate / samplesPerSecond));
+
+    const peaks = await new Promise((resolve, reject) => {
+      const proc = spawn(
+        caps.ffmpeg.path,
+        ['-hide_banner', '-loglevel', 'error', '-i', filePath, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', 'pipe:1'],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+
+      const values = [];
+      let remainder = Buffer.alloc(0);
+      let currentMax = 0;
+      let sampleCount = 0;
+
+      proc.stdout.on('data', chunk => {
+        const buf = remainder.length ? Buffer.concat([remainder, chunk]) : chunk;
+        const totalSamples = Math.floor(buf.length / 2);
+        for (let i = 0; i < totalSamples; i++) {
+          const val = Math.abs(buf.readInt16LE(i * 2)) / 32768;
+          if (val > currentMax) currentMax = val;
+          sampleCount++;
+          if (sampleCount >= windowSize) {
+            values.push(Math.round(currentMax * 1000) / 1000);
+            currentMax = 0;
+            sampleCount = 0;
+          }
+        }
+        remainder = buf.slice(totalSamples * 2);
+      });
+
+      proc.on('error', reject);
+      proc.on('close', () => {
+        if (sampleCount > 0) values.push(Math.round(currentMax * 1000) / 1000);
+        resolve(values);
+      });
+    });
+
+    const maxPeak = peaks.length ? Math.max(...peaks) : 0;
+    const avgPeak = peaks.length ? Math.round((peaks.reduce((a, b) => a + b, 0) / peaks.length) * 1000) / 1000 : 0;
+
+    const payload = {
+      mediaName: path.basename(mediaName),
+      samplesPerSecond,
+      totalSamples: peaks.length,
+      summary: { maxPeak, avgPeak },
+      peaks
+    };
+
+    await fsp.writeFile(outFile, JSON.stringify(payload), 'utf8');
+    return payload;
+  }
+
+  async detectSilences(projectId, mediaName, options = {}) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    const paths = storage.projectPaths(projectId);
+    const info = await this.probeFile(filePath);
+    const noiseDb = Number.isFinite(+options.noiseDb) ? +options.noiseDb : -32;
+    const minDuration = Math.max(0.15, Number(options.minDuration) || 0.35);
+
+    const silences = [];
+    let currentStart = null;
+
+    if (info.audio) {
+      await runExecutable(
+        'ffmpeg',
+        ['-hide_banner', '-nostats', '-i', filePath, '-af', `silencedetect=noise=${noiseDb}dB:d=${minDuration}`, '-f', 'null', '-'],
+        {
+          timeout: 120000,
+          onStderrLine: line => {
+            const startMatch = /silence_start:\s*([0-9.]+)/.exec(line);
+            if (startMatch) currentStart = Math.max(0, +startMatch[1]);
+            const endMatch = /silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/.exec(line);
+            if (endMatch) {
+              const end = +endMatch[1];
+              const dur = +endMatch[2];
+              const start = currentStart !== null ? currentStart : Math.max(0, end - dur);
+              silences.push({
+                start: Math.round(start * 1000) / 1000,
+                end: Math.round(end * 1000) / 1000,
+                duration: Math.round(dur * 1000) / 1000
+              });
+              currentStart = null;
+            }
+          }
+        }
+      );
+    }
+
+    // Build complement active/speech segments for immediate timeline cutting
+    const activeSegments = [];
+    let cursor = 0;
+    const totalDuration = info.duration || 0;
+    const padding = 0.06;
+
+    for (const s of silences) {
+      const segEnd = Math.max(cursor, s.start + padding);
+      if (segEnd - cursor >= 0.25) {
+        activeSegments.push({
+          start: Math.round(cursor * 1000) / 1000,
+          end: Math.round(segEnd * 1000) / 1000,
+          duration: Math.round((segEnd - cursor) * 1000) / 1000
+        });
+      }
+      cursor = Math.max(cursor, s.end - padding);
+    }
+    if (totalDuration - cursor >= 0.25) {
+      activeSegments.push({
+        start: Math.round(cursor * 1000) / 1000,
+        end: Math.round(totalDuration * 1000) / 1000,
+        duration: Math.round((totalDuration - cursor) * 1000) / 1000
+      });
+    }
+
+    const result = {
+      mediaName: path.basename(mediaName),
+      duration: totalDuration,
+      noiseDb,
+      minDuration,
+      silenceCount: silences.length,
+      totalSilenceDuration: Math.round(silences.reduce((acc, s) => acc + s.duration, 0) * 1000) / 1000,
+      silences,
+      activeSegments
+    };
+
+    await fsp.writeFile(path.join(paths.analysis, `${path.basename(mediaName)}.silences.json`), JSON.stringify(result, null, 2), 'utf8');
+    return result;
+  }
+
+  async detectScenes(projectId, mediaName, options = {}) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    const paths = storage.projectPaths(projectId);
+    const info = await this.probeFile(filePath);
+    const threshold = Math.max(0.08, Math.min(0.85, Number(options.threshold) || 0.26));
+
+    const cutPoints = [0];
+    if (info.video && info.duration > 0) {
+      await runExecutable(
+        'ffmpeg',
+        ['-hide_banner', '-nostats', '-i', filePath, '-vf', `select='gt(scene,${threshold})',showinfo`, '-f', 'null', '-'],
+        {
+          timeout: 180000,
+          onStderrLine: line => {
+            const m = /pts_time:([0-9.]+)/.exec(line);
+            if (m) {
+              const t = Math.round((+m[1]) * 1000) / 1000;
+              if (t - cutPoints[cutPoints.length - 1] >= 0.4) {
+                cutPoints.push(t);
+              }
+            }
+          }
+        }
+      );
+    }
+
+    if (info.duration > 0 && (info.duration - cutPoints[cutPoints.length - 1]) > 0.2) {
+      cutPoints.push(info.duration);
+    }
+
+    const scenes = [];
+    for (let i = 0; i < cutPoints.length - 1; i++) {
+      const start = cutPoints[i];
+      const end = cutPoints[i + 1];
+      scenes.push({
+        index: i + 1,
+        start: Math.round(start * 1000) / 1000,
+        end: Math.round(end * 1000) / 1000,
+        duration: Math.round((end - start) * 1000) / 1000
+      });
+    }
+
+    const result = {
+      mediaName: path.basename(mediaName),
+      threshold,
+      sceneCount: scenes.length,
+      scenes
+    };
+
+    await fsp.writeFile(path.join(paths.analysis, `${path.basename(mediaName)}.scenes.json`), JSON.stringify(result, null, 2), 'utf8');
+    return result;
+  }
+
+  async generateStoryboard(projectId, mediaName, options = {}) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    const paths = storage.projectPaths(projectId);
+    const info = await this.probeFile(filePath);
+    if (!info.video || info.duration <= 0) {
+      return { mediaName: path.basename(mediaName), frames: [] };
+    }
+
+    const storyboardDir = path.join(paths.proxies, 'storyboard');
+    await fsp.mkdir(storyboardDir, { recursive: true });
+
+    const count = Math.max(2, Math.min(16, Number(options.count) || 6));
+    const frames = [];
+    const baseClean = cleanFileName(path.basename(mediaName, path.extname(mediaName))).slice(0, 45);
+
+    for (let i = 0; i < count; i++) {
+      const timestamp = Math.min(
+        Math.max(0, info.duration - 0.08),
+        Math.round(((info.duration * (i + 0.5)) / count) * 1000) / 1000
+      );
+      const frameName = `${baseClean}-frame-${i + 1}.jpg`;
+      const framePath = path.join(storyboardDir, frameName);
+
+      if (!fs.existsSync(framePath) || options.force) {
+        await runExecutable(
+          'ffmpeg',
+          ['-hide_banner', '-loglevel', 'error', '-y', '-ss', timestamp.toFixed(3), '-i', filePath, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', framePath],
+          { timeout: 20000 }
+        );
+      }
+
+      frames.push({
+        index: i + 1,
+        timestamp,
+        fileName: frameName,
+        relativePath: `proxies/storyboard/${frameName}`,
+        url: `/api/projects/${encodeURIComponent(projectId)}/storyboard/${encodeURIComponent(frameName)}`
+      });
+    }
+
+    const manifestFile = path.join(paths.analysis, `${path.basename(mediaName)}.storyboard.json`);
+    const result = { mediaName: path.basename(mediaName), duration: info.duration, frames };
+    await fsp.writeFile(manifestFile, JSON.stringify(result, null, 2), 'utf8');
+    return result;
+  }
+
+  async transcribeMedia(projectId, mediaName = null, options = {}) {
+    const paths = storage.projectPaths(projectId);
+    const caps = getToolCapabilities();
+    const medias = await this.listMedia(projectId);
+    const targets = mediaName
+      ? medias.filter(m => m.name === mediaName || m.displayName === mediaName)
+      : medias.filter(m => m.audio || m.video);
+
+    if (!targets.length) throw new Error('Nenhuma mídia com áudio/vídeo encontrada para transcrição');
+
+    const results = [];
+
+    // Use faster-whisper via transcribe.py if installed in Python
+    if (caps.python.available && caps.python.fasterWhisper) {
+      const scriptPath = path.resolve(__dirname, '..', '..', 'transcribe.py');
+      const mediaFolder = fs.existsSync(paths.raw) && fs.readdirSync(paths.raw).length ? paths.raw : paths.legacyMedia;
+      await runExecutable(caps.python.path, [scriptPath, mediaFolder, paths.analysis], {
+        timeout: 45 * 60 * 1000,
+        signal: options.signal,
+        log: options.log
+      });
+    }
+
+    // Parse any SRT files or generate speech-interval aligned transcript segments
+    for (const m of targets) {
+      const stem = path.basename(m.name, path.extname(m.name));
+      const candidateSrt = [
+        path.join(paths.raw, `${stem}.srt`),
+        path.join(paths.analysis, `${stem}.srt`),
+        path.join(paths.base, `${stem}.srt`),
+        path.join(paths.analysis, 'transcript.srt'),
+        path.join(paths.base, 'transcript.srt')
+      ].find(p => fs.existsSync(p));
+
+      let segments = [];
+      let source = 'speech-vad-segments';
+
+      if (candidateSrt) {
+        source = 'faster-whisper-srt';
+        const rawSrt = await fsp.readFile(candidateSrt, 'utf8');
+        segments = this.parseSrt(rawSrt);
+      } else if (Array.isArray(options.segments) && options.segments.length) {
+        source = 'provided-segments';
+        segments = options.segments;
+      } else {
+        // Fallback: use real acoustic speech activity detection via detectSilences
+        const sil = await this.detectSilences(projectId, m.name, { noiseDb: -30, minDuration: 0.35 });
+        segments = sil.activeSegments.map((seg, idx) => ({
+          index: idx + 1,
+          start: seg.start,
+          end: seg.end,
+          duration: seg.duration,
+          text: options.defaultPrefix
+            ? `${options.defaultPrefix} — Segmento ${idx + 1}`
+            : `[Segmento de fala ${idx + 1} (${seg.start.toFixed(1)}s–${seg.end.toFixed(1)}s)]`
+        }));
+      }
+
+      const transcriptObj = {
+        mediaName: m.name,
+        source,
+        fasterWhisperInstalled: Boolean(caps.python.fasterWhisper),
+        updatedAt: new Date().toISOString(),
+        segmentCount: segments.length,
+        segments
+      };
+
+      await fsp.writeFile(
+        path.join(paths.analysis, `${m.name}.transcript.json`),
+        JSON.stringify(transcriptObj, null, 2),
+        'utf8'
+      );
+      results.push(transcriptObj);
+    }
+
+    await fsp.writeFile(path.join(paths.analysis, 'transcript-all.json'), JSON.stringify(results, null, 2), 'utf8');
+    return {
+      projectId,
+      fasterWhisperAvailable: Boolean(caps.python.fasterWhisper),
+      filesTranscribed: results.length,
+      transcripts: results
+    };
+  }
+
+  parseSrt(srtText) {
+    const blocks = String(srtText || '').trim().split(/\r?\n\r?\n/);
+    const segments = [];
+    const parseTime = str => {
+      const m = /(\d+):(\d+):(\d+)[,.](\d+)/.exec(str);
+      if (!m) return 0;
+      return (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000;
+    };
+    for (const block of blocks) {
+      const lines = block.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (lines.length < 2) continue;
+      const timeLineIdx = lines.findIndex(l => l.includes('-->'));
+      if (timeLineIdx === -1) continue;
+      const [startStr, endStr] = lines[timeLineIdx].split('-->');
+      const start = Math.round(parseTime(startStr) * 1000) / 1000;
+      const end = Math.round(parseTime(endStr) * 1000) / 1000;
+      const text = lines.slice(timeLineIdx + 1).join(' ');
+      if (text && end > start) {
+        segments.push({
+          index: segments.length + 1,
+          start,
+          end,
+          duration: Math.round((end - start) * 1000) / 1000,
+          text
+        });
+      }
+    }
+    return segments;
+  }
+
+  async analyzeMedia(projectId, mediaName = null, options = {}) {
+    const medias = await this.listMedia(projectId);
+    const targets = mediaName
+      ? medias.filter(m => m.name === mediaName || m.displayName === mediaName)
+      : medias.filter(m => m.video || m.audio);
+
+    if (!targets.length) throw new Error('Nenhuma mídia encontrada para análise');
+
+    const reports = [];
+    for (const item of targets) {
+      const waveform = item.audio ? await this.generateWaveform(projectId, item.name) : null;
+      const silences = item.audio ? await this.detectSilences(projectId, item.name, options) : null;
+      const scenes = item.video ? await this.detectScenes(projectId, item.name, options) : null;
+      const storyboard = item.video ? await this.generateStoryboard(projectId, item.name, { count: options.storyboardFrames || 6 }) : null;
+
+      reports.push({
+        mediaName: item.name,
+        displayName: item.displayName,
+        duration: item.duration,
+        width: item.width,
+        height: item.height,
+        fps: item.fps,
+        video: item.video,
+        audio: item.audio,
+        waveformSummary: waveform?.summary || null,
+        silences: silences
+          ? {
+              silenceCount: silences.silenceCount,
+              totalSilenceDuration: silences.totalSilenceDuration,
+              silences: silences.silences,
+              activeSegments: silences.activeSegments
+            }
+          : null,
+        scenes: scenes ? { sceneCount: scenes.sceneCount, scenes: scenes.scenes } : null,
+        storyboardFrames: storyboard?.frames || []
+      });
+    }
+
+    const paths = storage.projectPaths(projectId);
+    const manifestPath = path.join(paths.analysis, 'analysis-manifest.json');
+    await fsp.writeFile(manifestPath, JSON.stringify({ projectId, analyzedAt: new Date().toISOString(), items: reports }, null, 2), 'utf8');
+
+    return {
+      projectId,
+      analyzedCount: reports.length,
+      items: reports
+    };
+  }
+
+  async searchSegments(projectId, query = '', options = {}) {
+    const q = String(query || '').trim().toLowerCase();
+    const paths = storage.projectPaths(projectId);
+    const medias = await this.listMedia(projectId);
+    const matches = [];
+
+    for (const m of medias) {
+      const info = await this.getMediaInfo(projectId, m.name);
+      if (info.transcript?.segments) {
+        for (const seg of info.transcript.segments) {
+          if (!q || String(seg.text || '').toLowerCase().includes(q)) {
+            matches.push({
+              kind: 'transcript',
+              mediaName: m.name,
+              start: seg.start,
+              end: seg.end,
+              duration: seg.duration,
+              text: seg.text
+            });
+          }
+        }
+      }
+      if (info.scenes?.scenes) {
+        for (const sc of info.scenes.scenes) {
+          if (!q || 'cena scene shot tomada'.includes(q)) {
+            matches.push({
+              kind: 'scene',
+              mediaName: m.name,
+              start: sc.start,
+              end: sc.end,
+              duration: sc.duration,
+              label: `Cena #${sc.index}`
+            });
+          }
+        }
+      }
+      if (info.silences?.activeSegments && (!q || 'fala ativo voz speech'.includes(q))) {
+        for (const act of info.silences.activeSegments) {
+          matches.push({
+            kind: 'active_speech',
+            mediaName: m.name,
+            start: act.start,
+            end: act.end,
+            duration: act.duration,
+            label: 'Trecho ativo sem silêncio'
+          });
+        }
+      }
+    }
+
+    const limit = Math.max(1, Math.min(200, Number(options.limit) || 50));
+    return {
+      projectId,
+      query,
+      totalMatches: matches.length,
+      matches: matches.slice(0, limit)
+    };
+  }
+
+  /** Consulta síncrona do índice de mídia (usada pelo engine para validar e limitar clipes). */
+  lookupMediaSync(projectId, mediaName) {
+    const index = this.loadIndex(projectId);
+    return index[mediaName] || null;
+  }
+
+  thumbsDir(projectId) {
+    const dir = path.join(storage.projectPaths(projectId).proxies, 'thumbs');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  /** Miniatura JPG (cacheada) de um vídeo ou imagem. */
+  async ensureThumbnail(projectId, mediaName) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    const out = path.join(this.thumbsDir(projectId), `${path.basename(mediaName)}.jpg`);
+    if (fs.existsSync(out)) return out;
+    const info = this.lookupMediaSync(projectId, mediaName) || (await this.probeFile(filePath));
+    const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+    if (!IMAGE_EXT_RE.test(mediaName) && info.duration > 1) args.push('-ss', Math.min(2, info.duration * 0.15).toFixed(2));
+    args.push('-i', filePath, '-frames:v', '1', '-vf', 'scale=360:-2', '-q:v', '5', out);
+    await runExecutable('ffmpeg', args, { timeout: 30000 });
+    return out;
+  }
+
+  /** Tira de quadros (filmstrip) para a timeline: N quadros lado a lado em um único JPG. */
+  async ensureFilmstrip(projectId, mediaName) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    const base = path.join(this.thumbsDir(projectId), path.basename(mediaName));
+    const metaFile = `${base}.strip.json`;
+    const imgFile = `${base}.strip.jpg`;
+    if (fs.existsSync(metaFile) && fs.existsSync(imgFile)) {
+      try { return { ...JSON.parse(fs.readFileSync(metaFile, 'utf8')), file: imgFile }; } catch {}
+    }
+    if (this._stripJobs?.has(base)) return this._stripJobs.get(base);
+    if (!this._stripJobs) this._stripJobs = new Map();
+    const job = (async () => {
+      const info = this.lookupMediaSync(projectId, mediaName) || (await this.probeFile(filePath));
+      if (!info.video || !(info.duration > 0)) throw new Error('Mídia sem vídeo para gerar filmstrip');
+      const count = Math.max(4, Math.min(40, Math.round(info.duration / 1.5)));
+      const tileH = 54;
+      const tileW = Math.max(30, Math.min(120, Math.round((tileH * (info.width || 16)) / (info.height || 9) / 2) * 2));
+      const interval = info.duration / count;
+      const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+      const filters = [];
+      for (let i = 0; i < count; i++) {
+        args.push('-ss', Math.min(Math.max(0, info.duration - 0.1), (i + 0.5) * interval).toFixed(3), '-i', filePath);
+        filters.push(`[${i}:v]scale=${tileW}:${tileH}:force_original_aspect_ratio=increase,crop=${tileW}:${tileH},setsar=1[t${i}]`);
+      }
+      filters.push(`${Array.from({ length: count }, (_, i) => `[t${i}]`).join('')}hstack=inputs=${count}[out]`);
+      args.push('-filter_complex', filters.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '6', imgFile);
+      await runExecutable('ffmpeg', args, { timeout: 120000 });
+      const meta = { mediaName: path.basename(mediaName), count, interval, tileW, tileH, duration: info.duration };
+      await fsp.writeFile(metaFile, JSON.stringify(meta), 'utf8');
+      return { ...meta, file: imgFile };
+    })().finally(() => this._stripJobs.delete(base));
+    this._stripJobs.set(base, job);
+    return job;
+  }
+
+  /** Waveform cacheada (gera na primeira consulta). */
+  async getWaveform(projectId, mediaName) {
+    const paths = storage.projectPaths(projectId);
+    const file = path.join(paths.proxies, `${path.basename(mediaName)}.waveform.json`);
+    if (fs.existsSync(file)) {
+      try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+    }
+    if (!this._waveJobs) this._waveJobs = new Map();
+    const key = `${projectId}/${mediaName}`;
+    if (!this._waveJobs.has(key)) {
+      this._waveJobs.set(key, this.generateWaveform(projectId, mediaName, 40).finally(() => this._waveJobs.delete(key)));
+    }
+    return this._waveJobs.get(key);
+  }
+
+  /* ----- Proxies para arquivos pesados ou em codecs que o navegador não reproduz ----- */
+
+  proxyPath(projectId, mediaName) {
+    return path.join(storage.projectPaths(projectId).proxies, `${path.basename(mediaName)}.proxy.mp4`);
+  }
+
+  needsProxy(info) {
+    if (!info || !info.video || info.isImage) return false;
+    if ((info.height || 0) > 1080 || (info.width || 0) > 1920) return true;
+    if ((info.bitRate || 0) > 16_000_000) return true;
+    if (info.videoCodec && !BROWSER_VIDEO_CODECS.includes(info.videoCodec)) return true;
+    return /\.(avi|mkv)$/i.test(info.name || '');
+  }
+
+  proxyState(projectId, info) {
+    if (!info || !info.video || info.isImage) return 'none';
+    const key = `${projectId}/${info.name}`;
+    const job = this._proxyJobs?.get(key);
+    if (job) return job.status === 'running' ? `running:${job.progress}` : job.status;
+    if (fs.existsSync(this.proxyPath(projectId, info.name))) return 'ready';
+    return this.needsProxy(info) ? 'needed' : 'none';
+  }
+
+  /** Dispara (sem bloquear) a geração do proxy 720p. Retorna o estado atual. */
+  ensureProxy(projectId, mediaName, { force = false } = {}) {
+    const info = this.lookupMediaSync(projectId, mediaName);
+    if (!info) throw new Error(`Mídia não indexada: ${mediaName}`);
+    const out = this.proxyPath(projectId, mediaName);
+    if (fs.existsSync(out)) return { status: 'ready' };
+    if (!force && !this.needsProxy(info)) return { status: 'none' };
+    if (!this._proxyJobs) this._proxyJobs = new Map();
+    const key = `${projectId}/${mediaName}`;
+    if (this._proxyJobs.has(key) && this._proxyJobs.get(key).status === 'running') return this._proxyJobs.get(key);
+    const job = { status: 'running', progress: 0 };
+    this._proxyJobs.set(key, job);
+    const tmp = `${out}.part.mp4`;
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    runExecutable('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-y', '-i', filePath,
+      '-vf', "scale=-2:'min(720,ih)'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
+    ], {
+      timeout: 60 * 60 * 1000,
+      onStdoutLine: line => {
+        const m = /^out_time_us=(\d+)/.exec(line.trim());
+        if (m && info.duration > 0) job.progress = Math.min(99, Math.round(((+m[1] / 1e6) / info.duration) * 100));
+      }
+    }).then(() => {
+      fs.renameSync(tmp, out);
+      this._proxyJobs.delete(key);
+    }).catch(err => {
+      job.status = 'failed';
+      job.error = String(err.message || err).slice(0, 300);
+      fs.rmSync(tmp, { force: true });
+    });
+    return job;
+  }
+
+  /** Arquivo a ser reproduzido no preview: proxy quando pronto, senão o original. */
+  resolvePreviewFile(projectId, mediaName) {
+    const proxy = this.proxyPath(projectId, mediaName);
+    return fs.existsSync(proxy) ? proxy : this.resolveMediaFile(projectId, mediaName);
+  }
+
+  async deleteMedia(projectId, mediaName) {
+    const filePath = this.resolveMediaFile(projectId, mediaName);
+    await fsp.rm(filePath, { force: true });
+    const base = path.join(this.thumbsDir(projectId), path.basename(mediaName));
+    const paths = storage.projectPaths(projectId);
+    for (const f of [`${base}.jpg`, `${base}.strip.jpg`, `${base}.strip.json`, this.proxyPath(projectId, mediaName), path.join(paths.proxies, `${path.basename(mediaName)}.waveform.json`)]) {
+      await fsp.rm(f, { force: true });
+    }
+    const index = this.loadIndex(projectId);
+    delete index[mediaName];
+    this.saveIndex(projectId, index);
+    return { ok: true };
+  }
+
+  async extractSegment(projectId, params = {}) {
+    const filePath = this.resolveMediaFile(projectId, params.mediaName);
+    const paths = storage.projectPaths(projectId);
+    const start = Math.max(0, Number(params.start) || 0);
+    const duration = Math.max(0.2, Number(params.duration) || 3);
+    const ext = path.extname(filePath) || '.mp4';
+    const outName = `${uid('seg')}_${cleanFileName(params.label || path.basename(filePath, ext))}${ext}`;
+    const outPath = path.join(paths.raw, outName);
+
+    await runExecutable(
+      'ffmpeg',
+      ['-hide_banner', '-loglevel', 'error', '-y', '-ss', start.toFixed(3), '-i', filePath, '-t', duration.toFixed(3), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', outPath],
+      { timeout: 120000 }
+    );
+
+    const probed = await this.probeFile(outPath);
+    return {
+      ok: true,
+      projectId,
+      sourceMedia: params.mediaName,
+      extractedMediaName: outName,
+      start,
+      duration: probed.duration || duration,
+      ...probed
+    };
+  }
+}
+
+const mediaService = new MediaService();
+
+module.exports = {
+  mediaService,
+  MediaService
+};

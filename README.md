@@ -1,62 +1,83 @@
-# DeepCore Creator Studio
+# Creative Studio — Plataforma Profissional de Produção Audiovisual MCP-First
 
-Plataforma **local** para organizar, captar e editar produções audiovisuais do **DeepCore**: episódios de Roblox Dev com IA, vídeos curtos e trailers cinematográficos de bosses e cutscenes.
+Plataforma local de criação, edição multicamadas, motion graphics 2D/3D, mixagem de áudio, QA técnico e gerenciamento audiovisual com um **Servidor MCP Universal nativo (`stdio` e `Streamable HTTP`)**.
 
-A aplicação mantém o Creator Studio original e adiciona uma área **Estúdio IA**. A proposta é evoluir para uma produção ponta a ponta com ferramentas gratuitas e agentes nas assinaturas já existentes (Codex/ChatGPT e Claude Code), sem exigir serviços pagos por minuto de vídeo.
+O **Creative Studio** funciona para produções gerais de YouTube, documentários, tutoriais técnicos, trailers cinematográficos, reels/shorts e inclui o **DeepCore** como workspace especializado de produção para jogos/Roblox Studio.
 
-> **Estado do projeto:** protótipo operacional. Upload, fila e exportação local em MP4 via FFmpeg foram testados. Edição por agentes, HyperFrames e OBS dependem de instalação/configuração e ainda precisam ser validados no computador de destino. **Roblox Studio MCP e direção automatizada de boss fights ainda não estão integrados à plataforma.**
+> **Arquitetura MCP-First (Independente de Provedor de IA):** O Creative Studio **não** executa `codex`, `claude` ou LLMs internos. Em vez disso, expõe todas as suas capacidades audiovisuais pelo protocolo oficial **Model Context Protocol (`@modelcontextprotocol/sdk`)**, permitindo que qualquer agente ou cliente MCP externo (Claude Desktop, Codex, Cursor, Antigravity/Gemini ou clientes MCP customizados) inspecione mídias, transcreva e detecte cenas/silêncios, edite a timeline multicamadas, gere composições 2D/3D, aplique ducking de áudio, renderize MP4 e execute QA técnico.
 
-## Início rápido (Windows)
+---
 
-**Pré-requisitos:** Node.js 22 ou superior e FFmpeg/FFprobe no `PATH`.
+## Início Rápido (Windows)
 
-1. Clone ou baixe o repositório.
-2. Execute `iniciar.bat` ou `node server.js` na pasta do projeto.
-3. Abra `http://127.0.0.1:4177`.
-4. Vá a **Estúdio IA**, crie/selecione uma produção, importe um clipe e teste **Montagem rápida** com **FFmpeg**.
+### Pré-requisitos
+- **Node.js 22+**
+- **FFmpeg & FFprobe** (detectados automaticamente no `PATH` ou no pacote WinGet `Gyan.FFmpeg`)
 
-Não é necessário instalar dependências npm para iniciar o servidor HTTP (usa os módulos nativos do Node.js).
-
+### 1. Instalar dependências e iniciar a plataforma Web + MCP HTTP
 ```powershell
-node --version
-ffmpeg -version
-ffprobe -version
-node server.js
+npm install
+npm start
+```
+- **Interface Web (Estação NLE + Painel MCP):** `http://127.0.0.1:4177`
+- **Editor de Vídeo (biblioteca, player, inspetor e timeline multitrilha):** `http://127.0.0.1:4177/editor`
+- **Endpoint MCP Streamable HTTP:** `http://127.0.0.1:4177/mcp`
+
+### 2. Iniciar o Servidor MCP via `stdio` (para clientes locais)
+```powershell
+npm run mcp:stdio
+# ou diretamente:
+node src/mcp/stdio.js
 ```
 
-## Recursos
+---
 
-| Recurso | Situação |
-|---|---|
-| Pipeline editorial, roteiros por cenas, checklists, biblioteca de assets e métricas | Disponível no navegador; fichas persistidas em `localStorage` |
-| Upload e gerenciamento local de mídia | Implementado |
-| Processamento em fila, registros e download | Implementado |
-| Montagem rápida com FFmpeg e música importada | Implementado e testado com arquivos sintéticos |
-| Planejamento de cortes com Codex CLI / Claude Code | Integração por CLI; não validado com contas do usuário |
-| Render com HyperFrames + motion graphics gerados por agente | Experimental; necessita instalação/validação |
-| Transcrição local Faster-Whisper | Opcional; depende de Python/pacote |
-| Start/stop OBS via obs-websocket | Implementado; depende de OBS configurado |
-| Direção e execução de cenas no Roblox Studio via MCP | **Pendente** |
-| Revisão inteligente autônoma, edição de timeline e publicação automática | **Pendente** |
+## Arquitetura em 4 Camadas Independentes
 
-## Documentação
+1. **`Creative Studio Core` (`src/core/`)**
+   - Persistência atômica multi-processo (`workspace/db/studio-state.json`) com sincronização automática entre processos `stdio` e `HTTP`.
+   - Múltiplos Workspaces (`DeepCore · Roblox & Game Trailers`, `YouTube & Documentários`, `Shorts, Reels & Clips`).
+   - **Motor de Timeline Canônico (`timeline-engine.js`)**: 7 trilhas (`ov1`, `cap1`, `v2`, `v1`, `a1`, `a2`, `a3`), controle de concorrência otimista (`expectedRevision`), snapshots de revisão, diff estrutural e rollback instantâneo.
+   - **Análise Audiovisual (`media-service.js`)**: indexação `ffprobe`, waveform PCM, detecção de silêncios e trechos ativos (`silencedetect`), detecção de mudanças de cena, storyboard, transcrição (`Faster-Whisper` ou fallback acústico/SRT) e extração de subclips.
+   - **Áudio & Mixagem (`audio-service.js`)**: medição de loudness/pico (`ebur128`), detecção de batidas musicais (`audio_detect_beats`) com inserção opcional de marcadores na timeline e sidechain ducking (`a2` sob `a1`/`v1`).
+   - **Motion Graphics 2D/3D (`motion-service.js`)**: templates parametrizados (`cinematic-title`, `system-architecture-3d`, `animated-bar-chart`, `before-after-comparison`, `lower-third-minimal`, `chapter-card`, `custom-html-safe`) com geração de HTML HyperFrames + renderização de asset MP4 e inserção automática na trilha `ov1`.
+   - **Renderização & Revisão Técnica (`render-service.js`, `qa-service.js`)**: compilação FFmpeg multicamadas (`16:9`, `9:16`, `1:1`, `720p`/`1080p`, `h264_nvenc` / `libx264`), espelho HyperFrames (`index.html`) e revisão determinística por problema, intervalo e severidade (lacunas, texto fora do quadro, corte no meio de palavra, quadros pretos, silêncio, clipping, loudness), sem notas de qualidade.
+   - **Inteligência de Mídia (`media-intelligence-service.js`)**: análise assíncrona com cache por arquivo e índice persistente de segmentos (cenas, fala, pausas, eventos de áudio e vídeo), com anotações feitas pelo agente.
+   - **Produção por Agente (`creative-plan-service.js`, `production-service.js`)**: plano criativo persistente, validado contra o material real e aplicado à timeline em uma transação; estado de produção consultável e retomável.
 
-- [Instruções detalhadas, dependências e conexões](INSTRUCOES.md)
-- [Arquitetura e próximos passos](ARQUITETURA_E_PROXIMOS_PASSOS.md)
+2. **`Creative Studio Web` (`index.html`, `studio-ui.js`)**
+   - Preserva integralmente o organizador editorial, pipeline Kanban, roteiro por cenas, biblioteca e métricas.
+   - **Estação de Edição NLE (`Editor NLE & MCP`)**: biblioteca de mídia com upload e análise com 1 clique, monitor de vídeo sincronizado com timecode/aspecto, inspetor de propriedades e **Timeline Multicamadas interativa** (zoom, playhead, split na agulha, trim, ducking, snapshots/rollback e diff).
+   - **Painel de Conexões & Operações MCP**: exibe os snippets prontos para conectar qualquer cliente MCP (`stdio` e `Streamable HTTP`), catálogo das 104 tools, histórico de auditoria em tempo real e aprovações humanas pendentes.
 
-## Segurança e privacidade
+3. **`Creative Studio MCP Server` (`src/mcp/`)**
+   - Implementado com `@modelcontextprotocol/sdk`:
+     - **104 Tools** (Workspaces/Projetos, Mídia/Inteligência, Plano Criativo/Produção, Timeline/Revisões, Motion 2D/3D, Áudio/Mixagem, Render/Revisão e Captura/Publicação).
+     - **Resources (`studio://...`)** para leitura direta de projetos, timelines, revisões, relatórios de QA e capacidades.
+     - **Prompts MCP reutilizáveis** (`autonomous-video-production`, `youtube-narrative-edit`, `cinematic-trailer-cut`, `contextual-selection-edit`).
 
-- O servidor utiliza `127.0.0.1` por padrão e não deve ser exposto diretamente à internet.
-- Gravações, áudios, composições temporárias, saídas e outros dados de produção ficam em `workspace/`, que é ignorada pelo Git.
-- **Não envie** `.env`, chaves, tokens, senhas do OBS, mídia privada ou transcrições com informações pessoais ao repositório.
-- O projeto é um protótipo local. Revise permissões e saídas antes de permitir que agentes executem comandos ou modifiquem cenas.
+4. **`Creative Studio Integrations` (`src/integrations/`)**
+   - Adaptadores desacoplados para `FFmpeg`/`FFprobe`, `HyperFrames`, `OBS Studio` (`obs-websocket`), `Roblox Studio / DeepCore` (`CinematicDirector.luau` + manifesto de shots) e pacotes de publicação com aprovação humana obrigatória.
 
-## Desenvolvimento
+---
 
-- `index.html`: interface principal, incluindo o organizador de produção.
-- `studio-ui.js`: recursos da área Estúdio IA.
-- `server.js`: servidor local e orquestração do pipeline de mídia.
-- `transcribe.py`: transcrição opcional.
-- `iniciar.bat`: inicialização para Windows.
+## Produção autônoma por agente MCP
 
-Acompanhe o trabalho futuro em [Arquitetura e próximos passos](ARQUITETURA_E_PROXIMOS_PASSOS.md). O projeto não implementa ainda um editor autônomo cinematográfico completo.
+Um cliente MCP externo pode levar gravações brutas até um vídeo exportado: analisar, planejar, montar a timeline, revisar e exportar. O Creative Studio fornece dados, ferramentas e execução; as decisões editoriais ficam no cliente. Não há modelo de IA interno nem execução de CLIs de agentes.
+
+O fluxo, as tools, o prompt de referência, o que está pronto e as limitações estão em [docs/AGENT_VIDEO_PRODUCTION.md](docs/AGENT_VIDEO_PRODUCTION.md).
+
+```powershell
+npm run acceptance -- --media <pasta-com-gravações>
+```
+
+O comando acima roda o aceite com um cliente MCP real em armazenamento isolado. Ele valida o funcionamento de ponta a ponta com mídias de teste; a qualidade editorial com gravações reais e um agente de IA real ainda não foi avaliada.
+
+---
+
+## Documentação Complementar
+
+- [Produção de vídeo por agente MCP](docs/AGENT_VIDEO_PRODUCTION.md)
+- [Editor de Vídeo — recursos, arquitetura e limitações](EDITOR_DE_VIDEO.md)
+- [Instruções de Uso e Conexão de Clientes MCP](file:///e:/Vscode/Creative-Studio/INSTRUCOES.md)
+- [Arquitetura Detalhada e Contratos MCP](file:///e:/Vscode/Creative-Studio/ARQUITETURA_E_PROXIMOS_PASSOS.md)

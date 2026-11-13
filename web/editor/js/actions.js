@@ -1,0 +1,210 @@
+// Ações de edição compartilhadas por barra de ferramentas, atalhos e menus.
+import { state, C, commit, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind } from './store.js';
+
+const unlocked = clip => !trackById(clip.trackId)?.locked;
+const under = t => state.timeline.clips.filter(c => t > c.start + 0.04 && t < c.start + c.duration - 0.04 && unlocked(c));
+
+export function splitAtPlayhead() {
+  const t = snapFrame(state.playhead);
+  let targets = selectedClips().filter(c => t > c.start + 0.04 && t < c.start + c.duration - 0.04);
+  if (!targets.length) targets = under(t);
+  if (!targets.length) return toast('Posicione o playhead sobre um clipe para dividir');
+  return commit(targets.map(c => ({ type: 'splitClip', clipId: c.id, at: t })), `Dividir em ${t.toFixed(2)}s`);
+}
+
+export function deleteSelected(ripple = false) {
+  const ids = selectedClips().filter(unlocked).map(c => c.id);
+  if (!ids.length) return;
+  return commit({ type: 'deleteClips', clipIds: ids, ripple }, ripple ? 'Excluir com ripple' : 'Excluir');
+}
+
+export function duplicateSelected() {
+  const clips = selectedClips();
+  if (!clips.length) return;
+  return commit(clips.map(c => ({ type: 'duplicateClip', clipId: c.id })), 'Duplicar');
+}
+
+export function copySelected() {
+  const clips = selectedClips();
+  if (!clips.length) return;
+  state.clipboard = { base: Math.min(...clips.map(c => c.start)), clips: JSON.parse(JSON.stringify(clips)) };
+  toast(`${clips.length} clipe(s) copiado(s)`);
+}
+
+export function paste() {
+  if (!state.clipboard) return;
+  const at = snapFrame(state.playhead);
+  const ops = state.clipboard.clips.map(c => ({ type: 'pasteClip', clip: c, trackId: trackById(c.trackId) ? c.trackId : undefined, start: at + (c.start - state.clipboard.base) }));
+  return commit(ops, 'Colar');
+}
+
+export function cutSelected() { copySelected(); return deleteSelected(false); }
+
+const PROP_KEYS = ['transform', 'color', 'effects', 'video', 'animation', 'blendMode', 'mask', 'chromaKey', 'style'];
+export function copyProps() {
+  const c = primaryClip();
+  if (!c) return;
+  state.propsClipboard = { kind: clipKind(c), props: JSON.parse(JSON.stringify(Object.fromEntries(PROP_KEYS.filter(k => c[k] !== undefined).map(k => [k, c[k]])))), audio: c.audio ? { ...c.audio } : null };
+  toast('Propriedades copiadas');
+}
+export function pasteProps() {
+  const src = state.propsClipboard;
+  const targets = selectedClips();
+  if (!src || !targets.length) return;
+  const ops = targets.map(c => {
+    const isText = c.type === 'text' || c.type === 'caption';
+    const op = { type: 'setClip', clipId: c.id };
+    if (c.type === 'audio') { if (src.audio) op.audio = src.audio; return op; }
+    for (const [k, v] of Object.entries(src.props)) {
+      if (k === 'style' && !isText) continue;
+      op[k] = v;
+    }
+    return op;
+  });
+  return commit(ops, 'Colar propriedades');
+}
+
+export function trimToPlayhead(edge) {
+  const t = snapFrame(state.playhead);
+  let targets = selectedClips().filter(c => t > c.start && t < c.start + c.duration);
+  if (!targets.length) targets = under(t);
+  if (!targets.length) return;
+  return commit(targets.map(c => ({ type: 'trimEdge', clipId: c.id, edge, to: t })), edge === 'left' ? 'Aparar início' : 'Aparar fim');
+}
+
+export function freezeFrame() {
+  const t = snapFrame(state.playhead);
+  const c = [primaryClip(), ...under(t)].find(x => x && clipKind(x) === 'video' && t >= x.start && t <= x.start + x.duration);
+  if (!c) return toast('Posicione o playhead sobre um clipe de vídeo');
+  return commit({ type: 'freezeFrame', clipId: c.id, at: t, duration: 2 }, 'Congelar quadro');
+}
+
+export function detachAudio() {
+  const clips = selectedClips().filter(c => clipKind(c) === 'video' && mediaByName(c.mediaName)?.audio !== false);
+  if (!clips.length) return toast('Selecione um clipe de vídeo com áudio');
+  return commit(clips.map(c => ({ type: 'detachAudio', clipId: c.id })), 'Separar áudio');
+}
+
+export function groupSelected() {
+  const ids = selectedClips().map(c => c.id);
+  if (ids.length < 2) return toast('Selecione dois ou mais clipes para agrupar');
+  return commit({ type: 'groupClips', clipIds: ids }, 'Agrupar');
+}
+export function ungroupSelected() {
+  const ids = selectedClips().filter(c => c.groupId).map(c => c.id);
+  if (!ids.length) return;
+  return commit({ type: 'ungroupClips', clipIds: ids }, 'Desagrupar');
+}
+
+export function addMarker() {
+  return commit({ type: 'addMarker', time: snapFrame(state.playhead), label: `Marcador ${state.timeline.markers.length + 1}` }, 'Marcador');
+}
+
+export function selectAll() { select(state.timeline.clips.map(c => c.id)); }
+
+export function jumpEdit(dir) {
+  const pts = new Set([0, state.timeline.duration]);
+  for (const c of state.timeline.clips) { pts.add(c.start); pts.add(Math.round((c.start + c.duration) * 1000) / 1000); }
+  for (const m of state.timeline.markers) pts.add(m.time);
+  const sorted = [...pts].sort((a, b) => a - b);
+  const t = state.playhead;
+  const next = dir > 0 ? sorted.find(p => p > t + 0.01) : [...sorted].reverse().find(p => p < t - 0.01);
+  if (next !== undefined) setPlayhead(next);
+}
+
+export function addKeyframesAtPlayhead() {
+  const c = primaryClip();
+  if (!c) return toast('Selecione um clipe para adicionar keyframes');
+  const t = Math.round(Math.max(0, Math.min(c.duration, state.playhead - c.start)) * 1000) / 1000;
+  const props = c.type === 'audio' ? ['volume'] : ['x', 'y', 'scale', 'rotation', 'opacity'];
+  state.showKf = true;
+  return commit(props.map(p => ({ type: 'setKeyframe', clipId: c.id, property: p, t, value: C.prop(c, p, t) })), 'Adicionar keyframes');
+}
+
+/* ---------- Inserção de itens da biblioteca ---------- */
+
+function freeAt(trackId, start, dur, ignoreId = null) {
+  return !state.timeline.clips.some(c => c.trackId === trackId && c.id !== ignoreId && c.start < start + dur - 0.001 && c.start + c.duration > start + 0.001);
+}
+function trackEnd(trackId) {
+  return state.timeline.clips.filter(c => c.trackId === trackId).reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+}
+
+/** Ajusta o ponto de inserção: dentro de um clipe existente vira inserção magnética (ripple). */
+export function resolveDrop(trackId, start, dur, ignoreId = null) {
+  if (freeAt(trackId, start, dur, ignoreId)) return { start, ripple: false };
+  const hit = state.timeline.clips.find(c => c.trackId === trackId && c.id !== ignoreId && start > c.start && start < c.start + c.duration);
+  if (hit) return { start: start < hit.start + hit.duration / 2 ? hit.start : Math.round((hit.start + hit.duration) * 1000) / 1000, ripple: true };
+  return { start, ripple: true };
+}
+
+export function defaultDuration(media) {
+  return media.kind === 'image' ? 5 : Math.max(0.2, media.duration || 5);
+}
+
+export function compatibleTrack(media, track) {
+  if (!track || track.locked) return false;
+  if (media.kind === 'audio') return track.type === 'audio';
+  return track.type !== 'audio';
+}
+
+function pickTrack(media, start, dur) {
+  const tracks = sortedTracks().filter(t => compatibleTrack(media, t));
+  if (media.kind === 'audio') {
+    const music = tracks.find(t => t.role === 'music');
+    const order = [music, ...tracks.filter(t => t !== music)].filter(Boolean);
+    return order.find(t => freeAt(t.id, start, dur)) || null;
+  }
+  if (media.kind === 'image') {
+    const order = tracks.filter(t => t.type === 'overlay').concat(tracks.filter(t => t.type === 'video' && t.role !== 'main'));
+    return order.find(t => freeAt(t.id, start, dur)) || null;
+  }
+  return tracks.find(t => t.role === 'main') || tracks.find(t => t.type === 'video') || null;
+}
+
+/** Adiciona uma mídia à timeline. Sem trackId usa a faixa padrão do tipo, no playhead. */
+export async function addMedia(media, { trackId = null, start = null } = {}) {
+  const dur = defaultDuration(media);
+  let at = start ?? snapFrame(state.playhead);
+  let track = trackId ? trackById(trackId) : null;
+  const ops = [];
+  if (!track || !compatibleTrack(media, track)) {
+    track = pickTrack(media, at, dur);
+    if (!track) {
+      const type = media.kind === 'audio' ? 'audio' : media.kind === 'image' ? 'overlay' : 'video';
+      const id = `${type.slice(0, 1)}${Date.now().toString(36)}`;
+      ops.push({ type: 'addTrack', trackId: id, trackType: type, name: { audio: 'Áudio', overlay: 'Sobreposição', video: 'Vídeo' }[type] + ' ' + (state.timeline.tracks.filter(t => t.type === type).length + 1) });
+      track = { id };
+    } else if (start === null && media.kind === 'video' && !freeAt(track.id, at, dur)) {
+      at = Math.round(trackEnd(track.id) * 1000) / 1000; // faixa principal ocupada no playhead: anexa ao final
+    }
+  }
+  const pos = ops.length ? { start: at, ripple: false } : resolveDrop(track.id, at, dur);
+  ops.push({ type: 'addClip', trackId: track.id, mediaName: media.name, label: media.displayName || media.name, start: pos.start, duration: dur, ripple: pos.ripple });
+  const before = new Set(state.timeline.clips.map(c => c.id));
+  const tl = await commit(ops, `Adicionar ${media.displayName || media.name}`);
+  const added = tl?.clips.find(c => !before.has(c.id));
+  if (added) select(added.id);
+  return added;
+}
+
+export async function addText(preset, { start = null, trackId = null, text } = {}) {
+  const before = new Set(state.timeline.clips.map(c => c.id));
+  const tl = await commit({ type: 'addText', preset, text, start: start ?? snapFrame(state.playhead), duration: 4, trackId: trackId || undefined }, 'Adicionar texto');
+  const added = tl?.clips.find(c => !before.has(c.id));
+  if (added) { select(added.id); emit('focus-text', { clipId: added.id }); }
+  return added;
+}
+
+export function applyTransition(type, duration = 0.5, clipId = null) {
+  let clip = clipId ? clipById(clipId) : primaryClip();
+  if (!clip) {
+    // sem seleção: usa o clipe que começa mais perto do playhead na faixa principal
+    const cands = state.timeline.clips.filter(c => c.type !== 'audio' && c.type !== 'caption').sort((a, b) => Math.abs(a.start - state.playhead) - Math.abs(b.start - state.playhead));
+    clip = cands[0];
+  }
+  if (!clip || clip.type === 'audio') return toast('Selecione o clipe que entra na transição');
+  select(clip.id);
+  if (type === 'none') return commit({ type: 'removeTransition', clipId: clip.id }, 'Corte seco');
+  return commit({ type: 'addTransition', clipId: clip.id, transitionType: type, duration }, `Transição ${type}`);
+}

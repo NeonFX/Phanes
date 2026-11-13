@@ -1,0 +1,108 @@
+'use strict';
+
+// Tools MCP do Editor de Vídeo. Todas operam sobre o mesmo modelo canônico de timeline
+// e as mesmas operações do Core usadas pela interface web (/editor).
+
+const P = { type: 'string', description: 'ID do projeto' };
+const REV = { type: 'string', description: 'Revisão base esperada (controle de concorrência otimista)' };
+const CLIP = { type: 'string', description: 'ID do clipe na timeline' };
+const def = (name, description, properties, required = []) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', required: ['projectId', ...required], properties: { projectId: P, ...properties } }
+});
+
+const TRANSITIONS = ['none', 'dissolve', 'fade', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'flash'];
+const KF_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather'];
+
+const EDITOR_TOOL_DEFINITIONS = [
+  def('timeline_undo', 'Desfaz a última alteração da timeline (mesmo histórico usado pelo editor web).', {}),
+  def('timeline_redo', 'Refaz a última alteração desfeita da timeline.', {}),
+  def('timeline_add_text', 'Adiciona um clipe de texto/título à timeline usando um preset editável (minimal, cinematic, highlight, lower-third, caption).', {
+    text: { type: 'string' },
+    preset: { type: 'string', enum: ['minimal', 'cinematic', 'highlight', 'lower-third', 'caption'] },
+    start: { type: 'number', description: 'Início em segundos' },
+    duration: { type: 'number' },
+    trackId: { type: 'string' },
+    style: { type: 'object', description: 'fontFamily, fontSize, bold, italic, uppercase, color, align, bgColor, bgOpacity, strokeColor, strokeWidth, shadow*, maxWidth…' },
+    transform: { type: 'object', description: 'x, y (px a partir do centro), scale, rotation, opacity' },
+    asCaption: { type: 'boolean', description: 'Cria na faixa de legendas' },
+    expectedRevision: REV
+  }, ['text']),
+  def('timeline_delete_clips', 'Remove um ou mais clipes; com ripple=true fecha o espaço deixado (ripple delete).', {
+    clipIds: { type: 'array', items: { type: 'string' } }, ripple: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipIds']),
+  def('timeline_duplicate_clip', 'Duplica um clipe (por padrão logo após o original).', {
+    clipId: CLIP, start: { type: 'number' }, trackId: { type: 'string' }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline.', {
+    clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipId', 'edge', 'to']),
+  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan}, video {fadeIn,fadeOut}, color {brightness,contrast,saturation,temperature,exposure de -100 a 100}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
+    clipId: CLIP, properties: { type: 'object' }, expectedRevision: REV
+  }, ['clipId', 'properties']),
+  def('timeline_set_volume', 'Define volume, mudo, fades e balanço de áudio de um clipe.', {
+    clipId: CLIP, volume: { type: 'number', description: '0 a 4 (1 = original)' }, muted: { type: 'boolean' },
+    fadeIn: { type: 'number' }, fadeOut: { type: 'number' }, pan: { type: 'number', description: '-1 (esquerda) a 1 (direita)' }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_set_speed', 'Define velocidade constante (0.1x a 8x) de um clipe; a duração é recalculada.', {
+    clipId: CLIP, speed: { type: 'number' }, expectedRevision: REV
+  }, ['clipId', 'speed']),
+  def('timeline_set_speed_ramp', 'Aplica rampa de velocidade por curva: pontos {t: 0..1 (posição no clipe), speed}. points=null remove a rampa. Clipes com rampa são exportados sem o áudio original.', {
+    clipId: CLIP, points: { type: ['array', 'null'], items: { type: 'object', properties: { t: { type: 'number' }, speed: { type: 'number' } } } }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_freeze_frame', 'Insere um quadro congelado do clipe de vídeo no instante "at" da timeline.', {
+    clipId: CLIP, at: { type: 'number' }, duration: { type: 'number' }, expectedRevision: REV
+  }, ['clipId', 'at']),
+  def('timeline_detach_audio', 'Separa o áudio de um clipe de vídeo em um clipe próprio numa faixa de áudio.', { clipId: CLIP, expectedRevision: REV }, ['clipId']),
+  def('timeline_add_transition', 'Aplica uma transição na entrada do clipe (usa o clipe anterior adjacente da mesma faixa). transitionType "none" volta ao corte seco.', {
+    clipId: CLIP, transitionType: { type: 'string', enum: TRANSITIONS }, duration: { type: 'number' }, expectedRevision: REV
+  }, ['clipId', 'transitionType']),
+  def('timeline_set_keyframe', 'Cria ou atualiza um keyframe de uma propriedade animável no instante "time" (segundos a partir do início do clipe).', {
+    clipId: CLIP, property: { type: 'string', enum: KF_PROPS }, time: { type: 'number' }, value: { type: 'number' },
+    easing: { type: 'string', enum: ['linear', 'ease', 'hold'] }, expectedRevision: REV
+  }, ['clipId', 'property', 'time', 'value']),
+  def('timeline_remove_keyframe', 'Remove um keyframe (por índice ou instante). Sem índice/instante, limpa todos os keyframes da propriedade.', {
+    clipId: CLIP, property: { type: 'string', enum: KF_PROPS }, index: { type: 'number' }, time: { type: 'number' }, expectedRevision: REV
+  }, ['clipId', 'property']),
+  def('timeline_apply_keyframes', 'Aplica listas completas de keyframes: { propriedade: [{ t, v, e }] }. replace=true substitui todos os keyframes do clipe.', {
+    clipId: CLIP, keyframes: { type: 'object' }, replace: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipId', 'keyframes']),
+  def('timeline_set_mask', 'Define a máscara de um clipe: type rect|rounded|ellipse|polygon, x,y,w,h (frações da camada, centro em 0), rotation, feather, invert, points (polígono, -0.5..0.5). mask=null remove.', {
+    clipId: CLIP, mask: { type: ['object', 'null'] }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_set_chroma_key', 'Chroma key: color (#rrggbb), tolerance, softness e spill (0-100). chromaKey=null remove.', {
+    clipId: CLIP, chromaKey: { type: ['object', 'null'] }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: blur|grayscale|sepia|invert|hue|vignette, amount 0-100}].', {
+    clipId: CLIP, blendMode: { type: 'string' }, opacity: { type: 'number' }, effects: { type: 'array', items: { type: 'object' } }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_group_clips', 'Agrupa clipes (movem e são selecionados juntos) ou desagrupa com ungroup=true.', {
+    clipIds: { type: 'array', items: { type: 'string' } }, ungroup: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipIds']),
+  def('timeline_style_captions', 'Aplica estilo, posição e/ou animação a todas as legendas da timeline.', {
+    style: { type: 'object' }, transform: { type: 'object' }, animation: { type: 'object' }, expectedRevision: REV
+  }),
+  def('captions_import_srt', 'Importa legendas a partir do conteúdo de um arquivo SRT para a faixa de legendas.', {
+    srt: { type: 'string', description: 'Conteúdo textual do arquivo .srt' }, replaceExisting: { type: 'boolean' }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal'] }
+  }, ['srt']),
+  def('captions_export_srt', 'Exporta as legendas atuais da timeline no formato SRT.', {}),
+  def('captions_generate', 'Gera legendas sincronizadas com Faster-Whisper local a partir da fala usada na timeline (opcional; requer faster-whisper instalado).', {
+    language: { type: 'string', description: 'auto, pt, en, es…' }, model: { type: 'string', enum: ['base', 'small', 'medium'] },
+    clipIds: { type: 'array', items: { type: 'string' } }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal'] },
+    maxChars: { type: 'number' }, replaceExisting: { type: 'boolean' }
+  }),
+  def('tracking_attach', 'Motion tracking: rastreia uma região do vídeo (x,y,w,h normalizados 0..1 no quadro da mídia) a partir de "at" e grava keyframes de posição em targetClipId (texto/overlay). Sem targetClipId retorna apenas a trajetória.', {
+    clipId: CLIP, targetClipId: { type: 'string' }, region: { type: 'object' }, at: { type: 'number' }, until: { type: 'number' },
+    offsetX: { type: 'number' }, offsetY: { type: 'number' }
+  }, ['clipId', 'region']),
+  def('render_frame', 'Renderiza um quadro da timeline (mesmo compositor do preview e da exportação) e salva como imagem para inspeção visual.', {
+    time: { type: 'number', description: 'Instante em segundos' }, width: { type: 'number', description: 'Largura em px (padrão 960)' }, format: { type: 'string', enum: ['jpeg', 'png'] }
+  }, ['time'])
+];
+
+const EDITOR_TOOL_SCOPES = Object.fromEntries(EDITOR_TOOL_DEFINITIONS.map(t => [t.name, 'edit']));
+EDITOR_TOOL_SCOPES.captions_export_srt = 'read';
+EDITOR_TOOL_SCOPES.render_frame = 'render';
+
+module.exports = { EDITOR_TOOL_DEFINITIONS, EDITOR_TOOL_SCOPES };

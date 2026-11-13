@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0d0d0f">
+<title>Editor de Vídeo — Creative Studio</title>
+<link rel="stylesheet" href="/editor/editor.css">
+</head>
+<body>
+<div id="app"></div>
+<div id="toasts" aria-live="polite"></div>
+<input id="file-input" type="file" multiple hidden accept="video/*,audio/*,image/*,.mkv,.mov,.srt">
+<input id="srt-input" type="file" hidden accept=".srt,text/plain">
+<script src="/core/compositor.js"></script>
+<script type="module" src="/editor/js/main.js"></script>
+</body>
+</html>

@@ -1,13 +1,20 @@
 {
-  "name": "deepcore-creator-studio",
-  "version": "0.1.0",
+  "name": "creative-studio-mcp",
+  "version": "1.0.0",
   "private": true,
-  "description": "Estúdio local de produção de vídeos Roblox Dev e trailers do DeepCore com agentes de IA.",
+  "description": "Plataforma profissional de produção e edição audiovisual MCP-First com timeline multicamadas, motion graphics 2D/3D e servidor MCP universal.",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check studio-ui.js"
+    "mcp:stdio": "node src/mcp/stdio.js",
+    "acceptance": "node scripts/agent-production-acceptance.js",
+    "check": "node --check server.js && node --check studio-ui.js && node --check src/mcp/stdio.js && node --check src/core/compositor.js && node --check src/core/frame-exporter.js && node --check web/editor/js/main.js && node --check web/editor/js/intelligence.js && node --check web/editor/js/player.js && node --check src/core/media-intelligence-service.js && node --check src/core/creative-plan-service.js && node --check src/core/production-service.js && node --check src/core/qa-service.js && node --check src/mcp/tools/production.js && node --check src/mcp/schemas/production.js && node --check scripts/agent-production-acceptance.js"
   },
   "engines": {
     "node": ">=22"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@napi-rs/canvas": "^1.1.1",
+    "zod": "^3.24.2"
   }
 }

@@ -1,90 +1,93 @@
-# DeepCore Creator Studio — plataforma local de produção audiovisual
+# Instruções de Uso — Creative Studio MCP-First
 
-Esta versão amplia o HTML original sem trocar seu visual e sem apagar suas telas de planejamento. Acrescenta **Estúdio IA**, upload de vídeos, áudio e imagens, execução de tarefas, integração por CLI com Claude Code/Codex, renderização local por FFmpeg ou HyperFrames, transcrição opcional com Faster-Whisper, storyboard e controle do OBS via obs-websocket.
+Este guia explica como iniciar o **Creative Studio**, operar o editor NLE multicamadas no navegador e conectar clientes de IA externos via **Model Context Protocol (MCP)**.
 
-## Iniciar no Windows
+---
 
-1. Extraia **a pasta completa** do ZIP. Não abra `index.html` sozinho.
-2. Instale o [Node.js 22+](https://nodejs.org/) e [FFmpeg](https://ffmpeg.org/download.html). Confirme no terminal: `node -v`, `ffmpeg -version` e `ffprobe -version`.
-3. Execute **`iniciar.bat`**. O site abre em **http://127.0.0.1:4177**. A janela do terminal precisa permanecer aberta.
-4. Abra **Estúdio IA** no menu lateral, selecione ou crie uma ficha de produção e importe gravações brutas (MP4/MOV/MKV/WebM), trilha opcional e outras mídias.
-5. Para testar a infraestrutura **sem consumir seus limites de IA**, escolha **Montagem rápida, sem IA** + **FFmpeg** + 720p e clique em **Executar produção**. O resultado aparecerá com preview e download no painel.
+## 1. Inicialização Local
 
-Se `node` ou `ffmpeg` não forem encontrados depois de instalados, abra um novo terminal para atualizar o PATH. O servidor escuta somente **127.0.0.1**, não expõe arquivos à internet e salva a mídia sob `workspace/`.
+1. Certifique-se de ter **Node.js 22+** e **FFmpeg/FFprobe** instalados.
+2. Na pasta do projeto (`e:\Vscode\Creative-Studio`), instale as dependências caso ainda não tenha feito:
+   ```powershell
+   npm install
+   ```
+3. Inicie o servidor Web + MCP HTTP:
+   ```powershell
+   npm start
+   # ou clique duas vezes em iniciar.bat
+   ```
+4. Acesse **`http://127.0.0.1:4177`** no navegador.
 
-## Conectar seus agentes sem API paga
+---
 
-- Instale e faça login no **Codex CLI** (`codex`) com sua conta compatível de ChatGPT, ou no **Claude Code** (`claude`) com sua assinatura compatível.
-- Confira que `codex --version` ou `claude --version` funciona no mesmo terminal que inicia o servidor.
-- Escolha **Edição planejada por IA** e o provedor no formulário. A plataforma entrega ao agente a descrição do vídeo, durações dos arquivos e frames de storyboard. Codex recebe uma amostra de imagens locais como anexos; Claude pode ler as imagens da pasta de trabalho.
-- A IA deve retornar um plano com nomes **reais** das mídias e cortes por timecode. O servidor valida esses limites antes do render.
-- Para criar animações com o agente, selecione **HyperFrames** e mantenha **Agente cria motion graphics 2D/3D** marcado. O segundo passo dá ao agente permissão de editar somente o arquivo da composição no workspace; se falhar, o servidor tenta usar a composição-base.
+## 2. Conectando Agentes de IA Externos via MCP
 
-**Importante:** ChatGPT no navegador não executa comandos no seu computador. É preciso instalar Codex CLI ou Claude Code e autorizar as respectivas contas. O uso programático depende dos limites e regras das assinaturas. Não usa API keys nem créditos adicionais obrigatórios. Não há integração direta com Argon nesta versão.
+O Creative Studio **não** executa modelos de IA internamente nem exige chaves de API. Qualquer cliente compatível com MCP pode se conectar simultaneamente por **stdio** ou **Streamable HTTP**.
 
-## Ativar o HyperFrames (gratuito, local)
+### Opção A — Transporte `stdio` (Claude Desktop, Codex CLI, Cursor, etc.)
 
-Com Node.js 22+, navegador Chromium compatível e FFmpeg instalados, use:
+Adicione ao arquivo de configuração MCP do seu cliente:
 
-```powershell
-npx hyperframes doctor
-npx hyperframes skills update
+```json
+{
+  "mcpServers": {
+    "creative-studio": {
+      "command": "node",
+      "args": ["e:/Vscode/Creative-Studio/src/mcp/stdio.js"]
+    }
+  }
+}
 ```
 
-No primeiro uso, o `npx` pode baixar pacotes gratuitos. O motor renderiza composições HTML/CSS e pode precisar instalar seu navegador de renderização. A plataforma cria `workspace/projects/<projeto>/hyperframes-<job>/index.html`, chama `hyperframes lint` e `hyperframes render` localmente. A composição também pode ser aberta separadamente para correções posteriores.
+### Opção B — Transporte `Streamable HTTP`
 
-Documentação: https://github.com/heygen-com/hyperframes
+Com o servidor rodando (`npm start`), aponte seu cliente MCP compatível com Streamable HTTP para:
 
-## Transcrição de narração
+- **URL:** `http://127.0.0.1:4177/mcp`
+- Se você definir a variável de ambiente `CREATIVE_STUDIO_MCP_TOKEN`, envie o header `Authorization: Bearer <SEU_TOKEN>`.
 
-Para transcrever localmente:
+---
 
-```powershell
-python -m pip install faster-whisper
-```
+## 3. Fluxo Recomendado para Edição por Agente MCP
 
-Escolha **Transcrição local (Whisper)** e execute. Os arquivos `transcript.txt` e `transcript.srt` são salvos no workspace. Rode essa tarefa antes da edição por IA, para que o agente possa relacionar as falas com a estrutura do vídeo. A primeira execução do modelo precisa baixá-lo; depois o processamento é local. Por padrão é utilizado o modelo `small` na CPU para compatibilidade. Para configurar CUDA, é necessário instalar as dependências do CTranslate2 compatíveis com o Windows e definir `DEEPCORE_WHISPER_DEVICE=cuda`.
+Quando conectado ao Creative Studio, você pode pedir ao seu agente de IA externo em linguagem natural:
 
-## Conectar OBS para capturar os trailers
+> *"Liste meus projetos no Creative Studio, analise as mídias do projeto ativo, remova os silêncios na trilha V1, adicione legendas em CAP1, crie um card 3D de arquitetura em OV1, configure ducking na música em A2, renderize um preview e execute o QA técnico."*
 
-1. No OBS, vá em **Ferramentas → Configurações do servidor WebSocket**, ative o servidor e escolha uma senha.
-2. Crie uma cena com **Captura de Janela** apontada para a janela do Roblox/Play Test. Recorte a área de forma que só o **viewport** apareça; valide 1920×1080/16:9 e preferencialmente 60 FPS quando o PC sustentar.
-3. Inicie o servidor por um PowerShell que tenha a mesma senha configurada:
+O agente executará o seguinte ciclo determinístico pelas tools MCP:
+1. **Descoberta:** `studio_get_capabilities`, `project_list`, `project_get`, `timeline_get`.
+2. **Análise de Mídia:** `media_analyze` (waveform, cenas, silêncios e segmentos de fala ativa), `media_transcribe`, `audio_analyze_loudness`, `audio_detect_beats`.
+3. **Edição com Controle de Revisão (`expectedRevision`):** `timeline_apply_operations` para inserir/cortar clips em `v1`/`v2`, legendas em `cap1`, ou operações individuais (`timeline_add_clip`, `timeline_split_clip`, `timeline_trim_clip`, `timeline_set_transition`).
+4. **Motion Graphics 2D/3D:** `motion_list_templates` e `motion_create_composition` (com `attachToTimeline: true`).
+5. **Mixagem de Áudio:** `audio_configure_ducking`, `audio_set_clip_volume`.
+6. **Renderização e QA Técnico:** `render_preview` -> `qa_analyze_project` + `qa_analyze_export` -> ajustes finos -> `render_export`.
 
-```powershell
-cd "CAMINHO_DA_PASTA_EXTRAIDA"
-$env:OBS_PASSWORD = "SENHA_CONFIGURADA_NO_OBS"
-node server.js
-```
+---
 
-4. No Estúdio IA use **Status**, **Iniciar gravação** e **Encerrar gravação**. A conexão padrão é `ws://127.0.0.1:4455` e pode ser alterada por `OBS_WS_URL`. A senha não é armazenada no navegador.
+## 4. Usando o Editor NLE Multicamadas no Navegador
 
-**Roblox Studio MCP**: esta versão ainda **não controla o Roblox Studio diretamente**. O comando **Direção / storyboard Roblox** solicita a Codex/Claude um documento com planos e exemplos de scripts Luau; o agente precisa de uma ponte adicional (Studio MCP conectado ao ambiente do usuário, controle de estados do jogo e sincronização de captura com OBS) para executar e filmar boss fights sem intervenção.
+1. No menu lateral esquerdo, clique em **Editor NLE & MCP** (ou clique em **Abrir no Editor NLE & MCP** dentro de qualquer ficha de produção).
+2. **Coluna Esquerda (Biblioteca de Mídia):**
+   - Faça upload de vídeos (`.mp4`, `.mov`, `.mkv`, `.webm`), áudios (`.mp3`, `.wav`, `.m4a`) ou imagens.
+   - Clique em **Analisar** para extrair automaticamente cenas, silêncios e waveform.
+   - Clique em **+ V1** ou **+ V2** para enviar o arquivo diretamente para a timeline.
+   - Use **Auto-Montagem** para montar automaticamente apenas os segmentos ativos (sem silêncios) na trilha `V1`.
+3. **Coluna Central (Monitor & Controles):**
+   - Reproduza o vídeo sincronizado com a agulha da timeline ou assista ao último export renderizado.
+   - Alterne a proporção do projeto (`16:9`, `9:16`, `1:1`), divida o clip selecionado na agulha (`Split`), adicione legendas ou gere composições 2D/3D.
+4. **Coluna Direita (Inspetor, QA & MCP):**
+   - **Inspetor:** edite início na timeline, trim (`sourceIn`/`sourceOut`), duração, volume, fade-in/out, velocidade, transição, escala, posição X/Y ou texto de legenda.
+   - **QA:** rode a auditoria técnica da timeline e do último MP4 exportado.
+   - **MCP:** copie os snippets de conexão, veja as 42 tools, acompanhe o log de auditoria das chamadas feitas por agentes externos e aprove/rejeite solicitações sensíveis.
+5. **Parte Inferior (Timeline Multicamadas e Revisões):**
+   - Clique na régua de tempo para posicionar a agulha (`playhead`).
+   - Clique em qualquer clip nas 7 trilhas (`OV1`, `CAP1`, `V2`, `V1`, `A1`, `A2`, `A3`) para selecioná-lo e sincronizar com clientes MCP.
+   - Crie snapshots manuais ou restaure qualquer revisão anterior com 1 clique.
 
-## Usar o projeto original e preservar seus dados
+---
 
-O arquivo `index.html` recebido foi preservado como base. Continuam disponíveis o pipeline de ideias, roteiros, biblioteca e métricas manuais. A diferença é a nova página **Estúdio IA**. Dados dos cartões e fichas ficam em `localStorage`; uploads, jobs, composições e MP4s ficam em `workspace/` no disco.
+## 5. Captura OBS, Roblox Studio (DeepCore) e Publicação
 
-Se você já usava o HTML original pelo navegador, **abra o arquivo original, clique em Exportar e depois importe o JSON na versão local**. O localStorage de `file://` é diferente do de `http://127.0.0.1:4177`, então os dados não migram automaticamente.
-
-Não compartilhe a pasta `workspace/`: ela pode conter narrações, vídeos e transcrições privados. Faça backups periódicos da pasta e dos JSONs exportados pelo site.
-
-## O que já funciona e o que não está completo
-
-| Recurso | Situação |
-|---|---|
-| Interface e fichas existentes | Preservadas |
-| Upload, biblioteca local de mídia e preview | Implementados |
-| Fila de execução com logs e downloads | Implementada |
-| Montagem e exportação MP4 via FFmpeg | Implementada e validada com vídeo de teste |
-| Mistura de música importada | Implementada e validada com áudio de teste |
-| Transcrição local | Implementada; requer `faster-whisper` e ainda não testada no seu PC |
-| Planejamento de cortes por Codex/Claude | Integrado via CLI; requer autenticação e validação no seu PC |
-| Motion 2D/3D por agente no HyperFrames | Integrado como etapa experimental; não validado neste ambiente |
-| Captura OBS via WebSocket | Comandos implementados; requer OBS configurado; não validado no seu PC |
-| Controle automático de câmera/boss pelo Studio MCP | **Ainda não implementado na plataforma** |
-| Análise de cenas, mixagem cinematográfica avançada e auto-correção visual iterativa | **Ainda não completos** |
-| Timeline interativa tipo Premiere/Resolve | **Ainda não implementada** |
-| Publicação no YouTube / analytics automático | **Ainda não implementados** |
-
-**Conclusão:** é uma primeira versão operacional do motor local, não uma plataforma 100% autônoma e cinematográfica pronta para produção. O próximo grande passo é integrar o **Cinematic Mode** dentro do Roblox e fechar o ciclo **dirigir → capturar → editar → revisar → renderizar**, com checkpoints e intervenção humana só para aprovar.
+- **OBS Studio (`obs-websocket`):** configure `OBS_WS_URL` (padrão `ws://127.0.0.1:4455`) e `OBS_PASSWORD` para controlar gravações via `capture_obs_status`, `capture_obs_start` e `capture_obs_stop`.
+- **Roblox Studio (`DeepCore`):** use `capture_roblox_plan_shots` para gerar o módulo `CinematicDirector.luau` e o manifesto de câmera/cues dentro do projeto.
+- **Pacote de Publicação e Aprovação Humana:** `publish_prepare_package` gera metadados, capítulos a partir dos marcadores da timeline e thumbnail frame; `publish_request_approval` cria uma pendência que **exige aprovação humana explícita** na interface antes de qualquer publicação externa.

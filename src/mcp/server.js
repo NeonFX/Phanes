@@ -1,0 +1,112 @@
+'use strict';
+
+const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
+const {
+  ListToolsRequestSchema,
+  CallToolRequestSchema,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
+  ReadResourceRequestSchema,
+  ListPromptsRequestSchema,
+  GetPromptRequestSchema
+} = require('@modelcontextprotocol/sdk/types.js');
+
+const { TOOL_DEFINITIONS, executeMcpTool } = require('./tools');
+const { RESOURCE_TEMPLATES, listConcreteResources, readResourceByUri } = require('./resources');
+const { PROMPT_DEFINITIONS, getPromptByName } = require('./prompts');
+const { touchMcpSession, DEFAULT_SCOPES } = require('./security');
+
+function createMcpServerInstance(sessionMeta = {}) {
+  const server = new Server(
+    {
+      name: 'creative-studio-mcp',
+      version: '1.0.0'
+    },
+    {
+      capabilities: {
+        tools: {},
+        resources: {},
+        prompts: {}
+      }
+    }
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+    return { tools: TOOL_DEFINITIONS };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async request => {
+    const toolName = request.params?.name;
+    const toolArgs = request.params?.arguments || {};
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+
+    try {
+      const result = await executeMcpTool(toolName, toolArgs, {
+        sessionId: sessionMeta.sessionId || null,
+        clientName: sessionMeta.clientName || 'mcp-client',
+        transport: sessionMeta.transport || 'stdio',
+        scopes: sessionMeta.scopes || DEFAULT_SCOPES
+      });
+
+      // Imagens (quadros, storyboards) seguem como conteúdo de imagem do protocolo, fora do JSON de texto.
+      const { _images, ...payload } = result && typeof result === 'object' && !Array.isArray(result) ? result : { value: result };
+      const content = [{ type: 'text', text: JSON.stringify(result && typeof result === 'object' && !Array.isArray(result) ? payload : result, null, 2) }];
+      for (const img of Array.isArray(_images) ? _images.slice(0, 6) : []) {
+        if (img?.data) content.push({ type: 'image', data: img.data, mimeType: img.mimeType || 'image/jpeg' });
+      }
+      return { content };
+    } catch (err) {
+      const errorPayload = {
+        error: true,
+        code: err.code || 'MCP_TOOL_ERROR',
+        tool: toolName,
+        message: err.message || String(err),
+        expectedRevision: err.expectedRevision || undefined,
+        currentRevision: err.currentRevision || undefined,
+        errors: Array.isArray(err.errors) ? err.errors.slice(0, 30) : undefined
+      };
+      return {
+        isError: true,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(errorPayload, null, 2)
+          }
+        ]
+      };
+    }
+  });
+
+  server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+    return { resources: listConcreteResources() };
+  });
+
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => {
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+    return { resourceTemplates: RESOURCE_TEMPLATES };
+  });
+
+  server.setRequestHandler(ReadResourceRequestSchema, async request => {
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+    const uri = request.params?.uri;
+    return await readResourceByUri(uri);
+  });
+
+  server.setRequestHandler(ListPromptsRequestSchema, async () => {
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+    return { prompts: PROMPT_DEFINITIONS };
+  });
+
+  server.setRequestHandler(GetPromptRequestSchema, async request => {
+    if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
+    return getPromptByName(request.params?.name, request.params?.arguments || {});
+  });
+
+  return server;
+}
+
+module.exports = {
+  createMcpServerInstance
+};

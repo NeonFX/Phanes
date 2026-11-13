@@ -1,0 +1,945 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { storage, uid, safeId } = require('./storage');
+const compositor = require('./compositor');
+const ext = require('./timeline-ops-ext');
+
+const ASPECT_DIMENSIONS = {
+  '16:9': { '1080p': [1920, 1080], '720p': [1280, 720], '4k': [3840, 2160] },
+  '9:16': { '1080p': [1080, 1920], '720p': [720, 1280], '4k': [2160, 3840] },
+  '1:1': { '1080p': [1080, 1080], '720p': [720, 720], '4k': [2160, 2160] }
+};
+
+function resolveDimensions(aspectRatio = '16:9', resolution = '1080p') {
+  const ratioMap = ASPECT_DIMENSIONS[aspectRatio] || ASPECT_DIMENSIONS['16:9'];
+  return ratioMap[resolution] || ratioMap['1080p'];
+}
+
+function defaultTracks() {
+  const t = (id, name, type, role, index) => ({ id, name, type, role, index, muted: false, hidden: false, locked: false, volume: 1.0 });
+  return [
+    t('cap1', 'Legendas', 'caption', 'subtitles', 0),
+    t('tx1', 'Texto', 'text', 'titles', 1),
+    t('ov1', 'Sobreposição', 'overlay', 'motion', 2),
+    t('v2', 'Vídeo 2', 'video', 'broll', 3),
+    t('v1', 'Vídeo principal', 'video', 'main', 4),
+    t('a1', 'Áudio / Voz', 'audio', 'voice', 5),
+    t('a2', 'Música', 'audio', 'music', 6),
+    t('a3', 'Efeitos sonoros', 'audio', 'sfx', 7)
+  ];
+}
+
+function defaultTransform(overrides = {}) {
+  return {
+    scale: Number.isFinite(+overrides.scale) ? Math.max(0.05, Math.min(8, +overrides.scale)) : 1.0,
+    x: Number.isFinite(+overrides.x) ? +overrides.x : 0,
+    y: Number.isFinite(+overrides.y) ? +overrides.y : 0,
+    rotation: Number.isFinite(+overrides.rotation) ? +overrides.rotation : 0,
+    opacity: Number.isFinite(+overrides.opacity) ? Math.max(0, Math.min(1, +overrides.opacity)) : 1.0,
+    cropTop: Math.max(0, Math.min(0.9, Number(overrides.cropTop) || 0)),
+    cropBottom: Math.max(0, Math.min(0.9, Number(overrides.cropBottom) || 0)),
+    cropLeft: Math.max(0, Math.min(0.9, Number(overrides.cropLeft) || 0)),
+    cropRight: Math.max(0, Math.min(0.9, Number(overrides.cropRight) || 0)),
+    fit: ['contain', 'cover', 'fill'].includes(overrides.fit) ? overrides.fit : 'contain'
+  };
+}
+
+function defaultTransition(overrides = {}) {
+  return ext.normTransition(overrides);
+}
+
+function defaultAudioProps(overrides = {}) {
+  return {
+    volume: Number.isFinite(+overrides.volume) ? Math.max(0, Math.min(3.0, +overrides.volume)) : 1.0,
+    muted: Boolean(overrides.muted),
+    fadeIn: Math.max(0, Math.min(10, Number(overrides.fadeIn) || 0)),
+    fadeOut: Math.max(0, Math.min(10, Number(overrides.fadeOut) || 0)),
+    pan: Math.max(-1, Math.min(1, Number(overrides.pan) || 0))
+  };
+}
+
+function roundTime(v) {
+  return Math.max(0, Math.round((Number(v) || 0) * 1000) / 1000);
+}
+
+class RevisionConflictError extends Error {
+  constructor(expectedRevision, currentRevision) {
+    super(`Conflito de revisão na timeline: esperado "${expectedRevision}", mas a revisão atual é "${currentRevision}". Recarregue a timeline antes de aplicar novas alterações.`);
+    this.name = 'RevisionConflictError';
+    this.code = 'REVISION_CONFLICT';
+    this.expectedRevision = expectedRevision;
+    this.currentRevision = currentRevision;
+  }
+}
+
+class TimelineEngine {
+  getTimelineFilePath(projectId) {
+    const paths = storage.projectPaths(projectId);
+    return path.join(paths.timeline, 'timeline.json');
+  }
+
+  normalizeRevisionId(revisionId) {
+    if (revisionId === undefined || revisionId === null || revisionId === '') return null;
+    const str = String(revisionId).trim();
+    if (/^\d+$/.test(str)) return `revision-${str}`;
+    return safeId(str);
+  }
+
+  getRevisionFilePath(projectId, revisionId) {
+    const paths = storage.projectPaths(projectId);
+    const cleanRev = this.normalizeRevisionId(revisionId);
+    if (!cleanRev) throw new Error(`Revisão inválida: ${revisionId}`);
+    return path.join(paths.revisions, `${cleanRev}.json`);
+  }
+
+  createInitialTimeline(projectId) {
+    const proj = storage.getProject(projectId);
+    const aspectRatio = proj?.format || '16:9';
+    const resolution = proj?.resolution || '1080p';
+    const [width, height] = resolveDimensions(aspectRatio, resolution);
+
+    const timeline = {
+      projectId,
+      revision: 'revision-1',
+      revisionNumber: 1,
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'system-init',
+      lastSummary: 'Timeline inicial criada',
+      settings: {
+        aspectRatio,
+        resolution,
+        width,
+        height,
+        fps: proj?.fps || 30,
+        backgroundColor: '#0a0a09',
+        audioDucking: {
+          enabled: false,
+          voiceTrackId: 'a1',
+          musicTrackId: 'a2',
+          thresholdDb: -24,
+          reductionDb: -15,
+          attackMs: 80,
+          releaseMs: 350
+        }
+      },
+      tracks: defaultTracks(),
+      clips: [],
+      markers: [],
+      history: { undo: [], redo: [] },
+      duration: 0
+    };
+
+    // Migrate legacy edit-plan.json if it exists in the project folder
+    const paths = storage.projectPaths(projectId);
+    const legacyPlanPath = path.join(paths.base, 'edit-plan.json');
+    if (fs.existsSync(legacyPlanPath)) {
+      try {
+        const legacyPlan = JSON.parse(fs.readFileSync(legacyPlanPath, 'utf8'));
+        if (Array.isArray(legacyPlan.clips) && legacyPlan.clips.length) {
+          let cursor = 0;
+          for (const [i, rawClip] of legacyPlan.clips.entries()) {
+            const dur = Math.max(0.2, Number(rawClip.duration) || 3);
+            const inPt = Math.max(0, Number(rawClip.start) || 0);
+            timeline.clips.push({
+              id: `clip-${i + 1}`,
+              trackId: 'v1',
+              type: 'media',
+              mediaName: rawClip.file,
+              label: rawClip.caption || rawClip.file,
+              start: roundTime(cursor),
+              duration: roundTime(dur),
+              inPoint: roundTime(inPt),
+              outPoint: roundTime(inPt + dur),
+              speed: 1.0,
+              transform: defaultTransform(),
+              transitionIn: defaultTransition(),
+              transitionOut: defaultTransition(),
+              audio: defaultAudioProps(),
+              notes: 'Migrado de edit-plan.json'
+            });
+            if (rawClip.caption) {
+              timeline.clips.push({
+                id: `cap-${i + 1}`,
+                trackId: 'cap1',
+                type: 'caption',
+                text: String(rawClip.caption),
+                label: String(rawClip.caption).slice(0, 40),
+                start: roundTime(cursor),
+                duration: roundTime(Math.min(dur, 3.5)),
+                inPoint: 0,
+                outPoint: roundTime(Math.min(dur, 3.5)),
+                speed: 1.0,
+                transform: defaultTransform(),
+                transitionIn: defaultTransition({ type: 'fade', duration: 0.2 }),
+                transitionOut: defaultTransition({ type: 'fade', duration: 0.2 }),
+                audio: defaultAudioProps({ muted: true }),
+                style: { preset: 'cinematic-gold', fontSize: 44, primaryColor: '#f3f0e9', accentColor: '#eeb879' }
+              });
+            }
+            cursor += dur;
+          }
+        }
+      } catch {}
+    }
+
+    this.recomputeDuration(timeline);
+    this.saveTimelineToDisk(projectId, timeline, { saveRevisionSnapshot: true });
+    return timeline;
+  }
+
+  getTimeline(projectId) {
+    const id = safeId(projectId);
+    if (!id) throw new Error(`ID de projeto inválido: ${projectId}`);
+    const file = this.getTimelineFilePath(id);
+    if (!fs.existsSync(file)) {
+      return this.createInitialTimeline(id);
+    }
+    try {
+      const timeline = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!timeline.history) timeline.history = { undo: [], redo: [] };
+      if (!Array.isArray(timeline.markers)) timeline.markers = [];
+      this.recomputeDuration(timeline);
+      return timeline;
+    } catch (err) {
+      throw new Error(`Falha ao ler timeline do projeto ${id}: ${err.message}`);
+    }
+  }
+
+  recomputeDuration(timeline) {
+    let maxEnd = 0;
+    for (const clip of timeline.clips || []) {
+      clip.start = roundTime(clip.start);
+      clip.duration = Math.max(0.05, roundTime(clip.duration));
+      clip.inPoint = roundTime(clip.inPoint);
+      clip.outPoint = roundTime(clip.inPoint + compositor.sourceSpan(clip));
+      const end = roundTime(clip.start + clip.duration);
+      if (end > maxEnd) maxEnd = end;
+    }
+    timeline.clips.sort((a, b) => a.start - b.start || String(a.id).localeCompare(String(b.id)));
+    if (Array.isArray(timeline.markers)) {
+      timeline.markers.sort((a, b) => a.time - b.time);
+    }
+    timeline.duration = roundTime(maxEnd);
+    return timeline;
+  }
+
+  saveTimelineToDisk(projectId, timeline, opts = { saveRevisionSnapshot: true }) {
+    const id = safeId(projectId);
+    const file = this.getTimelineFilePath(id);
+    this.recomputeDuration(timeline);
+
+    const tmpFile = `${file}.${process.pid}.${Date.now()}.tmp`;
+    const serialized = JSON.stringify(timeline, null, 2);
+    fs.writeFileSync(tmpFile, serialized, 'utf8');
+    fs.renameSync(tmpFile, file);
+
+    if (opts.saveRevisionSnapshot) {
+      const revFile = this.getRevisionFilePath(id, timeline.revision);
+      const snapshot = {
+        revision: timeline.revision,
+        revisionNumber: timeline.revisionNumber,
+        projectId: id,
+        savedAt: timeline.updatedAt,
+        updatedBy: timeline.updatedBy || 'local',
+        summary: timeline.lastSummary || '',
+        duration: timeline.duration,
+        clipCount: timeline.clips.length,
+        timeline
+      };
+      fs.writeFileSync(revFile, JSON.stringify(snapshot, null, 2), 'utf8');
+    }
+
+    return timeline;
+  }
+
+  getSelectionContext(projectId, customRange = null) {
+    const timeline = this.getTimeline(projectId);
+    const editorCtx = storage.getEditorContext(projectId);
+    const range = customRange || editorCtx?.selectedRange || null;
+    const selectedClipIds = new Set(editorCtx?.selectedClipIds || []);
+
+    let overlappingClips = [];
+    if (range && Number.isFinite(+range.start) && Number.isFinite(+range.end) && +range.end > +range.start) {
+      const rStart = +range.start;
+      const rEnd = +range.end;
+      overlappingClips = timeline.clips.filter(c => {
+        const cEnd = c.start + c.duration;
+        return c.start < rEnd && cEnd > rStart;
+      });
+    } else if (selectedClipIds.size > 0) {
+      overlappingClips = timeline.clips.filter(c => selectedClipIds.has(c.id));
+    }
+
+    const activeTracks = timeline.tracks.filter(t => overlappingClips.some(c => c.trackId === t.id));
+    const markersInRange = range
+      ? timeline.markers.filter(m => m.time >= +range.start && m.time <= +range.end)
+      : timeline.markers;
+
+    return {
+      projectId,
+      revision: timeline.revision,
+      duration: timeline.duration,
+      settings: timeline.settings,
+      playheadTime: editorCtx?.playheadTime || 0,
+      selectedRange: range,
+      selectedClipIds: [...selectedClipIds],
+      selectedTrackId: editorCtx?.selectedTrackId || null,
+      notes: editorCtx?.notes || '',
+      overlappingClips,
+      activeTracks,
+      markersInRange,
+      recentHistory: this.getHistory(projectId).slice(0, 8)
+    };
+  }
+
+  executeSingleOperation(timeline, rawOp) {
+    if (!rawOp || typeof rawOp !== 'object') {
+      throw new Error('Operação de timeline inválida');
+    }
+    const opAliasMap = {
+      add_clip: 'addClip',
+      add_media: 'addMedia',
+      split_clip: 'splitClip',
+      trim_clip: 'trimClip',
+      move_clip: 'moveClip',
+      delete_clip: 'deleteClip',
+      ripple_delete: 'rippleDelete',
+      set_transform: 'setTransform',
+      set_transition: 'setTransition',
+      set_audio: 'setAudio',
+      configure_ducking: 'configureDucking',
+      add_captions: 'addCaptions',
+      add_marker: 'addMarker',
+      remove_marker: 'removeMarker',
+      clear_track: 'clearTrack',
+      pack_track: 'packTrack',
+      set_settings: 'setSettings',
+      add_track: 'addTrack',
+      update_track: 'updateTrack',
+      add_text: 'addText', set_clip: 'setClip', set_volume: 'setVolume', set_speed: 'setSpeed', set_speed_ramp: 'setSpeedRamp',
+      set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects',
+      duplicate_clip: 'duplicateClip', delete_clips: 'deleteClips', trim_edge: 'trimEdge', freeze_frame: 'freezeFrame',
+      detach_audio: 'detachAudio', add_transition: 'addTransition', remove_transition: 'removeTransition',
+      set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
+      apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
+      remove_track: 'removeTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips'
+    };
+    const rawType = rawOp.type || rawOp.op;
+    const normalizedType = opAliasMap[rawType] || rawType;
+    const nested = rawOp.clip || rawOp.marker || {};
+    const op = {
+      ...nested,
+      ...rawOp,
+      type: normalizedType,
+      mediaName: rawOp.mediaName || rawOp.mediaId || nested.mediaName || nested.mediaId || rawOp.file || nested.file,
+      start: rawOp.start ?? rawOp.startTime ?? nested.start ?? nested.startTime,
+      inPoint: rawOp.inPoint ?? rawOp.sourceIn ?? nested.inPoint ?? nested.sourceIn,
+      outPoint: rawOp.outPoint ?? rawOp.sourceOut ?? nested.outPoint ?? nested.sourceOut,
+      replaceExisting: rawOp.replaceExisting ?? rawOp.clearExisting
+    };
+    if (!op.type) {
+      throw new Error('Operação de timeline inválida: campo "type" ausente');
+    }
+
+    switch (op.type) {
+      case 'setSettings': {
+        if (op.aspectRatio && ['16:9', '9:16', '1:1'].includes(op.aspectRatio)) {
+          timeline.settings.aspectRatio = op.aspectRatio;
+        }
+        if (op.resolution && ['1080p', '720p', '4k'].includes(op.resolution)) {
+          timeline.settings.resolution = op.resolution;
+        }
+        const [w, h] = resolveDimensions(timeline.settings.aspectRatio, timeline.settings.resolution);
+        const prevW = timeline.settings.width;
+        const prevH = timeline.settings.height;
+        timeline.settings.width = Number(op.width) || w;
+        timeline.settings.height = Number(op.height) || h;
+        if (prevW && prevH && (prevW !== timeline.settings.width || prevH !== timeline.settings.height)) {
+          // mantém a posição relativa dos elementos ao mudar proporção/resolução
+          const kx = timeline.settings.width / prevW;
+          const ky = timeline.settings.height / prevH;
+          const kText = Math.min(timeline.settings.width, timeline.settings.height) / Math.min(prevW, prevH);
+          for (const c of timeline.clips) {
+            if (c.transform) { c.transform.x = Math.round((c.transform.x || 0) * kx); c.transform.y = Math.round((c.transform.y || 0) * ky); }
+            for (const k of c.keyframes?.x || []) k.v = Math.round(k.v * kx);
+            for (const k of c.keyframes?.y || []) k.v = Math.round(k.v * ky);
+            if ((c.type === 'text' || c.type === 'caption') && c.style && kText !== 1) {
+              for (const key of ['fontSize', 'letterSpacing', 'bgPadding', 'bgRadius', 'strokeWidth', 'shadowBlur', 'shadowX', 'shadowY']) {
+                if (c.style[key]) c.style[key] = Math.round(c.style[key] * kText * 100) / 100;
+              }
+            }
+          }
+        }
+        if (op.fps && [24, 30, 60].includes(Number(op.fps))) {
+          timeline.settings.fps = Number(op.fps);
+        }
+        if (op.backgroundColor) {
+          timeline.settings.backgroundColor = String(op.backgroundColor).slice(0, 20);
+        }
+        return `Configurações atualizadas (${timeline.settings.aspectRatio} ${timeline.settings.width}x${timeline.settings.height} @ ${timeline.settings.fps}fps)`;
+      }
+
+      case 'addTrack': {
+        const trackType = ['video', 'overlay', 'caption', 'audio'].includes(op.trackType || op.kind)
+          ? (op.trackType || op.kind)
+          : 'video';
+        const trackId = safeId(op.trackId || op.id) || uid(trackType.slice(0, 2));
+        if (timeline.tracks.some(t => t.id === trackId)) {
+          throw new Error(`Faixa "${trackId}" já existe na timeline`);
+        }
+        const newTrack = {
+          id: trackId,
+          name: String(op.name || `Faixa ${trackId.toUpperCase()}`).slice(0, 80),
+          type: trackType,
+          role: String(op.role || trackType).slice(0, 30),
+          index: timeline.tracks.length,
+          muted: Boolean(op.muted),
+          hidden: Boolean(op.hidden),
+          locked: Boolean(op.locked),
+          volume: Number.isFinite(+op.volume) ? Math.max(0, Math.min(2, +op.volume)) : 1.0
+        };
+        timeline.tracks.push(newTrack);
+        return `Faixa "${newTrack.name}" (${newTrack.id}) adicionada`;
+      }
+
+      case 'updateTrack': {
+        const track = timeline.tracks.find(t => t.id === op.trackId);
+        if (!track) throw new Error(`Faixa não encontrada: ${op.trackId}`);
+        if (op.name !== undefined) track.name = String(op.name).slice(0, 80);
+        if (op.muted !== undefined) track.muted = Boolean(op.muted);
+        if (op.hidden !== undefined) track.hidden = Boolean(op.hidden);
+        if (op.locked !== undefined) track.locked = Boolean(op.locked);
+        if (op.volume !== undefined) track.volume = Math.max(0, Math.min(2.5, Number(op.volume) || 0));
+        return `Faixa "${track.id}" atualizada`;
+      }
+
+      case 'addClip':
+      case 'addMedia': {
+        const trackId = op.trackId || (op.clipType === 'audio' ? 'a1' : op.clipType === 'caption' ? 'cap1' : op.clipType === 'composition' ? 'ov1' : 'v1');
+        const track = timeline.tracks.find(t => t.id === trackId);
+        if (!track) throw new Error(`Faixa de destino não encontrada: ${trackId}`);
+        if (track.locked) throw new Error(`A faixa "${track.name}" está bloqueada para edição`);
+
+        let start = op.start;
+        if (start === undefined || start === null || start === 'end') {
+          const trackClips = timeline.clips.filter(c => c.trackId === trackId);
+          start = trackClips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+        }
+        start = roundTime(start);
+        const inPoint = roundTime(op.inPoint ?? op.mediaStart ?? 0);
+        const duration = Math.max(0.1, roundTime(op.duration ?? 4.0));
+        const speed = Math.max(0.1, Math.min(8.0, Number(op.speed) || 1.0));
+        const mediaName = op.mediaName || op.file || null;
+        const info = mediaName ? this.lookupMedia(timeline.projectId, mediaName) : null;
+        if (mediaName && track.type === 'audio' && info && !info.audio) throw new Error(`A mídia "${mediaName}" não possui áudio`);
+        if (mediaName && track.type !== 'audio' && info && !info.video && !info.isImage) throw new Error(`A mídia "${mediaName}" é somente áudio; use uma faixa de áudio`);
+        if (op.text && track.type === 'audio') throw new Error('Texto não pode ser inserido em faixa de áudio');
+        if (op.ripple || op.insert) {
+          for (const c of timeline.clips) {
+            if (c.trackId === trackId && c.start >= start - 0.0005) c.start = roundTime(c.start + duration);
+          }
+        }
+
+        const clip = {
+          id: safeId(op.clipId || op.id) || uid('clip'),
+          trackId,
+          type: track.type === 'audio' ? 'audio' : (op.clipType && op.clipType !== 'audio' ? op.clipType : (op.compositionId ? 'composition' : op.text ? 'caption' : 'media')),
+          mediaName,
+          mediaKind: track.type === 'audio' ? 'audio' : info?.isImage ? 'image' : mediaName ? 'video' : undefined,
+          mediaDuration: info && !info.isImage ? info.duration : undefined,
+          mediaWidth: info?.width || undefined,
+          mediaHeight: info?.height || undefined,
+          compositionId: op.compositionId || null,
+          text: op.text !== undefined ? String(op.text).slice(0, 500) : undefined,
+          label: String(op.label || op.text || op.mediaName || op.file || op.compositionId || 'Clipe').slice(0, 100),
+          start,
+          duration,
+          inPoint,
+          outPoint: roundTime(inPoint + duration * speed),
+          speed,
+          transform: defaultTransform(op.transform || op),
+          transitionIn: defaultTransition(op.transitionIn || (op.transition ? { type: op.transition, duration: op.transitionDuration } : {})),
+          transitionOut: defaultTransition(op.transitionOut || {}),
+          audio: defaultAudioProps(op.audio || { volume: op.volume, muted: op.muted, fadeIn: op.fadeIn, fadeOut: op.fadeOut }),
+          style: op.style || {},
+          keyframes: {},
+          notes: String(op.notes || '').slice(0, 300)
+        };
+        const extra = {};
+        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey']) if (op[k] !== undefined) extra[k] = op[k];
+        if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
+        if (clip.mediaKind && clip.mediaKind !== 'image') {
+          const max = ext.maxDurationFor(clip);
+          if (clip.duration > max) clip.duration = roundTime(max);
+        }
+
+        timeline.clips.push(clip);
+        return `Clipe "${clip.label}" (${clip.id}) inserido na faixa ${trackId} em ${clip.start}s`;
+      }
+
+      case 'split':
+      case 'splitClip': {
+        const idx = timeline.clips.findIndex(c => c.id === op.clipId);
+        if (idx === -1) throw new Error(`Clipe não encontrado para corte (split): ${op.clipId}`);
+        const clip = timeline.clips[idx];
+        const splitTime = Number(op.at ?? op.splitTime);
+        if (!Number.isFinite(splitTime)) throw new Error('Parâmetro "at" (instante na timeline em segundos) é obrigatório para split');
+
+        const splitTrack = timeline.tracks.find(t => t.id === clip.trackId);
+        if (splitTrack?.locked) throw new Error(`A faixa "${splitTrack.name}" está bloqueada para edição`);
+        const secondClip = ext.splitClipAt(timeline, clip, splitTime, op.newClipId);
+        return `Clipe "${clip.id}" dividido em ${splitTime}s → novo clipe "${secondClip.id}"`;
+      }
+
+      case 'trim':
+      case 'trimClip': {
+        const clip = timeline.clips.find(c => c.id === op.clipId);
+        if (!clip) throw new Error(`Clipe não encontrado para trim: ${op.clipId}`);
+        if (op.inPoint !== undefined) clip.inPoint = Math.max(0, roundTime(op.inPoint));
+        if (op.start !== undefined) clip.start = Math.max(0, roundTime(op.start));
+        if (op.duration !== undefined) {
+          clip.duration = Math.max(0.1, roundTime(op.duration));
+        } else if (op.outPoint !== undefined) {
+          const outPt = Math.max(clip.inPoint + 0.1, roundTime(op.outPoint));
+          clip.duration = roundTime((outPt - clip.inPoint) / (Number(clip.speed) || 1));
+        }
+        if (op.speed !== undefined) {
+          clip.speed = Math.max(0.1, Math.min(8.0, Number(op.speed) || 1.0));
+        }
+        clip.outPoint = roundTime(clip.inPoint + clip.duration * (Number(clip.speed) || 1));
+        return `Trim aplicado ao clipe "${clip.id}" (start=${clip.start}s, in=${clip.inPoint}s, dur=${clip.duration}s)`;
+      }
+
+      case 'move':
+      case 'moveClip': {
+        const clip = timeline.clips.find(c => c.id === op.clipId);
+        if (!clip) throw new Error(`Clipe não encontrado para mover: ${op.clipId}`);
+        const prevTrackId = clip.trackId;
+        const prevStart = clip.start;
+        if (op.trackId !== undefined) {
+          const dstTrack = timeline.tracks.find(t => t.id === op.trackId);
+          if (!dstTrack) throw new Error(`Faixa de destino não encontrada: ${op.trackId}`);
+          if (dstTrack.locked) throw new Error(`Faixa "${dstTrack.name}" está bloqueada`);
+          clip.trackId = dstTrack.id;
+        }
+        const srcTrack = timeline.tracks.find(t => t.id === prevTrackId);
+        if (srcTrack?.locked) throw new Error(`Faixa "${srcTrack.name}" está bloqueada`);
+        const dst = timeline.tracks.find(t => t.id === clip.trackId);
+        if ((clip.type === 'audio') !== (dst.type === 'audio')) {
+          throw new Error(clip.type === 'audio' ? 'Clipes de áudio só podem ficar em faixas de áudio' : 'Clipes visuais não podem ser movidos para faixas de áudio');
+        }
+        if (op.rippleSource) {
+          for (const c of timeline.clips) {
+            if (c.id !== clip.id && c.trackId === prevTrackId && c.start >= prevStart + clip.duration - 0.0005) c.start = roundTime(c.start - clip.duration);
+          }
+        }
+        if (op.start !== undefined) {
+          clip.start = Math.max(0, roundTime(op.start));
+        }
+        if (op.insert) {
+          const others = ext.trackClips(timeline, clip.trackId, clip.id);
+          let at = clip.start;
+          const hit = others.find(o => at > o.start + 0.0005 && at < o.start + o.duration - 0.0005);
+          if (hit) at = at < hit.start + hit.duration / 2 ? hit.start : roundTime(hit.start + hit.duration);
+          for (const o of others) if (o.start >= at - 0.0005) o.start = roundTime(o.start + clip.duration);
+          clip.start = roundTime(at);
+        }
+        return `Clipe "${clip.id}" movido para faixa ${clip.trackId} em ${clip.start}s`;
+      }
+
+      case 'delete':
+      case 'deleteClip':
+      case 'rippleDelete': {
+        const idx = timeline.clips.findIndex(c => c.id === op.clipId);
+        if (idx === -1) throw new Error(`Clipe não encontrado para exclusão: ${op.clipId}`);
+        const [removed] = timeline.clips.splice(idx, 1);
+        const ripple = op.type === 'rippleDelete' || Boolean(op.ripple);
+        if (ripple) {
+          for (const c of timeline.clips) {
+            if (c.trackId === removed.trackId && c.start >= removed.start) {
+              c.start = Math.max(0, roundTime(c.start - removed.duration));
+            }
+          }
+        }
+        return `Clipe "${removed.id}" removido${ripple ? ' (com ripple)' : ''}`;
+      }
+
+      case 'setTransform': {
+        const clip = timeline.clips.find(c => c.id === op.clipId);
+        if (!clip) throw new Error(`Clipe não encontrado para transformação: ${op.clipId}`);
+        clip.transform = defaultTransform({
+          ...clip.transform,
+          ...(op.transform || op)
+        });
+        return `Transformação atualizada em "${clip.id}" (scale=${clip.transform.scale}, x=${clip.transform.x}, y=${clip.transform.y}, rot=${clip.transform.rotation}°)`;
+      }
+
+      case 'setTransition': {
+        const clip = timeline.clips.find(c => c.id === op.clipId);
+        if (!clip) throw new Error(`Clipe não encontrado para transição: ${op.clipId}`);
+        const side = op.side === 'out' ? 'transitionOut' : 'transitionIn';
+        clip[side] = defaultTransition({
+          type: op.transitionType || op.transition || op.kind || 'fade',
+          duration: op.duration ?? 0.5
+        });
+        return `Transição (${clip[side].type}, ${clip[side].duration}s) aplicada em "${clip.id}"`;
+      }
+
+      case 'setAudio': {
+        const clip = timeline.clips.find(c => c.id === op.clipId);
+        if (!clip) throw new Error(`Clipe não encontrado para ajuste de áudio: ${op.clipId}`);
+        clip.audio = defaultAudioProps({
+          ...clip.audio,
+          ...(op.audio || op)
+        });
+        return `Áudio ajustado em "${clip.id}" (vol=${clip.audio.volume}, fadeIn=${clip.audio.fadeIn}s, fadeOut=${clip.audio.fadeOut}s)`;
+      }
+
+      case 'configureDucking': {
+        timeline.settings.audioDucking = {
+          ...timeline.settings.audioDucking,
+          enabled: op.enabled !== undefined ? Boolean(op.enabled) : true,
+          voiceTrackId: op.voiceTrackId || timeline.settings.audioDucking?.voiceTrackId || 'a1',
+          musicTrackId: op.musicTrackId || timeline.settings.audioDucking?.musicTrackId || 'a2',
+          thresholdDb: Number.isFinite(+op.thresholdDb) ? +op.thresholdDb : -24,
+          reductionDb: Number.isFinite(+op.reductionDb) ? +op.reductionDb : -15,
+          attackMs: Number.isFinite(+op.attackMs) ? +op.attackMs : 80,
+          releaseMs: Number.isFinite(+op.releaseMs) ? +op.releaseMs : 350
+        };
+        return `Ducking automático configurado (enabled=${timeline.settings.audioDucking.enabled}, reduction=${timeline.settings.audioDucking.reductionDb}dB)`;
+      }
+
+      case 'addCaptions': {
+        const trackId = op.trackId || 'cap1';
+        if (!timeline.tracks.some(t => t.id === trackId)) {
+          this.executeSingleOperation(timeline, { type: 'addTrack', trackId, name: 'Legendas', trackType: 'caption' });
+        }
+        if (op.replaceExisting) {
+          timeline.clips = timeline.clips.filter(c => c.trackId !== trackId);
+        }
+        const items = Array.isArray(op.captions) ? op.captions : [];
+        let added = 0;
+        for (const item of items) {
+          const text = String(item.text || '').trim();
+          if (!text) continue;
+          const start = Math.max(0, roundTime(item.start ?? item.startTime ?? 0));
+          const duration = Math.max(0.2, roundTime(item.duration ?? (item.end ? item.end - (item.start ?? item.startTime ?? 0) : 2.5)));
+          const before = timeline.clips.length;
+          ext.executeExtendedOperation(this, timeline, {
+            type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration,
+            preset: ['caption', 'highlight', 'minimal'].includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : 'caption',
+            style: { ...(op.style || {}), ...(item.style || {}), ...(op.fontFamily ? { fontFamily: op.fontFamily } : {}), ...(op.fontSize ? { fontSize: op.fontSize } : {}), ...(op.primaryColor ? { color: op.primaryColor } : {}) },
+            transform: item.transform || op.transform
+          });
+          if (op.sourceMedia && timeline.clips.length > before) timeline.clips[timeline.clips.length - 1].sourceMedia = String(op.sourceMedia).slice(0, 140);
+          added++;
+        }
+        return `${added} legenda(s) inserida(s) na faixa ${trackId}`;
+      }
+
+      case 'addMarker': {
+        const marker = {
+          id: safeId(op.markerId || op.id) || uid('mk'),
+          time: Math.max(0, roundTime(op.time ?? op.at ?? 0)),
+          duration: Math.max(0, roundTime(op.duration ?? 0)),
+          label: String(op.label || op.name || 'Marcador').slice(0, 100),
+          color: String(op.color || '#eeb879').slice(0, 20),
+          category: String(op.category || 'editorial').slice(0, 30)
+        };
+        timeline.markers.push(marker);
+        return `Marcador "${marker.label}" adicionado em ${marker.time}s`;
+      }
+
+      case 'removeMarker': {
+        const idx = timeline.markers.findIndex(m => m.id === op.markerId);
+        if (idx === -1) throw new Error(`Marcador não encontrado: ${op.markerId}`);
+        timeline.markers.splice(idx, 1);
+        return `Marcador "${op.markerId}" removido`;
+      }
+
+      case 'clearTrack': {
+        const trackId = op.trackId;
+        const before = timeline.clips.length;
+        timeline.clips = timeline.clips.filter(c => c.trackId !== trackId);
+        return `Faixa "${trackId}" limpa (${before - timeline.clips.length} clipes removidos)`;
+      }
+
+      case 'packTrack': {
+        const trackId = op.trackId || 'v1';
+        const trackClips = timeline.clips.filter(c => c.trackId === trackId).sort((a, b) => a.start - b.start);
+        let cursor = 0;
+        for (const c of trackClips) {
+          c.start = roundTime(cursor);
+          cursor += c.duration;
+        }
+        return `Faixa "${trackId}" compactada sem buracos (${trackClips.length} clipes)`;
+      }
+
+      default: {
+        const msg = ext.executeExtendedOperation(this, timeline, op);
+        if (msg !== undefined) return msg;
+        throw new Error(`Tipo de operação de timeline desconhecido: "${op.type}"`);
+      }
+    }
+  }
+
+  applyOperations(projectId, operations = [], options = {}) {
+    if (!Array.isArray(operations) || operations.length === 0) {
+      throw new Error('A lista "operations" deve conter pelo menos uma operação');
+    }
+
+    const current = this.getTimeline(projectId);
+    const expectedNorm = this.normalizeRevisionId(options.expectedRevision);
+    if (expectedNorm && expectedNorm !== current.revision) {
+      throw new RevisionConflictError(options.expectedRevision, current.revision);
+    }
+
+    // Work on an isolated deep clone for full transactional atomicity
+    const working = JSON.parse(JSON.stringify(current));
+    const appliedSummaries = [];
+
+    for (let i = 0; i < operations.length; i++) {
+      try {
+        const msg = this.executeSingleOperation(working, operations[i]);
+        appliedSummaries.push(msg);
+      } catch (err) {
+        throw new Error(`Erro transacional na operação #${i + 1} (${operations[i]?.type || 'unknown'}): ${err.message}. Nenhuma alteração foi persistida.`);
+      }
+    }
+
+    working.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
+    working.revision = `revision-${working.revisionNumber}`;
+    working.updatedAt = new Date().toISOString();
+    working.updatedBy = options.client || 'mcp-client';
+    working.lastSummary = options.summary || appliedSummaries.slice(0, 3).join(' · ');
+    const hist = current.history || { undo: [], redo: [] };
+    working.history = { undo: [...(hist.undo || []), Number(current.revisionNumber) || 1].slice(-150), redo: [] };
+
+    this.saveTimelineToDisk(projectId, working, { saveRevisionSnapshot: true });
+    this.pruneRevisions(projectId, working);
+
+    storage.recordAudit({
+      client: options.client || 'mcp-client',
+      transport: options.transport || 'core',
+      tool: options.tool || 'timeline_apply_operations',
+      projectId,
+      status: 'ok',
+      summary: working.lastSummary,
+      revisionBefore: current.revision,
+      revisionAfter: working.revision
+    });
+
+    return {
+      ok: true,
+      projectId,
+      previousRevision: current.revision,
+      revision: working.revision,
+      operationsApplied: appliedSummaries.length,
+      summaries: appliedSummaries,
+      duration: working.duration,
+      timeline: working
+    };
+  }
+
+  lookupMedia(projectId, mediaName) {
+    try {
+      const { mediaService } = require('./media-service');
+      return mediaService.lookupMediaSync(projectId, mediaName);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Desfaz (direction=-1) ou refaz (direction=+1) a última alteração usando os snapshots de revisão. */
+  stepHistory(projectId, direction, options = {}) {
+    const current = this.getTimeline(projectId);
+    const hist = current.history || { undo: [], redo: [] };
+    const from = direction < 0 ? [...(hist.undo || [])] : [...(hist.redo || [])];
+    if (!from.length) throw new Error(direction < 0 ? 'Nada para desfazer' : 'Nada para refazer');
+    const targetNumber = from.pop();
+    let snapshot;
+    try {
+      snapshot = this.getRevisionSnapshot(projectId, `revision-${targetNumber}`);
+    } catch {
+      throw new Error('O histórico desta alteração não está mais disponível');
+    }
+    const restored = JSON.parse(JSON.stringify(snapshot.timeline));
+    const other = direction < 0 ? [...(hist.redo || [])] : [...(hist.undo || [])];
+    other.push(Number(current.revisionNumber) || 1);
+    restored.history = direction < 0 ? { undo: from, redo: other.slice(-150) } : { undo: other.slice(-150), redo: from };
+    restored.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
+    restored.revision = `revision-${restored.revisionNumber}`;
+    restored.updatedAt = new Date().toISOString();
+    restored.updatedBy = options.client || 'local';
+    restored.lastSummary = `${direction < 0 ? 'Desfazer' : 'Refazer'}: ${direction < 0 ? (current.lastSummary || '') : (snapshot.summary || '')}`.slice(0, 200);
+    this.saveTimelineToDisk(projectId, restored, { saveRevisionSnapshot: true });
+    storage.recordAudit({
+      client: options.client || 'local', transport: options.transport || 'core', tool: direction < 0 ? 'timeline_undo' : 'timeline_redo',
+      projectId, status: 'ok', summary: restored.lastSummary, revisionBefore: current.revision, revisionAfter: restored.revision
+    });
+    return {
+      ok: true, projectId, previousRevision: current.revision, revision: restored.revision, summary: restored.lastSummary,
+      canUndo: restored.history.undo.length > 0, canRedo: restored.history.redo.length > 0, timeline: restored
+    };
+  }
+
+  undo(projectId, options = {}) { return this.stepHistory(projectId, -1, options); }
+  redo(projectId, options = {}) { return this.stepHistory(projectId, +1, options); }
+
+  /** Mantém o diretório de revisões enxuto: preserva as 120 mais recentes e as referenciadas por undo/redo. */
+  pruneRevisions(projectId, timeline) {
+    if ((Number(timeline.revisionNumber) || 0) % 20 !== 0) return;
+    try {
+      const paths = storage.projectPaths(projectId);
+      const keep = new Set([...(timeline.history?.undo || []), ...(timeline.history?.redo || []), 1]);
+      const min = timeline.revisionNumber - 120;
+      for (const file of fs.readdirSync(paths.revisions)) {
+        const m = /^revision-(\d+)\.json$/.exec(file);
+        if (m && +m[1] < min && !keep.has(+m[1])) fs.rmSync(path.join(paths.revisions, file), { force: true });
+      }
+    } catch {}
+  }
+
+  getHistory(projectId) {
+    const paths = storage.projectPaths(projectId);
+    let files = [];
+    try {
+      files = fs.readdirSync(paths.revisions).filter(f => f.endsWith('.json'));
+    } catch {
+      return [];
+    }
+
+    const items = [];
+    for (const f of files) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(paths.revisions, f), 'utf8'));
+        items.push({
+          revision: raw.revision,
+          revisionNumber: raw.revisionNumber || 0,
+          savedAt: raw.savedAt,
+          updatedBy: raw.updatedBy || 'local',
+          summary: raw.summary || '',
+          duration: raw.duration || 0,
+          clipCount: raw.clipCount || 0
+        });
+      } catch {}
+    }
+
+    items.sort((a, b) => b.revisionNumber - a.revisionNumber);
+    return items;
+  }
+
+  getRevisionSnapshot(projectId, revisionId) {
+    const revFile = this.getRevisionFilePath(projectId, revisionId);
+    if (!fs.existsSync(revFile)) {
+      throw new Error(`Revisão "${revisionId}" não encontrada no histórico do projeto ${projectId}`);
+    }
+    return JSON.parse(fs.readFileSync(revFile, 'utf8'));
+  }
+
+  restoreRevision(projectId, targetRevision, options = {}) {
+    const current = this.getTimeline(projectId);
+    const expectedNorm = this.normalizeRevisionId(options.expectedRevision);
+    if (expectedNorm && expectedNorm !== current.revision) {
+      throw new RevisionConflictError(options.expectedRevision, current.revision);
+    }
+
+    const snapshot = this.getRevisionSnapshot(projectId, targetRevision);
+    const restored = JSON.parse(JSON.stringify(snapshot.timeline));
+
+    restored.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
+    restored.revision = `revision-${restored.revisionNumber}`;
+    restored.updatedAt = new Date().toISOString();
+    restored.updatedBy = options.client || 'rollback';
+    restored.lastSummary = `Restaurado de ${targetRevision}`;
+    restored.history = { undo: [...(current.history?.undo || []), Number(current.revisionNumber) || 1].slice(-150), redo: [] };
+
+    this.saveTimelineToDisk(projectId, restored, { saveRevisionSnapshot: true });
+
+    storage.recordAudit({
+      client: options.client || 'mcp-client',
+      transport: options.transport || 'core',
+      tool: 'timeline_restore_revision',
+      projectId,
+      status: 'ok',
+      summary: restored.lastSummary,
+      revisionBefore: current.revision,
+      revisionAfter: restored.revision
+    });
+
+    return {
+      ok: true,
+      projectId,
+      restoredFrom: targetRevision,
+      previousRevision: current.revision,
+      revision: restored.revision,
+      timeline: restored
+    };
+  }
+
+  compareRevisions(projectId, revA, revB) {
+    const snapA = revA === 'current' ? { timeline: this.getTimeline(projectId) } : this.getRevisionSnapshot(projectId, revA);
+    const snapB = (!revB || revB === 'current') ? { timeline: this.getTimeline(projectId) } : this.getRevisionSnapshot(projectId, revB);
+    const tlA = snapA.timeline;
+    const tlB = snapB.timeline;
+
+    const mapA = new Map(tlA.clips.map(c => [c.id, c]));
+    const mapB = new Map(tlB.clips.map(c => [c.id, c]));
+
+    const added = [];
+    const removed = [];
+    const modified = [];
+
+    for (const [id, clipB] of mapB.entries()) {
+      if (!mapA.has(id)) {
+        added.push({ id, label: clipB.label, trackId: clipB.trackId, start: clipB.start, duration: clipB.duration });
+      } else {
+        const clipA = mapA.get(id);
+        if (JSON.stringify(clipA) !== JSON.stringify(clipB)) {
+          modified.push({
+            id,
+            label: clipB.label,
+            trackId: clipB.trackId,
+            before: { start: clipA.start, duration: clipA.duration, inPoint: clipA.inPoint, scale: clipA.transform?.scale },
+            after: { start: clipB.start, duration: clipB.duration, inPoint: clipB.inPoint, scale: clipB.transform?.scale }
+          });
+        }
+      }
+    }
+
+    for (const [id, clipA] of mapA.entries()) {
+      if (!mapB.has(id)) {
+        removed.push({ id, label: clipA.label, trackId: clipA.trackId, start: clipA.start, duration: clipA.duration });
+      }
+    }
+
+    return {
+      projectId,
+      fromRevision: tlA.revision,
+      toRevision: tlB.revision,
+      durationBefore: tlA.duration,
+      durationAfter: tlB.duration,
+      durationDelta: roundTime(tlB.duration - tlA.duration),
+      addedCount: added.length,
+      removedCount: removed.length,
+      modifiedCount: modified.length,
+      added,
+      removed,
+      modified
+    };
+  }
+}
+
+const timelineEngine = new TimelineEngine();
+
+module.exports = {
+  timelineEngine,
+  TimelineEngine,
+  RevisionConflictError,
+  resolveDimensions,
+  defaultTransform,
+  defaultTransition,
+  defaultAudioProps
+};
