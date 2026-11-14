@@ -573,12 +573,16 @@ class MediaIntelligenceService {
       const base = sil || { start, end };
       const removable = base.end - base.start - rule.keep;
       const trim = dur >= rule.min && removable >= 0.15;
+      // Som sem palavra dentro da pausa (o Whisper costuma omitir "ahn", "hum", respirações fortes):
+      // a pausa não é silenciosa, e só o maior trecho silencioso é cortado. Marca para revisão.
+      const silentCover = silences.reduce((n, s) => n + overlap(start, end, s.start, s.end), 0);
       const pause = {
         start: r3(start), end: r3(end), duration: r3(dur), type,
         narrative: rule.narrative && !trim,
-        acousticallySilent: Boolean(sil),
+        acousticallySilent: Boolean(sil) && silentCover >= dur * 0.8,
         suggestedAction: trim ? 'trim' : 'keep'
       };
+      if (sil && type !== 'acoustic' && dur - silentCover >= 0.15) pause.untranscribedSound = r3(dur - silentCover);
       if (trim) {
         // remove o miolo e preserva uma respiração dividida entre as duas bordas
         const head = type === 'leading' ? 0 : rule.keep * 0.4;
@@ -1342,6 +1346,109 @@ class MediaIntelligenceService {
     }
     const w = this.wordCache.words.find(x => t > x.start + margin && t < x.end - margin);
     return w ? { word: w.word, start: w.start, end: w.end } : null;
+  }
+
+  /**
+   * Corrige palavras mal reconhecidas na transcrição salva, sem retranscrever e sem mexer nos tempos
+   * de palavras não corrigidas. Cada correção: { find, replace, near?, all? } (texto citado) ou
+   * { start, end, replace } (palavras cujo meio cai no intervalo). As correções ficam registradas no
+   * arquivo de transcrição (original → novo) e sobrevivem a reanálises que reutilizam esse arquivo
+   * (mesmo modelo e idioma); transcrever com outro modelo gera um arquivo novo, sem as correções.
+   * Devolve as palavras alteradas, em tempos da mídia, para propagar às legendas da timeline.
+   */
+  correctTranscript(projectId, mediaName, corrections = [], { client = 'mcp-client', dryRun = false } = {}) {
+    const record = this.requireRecord(projectId, mediaName);
+    const file = this.transcriptFile(projectId, record);
+    const transcript = file ? readJson(file) : null;
+    if (!transcript?.segments?.length) throw Object.assign(new Error(`"${mediaName}" não tem transcrição salva. Execute media_analyze_project (transcribe=true) antes de corrigir.`), { code: 'TRANSCRIPT_MISSING' });
+    if (!Array.isArray(corrections) || !corrections.length) throw Object.assign(new Error('Informe ao menos uma correção.'), { code: 'INVALID_ARGUMENTS' });
+    const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^[^\p{L}\p{N}$%]+|[^\p{L}\p{N}$%]+$/gu, '');
+    const flat = [];
+    transcript.segments.forEach((s, si) => (s.words || []).forEach((w, wi) => { if (w.end > w.start) flat.push({ w, si, wi }); }));
+    const changes = [], errors = [];
+    corrections.slice(0, 200).forEach((c, ci) => {
+      const replace = String(c?.replace ?? c?.text ?? '').trim();
+      if (!replace) { errors.push({ index: ci, code: 'EMPTY_REPLACE', message: 'replace vazio: para remover uma fala use removeRanges no plano, não a correção da transcrição.' }); return; }
+      let spans = [];
+      if (c.find !== undefined) {
+        const toks = String(c.find).split(/\s+/).map(norm).filter(Boolean);
+        if (!toks.length) { errors.push({ index: ci, code: 'EMPTY_FIND', message: 'find vazio.' }); return; }
+        for (let i = 0; i + toks.length <= flat.length; i++) if (toks.every((t, j) => norm(flat[i + j].w.word) === t)) spans.push([i, i + toks.length - 1]);
+        if (!spans.length) { errors.push({ index: ci, code: 'NOT_FOUND', message: `"${c.find}" não aparece na transcrição de "${mediaName}".` }); return; }
+        if (Number.isFinite(+c.near) && c.near !== null && c.near !== '') {
+          const t = +c.near;
+          spans.sort((a, b) => Math.abs(flat[a[0]].w.start - t) - Math.abs(flat[b[0]].w.start - t));
+          spans = [spans[0]];
+        } else if (spans.length > 1 && !c.all) {
+          errors.push({ index: ci, code: 'AMBIGUOUS', message: `"${c.find}" aparece ${spans.length} vezes; informe near (segundos da mídia) ou all=true.`, occurrences: spans.slice(0, 20).map(s => r3(flat[s[0]].w.start)) });
+          return;
+        }
+      } else if (Number.isFinite(+c.start) && Number.isFinite(+c.end) && +c.end > +c.start) {
+        const idx = flat.map((f, i) => [i, (f.w.start + f.w.end) / 2]).filter(([, m]) => m >= +c.start && m <= +c.end).map(([i]) => i);
+        if (!idx.length) { errors.push({ index: ci, code: 'NOT_FOUND', message: `Nenhuma palavra entre ${c.start}s e ${c.end}s.` }); return; }
+        spans = [[idx[0], idx[idx.length - 1]]];
+      } else { errors.push({ index: ci, code: 'INVALID_CORRECTION', message: 'Cada correção precisa de find (texto) ou start+end (segundos da mídia).' }); return; }
+      for (const [i0, i1] of spans) {
+        const span = flat.slice(i0, i1 + 1);
+        const from = span.map(f => f.w.word.trim()).join(' ');
+        // pontuação colada ao fim do trecho original é preservada se a correção não trouxer a sua
+        const trail = (/[.,!?;:…]+$/.exec(span[span.length - 1].w.word.trim()) || [''])[0];
+        const outWords = replace.split(/\s+/);
+        const findHasPunct = c.find !== undefined && /[.,!?;:…]$/.test(String(c.find).trim());
+        if (trail && !findHasPunct && !/[.,!?;:…]$/.test(outWords[outWords.length - 1])) outWords[outWords.length - 1] += trail;
+        const t0 = span[0].w.start, t1 = span[span.length - 1].w.end;
+        let timed;
+        if (outWords.length === span.length) timed = span.map((f, k) => ({ word: outWords[k], start: f.w.start, end: f.w.end, probability: f.w.probability }));
+        else {
+          // redistribui o intervalo do trecho pelo tamanho das novas palavras
+          const total = outWords.reduce((n, w) => n + w.length + 1, 0);
+          let at = t0;
+          timed = outWords.map(w => { const d = (t1 - t0) * (w.length + 1) / total; const o = { word: w, start: r3(at), end: r3(at + d) }; at += d; return o; });
+        }
+        changes.push({ index: ci, span: [i0, i1], from, to: outWords.join(' '), start: r3(t0), end: r3(t1), words: timed, oldWords: span.map(f => ({ word: f.w.word.trim(), start: f.w.start, end: f.w.end })) });
+      }
+    });
+    // conflitos: duas correções no mesmo trecho
+    changes.sort((a, b) => a.span[0] - b.span[0]);
+    for (let k = 1; k < changes.length; k++) if (changes[k].span[0] <= changes[k - 1].span[1]) { errors.push({ index: changes[k].index, code: 'OVERLAP', message: `A correção sobrepõe outra no trecho ${changes[k].start}s.` }); changes.splice(k--, 1); }
+    const summary = changes.map(c => ({ from: c.from, to: c.to, start: c.start, end: c.end }));
+    // lote atômico: com qualquer erro nada é gravado (o agente corrige o pedido e reenvia)
+    if (dryRun || !changes.length || errors.length) return { ok: errors.length === 0 && changes.length > 0, applied: false, dryRun: Boolean(dryRun), mediaName, changes: summary, errors, changed: [] };
+
+    // aplica de trás para frente (índices estáveis) segmento a segmento
+    for (const ch of [...changes].reverse()) {
+      const first = flat[ch.span[0]], last = flat[ch.span[1]];
+      const at = new Date().toISOString();
+      const fresh = ch.words.map(w => ({ ...w, word: ` ${w.word}`, corrected: true, probability: w.probability ?? 1 }));
+      fresh[0].original = ch.from;
+      if (first.si === last.si) transcript.segments[first.si].words.splice(first.wi, ch.span[1] - ch.span[0] + 1, ...fresh);
+      else {
+        // trecho atravessa segmentos: as novas palavras ficam no primeiro, o resto é removido dos seguintes
+        const segs = transcript.segments;
+        segs[first.si].words.splice(first.wi, segs[first.si].words.length - first.wi, ...fresh);
+        for (let s = first.si + 1; s < last.si; s++) segs[s].words = [];
+        segs[last.si].words.splice(0, last.wi + 1);
+      }
+      (transcript.corrections = transcript.corrections || []).push({ at, client, from: ch.from, to: ch.to, start: ch.start, end: ch.end });
+    }
+    for (const s of transcript.segments) if (Array.isArray(s.words) && s.words.length) {
+      s.text = ` ${s.words.map(w => w.word.trim()).join(' ')}`;
+      s.start = Math.min(s.start, s.words[0].start); s.end = Math.max(s.end, s.words[s.words.length - 1].end);
+    }
+    transcript.segments = transcript.segments.filter(s => !Array.isArray(s.words) || s.words.length);
+    fs.writeFileSync(file, JSON.stringify(transcript));
+
+    // índice: falas, pausas e segmentos refletem o texto corrigido (tempos e quadros preservados)
+    const oldFrames = new Map((record.segments || []).map(s => [s.id, s.frames]));
+    const built = this.buildSegments(record, transcript);
+    record.utterances = built.utterances;
+    record.pauses = built.pauses;
+    record.segments = built.segments.map(s => ({ ...s, frames: oldFrames.get(s.id) || s.frames || [] }));
+    record.transcript = { ...record.transcript, corrections: (transcript.corrections || []).length, correctedAt: new Date().toISOString() };
+    this.saveRecord(projectId, record);
+    this.wordCache = null;
+    this.remapAnnotations(projectId, record);
+    return { ok: true, applied: true, mediaName, changes: summary, errors, changed: changes.map(c => ({ from: c.from, to: c.to, oldWords: c.oldWords, words: c.words })) };
   }
 
   /** Palavras (com tempos) de um intervalo da mídia — base das legendas geradas a partir de um plano. */

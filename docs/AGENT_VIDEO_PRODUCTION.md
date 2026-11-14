@@ -300,6 +300,26 @@ O editor não tem chat de IA. A edição manual continua igual. Os acréscimos:
 - Pagine (`offset`, `limit`) e filtre por intervalo (`start`, `end`).
 - `media_get_overview` substitui várias chamadas por mídia.
 - Imagens chegam como conteúdo `image` e trechos de áudio como conteúdo `audio`. Folhas de quadros custam menos que quadros avulsos.
+- Ferramentas que alteram a timeline (`timeline_*`, `audio_*`, `motion_*`, `captions_*`, `graphics_*`, `sound_*`, `style_*`, `tracking_*`) devolvem um resumo: `{revision, duration, clipCount, tracks, createdClipIds, removedClipIds}`. Para receber a timeline inteira, passe `includeTimeline: true` ou chame `timeline_get`.
+- Argumentos são validados contra o schema: tipo, enum ou campo obrigatório errado devolve `INVALID_ARGUMENTS` com a lista de erros, e ferramenta inexistente devolve `UNKNOWN_TOOL`. Campos desconhecidos no nível superior não bloqueiam a chamada, mas aparecem em `ignoredArguments`.
+
+## Correção de transcrição
+
+`media_correct_transcript` corrige palavras mal reconhecidas sem retranscrever:
+
+- Use `{find, replace, near?, all?}` ou `{start, end, replace}`. A busca ignora acento, caixa e pontuação.
+- Uma ocorrência ambígua devolve `AMBIGUOUS` com a lista de tempos; desambigue com `near`.
+- O lote é atômico: um erro e nada é aplicado. `dryRun: true` mostra o resultado sem gravar.
+- Mesma quantidade de palavras preserva os tempos 1:1; quantidade diferente redistribui os tempos no trecho.
+- As legendas já aplicadas que cobrem o trecho são atualizadas (`updateCaptions: false` desliga), com revisão e auditoria.
+- A correção vale enquanto a análise reaproveitar o mesmo arquivo de transcrição (mesmo modelo e idioma).
+
+## Candidatos de fala e QA
+
+- `untranscribed_sound` é um som curto (0,15–1,5 s) entre silêncios dentro de uma lacuna de palavras. Em geral é uma hesitação que o VAD do Whisper omitiu. Vem como `review`: ouça antes de cortar.
+- Com `removeDisfluencies` em lista explícita de IDs, os candidatos são aplicados mesmo na borda do item. IDs não aplicados geram `DISFLUENCY_NOT_APPLIED`.
+- `CAPTION_COVERS_OVERLAY` (aviso): a legenda cobre a área opaca de uma composição aprovada, medida nas amostras de revisão. A sugestão traz um `setClip` com novo `transform.y`.
+- `VISUAL_PACING_GAP` (info): tempo demais sem evento visual. A referência é cerca de 2,2 s em short vertical, cerca de 5,5 s em vídeo curto horizontal e 30–45 s em long-form.
 
 Recursos MCP: `studio://projects/{projectId}/production`, `/segments`, `/plans`, `/timeline`, `/media`, `/revisions`, `/qa`.
 

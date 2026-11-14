@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { storage, uid, safeId } = require('./storage');
+const { storage, uid, safeId, atomicWriteJsonSync } = require('./storage');
 const compositor = require('./compositor');
 const ext = require('./timeline-ops-ext');
 
@@ -193,6 +193,109 @@ class TimelineEngine {
     return timeline;
   }
 
+  _validateTimelineShape(tl) {
+    return Boolean(tl && typeof tl === 'object' && Array.isArray(tl.clips) && Array.isArray(tl.tracks));
+  }
+
+  _recoverCorruptedTimeline(projectId, file, originalErr) {
+    const paths = storage.projectPaths(projectId);
+    let corruptedBackup = null;
+    try {
+      const target = path.join(paths.timeline, `timeline.corrupted-${Date.now()}.json`);
+      fs.copyFileSync(file, target);
+      corruptedBackup = path.basename(target);
+    } catch {}
+
+    let recovered = null;
+    let source = null;
+
+    const bakFile = `${file}.bak`;
+    if (fs.existsSync(bakFile)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(bakFile, 'utf8'));
+        if (this._validateTimelineShape(parsed)) {
+          recovered = parsed;
+          source = 'timeline.json.bak';
+        }
+      } catch {}
+    }
+
+    if (!recovered && fs.existsSync(paths.revisions)) {
+      try {
+        const revFiles = fs.readdirSync(paths.revisions)
+          .map(name => {
+            const m = /^revision-(\d+)\.json$/.exec(name);
+            return m ? { name, num: Number(m[1]) } : null;
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.num - a.num);
+
+        for (const item of revFiles) {
+          try {
+            const snap = JSON.parse(fs.readFileSync(path.join(paths.revisions, item.name), 'utf8'));
+            const candidate = snap?.timeline || snap;
+            if (this._validateTimelineShape(candidate)) {
+              recovered = candidate;
+              source = item.name;
+              break;
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+
+    if (!recovered && fs.existsSync(paths.snapshots)) {
+      try {
+        const snapFiles = fs.readdirSync(paths.snapshots)
+          .filter(n => n.endsWith('.json'))
+          .sort()
+          .reverse();
+        for (const fileItem of snapFiles) {
+          try {
+            const snap = JSON.parse(fs.readFileSync(path.join(paths.snapshots, fileItem), 'utf8'));
+            if (this._validateTimelineShape(snap?.timeline)) {
+              recovered = snap.timeline;
+              source = `snapshots/${fileItem}`;
+              break;
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+
+    if (!recovered) {
+      throw new Error(`Falha ao ler e recuperar timeline corrompida do projeto ${projectId}: ${originalErr.message}`);
+    }
+
+    if (!recovered.history) recovered.history = { undo: [], redo: [] };
+    if (!Array.isArray(recovered.markers)) recovered.markers = [];
+    this.recomputeDuration(recovered);
+
+    try {
+      atomicWriteJsonSync(file, recovered, { backup: false });
+      storage.recordAudit({
+        client: 'recovery',
+        transport: 'internal',
+        tool: 'timeline_recover',
+        projectId,
+        status: 'recovered',
+        summary: `Timeline recuperada automaticamente de ${source} (backup corrompido: ${corruptedBackup || 'N/A'})`
+      });
+    } catch {}
+
+    Object.defineProperty(recovered, '_recoveredFromCorruption', {
+      value: {
+        at: new Date().toISOString(),
+        source,
+        corruptedBackup,
+        error: originalErr.message
+      },
+      enumerable: false,
+      configurable: true
+    });
+    return recovered;
+  }
+
   getTimeline(projectId) {
     const id = safeId(projectId);
     if (!id) throw new Error(`ID de projeto inválido: ${projectId}`);
@@ -201,13 +304,20 @@ class TimelineEngine {
       return this.createInitialTimeline(id);
     }
     try {
-      const timeline = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const rawText = fs.readFileSync(file, 'utf8');
+      if (!rawText || !rawText.trim()) {
+        throw new Error('timeline.json está vazio');
+      }
+      const timeline = JSON.parse(rawText);
+      if (!this._validateTimelineShape(timeline)) {
+        throw new Error('Estrutura de timeline inválida');
+      }
       if (!timeline.history) timeline.history = { undo: [], redo: [] };
       if (!Array.isArray(timeline.markers)) timeline.markers = [];
       this.recomputeDuration(timeline);
       return timeline;
     } catch (err) {
-      throw new Error(`Falha ao ler timeline do projeto ${id}: ${err.message}`);
+      return this._recoverCorruptedTimeline(id, file, err);
     }
   }
 
@@ -234,10 +344,7 @@ class TimelineEngine {
     const file = this.getTimelineFilePath(id);
     this.recomputeDuration(timeline);
 
-    const tmpFile = `${file}.${process.pid}.${Date.now()}.tmp`;
-    const serialized = JSON.stringify(timeline, null, 2);
-    fs.writeFileSync(tmpFile, serialized, 'utf8');
-    fs.renameSync(tmpFile, file);
+    atomicWriteJsonSync(file, timeline, { backup: true });
 
     if (opts.saveRevisionSnapshot) {
       const revFile = this.getRevisionFilePath(id, timeline.revision);
@@ -252,7 +359,7 @@ class TimelineEngine {
         clipCount: timeline.clips.length,
         timeline
       };
-      fs.writeFileSync(revFile, JSON.stringify(snapshot, null, 2), 'utf8');
+      atomicWriteJsonSync(revFile, snapshot, { backup: false });
     }
 
     return timeline;
@@ -431,8 +538,30 @@ class TimelineEngine {
         return `Faixa "${track.id}" atualizada`;
       }
 
+      case 'refreshComposition': {
+        const clip = timeline.clips.find(c => c.id === op.clipId);
+        if (!clip || clip.compositionId !== op.compositionId) throw new Error('Clipe/composição incompatíveis');
+        const track = timeline.tracks.find(t => t.id === clip.trackId);
+        if (track?.locked || clip.locked) throw new Error('Clipe ou faixa bloqueados');
+        const spec = require('./creative-engine').creativeEngine.ready(timeline.projectId, op.compositionId);
+        if (op.sourceHash !== spec.sourceHash) throw new Error('Composição mudou durante a atualização');
+        if ((clip.inPoint || 0) + clip.duration * (clip.speed || 1) > spec.duration + 0.04) throw new Error('A nova composição é menor que o corte manual. Ajuste o corte explicitamente antes de atualizar.');
+        const info = this.lookupMedia(timeline.projectId, spec.renderedMediaName);
+        clip.mediaName = spec.renderedMediaName; clip.mediaDuration = spec.duration;
+        clip.mediaWidth = info?.width || spec.width; clip.mediaHeight = info?.height || spec.height;
+        return `Fonte da composição atualizada em ${clip.id}; tempo, enquadramento e keyframes preservados`;
+      }
       case 'addClip':
       case 'addMedia': {
+        if (op.compositionId) {
+          const compId = safeId(op.compositionId);
+          const specFile = path.join(storage.projectPaths(timeline.projectId).compositions, compId, 'spec.json');
+          const spec = fs.existsSync(specFile) ? JSON.parse(fs.readFileSync(specFile, 'utf8')) : null;
+          if (spec?.engine === 'open-creative/1') require('./creative-engine').creativeEngine.ready(timeline.projectId, compId);
+          if (spec?.engine === 'open-creative/1' && (!spec.review?.approved || spec.review.sourceHash !== spec.sourceHash || !spec.renderedMediaName || (op.mediaName && op.mediaName !== spec.renderedMediaName))) {
+            throw Object.assign(new Error('Renderize e revise a composição atual antes de inseri-la.'), { code: 'COMPOSITION_REVIEW_REQUIRED' });
+          }
+        }
         const trackId = op.trackId || (op.clipType === 'audio' ? 'a1' : op.clipType === 'caption' ? 'cap1' : op.clipType === 'composition' ? 'ov1' : 'v1');
         const track = timeline.tracks.find(t => t.id === trackId);
         if (!track) throw new Error(`Faixa de destino não encontrada: ${trackId}`);
@@ -812,25 +941,71 @@ class TimelineEngine {
   undo(projectId, options = {}) { return this.stepHistory(projectId, -1, options); }
   redo(projectId, options = {}) { return this.stepHistory(projectId, +1, options); }
 
-  /** Mantém o diretório de revisões enxuto: preserva as 120 mais recentes e as referenciadas por undo/redo. */
-  pruneRevisions(projectId, timeline) {
-    if ((Number(timeline.revisionNumber) || 0) % 20 !== 0) return;
+  /** Mantém o diretório de revisões enxuto por quantidade e tamanho em disco, preservando undo/redo e base. */
+  pruneRevisions(projectId, timeline, options = {}) {
+    const maxCount = Number.isFinite(Number(options.maxCount)) ? Number(options.maxCount) : 80;
+    const maxBytes = Number.isFinite(Number(options.maxBytes)) ? Number(options.maxBytes) : 40 * 1024 * 1024;
+    if (!options.force && (Number(timeline.revisionNumber) || 0) % 10 !== 0) return { removedCount: 0, freedBytes: 0 };
+
+    let removedCount = 0;
+    let freedBytes = 0;
     try {
       const paths = storage.projectPaths(projectId);
-      const keep = new Set([...(timeline.history?.undo || []), ...(timeline.history?.redo || []), 1]);
-      const min = timeline.revisionNumber - 120;
+      const keep = new Set([
+        ...(timeline.history?.undo || []),
+        ...(timeline.history?.redo || []),
+        Number(timeline.revisionNumber) || 1,
+        1
+      ]);
+      const nowMs = Date.now();
+      const revisions = [];
       for (const file of fs.readdirSync(paths.revisions)) {
+        const full = path.join(paths.revisions, file);
+        if (file.endsWith('.tmp')) {
+          try {
+            const st = fs.statSync(full);
+            if (nowMs - st.mtimeMs > 5 * 60 * 1000) {
+              fs.rmSync(full, { force: true });
+              removedCount++;
+              freedBytes += st.size;
+            }
+          } catch {}
+          continue;
+        }
         const m = /^revision-(\d+)\.json$/.exec(file);
-        if (m && +m[1] < min && !keep.has(+m[1])) fs.rmSync(path.join(paths.revisions, file), { force: true });
+        if (m) {
+          try {
+            const st = fs.statSync(full);
+            revisions.push({ num: +m[1], full, size: st.size });
+          } catch {}
+        }
+      }
+
+      // Ordenar da mais recente para a mais antiga
+      revisions.sort((a, b) => b.num - a.num);
+      let totalBytes = revisions.reduce((acc, item) => acc + item.size, 0);
+
+      for (let i = 0; i < revisions.length; i++) {
+        const rev = revisions[i];
+        if (keep.has(rev.num) || i < 15) continue;
+        if (i >= maxCount || totalBytes > maxBytes) {
+          try {
+            fs.rmSync(rev.full, { force: true });
+            totalBytes -= rev.size;
+            removedCount++;
+            freedBytes += rev.size;
+          } catch {}
+        }
       }
     } catch {}
+    return { removedCount, freedBytes };
   }
 
   getHistory(projectId) {
     const paths = storage.projectPaths(projectId);
     let files = [];
     try {
-      files = fs.readdirSync(paths.revisions).filter(f => f.endsWith('.json'));
+      files = fs.readdirSync(paths.revisions).filter(f => /^revision-\d+\.json$/.test(f));
     } catch {
       return [];
     }
@@ -838,7 +1013,9 @@ class TimelineEngine {
     const items = [];
     for (const f of files) {
       try {
-        const raw = JSON.parse(fs.readFileSync(path.join(paths.revisions, f), 'utf8'));
+        const full = path.join(paths.revisions, f);
+        const stat = fs.statSync(full);
+        const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
         items.push({
           revision: raw.revision,
           revisionNumber: raw.revisionNumber || 0,
@@ -846,7 +1023,8 @@ class TimelineEngine {
           updatedBy: raw.updatedBy || 'local',
           summary: raw.summary || '',
           duration: raw.duration || 0,
-          clipCount: raw.clipCount || 0
+          clipCount: raw.clipCount || 0,
+          bytes: stat.size
         });
       } catch {}
     }

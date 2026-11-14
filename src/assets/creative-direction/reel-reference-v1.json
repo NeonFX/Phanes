@@ -1,0 +1,73 @@
+{
+  "id": "reel-reference-v1",
+  "name": "Reel vertical dirigido por referência (Herk Edit Kit + anúncio 3D)",
+  "version": 1,
+  "derivedFrom": [
+    { "reference": "AI Edits Everything — Reveal (1080x1920, 50.9 s)", "method": "scene-change detection (ffmpeg scene>0.2 at 270x480), 4 fps frame strips, word-level local transcription" },
+    { "reference": "AI Edits Everything — Raw vs Edited (1080x1920, 43.5 s)", "method": "same" },
+    { "reference": "Live Ad with clay 3D (1080x1920, 49.7 s)", "method": "same, plus 15 fps strips across two transitions and full-resolution stills of four 3D scenes" },
+    { "reference": "Herk Edit Kit docs: EDITING-PLAYBOOK.md, MOTION_PHILOSOPHY.md, short-form-edit and video-storytelling skills", "method": "read" }
+  ],
+  "rights": "Techniques and measurements only. No scene, brand, logo, person, music or copy from the references is reproduced. Palettes and objects below are originals.",
+  "measured": {
+    "shotSeconds": {
+      "reveal": { "shots": 36, "mean": 1.41, "median": 1.27, "p90": 2.3, "max": 3.77 },
+      "rawVsEdited": { "shots": 34, "mean": 1.28, "median": 1.23, "p90": 2.2, "max": 2.87 },
+      "ad3d": { "shots": 26, "mean": 1.91, "median": 1.73, "p90": 3.07, "max": 3.83 }
+    },
+    "note": "Scene detection undercounts cuts between near-identical framings (same speaker, different crop), so true means are slightly lower. Shots are cut on charged words; the speaker is never absent for long."
+  },
+  "rhythm": { "shotMean": [1.1, 2.0], "shotMax": 3.9, "firstCutMax": 1.2, "breathEvery": 8, "speakerMaxAbsence": 3.6, "pauseMax": 0.25 },
+  "layouts": {
+    "presenter": { "use": "talking to camera; credibility; emotion", "geometry": "speaker cover-fills frame, face in upper third" },
+    "punch-in": { "use": "pivot words, emphasis, CTA keyword", "geometry": "speaker scaled 1.25-1.45 around the face", "share": [0.05, 0.15] },
+    "split-top": { "use": "the speaker explains something that has a visual: tool, object, metaphor", "geometry": "visual in top region (0..0.5 H, or 0..0.46 H with paper margin), speaker cropped wide in bottom half, captions on the seam", "share": [0.3, 0.42] },
+    "full-visual": { "use": "the visual IS the message (real footage, 3D metaphor, demo)", "geometry": "visual fills frame; speaker absent ≤ speakerMaxAbsence", "share": [0.5, 0.55] },
+    "card": { "use": "proof or demo footage that must stay readable (screen, real clip)", "geometry": "paper background, short headline at top, footage framed as a rounded 16:9 panel at ~0.28-0.48 H, caption under the panel" }
+  },
+  "visualModes": [
+    { "mode": "presenter", "when": "opinion, promise, personal stake, transitions between ideas" },
+    { "mode": "real-broll", "when": "a concrete noun that exists in the world (a place, an object, a person doing a thing)" },
+    { "mode": "screen-demo", "when": "a tool, site or product is named or used; zoom into the part being said, cursor visible" },
+    { "mode": "explainer-2d", "when": "a process, a number changing, a before/after, a list; animate the claim literally (counter ticking, waveform shrinking, rows filling); label mocks as examples" },
+    { "mode": "explainer-3d", "when": "an abstract idea that needs a physical metaphor: a team (chairs filling), capability (a tile installed into a device), a system (hub + parts connecting), growth (steps rising); one metaphor per beat" },
+    { "mode": "diagram", "when": "relations between 3-5 named things; build it piece by piece on the words that name them" },
+    { "mode": "combo", "when": "split-top with any of the above while the speaker keeps talking" }
+  ],
+  "decisionRules": [
+    "Pick the mode from what the phrase MEANS, not from what was used last. If the phrase names a thing that exists, show the thing; if it names an idea, build a metaphor; if it states a change, animate the change.",
+    "One idea per shot. A list item gets its own shot. Three items are built one by one on the words that name them.",
+    "Every visual is anchored to the spoken word it illustrates (atWord); appear 0-2 frames before the word.",
+    "A metaphor introduced in the hook returns in the resolution (callback): empty → filled, dark → lit, parts → system.",
+    "Titles name the idea in 2-4 words with a period ('Room to grow.'); they never repeat the sentence being spoken.",
+    "Hard cut between layouts. Motion transitions (whip, blur, object morph) only where something actually moves between scenes.",
+    "Never more than two consecutive shots of the same mode; never the same 3D metaphor twice except as a deliberate callback.",
+    "Never invent numbers or results. UI mocks are labelled as examples."
+  ],
+  "captions": {
+    "chunkWords": [1, 4],
+    "activeWordHighlight": true,
+    "case": "sentence case on paper layouts; uppercase bold on dark/footage layouts",
+    "position": { "presenter": "chest, never over mouth/chin", "split-top": "on the seam", "card": "below the panel", "full-visual": "lower third clear zone" },
+    "accentShare": [0.25, 0.45],
+    "rule": "One caption look for the whole video; measure contrast behind every chunk."
+  },
+  "motion": {
+    "entrances": "objects drop and settle with slight squash, cards tilt up, tiles fly from the headline word that names them",
+    "camera": "always alive: slow dolly/orbit 2-6° per beat plus sub-pixel drift; one bigger move per act",
+    "lighting": "soft key from upper-left, long contact shadows to lower-right, window-light beam on the right edge, grain and gentle vignette",
+    "palette": "neutral clay/paper + ONE accent for 'the solution/the new thing'; a second warm accent only for 'value/energy'; red only for 'broken/loss'",
+    "typography": "one sans family; bold ink headline + muted subline; accent the single key word",
+    "timing": { "enter": [0.35, 0.8], "stagger": [0.12, 0.35], "hold": [0.6, 1.4], "exit": [0.2, 0.35] }
+  },
+  "sound": { "rule": "SFX follow visible actions: soft tap when an object lands, air on a real spatial move, dry click for UI; not on every cut", "voiceOverMusicDb": [-14, -9] },
+  "antiPatterns": [
+    "Generic stock that only matches a keyword",
+    "Cards that just retype the narration",
+    "The same entrance on every element",
+    "Small UI floating in empty space",
+    "Whoosh on every cut",
+    "Frozen frames (every shot moves)",
+    "More than five active hues"
+  ]
+}

@@ -104,6 +104,72 @@ class QAService {
         if (ix > 8 && iy > 8) issues.push({ severity: 'warning', code: 'TEXT_OVERLAP', category: 'legibility', clipId: b.clip.id, relatedClipId: a.clip.id, timeRange: [r2(t0), r2(t1)], message: `Os textos "${String(a.clip.text).slice(0, 30)}" e "${String(b.clip.text).slice(0, 30)}" ocupam a mesma área da tela entre ${t0.toFixed(2)}s e ${t1.toFixed(2)}s.` });
       }
     }
+    return boxes;
+  }
+
+  /**
+   * Legenda sobre composição (lower third, card, gráfico): a área visível da composição vem dos
+   * quadros da renderização aprovada (alfa > 32), mapeada para a timeline. Sugere mover a legenda
+   * para cima ou para baixo da composição, o que couber no quadro.
+   */
+  async captionOverlayChecks(id, timeline, boxes, issues) {
+    const caps = boxes.filter(b => b.clip.type === 'caption');
+    if (!caps.length) return;
+    const W = timeline.settings.width, H = timeline.settings.height;
+    const hidden = new Set(timeline.tracks.filter(t => t.hidden).map(t => t.id));
+    const comps = timeline.clips.filter(c => c.type === 'composition' && c.compositionId && !hidden.has(c.trackId));
+    if (!comps.length) return;
+    const { loadImage, createCanvas } = require('@napi-rs/canvas');
+    const root = storage.projectPaths(id).compositions;
+    const cache = new Map();
+    const alphaBox = async compId => {
+      if (cache.has(compId)) return cache.get(compId);
+      let out = null;
+      try {
+        const spec = JSON.parse(fs.readFileSync(path.join(root, safeId(compId), 'spec.json'), 'utf8'));
+        const dir = spec.review?.evidenceId ? path.join(root, safeId(compId), 'cache', safeId(spec.review.evidenceId)) : null;
+        const files = dir && fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /^sample-\d+\.png$/.test(f)) : [];
+        for (const file of files) {
+          const img = await loadImage(fs.readFileSync(path.join(dir, file)));
+          const c = createCanvas(img.width, img.height), x = c.getContext('2d'); x.drawImage(img, 0, 0);
+          const d = x.getImageData(0, 0, img.width, img.height).data;
+          let x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
+          for (let y = 0; y < img.height; y += 2) for (let xx = 0; xx < img.width; xx += 2) if (d[(y * img.width + xx) * 4 + 3] > 32) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+          if (x1 < 0) continue;
+          const k = spec.width / img.width; // amostras podem ter sido renderizadas menores
+          const b = { x0: x0 * k, y0: y0 * k, x1: x1 * k, y1: y1 * k };
+          out = out ? { x0: Math.min(out.x0, b.x0), y0: Math.min(out.y0, b.y0), x1: Math.max(out.x1, b.x1), y1: Math.max(out.y1, b.y1) } : b;
+        }
+        if (out) out.spec = { w: spec.width, h: spec.height };
+      } catch { out = null; }
+      cache.set(compId, out);
+      return out;
+    };
+    let n = 0;
+    for (const comp of comps) {
+      const box = await alphaBox(comp.compositionId);
+      if (!box || (box.x1 - box.x0) * (box.y1 - box.y0) > box.spec.w * box.spec.h * 0.85) continue; // composição de tela cheia: legenda por cima é esperada
+      const tf = comp.transform || {}, sc = (Number(tf.scale) || 1) * Math.min(W / box.spec.w, H / box.spec.h);
+      const cx = W / 2 + (Number(tf.x) || 0), cy = H / 2 + (Number(tf.y) || 0);
+      const o = { x0: cx + (box.x0 - box.spec.w / 2) * sc, x1: cx + (box.x1 - box.spec.w / 2) * sc, y0: cy + (box.y0 - box.spec.h / 2) * sc, y1: cy + (box.y1 - box.spec.h / 2) * sc };
+      for (const c of caps) {
+        const t0 = Math.max(c.clip.start, comp.start), t1 = Math.min(c.clip.start + c.clip.duration, comp.start + comp.duration);
+        if (t1 - t0 < 0.15) continue;
+        const ix = Math.min(c.x1, o.x1) - Math.max(c.x0, o.x0), iy = Math.min(c.y1, o.y1) - Math.max(c.y0, o.y0);
+        if (ix <= 8 || iy <= 8) continue;
+        const h = c.y1 - c.y0, margin = H * 0.04;
+        const above = o.y0 - 24 - h / 2, below = o.y1 + 24 + h / 2;
+        const options = [above, below].filter(y => y - h / 2 >= margin && y + h / 2 <= H - margin);
+        const cyNow = (c.y0 + c.y1) / 2;
+        const target = options.sort((a, b) => Math.abs(a - cyNow) - Math.abs(b - cyNow))[0];
+        issues.push({
+          severity: 'warning', code: 'CAPTION_COVERS_OVERLAY', category: 'legibility', clipId: c.clip.id, relatedClipId: comp.id, timeRange: [r2(t0), r2(t1)],
+          message: `A legenda "${String(c.clip.text).slice(0, 36)}" cobre a composição "${comp.label || comp.compositionId}" (${Math.round(ix)}x${Math.round(iy)}px em comum).`,
+          suggestedOperation: target !== undefined ? { type: 'setClip', clipId: c.clip.id, props: { transform: { y: Math.round(target - H / 2) } } } : undefined
+        });
+        if (++n >= 20) return;
+      }
+    }
   }
 
   /** Cortes, áudio e imagem dos clipes confrontados com a análise das mídias de origem (quando existe). */
@@ -165,6 +231,38 @@ class QAService {
           }
         }
       }
+    }
+  }
+
+  // Ritmo visual (heurística derivada do Herk: short-form ≤ ~2,2 s sem evento visual;
+  // long-form ≤ 30 s no início e ≤ 45 s no corpo sem beat). Eventos: cortes/entradas de
+  // clipes visuais, gráficos/composições/textos (não legendas) e keyframes de transform.
+  pacingChecks(timeline, picture, issues) {
+    const dur = Number(timeline.duration) || 0;
+    if (dur < 6) return;
+    const vertical = Number(timeline.settings?.height) > Number(timeline.settings?.width);
+    const short = vertical || dur <= 90;
+    const events = new Set([0, dur]);
+    const add = t => { if (Number.isFinite(t) && t > 0 && t < dur) events.add(Math.round(t * 100) / 100); };
+    const captionTracks = new Set(timeline.tracks.filter(t => t.type === 'caption').map(t => t.id));
+    for (const c of timeline.clips) {
+      if (captionTracks.has(c.trackId) || c.type === 'caption') continue;
+      const visual = picture.includes(c) || ['text', 'title', 'graphic', 'composition', 'image', 'shape'].includes(c.type);
+      if (!visual) continue;
+      add(c.start); add(c.start + (c.duration || 0));
+      for (const k of Object.values(c.keyframes || {}).flat()) if (k && Number.isFinite(k.time)) add(c.start + k.time);
+      for (const k of (c.transform?.keyframes || [])) if (k && Number.isFinite(k.time)) add(c.start + k.time);
+    }
+    const times = [...events].sort((a, b) => a - b);
+    let reported = 0;
+    for (let i = 1; i < times.length && reported < 10; i++) {
+      const gap = times[i] - times[i - 1];
+      const limit = short ? 2.2 * (vertical ? 1 : 2.5) : (times[i - 1] < 60 ? 30 : 45);
+      if (gap <= limit) continue;
+      reported++;
+      issues.push({ severity: 'info', code: 'VISUAL_PACING_GAP', category: 'pacing', timeRange: [times[i - 1], times[i]],
+        message: `${gap.toFixed(1)} s sem evento visual (corte, gráfico, zoom ou keyframe); limite de referência ${limit.toFixed(1)} s para ${short ? (vertical ? 'short vertical' : 'vídeo curto') : 'long-form'}.`,
+        suggestedFix: 'Considere um punch-in (camera focus), B-roll, lower third ou card no tópico; ignore se a pausa visual for intencional.' });
     }
   }
 
@@ -252,7 +350,9 @@ class QAService {
     }
 
     // 5. Texto: enquadramento, tamanho, contraste e colisões
-    this.textChecks(timeline, issues);
+    const textBoxes = this.textChecks(timeline, issues);
+    try { await this.captionOverlayChecks(id, timeline, textBoxes || [], issues); } catch {}
+    this.pacingChecks(timeline, picture, issues);
 
     // 6. Áudio
     if (musicClips.length > 0 && !timeline.settings?.audioDucking?.enabled) {

@@ -1,0 +1,335 @@
+// Creative Studio stage kit — original code (MIT, Creative Studio). Public Three.js APIs only.
+//
+// Purpose: give agent-written compositions a professional, deterministic baseline for
+// explanatory 3D: a lit "set" (seamless floor, soft key light with long contact shadows,
+// fill, rim, window-light overlay, grain, vignette), clay/gloss materials, rounded
+// primitives, label cards, metaphor objects, connectors that draw on, a keyframed camera
+// rig and seek-safe animation helpers. Everything is a pure function of time t, so the
+// worker's shuffled-time determinism check holds. Import as:
+//   import * as THREE from 'three';
+//   import { createStage, ... } from 'creative/stage';
+import * as THREE from 'three';
+
+export const VERSION = 'stage-kit/1';
+
+// Palettes are roles, not decoration: each hue owns one meaning (see direction profile).
+export const PALETTES = {
+  paper: { bg: '#f1ede5', floor: '#f1ede5', fog: '#f1ede5', clay: '#ece9e3', clayShade: '#d6d2ca', ink: '#141821', muted: '#6b6f78', accent: '#34b6cc', accentDeep: '#1f8fa6', warm: '#f2a541', alert: '#d9534f', metal: '#7f8a94', screen: '#10161d', key: '#fff3e0', fill: '#dfe9f5' },
+  night: { bg: '#0d1117', floor: '#0f141b', fog: '#0d1117', clay: '#2a313b', clayShade: '#1d232b', ink: '#f3f5f7', muted: '#8b95a3', accent: '#3fd0e0', accentDeep: '#1aa3b8', warm: '#ffb547', alert: '#ff5d5d', metal: '#9aa6b2', screen: '#05080b', key: '#ffe8cc', fill: '#6d8fbf' }
+};
+
+/* ------------------------------------------------------------------ time & easing */
+export const clamp01 = v => Math.max(0, Math.min(1, v));
+export const lerp = (a, b, p) => a + (b - a) * p;
+export const ease = {
+  linear: p => p,
+  inOutSine: p => -(Math.cos(Math.PI * p) - 1) / 2,
+  outCubic: p => 1 - Math.pow(1 - p, 3),
+  inCubic: p => p * p * p,
+  inOutCubic: p => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2),
+  outQuart: p => 1 - Math.pow(1 - p, 4),
+  outExpo: p => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p)),
+  inExpo: p => (p <= 0 ? 0 : Math.pow(2, 10 * p - 10)),
+  inOutExpo: p => (p <= 0 ? 0 : p >= 1 ? 1 : p < 0.5 ? Math.pow(2, 20 * p - 10) / 2 : (2 - Math.pow(2, -20 * p + 10)) / 2),
+  outBack: (p, s = 1.55) => 1 + (s + 1) * Math.pow(p - 1, 3) + s * Math.pow(p - 1, 2),
+  // Damped settle: a physical "land" without an elastic cartoon wobble.
+  settle: p => (p >= 1 ? 1 : 1 - Math.exp(-6.5 * p) * Math.cos(9 * p))
+};
+/** Progress 0..1 of a window that starts at `at` and lasts `dur`, eased. */
+export const win = (t, at, dur, fn = ease.outCubic) => fn(clamp01((t - at) / Math.max(1e-6, dur)));
+/** Deterministic hash noise in [-1,1]; never Math.random in render paths. */
+export const hash = (i, k = 0) => { const s = Math.sin(i * 127.1 + k * 311.7) * 43758.5453; return (s - Math.floor(s)) * 2 - 1; };
+/** Smooth deterministic drift for "the camera never sleeps". */
+export const drift = (t, amp = 1, speed = 0.35, k = 0) => amp * (Math.sin(t * speed * 2.1 + k) * 0.6 + Math.sin(t * speed * 3.7 + k * 1.7) * 0.4);
+
+/* ------------------------------------------------------------------ stage */
+export function createStage(opts = {}) {
+  const width = opts.width || 1080, height = opts.height || 1920;
+  const pal = { ...(PALETTES[opts.palette] || PALETTES.paper), ...(opts.colors || {}) };
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: Boolean(opts.transparent), preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(width, height);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = opts.exposure ?? 1.05;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.domElement.style.cssText = 'position:absolute;inset:0;z-index:0';
+  (opts.mount || document.body).prepend(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  if (!opts.transparent) scene.background = new THREE.Color(pal.bg);
+  scene.fog = new THREE.Fog(pal.fog, opts.fogNear ?? 14, opts.fogFar ?? 34);
+  const camera = new THREE.PerspectiveCamera(opts.fov ?? 28, width / height, 0.1, 120);
+  camera.position.set(0, 7.5, 12);
+  camera.lookAt(0, 0.6, 0);
+
+  // Seamless floor: same tone as background, fog hides the horizon -> "infinite paper".
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: pal.floor, roughness: 0.95, metalness: 0 }));
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+
+  // Lighting: soft key from upper-left-front (long shadows to lower-right, like window light),
+  // cool fill, warm rim for edge separation, hemisphere for paper bounce.
+  const hemi = new THREE.HemisphereLight(0xffffff, new THREE.Color(pal.floor).multiplyScalar(0.85), opts.palette === 'night' ? 0.55 : 1.15);
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(pal.key, opts.palette === 'night' ? 2.4 : 2.6);
+  key.position.set(-6, 11, 7); key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.left = -9; key.shadow.camera.right = 9; key.shadow.camera.top = 9; key.shadow.camera.bottom = -9;
+  key.shadow.camera.near = 1; key.shadow.camera.far = 40;
+  key.shadow.radius = 6; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(pal.fill, 0.55); fill.position.set(7, 4, 5); scene.add(fill);
+  const rim = new THREE.DirectionalLight(0xffffff, 0.7); rim.position.set(2, 6, -9); scene.add(rim);
+
+  const stage = { THREE, renderer, scene, camera, floor, lights: { hemi, key, fill, rim }, palette: pal, width, height };
+  stage.render = () => renderer.render(scene, camera);
+  if (opts.overlay !== false) stage.overlay = paperOverlay({ palette: opts.palette, mount: opts.mount, beam: opts.beam !== false, width, height });
+  return stage;
+}
+
+/**
+ * Texture layer: window-light beam, paper grain, vignette — drawn ONCE into a 2D canvas.
+ * CSS blur/blend-mode/feTurbulence layers are deliberately avoided: under the sandboxed
+ * software compositor they produced different pixels for the same time (determinism failure).
+ */
+export function paperOverlay({ palette = 'paper', mount, beam = true, width = 1080, height = 1920, seed = 7 } = {}) {
+  const night = palette === 'night';
+  const c = document.createElement('canvas'); c.width = width; c.height = height;
+  c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1';
+  const x = c.getContext('2d');
+  if (beam) {
+    // soft diagonal window light on the right edge + the dark mullion beside it
+    x.save(); x.translate(width * 0.86, height * 0.5); x.rotate(-24 * Math.PI / 180);
+    const w = width * 0.55, g = x.createLinearGradient(-w / 2, 0, w / 2, 0);
+    const a = night ? 0.06 : 0.28;
+    g.addColorStop(0, 'rgba(255,250,240,0)'); g.addColorStop(0.35, `rgba(255,250,240,${a})`); g.addColorStop(0.6, `rgba(255,250,240,${a * 1.2})`); g.addColorStop(1, 'rgba(255,250,240,0)');
+    x.fillStyle = g; x.fillRect(-w / 2, -height, w, height * 2);
+    const m = x.createLinearGradient(w * 0.42, 0, w * 0.62, 0);
+    m.addColorStop(0, 'rgba(60,45,30,0)'); m.addColorStop(0.5, `rgba(60,45,30,${night ? 0.1 : 0.05})`); m.addColorStop(1, 'rgba(60,45,30,0)');
+    x.fillStyle = m; x.fillRect(w * 0.42, -height, w * 0.2, height * 2);
+    x.restore();
+  }
+  const v = x.createRadialGradient(width / 2, height * 0.42, Math.min(width, height) * 0.45, width / 2, height * 0.42, Math.hypot(width, height) * 0.62);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, night ? 'rgba(0,0,0,.5)' : 'rgba(70,55,35,.16)');
+  x.fillStyle = v; x.fillRect(0, 0, width, height);
+  // static seeded grain (LCG), applied as small alpha specks
+  const img = x.getImageData(0, 0, width, height), d = img.data; let s = seed >>> 0;
+  for (let i = 0; i < d.length; i += 4) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0; const n = (s >>> 24) / 255;
+    const k = (n - 0.5) * (night ? 10 : 14);
+    if (k > 0) { d[i] = Math.min(255, d[i] + 255 * 0); d[i + 3] = Math.min(255, d[i + 3] + k * 2); } else { d[i + 3] = Math.min(255, d[i + 3] - k * 2); }
+  }
+  x.putImageData(img, 0, 0);
+  (mount || document.body).append(c);
+  return { el: c, update: () => {} };
+}
+
+/* ------------------------------------------------------------------ materials */
+const matCache = new Map();
+export function clay(color, opts = {}) {
+  const k = `c${color}${opts.roughness}${opts.emissive}`;
+  if (!matCache.has(k)) matCache.set(k, new THREE.MeshStandardMaterial({ color, roughness: opts.roughness ?? 0.62, metalness: 0, emissive: opts.emissive || 0x000000, emissiveIntensity: opts.emissiveIntensity ?? 0 }));
+  return matCache.get(k);
+}
+export function gloss(color, opts = {}) {
+  return new THREE.MeshPhysicalMaterial({ color, roughness: opts.roughness ?? 0.28, metalness: 0, clearcoat: 0.7, clearcoatRoughness: 0.25, sheen: 0.2, emissive: opts.emissive || 0x000000, emissiveIntensity: opts.emissiveIntensity ?? 0 });
+}
+export function metal(color, opts = {}) { return new THREE.MeshStandardMaterial({ color, roughness: opts.roughness ?? 0.38, metalness: 0.65 }); }
+
+/* ------------------------------------------------------------------ geometry */
+const geoCache = new Map();
+/** Rounded box (soft bevel on every edge) — the "clay" look depends on this. */
+export function roundedBoxGeometry(w, h, d, r = 0.08, seg = 4) {
+  const k = [w, h, d, r, seg].join(':');
+  if (geoCache.has(k)) return geoCache.get(k);
+  r = Math.min(r, w / 2 - 1e-3, h / 2 - 1e-3, d / 2 - 1e-3);
+  const s = new THREE.Shape(), x = -w / 2 + r, y = -h / 2 + r, iw = w - 2 * r, ih = h - 2 * r, cr = Math.min(r * 0.6, iw / 2, ih / 2) || 1e-3;
+  s.moveTo(x + cr, y); s.lineTo(x + iw - cr, y); s.quadraticCurveTo(x + iw, y, x + iw, y + cr); s.lineTo(x + iw, y + ih - cr);
+  s.quadraticCurveTo(x + iw, y + ih, x + iw - cr, y + ih); s.lineTo(x + cr, y + ih); s.quadraticCurveTo(x, y + ih, x, y + ih - cr); s.lineTo(x, y + cr); s.quadraticCurveTo(x, y, x + cr, y);
+  const g = new THREE.ExtrudeGeometry(s, { depth: Math.max(1e-3, d - 2 * r), bevelEnabled: true, bevelThickness: r, bevelSize: r, bevelSegments: seg, curveSegments: 6 });
+  g.translate(0, 0, -(d - 2 * r) / 2); g.computeVertexNormals();
+  geoCache.set(k, g); return g;
+}
+export function mesh(geometry, material, parent, pos = [0, 0, 0]) {
+  const m = new THREE.Mesh(geometry, material); m.position.set(...pos); m.castShadow = true; m.receiveShadow = true;
+  if (parent) parent.add(m); return m;
+}
+export function box(w, h, d, material, parent, pos, r = 0.08) { return mesh(roundedBoxGeometry(w, h, d, r), material, parent, pos); }
+
+/** Canvas text texture. Module code runs before webfonts finish loading, so the texture is
+ * redrawn once the face is ready (the worker awaits document.fonts.ready before capturing). */
+export function textTexture(text, { w = 512, h = 256, size = 64, weight = 700, color = '#141821', bg = null, font = 'Inter', align = 'center' } = {}) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  const draw = () => {
+    x.clearRect(0, 0, w, h);
+    if (bg) { x.fillStyle = bg; x.fillRect(0, 0, w, h); }
+    x.fillStyle = color; x.font = `${weight} ${size}px ${font}`; x.textAlign = align; x.textBaseline = 'middle';
+    const lines = String(text).split('\n');
+    lines.forEach((l, i) => x.fillText(l, align === 'center' ? w / 2 : 24, h / 2 + (i - (lines.length - 1) / 2) * size * 1.15));
+  };
+  draw();
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  if (document.fonts?.load) document.fonts.load(`${weight} ${size}px ${font}`).then(() => { draw(); tex.needsUpdate = true; }).catch(() => {});
+  return tex;
+}
+
+/** Labeled card standing on its edge (AIS-style department/feature tile). */
+export function labelCard(text, { w = 1.5, h = 0.95, d = 0.16, color = '#f4f2ee', ink = '#141821', size = 54, parent, pos = [0, 0, 0], material } = {}) {
+  const g = new THREE.Group(); g.position.set(...pos); if (parent) parent.add(g);
+  const body = box(w, h, d, material || clay(color), g, [0, h / 2, 0], Math.min(0.09, d / 2.2));
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.9, h * 0.8), new THREE.MeshStandardMaterial({ map: textTexture(text, { w: 512, h: Math.round(512 * h / w), size, color: ink }), transparent: true, roughness: 0.8 }));
+  face.position.set(0, h / 2, d / 2 + 0.002); g.add(face);
+  g.userData = { body, face }; return g;
+}
+
+/* ------------------------------------------------------------------ metaphor objects */
+export function chair({ color = '#e9e6e1', leg = '#3f4650', parent, pos = [0, 0, 0] } = {}) {
+  const g = new THREE.Group(); g.position.set(...pos); if (parent) parent.add(g);
+  const seatM = clay(color), legM = metal(leg);
+  box(1.0, 0.16, 0.95, seatM, g, [0, 0.82, 0], 0.07);
+  box(1.0, 0.95, 0.14, seatM, g, [0, 1.38, -0.42], 0.07);
+  for (const [x, z] of [[-0.4, -0.38], [0.4, -0.38], [-0.4, 0.38], [0.4, 0.38]]) mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.78, 10), legM, g, [x, 0.39, z]);
+  return g;
+}
+export function figure({ color = '#34b6cc', parent, pos = [0, 0, 0], scale = 1 } = {}) {
+  const g = new THREE.Group(); g.position.set(...pos); g.scale.setScalar(scale); if (parent) parent.add(g);
+  const m = gloss(color);
+  mesh(new THREE.CapsuleGeometry(0.34, 0.55, 8, 20), m, g, [0, 0.62, 0]);
+  mesh(new THREE.SphereGeometry(0.27, 32, 20), m, g, [0, 1.42, 0]);
+  return g;
+}
+export function laptop({ body = '#8d98a3', screen = '#10161d', parent, pos = [0, 0, 0], open = 1 } = {}) {
+  const g = new THREE.Group(); g.position.set(...pos); if (parent) parent.add(g);
+  box(2.4, 0.1, 1.6, metal(body, { roughness: 0.45 }), g, [0, 0.05, 0], 0.04);
+  const lid = new THREE.Group(); lid.position.set(0, 0.1, -0.78); g.add(lid);
+  box(2.4, 1.55, 0.07, metal(body, { roughness: 0.45 }), lid, [0, 0.78, 0], 0.03);
+  const scr = mesh(new THREE.PlaneGeometry(2.18, 1.34), new THREE.MeshStandardMaterial({ color: screen, roughness: 0.25, emissive: 0x000000 }), lid, [0, 0.8, 0.04]);
+  g.userData = { lid, screen: scr, setOpen: p => { lid.rotation.x = lerp(Math.PI / 2 - 0.02, -0.18, p); } };
+  g.userData.setOpen(open); return g;
+}
+/** Hub disk (the "core" of a system). */
+export function disk({ r = 0.9, h = 0.35, color = '#34b6cc', parent, pos = [0, 0, 0] } = {}) {
+  const pts = [new THREE.Vector2(0, 0), new THREE.Vector2(r - 0.06, 0), new THREE.Vector2(r, 0.06), new THREE.Vector2(r, h - 0.06), new THREE.Vector2(r - 0.06, h), new THREE.Vector2(0, h)];
+  return mesh(new THREE.LatheGeometry(pts, 64), gloss(color), parent, pos);
+}
+/** Clay building block with emissive windows that can be lit progressively (0..1). */
+export function building({ w = 0.9, h = 2, d = 0.9, color = '#ece9e3', lit = '#ffcf7a', parent, pos = [0, 0, 0], rows, cols = 2 } = {}) {
+  const g = new THREE.Group(); g.position.set(...pos); if (parent) parent.add(g);
+  box(w, h, d, clay(color), g, [0, h / 2, 0], 0.06);
+  rows = rows || Math.max(2, Math.round(h / 0.45));
+  const wins = [];
+  const geo = new THREE.PlaneGeometry(w * 0.2, 0.18);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const m = new THREE.MeshStandardMaterial({ color: '#2f3640', emissive: new THREE.Color(lit), emissiveIntensity: 0, roughness: 0.4 });
+    const p = new THREE.Mesh(geo, m); p.position.set((c - (cols - 1) / 2) * w * 0.36, 0.35 + r * ((h - 0.55) / Math.max(1, rows - 1)) * 0.92, d / 2 + 0.003); g.add(p); wins.push(p);
+  }
+  g.userData = { windows: wins, setLit: (p, seed = 0) => wins.forEach((m, i) => { const th = (hash(i + seed * 13, 2) + 1) / 2; const on = clamp01((p - th * 0.7) / 0.3); m.material.emissiveIntensity = on * 2.4; m.material.color.set(on > 0.05 ? '#ffd27a' : '#39404a'); }) };
+  return g;
+}
+
+/** Connector that draws on from a -> b along a soft arc, with a travelling pulse. */
+export function connector(a, b, { color = '#34b6cc', radius = 0.035, lift = 0.6, parent, pulse = true } = {}) {
+  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), M = A.clone().lerp(B, 0.5); M.y += lift;
+  const curve = new THREE.QuadraticBezierCurve3(A, M, B);
+  const geo = new THREE.TubeGeometry(curve, 64, radius, 10, false);
+  const tube = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.4, emissive: new THREE.Color(color), emissiveIntensity: 0.25 }));
+  tube.castShadow = true; (parent || null)?.add(tube);
+  const total = geo.index.count;
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(radius * 2.6, 16, 12), new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: new THREE.Color(color), emissiveIntensity: 1.4 }));
+  if (parent) parent.add(dot);
+  const api = {
+    tube, dot, curve,
+    /** draw 0..1 reveals the tube; pulseT (seconds) moves the glow dot when drawn. */
+    set(draw, pulseT = 0, period = 1.4) {
+      const n = Math.floor(clamp01(draw) * total / 3) * 3; geo.setDrawRange(0, n); tube.visible = n > 0;
+      dot.visible = pulse && draw >= 1;
+      if (dot.visible) dot.position.copy(curve.getPoint(((pulseT / period) % 1 + 1) % 1));
+      else if (draw > 0) { dot.visible = true; dot.position.copy(curve.getPoint(clamp01(draw))); }
+    }
+  };
+  api.set(0); return api;
+}
+
+/* ------------------------------------------------------------------ motion */
+/** Remember an object's rest pose; all entrances are computed from it (seek-safe). */
+export function rest(obj) { obj.userData.rest = { p: obj.position.clone(), r: obj.rotation.clone(), s: obj.scale.clone() }; return obj; }
+/**
+ * Entrance computed from time. kind: 'drop' (falls and settles with squash), 'rise' (from floor),
+ * 'pop' (scale), 'fly' (from `from` offset), 'tilt' (card flips up). Returns progress.
+ */
+export function enter(obj, t, at, { kind = 'drop', dur = 0.7, from = [0, 3, 0], height = 3 } = {}) {
+  const R = obj.userData.rest || rest(obj).userData.rest;
+  const p = clamp01((t - at) / dur);
+  obj.visible = t >= at - 1e-4;
+  obj.position.copy(R.p); obj.rotation.copy(R.r); obj.scale.copy(R.s);
+  if (!obj.visible) return 0;
+  if (kind === 'drop') {
+    const fall = ease.inCubic(clamp01(p / 0.55));
+    obj.position.y = R.p.y + height * (1 - fall);
+    const land = clamp01((p - 0.55) / 0.45), sq = Math.sin(land * Math.PI) * 0.12 * (1 - land);
+    obj.scale.set(R.s.x * (1 + sq), R.s.y * (1 - sq * 1.4), R.s.z * (1 + sq));
+    obj.rotation.z = R.r.z + (1 - fall) * 0.25 * hash(obj.id);
+  } else if (kind === 'rise') {
+    const e = ease.outBack(p, 1.2); obj.position.y = R.p.y - 1.2 * (1 - e); obj.scale.setScalar(R.s.x * Math.max(0.001, lerp(0.6, 1, ease.outCubic(p))));
+  } else if (kind === 'pop') {
+    obj.scale.copy(R.s).multiplyScalar(Math.max(0.001, ease.outBack(p, 1.7)));
+  } else if (kind === 'fly') {
+    const e = ease.outExpo(p); obj.position.set(R.p.x + from[0] * (1 - e), R.p.y + from[1] * (1 - e), R.p.z + from[2] * (1 - e));
+    obj.rotation.y = R.r.y + (1 - e) * 0.6;
+  } else if (kind === 'tilt') {
+    obj.rotation.x = R.r.x - (Math.PI / 2) * (1 - ease.settle(p));
+  }
+  return p;
+}
+/** Exit to `to` offset with fade-by-scale (no opacity sorting artifacts). */
+export function leave(obj, t, at, { dur = 0.45, to = [0, 0, 0], shrink = true } = {}) {
+  if (t < at) return 0; const p = ease.inCubic(clamp01((t - at) / dur));
+  obj.position.x += to[0] * p; obj.position.y += to[1] * p; obj.position.z += to[2] * p;
+  if (shrink) obj.scale.multiplyScalar(Math.max(0.001, 1 - p));
+  obj.visible = p < 1; return p;
+}
+/** Idle float for "nothing is ever frozen". */
+export function float(obj, t, { amp = 0.06, speed = 1, k = 0 } = {}) { obj.position.y += Math.sin(t * speed * 2 + k) * amp; obj.rotation.y += Math.sin(t * speed * 1.3 + k) * amp * 0.6; }
+
+/**
+ * Keyframed camera rig. keys: [{ t, pos:[x,y,z], look:[x,y,z], fov? }]. Between keys it eases
+ * (inOutCubic by default); on top it adds a small deterministic handheld drift.
+ */
+export function cameraRig(camera, keys, { drift: amp = 0.06, easing = ease.inOutCubic } = {}) {
+  const K = keys.slice().sort((a, b) => a.t - b.t);
+  const v = (a, b, p) => [lerp(a[0], b[0], p), lerp(a[1], b[1], p), lerp(a[2], b[2], p)];
+  return t => {
+    let a = K[0], b = K[0];
+    for (let i = 0; i < K.length; i++) { if (K[i].t <= t) a = K[i]; if (K[i].t >= t) { b = K[i]; break; } b = K[i]; }
+    const p = a === b ? 0 : easing(clamp01((t - a.t) / (b.t - a.t)));
+    const pos = v(a.pos, b.pos, p), look = v(a.look, b.look, p);
+    camera.position.set(pos[0] + drift(t, amp, 0.4, 1), pos[1] + drift(t, amp * 0.7, 0.33, 2), pos[2] + drift(t, amp, 0.29, 3));
+    const fa = a.fov ?? camera.fov, fb = b.fov ?? fa; if (Math.abs(camera.fov - lerp(fa, fb, p)) > 1e-4) { camera.fov = lerp(fa, fb, p); camera.updateProjectionMatrix(); }
+    camera.lookAt(look[0], look[1], look[2]);
+  };
+}
+
+/* ------------------------------------------------------------------ DOM type */
+/**
+ * Headline with word-synced emphasis (AIS/Herk grammar): words fade from muted to ink at their
+ * spoken time; `accent` words take the palette accent. words: [{ text, at, accent? }].
+ */
+export function headline(el, words, { ink = '#141821', muted = 'rgba(20,24,33,.28)', accent = '#1f8fa6', enter = 0, rise = 26 } = {}) {
+  el.innerHTML = words.map((w, i) => `<span data-i="${i}" style="display:inline-block;white-space:pre;will-change:transform">${w.text}${i < words.length - 1 ? ' ' : ''}</span>`).join('');
+  const spans = [...el.querySelectorAll('span')];
+  return t => {
+    const a = win(t, enter, 0.45, ease.outCubic);
+    el.style.opacity = String(a); el.style.transform = `translateY(${(1 - a) * rise}px)`;
+    spans.forEach((s, i) => { const w = words[i]; const on = win(t, w.at ?? enter, 0.18, ease.outCubic); s.style.color = on > 0.5 ? (w.accent ? accent : ink) : muted; s.style.transform = `translateY(${(1 - on) * 6}px)`; });
+  };
+}
+/** Deterministic typewriter for UI mocks. */
+export function typeText(el, text, t, at, cps = 28, caret = true) {
+  const n = Math.max(0, Math.min(text.length, Math.floor((t - at) * cps)));
+  el.textContent = text.slice(0, n) + (caret && t >= at && Math.floor(t * 2.2) % 2 === 0 ? '▍' : '');
+  return n >= text.length;
+}
+/** Number ticker for UI mocks (format with fixed decimals). */
+export function ticker(from, to, t, at, dur, digits = 1, fn = ease.outQuart) { return (lerp(from, to, win(t, at, dur, fn))).toFixed(digits); }

@@ -61,8 +61,9 @@ const TOOL_DEFINITIONS = [
         workspaceId: { type: 'string' },
         type: { type: 'string', enum: ['longo', 'trailer', 'short', 'documentario', 'educacional', 'anuncio'] },
         format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
-        resolution: { type: 'string', enum: ['720p', '1080p'] },
+        resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
         fps: { type: 'number', enum: [24, 30, 60] },
+        pinned: { type: 'boolean' },
         topic: { type: 'string' },
         hook: { type: 'string' },
         targetDurationSeconds: { type: 'number' }
@@ -91,8 +92,10 @@ const TOOL_DEFINITIONS = [
         title: { type: 'string' },
         type: { type: 'string' },
         format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
-        resolution: { type: 'string', enum: ['720p', '1080p'] },
+        resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
         fps: { type: 'number' },
+        pinned: { type: 'boolean' },
+        tags: { type: 'array', items: { type: 'string' } },
         topic: { type: 'string' },
         hook: { type: 'string' },
         stage: { type: 'string' },
@@ -128,6 +131,110 @@ const TOOL_DEFINITIONS = [
         selectedClipIds: { type: 'array', items: { type: 'string' } },
         selectedTrackId: { type: 'string' },
         notes: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_duplicate',
+    description: 'Duplica um projeto completo (metadados, timeline, mídias, composições e índices) gerando um novo projectId isolado.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        title: { type: 'string', description: 'Nome opcional da cópia' }
+      }
+    }
+  },
+  {
+    name: 'project_delete',
+    description: 'Exclui um projeto do Creative Studio criando backup de metadados antes da remoção. Requer confirm: true explicitamente.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'confirm'],
+      properties: {
+        projectId: { type: 'string' },
+        confirm: { type: 'boolean', description: 'Obrigatório ser true para confirmar a operação destrutiva.' },
+        deleteFiles: { type: 'boolean', description: 'Remover a pasta física do projeto no workspace (padrão: true).' },
+        createBackup: { type: 'boolean', description: 'Salvar backup dos metadados em backups/ antes de excluir (padrão: true).' }
+      }
+    }
+  },
+  {
+    name: 'project_inspect_integrity',
+    description: 'Verifica integridade de timeline, composições, índices JSON, mídias ausentes e snapshots disponíveis de um projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_create_snapshot',
+    description: 'Cria um snapshot leve e recuperável da timeline, composições e metadados do projeto (sem duplicar mídias pesadas).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        label: { type: 'string', description: 'Rótulo descritivo do marco/snapshot' },
+        kind: { type: 'string', enum: ['manual', 'autosave', 'auto', 'milestone', 'pre-edit', 'pre-restore', 'pre-import', 'pre-relink'] }
+      }
+    }
+  },
+  {
+    name: 'project_list_snapshots',
+    description: 'Lista todos os snapshots recuperáveis salvos para o projeto.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_restore_snapshot',
+    description: 'Restaura a timeline, composições e metadados do projeto a partir de um snapshot (criando antes um snapshot de segurança pre-restore). Requer confirm: true.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'snapshotId', 'confirm'],
+      properties: {
+        projectId: { type: 'string' },
+        snapshotId: { type: 'string' },
+        confirm: { type: 'boolean', description: 'Deve ser true para autorizar a restauração da timeline.' },
+        createSafetySnapshot: { type: 'boolean', description: 'Padrão: true' }
+      }
+    }
+  },
+  {
+    name: 'project_export_package',
+    description: 'Exporta um pacote portátil .zip do projeto (modo full com mídias/fontes/composições ou lightweight sem mídias pesadas).',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        mode: { type: 'string', enum: ['full', 'lightweight'], description: 'full inclui mídias originais; lightweight mantém metadados e hashes para reconexão.' },
+        outputPath: { type: 'string', description: 'Caminho .zip de destino (opcional; padrão na pasta de exportações).' },
+        overwrite: { type: 'boolean' }
+      }
+    }
+  },
+  {
+    name: 'project_import_package',
+    description: 'Valida manifesto/SHA-256, previne path traversal e importa um pacote portátil .zip de projeto no Creative Studio.',
+    inputSchema: {
+      type: 'object',
+      required: ['packagePath'],
+      properties: {
+        packagePath: { type: 'string', description: 'Caminho absoluto do arquivo .zip do pacote.' },
+        conflictPolicy: { type: 'string', enum: ['new_project', 'replace_existing', 'abort'], description: 'Padrão seguro: new_project.' },
+        confirmReplace: { type: 'boolean', description: 'Obrigatório ser true caso conflictPolicy seja replace_existing.' },
+        customTitle: { type: 'string' },
+        searchMediaDirectory: { type: 'string', description: 'Pasta opcional para tentar reconexão automática de mídias em pacotes lightweight.' }
       }
     }
   },
@@ -265,6 +372,58 @@ const TOOL_DEFINITIONS = [
         start: { type: 'number' },
         duration: { type: 'number' },
         label: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'media_relink',
+    description: 'Escaneia correspondências (por hash SHA-256, nome+tamanho ou tamanho) ou reconecta mídias ausentes preservando cortes, keyframes e áudio da timeline.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string' },
+        scanOnly: { type: 'boolean', description: 'Quando true, apenas escaneia e lista candidatos com nível de confiança sem modificar o projeto.' },
+        searchDirectory: { type: 'string', description: 'Pasta onde buscar mídias correspondentes em lote.' },
+        mediaName: { type: 'string' },
+        assetId: { type: 'string' },
+        newPath: { type: 'string', description: 'Caminho absoluto direto de substituição para a mídia.' },
+        mappings: {
+          type: 'array',
+          description: 'Mapeamento explícito em lote: [{ mediaName, newPath }]',
+          items: {
+            type: 'object',
+            properties: {
+              mediaName: { type: 'string' },
+              assetId: { type: 'string' },
+              newPath: { type: 'string' }
+            }
+          }
+        },
+        allowAmbiguous: { type: 'boolean', description: 'Não recomendado; por padrão correspondências apenas por nome ficam bloqueadas para confirmação manual.' }
+      }
+    }
+  },
+  {
+    name: 'storage_get_usage',
+    description: 'Retorna o uso detalhado de disco em 8 categorias (mídias, proxies, thumbnails, cache de análise, renders temp, exportações, backups e modelos) e por projeto.',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'storage_cleanup',
+    description: 'Simula (dryRun) ou executa limpeza segura de armazenamento protegendo mídias originais, modelos Whisper e projetos com jobs ativos. Exportações e backups exigem confirmação dedicada.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dryRun: { type: 'boolean', description: 'Padrão: true (simula e lista o que será removido sem apagar).' },
+        confirm: { type: 'boolean', description: 'Deve ser true para executar remoção real quando dryRun for false.' },
+        categories: {
+          type: 'array',
+          items: { type: 'string', enum: ['proxies', 'thumbnails', 'analysisCache', 'tempRenders', 'exports', 'backups'] }
+        },
+        projectIds: { type: 'array', items: { type: 'string' } },
+        confirmExports: { type: 'boolean' },
+        confirmBackups: { type: 'boolean' }
       }
     }
   },
@@ -554,7 +713,7 @@ const TOOL_DEFINITIONS = [
         },
         rationale: { type: 'string', description: 'Justificativa narrativa/visual para uso da animação' },
         customHtml: { type: 'string', description: 'HTML/CSS/SVG/Canvas isolado opcional' },
-        attachToTimeline: { type: 'boolean', description: 'Se true, renderiza e anexa automaticamente à timeline' },
+          attachToTimeline: { type: 'boolean', description: 'A inserção exige render e aprovação explícita em creative_composition.' },
         trackId: { type: 'string', description: 'Faixa de destino quando attachToTimeline=true (padrão ov1)' },
         start: { type: 'number', description: 'Instante inicial na timeline quando attachToTimeline=true' }
       }
@@ -562,13 +721,14 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'motion_update_composition',
-    description: 'Atualiza os parâmetros, textos, dados ou estilo de uma composição 2D/3D existente.',
+    description: 'Atualiza composição aberta com expectedHash atual. Legadas precisam ser recriadas.',
     inputSchema: {
       type: 'object',
-      required: ['projectId', 'compositionId'],
+      required: ['projectId', 'compositionId', 'expectedHash'],
       properties: {
         projectId: { type: 'string' },
         compositionId: { type: 'string' },
+        expectedHash: { type: 'string' },
         text: { type: 'string' },
         subtitle: { type: 'string' },
         eyebrow: { type: 'string' },
@@ -581,7 +741,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'motion_render_composition',
-    description: 'Renderiza uma composição 2D/3D em um ativo de vídeo MP4 pronto para uso na timeline.',
+    description: 'Renderiza composição aberta em WebM com alpha. Inspecione e aprove em creative_composition antes de inserir.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'compositionId'],
@@ -594,7 +754,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'motion_attach_to_timeline',
-    description: 'Renderiza (se necessário) e anexa uma composição 2D/3D diretamente a uma faixa da timeline do projeto (ex.: ov1 ou v1).',
+    description: 'Anexa a versão renderizada e aprovada à timeline; mídias legadas existentes continuam utilizáveis.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'compositionId'],
@@ -904,3 +1064,12 @@ for (const t of TOOL_DEFINITIONS) {
 module.exports = {
   TOOL_DEFINITIONS
 };
+TOOL_DEFINITIONS.push(...require('./creative').CREATIVE_TOOL_DEFINITIONS);
+
+// Ferramentas que alteram a timeline devolvem um resumo (revisão, contagens, clipes criados/removidos);
+// includeTimeline=true pede o JSON completo, como antes.
+for (const t of TOOL_DEFINITIONS) {
+  if (t.name !== 'timeline_get' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(t.name) && t.inputSchema?.properties?.projectId && !t.inputSchema.properties.includeTimeline) {
+    t.inputSchema.properties.includeTimeline = { type: 'boolean', description: 'Devolver a timeline completa na resposta (padrão: resumo com clipes criados/removidos)' };
+  }
+}

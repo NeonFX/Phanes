@@ -31,6 +31,9 @@ async function main() {
   });
 
   await server.connect(transport);
+  // Descoberta de FFmpeg/Python/GPU (~9 s a frio) num worker, antes da primeira chamada do agente:
+  // sem isto a primeira tool que consulta capacidades bloqueava o processo com spawnSync.
+  require('../integrations/tool-locator').getToolCapabilitiesAsync().catch(err => process.stderr.write(`[tool-discovery] ${err.message}\n`));
 }
 
 main().catch(err => {

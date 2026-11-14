@@ -28,6 +28,8 @@ const {
   mediaIntelligenceService,
   productionService,
   creativePlanService,
+  backupRecoveryService,
+  projectPackageService,
   obsAdapter,
   robloxAdapter,
   publishAdapter
@@ -46,7 +48,7 @@ const {
 } = require('./src/core/storage');
 const { dependencyManager } = require('./src/core/dependency-manager');
 const { whisperModelManager } = require('./src/core/whisper-model-manager');
-const { migrationService } = require('./src/core/migration-service');
+const { migrationService, getDirByteSize } = require('./src/core/migration-service');
 const { resolveMcpLauncherBinary, getInstallDir, getRuntimeDir } = require('./src/integrations/tool-locator');
 const { captionService } = require('./src/core/caption-service');
 const { trackingService } = require('./src/core/tracking-service');
@@ -92,15 +94,66 @@ const PROJECT_TEMPLATES = [
 
 function editorProjectSummary(project) {
   let tl = null;
-  try { tl = timelineEngine.getTimeline(project.id); } catch {}
+  let tlCorrupted = false;
+  try {
+    tl = timelineEngine.getTimeline(project.id);
+  } catch {
+    tlCorrupted = true;
+  }
+  let integrity = null;
+  try {
+    integrity = migrationService.getProjectIntegrityReport(storage, project.id);
+  } catch {}
+  let paths = null;
+  let sizeBytes = 0;
+  try {
+    paths = storage.projectPaths(project.id);
+    if (paths?.base) {
+      sizeBytes = getDirByteSize(paths.base);
+    }
+  } catch {}
+
+  const missingMediaCount = integrity?.missingCount || 0;
+  const corruptedFilesCount = (integrity?.corruptedFiles?.length || 0) + (tlCorrupted ? 1 : 0);
+  const hasIssues = missingMediaCount > 0 || corruptedFilesCount > 0;
+  const clipCount = tl?.clips?.length || 0;
+  const duration = tl?.duration || 0;
+  const thumbsDir = paths?.thumbs || (paths?.proxies ? path.join(paths.proxies, 'thumbs') : null);
+  let hasThumb = false;
+  try {
+    const assetName = project.thumbnailAsset ? path.basename(String(project.thumbnailAsset)) : '';
+    if (thumbsDir && assetName && fs.existsSync(path.join(thumbsDir, assetName))) {
+      hasThumb = true;
+    } else if (thumbsDir && fs.existsSync(path.join(thumbsDir, 'project-poster.jpg'))) {
+      hasThumb = true;
+    }
+  } catch {}
+
+  const thumbnailUrl = (hasThumb || (clipCount > 0 && (integrity?.missingInTimelineCount || 0) === 0))
+    ? `/api/projects/${encodeURIComponent(project.id)}/thumbnail?r=${encodeURIComponent(tl?.revision || project.updatedAt || '1')}`
+    : null;
+
   return {
     id: project.id,
     title: project.title,
-    format: tl?.settings?.aspectRatio || project.format,
-    fps: tl?.settings?.fps || project.fps,
-    duration: tl?.duration || 0,
-    clipCount: tl?.clips?.length || 0,
+    pinned: Boolean(project.pinned),
+    tags: Array.isArray(project.tags) ? project.tags : [],
+    format: tl?.settings?.aspectRatio || project.format || '16:9',
+    resolution: tl?.settings?.resolution || project.resolution || '1080p',
+    fps: tl?.settings?.fps || project.fps || 30,
+    duration,
+    clipCount,
     revision: tl?.revision || null,
+    sizeBytes,
+    mediaCount: integrity?.totalMediaCount || 0,
+    presentMediaCount: integrity?.presentMediaCount || 0,
+    missingMediaCount,
+    missingInTimelineCount: integrity?.missingInTimelineCount || 0,
+    corruptedFilesCount,
+    corrupted: tlCorrupted || corruptedFilesCount > 0,
+    hasIssues,
+    thumbnailUrl,
+    lastOpenedAt: project.lastOpenedAt || null,
     updatedAt: tl?.updatedAt || project.updatedAt,
     created: project.created
   };
@@ -150,21 +203,42 @@ function mapErrorStatus(err) {
   const msg = String(err?.message || '');
   if (
     err?.name === 'RevisionConflictError' ||
-    ['REVISION_CONFLICT', 'PLAN_REVISION_CONFLICT', 'REVIEW_CYCLE_LIMIT_REACHED', 'FILE_EXISTS', 'OUTPUT_FILE_EXISTS'].includes(code) ||
+    ['REVISION_CONFLICT', 'PLAN_REVISION_CONFLICT', 'REVIEW_CYCLE_LIMIT_REACHED', 'FILE_EXISTS', 'OUTPUT_FILE_EXISTS', 'PROJECT_EXISTS', 'ACTIVE_PROJECT_JOBS'].includes(code) ||
     /em uso|conflito/i.test(msg)
   ) {
     return 409;
   }
-  if (['DIR_NOT_WRITABLE', 'FORBIDDEN_FILE_TYPE'].includes(code)) {
+  if (
+    [
+      'DIR_NOT_WRITABLE',
+      'FORBIDDEN_FILE_TYPE',
+      'SECURITY_FORBIDDEN_FILE_TYPE',
+      'UNSAFE_ARCHIVE_PATH',
+      'SECURITY_UNSAFE_PATH',
+      'SECURITY_PATH_TRAVERSAL',
+      'SECURITY_SYMLINK',
+      'SECURITY_SYMLINK_FORBIDDEN',
+      'SECURITY_EXTRACTION_ESCAPE'
+    ].includes(code)
+  ) {
     return 403;
   }
   if (
-    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND', 'OUTPUT_FILE_NOT_FOUND'].includes(code) ||
+    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND', 'OUTPUT_FILE_NOT_FOUND', 'SNAPSHOT_NOT_FOUND', 'BACKUP_NOT_FOUND', 'PACKAGE_NOT_FOUND'].includes(code) ||
     /não encontrad[oa]|not found/i.test(msg)
   ) {
     return 404;
   }
-  if (code === 'PAYLOAD_TOO_LARGE') {
+  if (
+    [
+      'PAYLOAD_TOO_LARGE',
+      'ZIP_BOMB',
+      'SECURITY_ZIP_BOMB',
+      'ARCHIVE_TOO_LARGE',
+      'SECURITY_PACKAGE_TOO_LARGE',
+      'SECURITY_METADATA_TOO_LARGE'
+    ].includes(code)
+  ) {
     return 413;
   }
   if (
@@ -179,13 +253,17 @@ function mapErrorStatus(err) {
       'INVALID_DIRECTORY_PATH',
       'INVALID_SETTINGS_DIR',
       'INVALID_OUTPUT_DIR',
+      'INVALID_PACKAGE',
+      'INVALID_MANIFEST',
+      'INTEGRITY_ERROR',
+      'CONFIRMATION_REQUIRED',
       'NOT_A_DIRECTORY',
       'DIR_NOT_FOUND',
       'DIR_CREATE_FAILED',
       'ENCODER_UNAVAILABLE',
       'FFMPEG_UNAVAILABLE'
     ].includes(code) ||
-    /inválid[oa]|obrigatóri[oa]|bloqueada|fora do clipe|Selecione|Informe|desconhecida|vazia/i.test(msg)
+    /inválid[oa]|obrigatóri[oa]|bloqueada|fora do clipe|Selecione|Informe|desconhecida|vazia|corrompid[oa]|Traversal/i.test(msg)
   ) {
     return 400;
   }
@@ -475,6 +553,24 @@ function resolveSafeOpenTarget(body = {}) {
       candidate = paths.raw;
       reveal = false;
     }
+  } else if (body.projectId) {
+    const paths = storage.projectPaths(body.projectId);
+    const subMap = {
+      root: paths.base,
+      base: paths.base,
+      raw: paths.raw,
+      proxies: paths.proxies,
+      thumbs: paths.thumbs || path.join(paths.proxies, 'thumbs'),
+      exports: paths.exports,
+      snapshots: paths.snapshots,
+      compositions: paths.compositions,
+      timeline: paths.timeline,
+      analysis: paths.analysis,
+      temp: paths.temp
+    };
+    const subKey = body.subDir ? String(body.subDir).toLowerCase() : '';
+    candidate = (subKey && subMap[subKey]) || paths.base;
+    reveal = false;
   } else if (body.jobId) {
     reveal = body.reveal !== false;
     const job = renderService.getJob(body.jobId);
@@ -656,14 +752,34 @@ function openPathInExplorer(resolved, reveal) {
   child.unref();
 }
 
+function buildWinFormsFilterFromArray(filters) {
+  if (!Array.isArray(filters) || !filters.length) return '';
+  const parts = [];
+  for (const item of filters) {
+    if (!Array.isArray(item) || item.length < 2) continue;
+    const label = String(item[0] || 'Arquivos').replace(/\|/g, ' ').trim();
+    const exts = (Array.isArray(item[1]) ? item[1] : [item[1]])
+      .map(e => String(e || '').replace(/^\*?\./, '').replace(/[^a-z0-9_-]/gi, ''))
+      .filter(Boolean);
+    if (!exts.length) continue;
+    const pattern = exts.map(e => `*.${e}`).join(';');
+    parts.push(`${label} (${pattern})|${pattern}`);
+  }
+  if (parts.length && !parts.some(p => p.includes('*.*'))) {
+    parts.push('Todos os arquivos (*.*)|*.*');
+  }
+  return parts.join('|');
+}
+
 function pickPathNativeDialog(opts = {}) {
   const mode = ['file', 'folder', 'save'].includes(opts.mode) ? opts.mode : 'folder';
   const title = String(opts.title || (mode === 'folder' ? 'Selecionar pasta' : 'Selecionar arquivo')).slice(0, 120);
   const initialDir = resolveNearestExistingDir(opts.initialDir);
   const defaultFilter = mode === 'save'
-    ? 'Vídeos MP4 (*.mp4)|*.mp4|Todos os arquivos (*.*)|*.*'
+    ? 'Vídeos MP4 (*.mp4)|*.mp4|Pacote Creative Studio (*.zip)|*.zip|Todos os arquivos (*.*)|*.*'
     : 'Todos os arquivos (*.*)|*.*';
-  const filter = String(opts.filter || defaultFilter).slice(0, 220);
+  const derivedFilter = buildWinFormsFilterFromArray(opts.filters);
+  const filter = String(opts.filter || derivedFilter || defaultFilter).slice(0, 320);
   const rawDefaultName = String(opts.defaultName || opts.defaultFileName || opts.fileName || '').trim();
   const defaultFileName = rawDefaultName
     ? path.basename(rawDefaultName).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 140)
@@ -690,14 +806,15 @@ function pickPathNativeDialog(opts = {}) {
       }
     `;
   } else if (mode === 'save') {
-    const wantsMp4 = /\.mp4$/i.test(defaultFileName) || /\.mp4\b/i.test(filter);
+    const extMatch = /\.([a-z0-9]{2,8})$/i.exec(defaultFileName) || /\*\.([a-z0-9]{2,8})\b/i.exec(filter);
+    const defaultExt = extMatch ? extMatch[1].toLowerCase() : '';
     dialogBlock = `
       $dlg = New-Object System.Windows.Forms.SaveFileDialog
       $dlg.Title = ${psQuote(title)}
       $dlg.Filter = ${psQuote(filter)}
       $dlg.OverwritePrompt = $true
       $dlg.AddExtension = $true
-      ${wantsMp4 ? `$dlg.DefaultExt = 'mp4'` : ''}
+      ${defaultExt ? `$dlg.DefaultExt = ${psQuote(defaultExt)}` : ''}
       ${initialDir ? `$dlg.InitialDirectory = ${psQuote(initialDir)}` : ''}
       ${defaultFileName ? `$dlg.FileName = ${psQuote(defaultFileName)}` : ''}
       try {
@@ -960,6 +1077,17 @@ function createHttpServer(options = {}) {
       // Validação de Host/Origin para todas as rotas locais
       validateHttpOriginAndHost(req);
 
+      // Manual controls and MCP share the same authorization, validation and
+      // canonical operations. No arbitrary backend command/tool dispatch.
+      if (pathname.startsWith('/api/creative/') && req.method === 'POST') {
+        const name = pathname.slice('/api/creative/'.length);
+        const allowed = new Set(require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS.map(t => t.name));
+        if (!allowed.has(name)) return sendError(res, 404, 'Operação criativa desconhecida');
+        const body = await readJsonBody(req);
+        const result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] });
+        return sendJson(res, 200, result);
+      }
+
       // 2. Arquivos estáticos da interface Web
       if (pathname === '/' || pathname === '/index.html') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'index.html'), 'index.html');
@@ -997,9 +1125,11 @@ function createHttpServer(options = {}) {
         const project = storage.createProject({
           title: body.title || 'Novo vídeo',
           format: body.format || template.format,
+          resolution: body.resolution || '1080p',
           fps: body.fps || template.fps,
-          type: template.type,
-          stage: 'edicao'
+          type: body.type || template.type,
+          stage: 'edicao',
+          pinned: Boolean(body.pinned)
         });
         timelineEngine.getTimeline(project.id);
         if (template.operations?.length) {
@@ -1014,7 +1144,11 @@ function createHttpServer(options = {}) {
       }
 
       // 3. Status, Capacidades, Sistema Desktop e Monitor MCP
+      if (pathname === '/api/health' && req.method === 'GET') {
+        return sendJson(res, 200, { status: 'ready', mcp: { enabled: true }, storage: STORAGE_ROOT, pid: process.pid, version: PKG_VERSION });
+      }
       if (pathname === '/api/status' && req.method === 'GET') {
+        await require('./src/integrations/tool-locator').getToolCapabilitiesAsync();
         const portNow = resolveReqPort(req);
         const caps = getStudioCapabilities();
         const state = storage.getState();
@@ -1064,7 +1198,8 @@ function createHttpServer(options = {}) {
       }
 
       if (pathname === '/api/capabilities' && req.method === 'GET') {
-        return sendJson(res, 200, getStudioCapabilities(url.searchParams.get('refresh') === '1'));
+        await require('./src/integrations/tool-locator').getToolCapabilitiesAsync(url.searchParams.get('refresh') === '1');
+        return sendJson(res, 200, getStudioCapabilities());
       }
 
       // 3b. Sistema, Dependências, Armazenamento, Whisper e Desktop Shell
@@ -1094,8 +1229,78 @@ function createHttpServer(options = {}) {
         return sendJson(res, 200, await dependencyManager.getStorageUsage());
       }
 
+      if (pathname === '/api/system/storage/cleanup-preview' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const activeProjectIds = getActiveDesktopJobs().map(j => j.projectId).filter(Boolean);
+        return sendJson(res, 200, await dependencyManager.previewStorageCleanup({
+          categories: body.categories,
+          projectIds: body.projectIds,
+          confirmExports: Boolean(body.confirmExports),
+          confirmBackups: Boolean(body.confirmBackups),
+          activeProjectIds
+        }));
+      }
+
+      if (pathname === '/api/system/storage/cleanup' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const activeProjectIds = getActiveDesktopJobs().map(j => j.projectId).filter(Boolean);
+        return sendJson(res, 200, await dependencyManager.executeStorageCleanup({
+          categories: body.categories,
+          projectIds: body.projectIds,
+          confirmExports: Boolean(body.confirmExports),
+          confirmBackups: Boolean(body.confirmBackups),
+          activeProjectIds
+        }));
+      }
+
       if (pathname === '/api/system/cache/clear' && req.method === 'POST') {
-        return sendJson(res, 200, await dependencyManager.clearCache());
+        const body = await readJsonBody(req);
+        const activeProjectIds = getActiveDesktopJobs().map(j => j.projectId).filter(Boolean);
+        return sendJson(res, 200, await dependencyManager.clearCache({
+          ...(body || {}),
+          activeProjectIds
+        }));
+      }
+
+      if (pathname === '/api/system/recovery' && req.method === 'GET') {
+        return sendJson(res, 200, backupRecoveryService.getSystemRecoveryReport());
+      }
+
+      if (pathname === '/api/system/recovery/dismiss' && req.method === 'POST') {
+        return sendJson(res, 200, backupRecoveryService.dismissSystemRecoveryReport());
+      }
+
+      if (pathname === '/api/system/recovery/deleted' && req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, backups: storage.listDeletedProjectBackups() });
+      }
+
+      const deletedRestoreMatch = /^\/api\/system\/recovery\/deleted\/([\w.-]+)\/restore$/.exec(pathname);
+      if (deletedRestoreMatch && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 201, backupRecoveryService.restoreDeletedProjectBackup(deletedRestoreMatch[1], { title: body.title }));
+      }
+
+      if (pathname === '/api/packages/inspect' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pkgPath = body.packagePath || body.path;
+        if (!pkgPath) return sendError(res, 400, 'Informe "packagePath" para inspecionar o pacote .zip.', { code: 'INVALID_PACKAGE' });
+        return sendJson(res, 200, await projectPackageService.inspectProjectPackage(pkgPath));
+      }
+
+      if (pathname === '/api/packages/import' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pkgPath = body.packagePath || body.path;
+        if (!pkgPath) return sendError(res, 400, 'Informe "packagePath" para importar o pacote .zip.', { code: 'INVALID_PACKAGE' });
+        const result = await projectPackageService.importProjectPackage(pkgPath, {
+          conflictPolicy: body.conflictPolicy || 'new_project',
+          confirmReplace: Boolean(body.confirmReplace),
+          customTitle: body.customTitle || body.title,
+          pinned: body.pinned,
+          searchMediaDirectory: body.searchMediaDirectory,
+          client: body.client || 'web-ui'
+        });
+        const importedSummary = result.project ? editorProjectSummary(result.project) : null;
+        return sendJson(res, 201, { ...result, summary: importedSummary });
       }
 
       if (pathname === '/api/system/settings' && req.method === 'GET') {
@@ -1320,14 +1525,24 @@ function createHttpServer(options = {}) {
 
         if (!sub1) {
           if (req.method === 'GET') {
-            const project = storage.getProject(projectId);
+            let project = storage.getProject(projectId);
             if (!project) return sendError(res, 404, 'Projeto não encontrado');
+            if (url.searchParams.get('open') === '1' || url.searchParams.get('touch') === '1') {
+              try { project = storage.touchProjectOpened(projectId); } catch {}
+            }
             const timeline = timelineEngine.getTimeline(projectId);
             const rawMedias = await mediaService.listMedia(projectId);
             const medias = migrationService.augmentProjectMediasWithMissing(storage, projectId, rawMedias, timeline);
             const compositions = motionService.listCompositions(projectId);
             const editorContext = timelineEngine.getSelectionContext(projectId);
-            return sendJson(res, 200, { project, timeline, medias, compositions, editorContext });
+            return sendJson(res, 200, {
+              project,
+              summary: editorProjectSummary(project),
+              timeline,
+              medias,
+              compositions,
+              editorContext
+            });
           }
           if (req.method === 'PATCH' || req.method === 'PUT') {
             const body = await readJsonBody(req);
@@ -1344,8 +1559,130 @@ function createHttpServer(options = {}) {
             return sendJson(res, 200, { ok: true, project: updated, summary: editorProjectSummary(updated) });
           }
           if (req.method === 'DELETE') {
-            const removed = storage.deleteProject(projectId);
+            const activeForProject = getActiveDesktopJobs().filter(j => j.projectId === projectId);
+            if (activeForProject.length) {
+              return sendError(res, 409, 'Há uma renderização, legenda ou análise em andamento neste projeto. Aguarde ou cancele antes de excluir.', {
+                code: 'ACTIVE_PROJECT_JOBS',
+                jobs: activeForProject
+              });
+            }
+            let body = {};
+            try { body = await readJsonBody(req); } catch {}
+            const createBackup = body.createBackup !== undefined
+              ? Boolean(body.createBackup)
+              : url.searchParams.get('createBackup') !== '0';
+            const deleteFiles = body.deleteFiles !== undefined
+              ? Boolean(body.deleteFiles)
+              : url.searchParams.get('deleteFiles') !== '0';
+            const removed = storage.deleteProject(projectId, { deleteFiles, createBackup });
             return sendJson(res, 200, { ok: true, removed });
+          }
+        }
+
+        if (sub1 === 'pin' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const updated = storage.togglePinProject(projectId, body.pinned);
+          return sendJson(res, 200, { ok: true, project: updated, summary: editorProjectSummary(updated) });
+        }
+
+        if (sub1 === 'thumbnail' && req.method === 'GET') {
+          const project = storage.getProject(projectId);
+          if (!project) return sendError(res, 404, 'Projeto não encontrado');
+          const paths = storage.projectPaths(projectId);
+          const thumbsDir = paths.thumbs || path.join(paths.proxies, 'thumbs');
+          const explicitName = project.thumbnailAsset ? path.basename(String(project.thumbnailAsset)) : '';
+          const explicitPoster = explicitName ? path.join(thumbsDir, explicitName) : null;
+          if (explicitPoster && fs.existsSync(explicitPoster)) {
+            return await streamFileWithRange(req, res, explicitPoster, explicitName);
+          }
+          let tl = null;
+          try { tl = timelineEngine.getTimeline(projectId); } catch {}
+          const posterPath = path.join(thumbsDir, 'project-poster.jpg');
+          const markerPath = path.join(thumbsDir, 'project-poster.rev');
+          const currentRev = String(tl?.revision || project.updatedAt || '1');
+          let cachedRev = '';
+          try { cachedRev = fs.existsSync(markerPath) ? fs.readFileSync(markerPath, 'utf8').trim() : ''; } catch {}
+          if (fs.existsSync(posterPath) && cachedRev === currentRev) {
+            return await streamFileWithRange(req, res, posterPath, 'project-poster.jpg');
+          }
+          if (tl && Array.isArray(tl.clips) && tl.clips.length > 0) {
+            try {
+              const integrity = migrationService.getProjectIntegrityReport(storage, projectId);
+              if ((integrity?.missingInTimelineCount || 0) === 0) {
+                const still = await renderService.renderStill(projectId, Math.min(1, (tl.duration || 0) / 2), {
+                  width: 480,
+                  format: 'jpeg'
+                });
+                fs.mkdirSync(thumbsDir, { recursive: true });
+                fs.writeFileSync(posterPath, still.buffer);
+                fs.writeFileSync(markerPath, currentRev, 'utf8');
+                res.writeHead(200, { 'content-type': still.mime, 'content-length': still.buffer.length, 'cache-control': 'no-store' });
+                return res.end(still.buffer);
+              }
+            } catch {}
+          }
+          if (fs.existsSync(posterPath)) {
+            return await streamFileWithRange(req, res, posterPath, 'project-poster.jpg');
+          }
+          return sendError(res, 404, 'Miniatura indisponível');
+        }
+
+        if (sub1 === 'integrity' && req.method === 'GET') {
+          return sendJson(res, 200, migrationService.getProjectIntegrityReport(storage, projectId));
+        }
+
+        if (sub1 === 'snapshots') {
+          if (!sub2 && req.method === 'GET') {
+            const snapRes = backupRecoveryService.listSnapshots(projectId);
+            return sendJson(res, 200, {
+              ok: true,
+              projectId: snapRes?.projectId || projectId,
+              snapshots: Array.isArray(snapRes?.snapshots) ? snapRes.snapshots : [],
+              revisions: Array.isArray(snapRes?.revisions) ? snapRes.revisions : []
+            });
+          }
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const result = backupRecoveryService.createSnapshot(projectId, {
+              label: body.label,
+              kind: body.kind || 'manual',
+              createdBy: body.client || 'web-ui'
+            });
+            return sendJson(res, 201, result);
+          }
+          if (sub2 && sub3 === 'restore' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const result = backupRecoveryService.restoreSnapshot(projectId, sub2, {
+              createSafetySnapshot: body.createSafetySnapshot !== false,
+              client: body.client || 'web-ui'
+            });
+            const project = storage.getProject(projectId);
+            return sendJson(res, 200, {
+              ...result,
+              summary: project ? editorProjectSummary(project) : null
+            });
+          }
+          if (sub2 && !sub3 && req.method === 'DELETE') {
+            return sendJson(res, 200, backupRecoveryService.deleteSnapshot(projectId, sub2));
+          }
+        }
+
+        if (sub1 === 'package') {
+          if (sub2 === 'estimate' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, projectPackageService.estimateExportPackage(projectId, {
+              mode: body.mode || 'full'
+            }));
+          }
+          if (sub2 === 'export' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const result = await projectPackageService.exportProjectPackage(projectId, {
+              mode: body.mode || 'full',
+              outputPath: body.outputPath || undefined,
+              overwrite: Boolean(body.overwrite),
+              client: body.client || 'web-ui'
+            });
+            return sendJson(res, 200, result);
           }
         }
 
@@ -1412,18 +1749,20 @@ function createHttpServer(options = {}) {
         }
 
         if (sub1 === 'duplicate' && req.method === 'POST') {
-          const srcProject = storage.getProject(projectId);
-          if (!srcProject) return sendError(res, 404, 'Projeto não encontrado');
-          const copy = storage.createProject({ ...srcProject, id: undefined, title: `${srcProject.title} (cópia)` });
-          const srcPaths = storage.projectPaths(projectId);
-          const dstPaths = storage.projectPaths(copy.id);
-          await fsp.cp(srcPaths.raw, dstPaths.raw, { recursive: true });
-          await fsp.cp(srcPaths.proxies, dstPaths.proxies, { recursive: true }).catch(() => {});
-          await mediaService.listMedia(copy.id);
-          const srcTl = timelineEngine.getTimeline(projectId);
-          const dstTl = { ...JSON.parse(JSON.stringify(srcTl)), projectId: copy.id, revision: 'revision-1', revisionNumber: 1, history: { undo: [], redo: [] }, updatedAt: new Date().toISOString(), lastSummary: 'Projeto duplicado' };
-          timelineEngine.saveTimelineToDisk(copy.id, dstTl, { saveRevisionSnapshot: true });
+          let body = {};
+          try { body = await readJsonBody(req); } catch {}
+          const copy = storage.duplicateProject(projectId, { title: body.title });
+          try { await mediaService.listMedia(copy.id); } catch {}
           return sendJson(res, 201, { project: editorProjectSummary(copy) });
+        }
+
+        if (sub1 === 'media' && sub2 === 'relink-scan' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const result = migrationService.scanRelinkCandidates(storage, projectId, {
+            searchDirectory: body.searchDirectory || body.dirPath || body.directory,
+            maxDepth: body.maxDepth
+          });
+          return sendJson(res, 200, result);
         }
 
         if (sub1 === 'media' && sub2 === 'relink' && req.method === 'POST') {
@@ -1432,7 +1771,8 @@ function createHttpServer(options = {}) {
           const timeline = timelineEngine.getTimeline(projectId);
           const rawMedias = await mediaService.listMedia(projectId);
           const medias = migrationService.augmentProjectMediasWithMissing(storage, projectId, rawMedias, timeline);
-          return sendJson(res, 200, { ...result, medias });
+          const integrity = migrationService.getProjectIntegrityReport(storage, projectId);
+          return sendJson(res, 200, { ...result, medias, integrity });
         }
 
         if (sub1 === 'render-frame' && req.method === 'POST') {
@@ -1556,21 +1896,16 @@ function createHttpServer(options = {}) {
           if (!sub2 && req.method === 'POST') {
             const body = await readJsonBody(req);
             const created = await motionService.createComposition(projectId, { ...body, client: 'web-ui' });
-            if (body.attachToTimeline) {
-              await motionService.attachToTimeline(projectId, {
-                compositionId: created.composition.id,
-                trackId: body.trackId || 'ov1',
-                start: body.start ?? 0,
-                duration: body.duration ?? created.composition.duration,
-                client: 'web-ui'
-              });
-            }
             return sendJson(res, 201, created);
           }
           if (sub2 && sub3 === 'html' && req.method === 'GET') {
             const paths = storage.projectPaths(projectId);
             const htmlFile = path.join(paths.compositions, safeId(sub2), 'index.html');
-            return await streamFileWithRange(req, res, htmlFile, 'index.html');
+            // Never execute arbitrary composition code in Tauri's native WebView
+            // or on the backend origin. Source is available as a text download.
+            res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+            res.setHeader('Content-Disposition', 'attachment; filename="composition.html.txt"');
+            return await streamFileWithRange(req, res, htmlFile, 'composition.txt');
           }
           if (sub2 && sub3 === 'attach' && req.method === 'POST') {
             const body = await readJsonBody(req);
@@ -1688,7 +2023,10 @@ function createHttpServer(options = {}) {
       if (pathname === '/api/media' && req.method === 'GET') {
         const pid = safeId(url.searchParams.get('project'));
         if (!pid) return sendError(res, 400, 'Projeto inválido');
-        return sendJson(res, 200, await mediaService.listMedia(pid));
+        const rawMedias = await mediaService.listMedia(pid);
+        let tl = null;
+        try { tl = timelineEngine.getTimeline(pid); } catch {}
+        return sendJson(res, 200, migrationService.augmentProjectMediasWithMissing(storage, pid, rawMedias, tl));
       }
 
       if (pathname === '/api/upload' && req.method === 'POST') {
@@ -1945,11 +2283,11 @@ function createHttpServer(options = {}) {
 }
 
 if (require.main === module) {
+  try { storage.initSessionRecovery(); } catch {}
   const server = createHttpServer();
   server.listen(PORT, HOST, () => {
     const addr = server.address();
     const activePort = typeof addr === 'object' && addr ? addr.port : PORT;
-    const caps = getStudioCapabilities();
     const launcher = resolveMcpLauncherBinary();
     try {
       writeRuntimeEndpoint({
@@ -1966,11 +2304,11 @@ if (require.main === module) {
     } catch (err) {
       console.error('[Creative Studio] Aviso ao gravar runtime-endpoint.json:', err.message);
     }
-    dependencyManager.verifyAll({ quick: true }).catch(() => {});
+    require('./src/integrations/tool-locator').getToolCapabilitiesAsync().then(() => dependencyManager.verifyAll({ quick: true })).catch(err => console.error('[tool-discovery]', err.message));
     console.log(`Creative Studio Web & API: http://${HOST}:${activePort}`);
     console.log(`Creative Studio MCP (Streamable HTTP): http://${HOST}:${activePort}/mcp`);
     console.log(`Creative Studio MCP (stdio): ${launcher.path || 'node src/mcp/stdio.js'}`);
-    console.log(`FFmpeg Ativo: ${caps.mediaEngine.ffmpeg.path || 'Não encontrado'} (${caps.mediaEngine.ffmpeg.preferredVideoEncoder})`);
+    console.log('Diagnóstico de FFmpeg/Python/GPU em segundo plano; servidor pronto.');
     console.log(`Armazenamento Local: ${STORAGE_ROOT}`);
   });
 

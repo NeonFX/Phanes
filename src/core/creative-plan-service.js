@@ -25,6 +25,7 @@ const styleProfiles = require('./style-profiles');
 const soundLibrary = require('./sound-library');
 const graphicsLib = require('./graphics');
 const { resolveDimensions } = require('./timeline-engine');
+const direction = require('./motion-direction');
 
 /** Passagens de aplicação do plano (Passagem A = análise, E = revisão acontecem fora do plano). */
 const PASSES = ['assembly', 'visual', 'audio'];
@@ -163,6 +164,7 @@ class CreativePlanService {
 
   normDirection(d = {}, prev = {}) {
     const out = { ...(prev || {}) };
+    if (d.colorGrade !== undefined) out.colorGrade = Boolean(d.colorGrade);
     const sp = d.styleProfile || d.style || d.profile;
     if (sp) out.styleProfile = safeId(String(sp).slice(0, 40));
     if (d.styleOverrides && typeof d.styleOverrides === 'object') out.styleOverrides = JSON.parse(JSON.stringify(d.styleOverrides));
@@ -171,6 +173,9 @@ class CreativePlanService {
       out[k] = typeof d[k] === 'string' ? str(d[k], 1200) : JSON.parse(JSON.stringify(d[k]).slice(0, 6000) || 'null');
     }
     if (fin(d.targetDuration)) out.targetDuration = +d.targetDuration;
+    if (d.referenceProfile) out.referenceProfile = str(d.referenceProfile, 90);
+    if (d.presenter !== undefined) out.presenter = Boolean(d.presenter);
+    if (Array.isArray(d.callbacks)) out.callbacks = d.callbacks.slice(0, 10).map(x => str(typeof x === 'string' ? x : JSON.stringify(x), 300));
     return out;
   }
 
@@ -181,6 +186,8 @@ class CreativePlanService {
     if (input.trimPauses !== undefined) item.trimPauses = Boolean(input.trimPauses);
     if (input.transition) item.transition = typeof input.transition === 'string' ? { type: input.transition } : { type: str(input.transition.type, 20), duration: fin(input.transition.duration) ? +input.transition.duration : undefined };
     if (input.framing && typeof input.framing === 'object') item.framing = input.framing;
+    if (input.layout) item.layout = direction.normLayout(input.layout);
+    if (input.mode) item.mode = direction.normMode(input.mode);
     if (input.label) item.label = str(input.label, 100);
     if (input.rationale || input.reason) item.rationale = str(input.rationale || input.reason, 400);
     if (Array.isArray(input.broll)) {
@@ -188,6 +195,8 @@ class CreativePlanService {
         const br = this.normRef(b);
         if (b.id) br.id = safeId(String(b.id).slice(0, 40)) || undefined;
         if (b.framing && typeof b.framing === 'object') br.framing = b.framing;
+        if (b.layout) br.layout = direction.normLayout(b.layout);
+        if (b.mode) br.mode = direction.normMode(b.mode);
         if (b.transition) br.transition = typeof b.transition === 'string' ? { type: b.transition } : { type: str(b.transition.type, 20), duration: fin(b.transition.duration) ? +b.transition.duration : undefined };
         if (b.rationale || b.reason) br.rationale = str(b.rationale || b.reason, 300);
         if (b.camera) br.camera = this.normCamera(b.camera);
@@ -283,6 +292,13 @@ class CreativePlanService {
         for (const k of ['start', 'offset', 'duration']) if (fin(c[k])) e[k] = +c[k];
         for (const k of ['atBeat', 'atItem']) if (c[k]) e[k] = str(c[k], 60);
         if (c.trackId) e.trackId = str(c.trackId, 40);
+        if (c.atWord) e.atWord = str(c.atWord, 120);
+        if (fin(c.lead)) e.lead = clamp(+c.lead, -2, 2);
+        if (c.mode) e.mode = direction.normMode(c.mode);
+        if (c.layout) e.layout = direction.normLayout(c.layout);
+        if (c.hold !== undefined) e.hold = Boolean(c.hold);
+        if (c.callback !== undefined) e.callback = Boolean(c.callback);
+        if (c.rationale || c.reason) e.rationale = str(c.rationale || c.reason, 300);
         return e;
       });
     }
@@ -582,9 +598,20 @@ class CreativePlanService {
           }
           if (item.removeDisfluencies) {
             if (!mi.loadRecord(projectId, src.mediaName)?.transcript?.file) info('DISFLUENCIES_WITHOUT_TRANSCRIPT', `removeDisfluencies ignorado: "${src.mediaName}" não tem transcrição.`, where);
-            else for (const r of speech.rangesToRemove(projectId, src.mediaName, src.start, src.end, item.removeDisfluencies)) {
-              const a = Math.max(src.start, r.start), b = Math.min(src.end, r.end);
-              if (b - a > 0.03 && a > src.start + 0.01 && b < src.end - 0.01) { cuts.push({ start: a, end: b }); disfluencyCuts.push({ item: item.id, ...r }); }
+            else {
+              // IDs pedidos explicitamente valem mesmo encostados na borda do item (aparam a borda);
+              // modos automáticos continuam só no miolo. Nada pedido é descartado em silêncio.
+              const explicit = Array.isArray(item.removeDisfluencies);
+              const ranges = speech.rangesToRemove(projectId, src.mediaName, src.start, src.end, item.removeDisfluencies);
+              for (const r of ranges) {
+                const a = Math.max(src.start, r.start), b = Math.min(src.end, r.end);
+                if (b - a > 0.03 && (explicit || (a > src.start + 0.01 && b < src.end - 0.01))) { cuts.push({ start: a, end: b }); disfluencyCuts.push({ item: item.id, ...r }); }
+              }
+              if (explicit) {
+                const found = new Set(ranges.map(r => r.candidateId));
+                const missing = item.removeDisfluencies.filter(id => !found.has(id));
+                if (missing.length) warn('DISFLUENCY_NOT_APPLIED', `Candidatos não aplicados (ID inexistente ou fora de ${r3(src.start)}–${r3(src.end)}s): ${missing.join(', ')}. IDs vêm de speech_find_edit_candidates e mudam se a transcrição mudar.`, where);
+              }
             }
           }
           // sem valor explícito no item, vale o perfil de estilo (pacing.trimPauses)
@@ -621,7 +648,7 @@ class CreativePlanService {
             if (!item.muted && cov(rec.audio?.clipping, src.start, src.end) > 0) warn('SOURCE_AUDIO_CLIPPING', `O trecho ${r3(src.start)}–${r3(src.end)}s de "${src.mediaName}" tem áudio saturado (clipping).`, where);
           }
         }
-        if (!src.isImage && src.media.width && src.media.height && !item.framing) {
+        if (!src.isImage && src.media.width && src.media.height && !item.framing && !item.layout) {
           const mr = src.media.width / src.media.height, tr = aw / ah;
           if (Math.abs(mr - tr) / tr > 0.12) info('ASPECT_MISMATCH', `"${src.mediaName}" (${src.media.width}x${src.media.height}) não tem a proporção ${aspect}; ficará com barras. Use framing: { fit: "cover" } para preencher o quadro.`, where);
         }
@@ -635,7 +662,8 @@ class CreativePlanService {
             startF: cursor, durF, srcIn: p.in, srcOut: p.out, speed: src.isImage ? 1 : speed,
             volume: fin(item.volume) ? clamp(+item.volume, 0, 3) : 1, muted: Boolean(item.muted),
             fadeIn: item.fadeIn, fadeOut: item.fadeOut,
-            framing: item.framing, transition: pi === 0 ? tr : null,
+            framing: item.framing || (item.layout && !src.isImage ? direction.layoutFraming(item.layout, { mw: src.media.width, mh: src.media.height, W: dimW, H: dimH, focus: item.layout.focus, role: 'subject' }) : undefined),
+            layout: item.layout, mode: item.mode, transition: pi === 0 ? tr : null,
             label: item.label || src.segment?.transcript?.text?.slice(0, 60) || src.media.displayName || src.mediaName,
             notes: item.rationale || '', hasAudio: Boolean(src.media.audio), mediaDuration: src.media.duration
           });
@@ -671,7 +699,8 @@ class CreativePlanService {
             clipId: `${pid}.${b.id}`, mediaName: bs.mediaName, isImage: bs.isImage, startF: itemStart + offF, durF,
             srcIn: bs.isImage ? 0 : bs.start, speed: bs.isImage ? 1 : bSpeed,
             volume: fin(b.volume) ? clamp(+b.volume, 0, 3) : 0, muted: b.muted !== undefined ? b.muted : !(fin(b.volume) && +b.volume > 0),
-            framing: b.framing || { fit: 'cover' }, transition: transitionOf(b.transition, bw),
+            framing: b.framing || (b.layout && bs.media?.width ? direction.layoutFraming(b.layout, { mw: bs.media.width, mh: bs.media.height, W: dimW, H: dimH, focus: b.layout.focus, role: 'visual' }) : null) || { fit: 'cover' },
+            layout: b.layout, mode: b.mode, transition: transitionOf(b.transition, bw),
             label: `B-roll · ${bs.media.displayName || bs.mediaName}`, notes: b.rationale || ''
           });
         }
@@ -885,9 +914,15 @@ class CreativePlanService {
         const where = `compositions.${c.compositionId}`;
         const comp = comps.find(x => x.id === c.compositionId);
         if (!comp) { err('COMPOSITION_NOT_FOUND', `Composição inexistente: "${c.compositionId}". Crie com motion_create_composition antes de referenciá-la.`, where); continue; }
-        const f = anchor(c, where);
+        if (comp.engine === 'open-creative/1' && (!comp.review?.approved || comp.review.sourceHash !== comp.sourceHash || !comp.renderedMediaName)) { err('COMPOSITION_REVIEW_REQUIRED', `Renderize e revise a composição atual "${comp.id}" antes de aplicar o plano.`, where); continue; }
+        let f = anchor(c, where);
         if (f === null) continue;
-        compClips.push({ clipId: `${pid}.comp-${comp.id}`.slice(0, 90), compositionId: comp.id, trackId: c.trackId || 'ov1', startF: Math.max(0, f), durF: Math.max(1, F(fin(c.duration) ? +c.duration : comp.duration || 4)), label: comp.name || comp.id, text: comp.text });
+        if (c.atWord) {
+          if (!c.atItem) warn('WORD_ANCHOR_NEEDS_ITEM', `atWord "${c.atWord}" exige atItem (o item cuja fala contém a palavra).`, where);
+          else { const wa = wordF(c.atItem, c.atWord, where); if (wa) f = wa.f + F(fin(c.offset) ? +c.offset : 0) - F(fin(c.lead) ? +c.lead : 0); }
+        }
+        const sameComp = plan.compositions.filter(x => x.compositionId === c.compositionId).indexOf(c);
+        compClips.push({ clipId: `${pid}.comp-${comp.id}${sameComp > 0 ? `-${sameComp + 1}` : ''}`.slice(0, 90), compositionId: comp.id, trackId: c.trackId || 'ov1', startF: Math.max(0, f), durF: Math.max(1, F(fin(c.duration) ? +c.duration : comp.duration || 4)), label: comp.name || comp.id, text: comp.text, mode: c.mode, layout: c.layout, hold: c.hold, callback: c.callback });
       }
     }
 
@@ -1020,6 +1055,20 @@ class CreativePlanService {
       }
     }
 
+    let directionReview = null;
+    if (plan.direction?.referenceProfile) {
+      const ref = direction.getProfile(projectId, plan.direction.referenceProfile);
+      if (!ref) err('REFERENCE_PROFILE_NOT_FOUND', `Perfil de direção inexistente: "${plan.direction.referenceProfile}". Liste com creative_reference action=profiles.`, 'direction.referenceProfile');
+      else {
+        const spokenText = (fa, fb) => main.filter(m => m.startF < fb && m.startF + m.durF > fa && m.hasAudio).map(m => {
+          const a = m.srcIn + (Math.max(fa, m.startF) - m.startF) / fps * m.speed, b = m.srcIn + (Math.min(fb, m.startF + m.durF) - m.startF) / fps * m.speed;
+          return speech.words(projectId, m.mediaName).filter(w => w.end > a && w.start < b).map(w => w.text).join(' ');
+        }).join(' ');
+        directionReview = direction.review({ fps, totalF, main, broll, compClips, titleClips }, plan, ref, { spokenText });
+        for (const x of directionReview.findings) (x.severity === 'warning' ? warn : info)(x.code, x.message, x.where);
+      }
+    }
+
     const duration = T(totalF) - (r3(+startAt || 0));
     const target = plan.format?.targetDuration;
     if (fin(target) && +target > 0 && totalF > 0) {
@@ -1038,6 +1087,7 @@ class CreativePlanService {
         duration: r3(duration), targetDuration: fin(target) ? +target : null, fps,
         mainClips: main.length, brollClips: broll.length, audioClips: audioClips.length, titles: titleClips.length, captions: captions.length, compositions: compClips.length, markers: markers.length,
         beats: beatsOut.map(({ marker, ...b }) => b),
+        direction: directionReview ? { profileId: directionReview.profileId, stats: directionReview.stats, shots: directionReview.shots } : undefined,
         sourcesUsed: [...new Set([...main, ...broll, ...audioClips].map(c => c.mediaName))]
       }
     };

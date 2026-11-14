@@ -5,6 +5,7 @@ const { storage, uid } = require('../core');
 const DEFAULT_SCOPES = ['read', 'edit', 'render', 'capture', 'publish'];
 
 const TOOL_REQUIRED_SCOPE = {
+  ...require('./schemas/creative').CREATIVE_TOOL_SCOPES,
   ...require('./schemas/editor').EDITOR_TOOL_SCOPES,
   studio_get_capabilities: 'read',
   studio_get_status: 'read',
@@ -16,6 +17,14 @@ const TOOL_REQUIRED_SCOPE = {
   project_update: 'edit',
   project_get_editor_context: 'read',
   project_set_editor_context: 'edit',
+  project_duplicate: 'edit',
+  project_delete: 'edit',
+  project_inspect_integrity: 'read',
+  project_create_snapshot: 'edit',
+  project_list_snapshots: 'read',
+  project_restore_snapshot: 'edit',
+  project_export_package: 'edit',
+  project_import_package: 'edit',
 
   media_import: 'edit',
   media_list: 'read',
@@ -27,6 +36,10 @@ const TOOL_REQUIRED_SCOPE = {
   media_get_storyboard: 'edit',
   media_search_segments: 'read',
   media_extract_segment: 'edit',
+  media_relink: 'edit',
+
+  storage_get_usage: 'read',
+  storage_cleanup: 'edit',
 
   timeline_get: 'read',
   timeline_get_selection: 'read',

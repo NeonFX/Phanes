@@ -2,6 +2,50 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
+
+const FULL_HASH_THRESHOLD_BYTES = 64 * 1024 * 1024;
+
+function computeQuickFingerprintSync(filePath) {
+  const stat = fs.statSync(filePath);
+  const size = stat.size;
+  if (size <= FULL_HASH_THRESHOLD_BYTES) {
+    const hash = crypto.createHash('sha256');
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(Math.min(1024 * 1024, Math.max(1, size)));
+      let offset = 0;
+      while (offset < size) {
+        const read = fs.readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+        if (read <= 0) break;
+        hash.update(buf.subarray(0, read));
+        offset += read;
+      }
+      const hex = hash.digest('hex');
+      return { sha256: hex, fingerprint: `sha256:${hex}`, bytes: size };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  const chunk = 4 * 1024 * 1024;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const hash = crypto.createHash('sha256');
+    const sizeBuf = Buffer.allocUnsafe(8);
+    sizeBuf.writeBigUInt64LE(BigInt(size));
+    hash.update(sizeBuf);
+    const buf = Buffer.allocUnsafe(chunk);
+    const positions = [0, Math.floor((size - chunk) / 2), Math.max(0, size - chunk)];
+    for (const pos of positions) {
+      const read = fs.readSync(fd, buf, 0, chunk, pos);
+      if (read > 0) hash.update(buf.subarray(0, read));
+    }
+    return { sha256: null, fingerprint: `sha256p:${hash.digest('hex')}`, bytes: size };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function safeReadJson(filePath) {
   try {
@@ -18,7 +62,16 @@ function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    if (['EPERM', 'EBUSY', 'EACCES', 'EXDEV'].includes(err.code)) {
+      fs.copyFileSync(tmp, filePath);
+      try { fs.unlinkSync(tmp); } catch {}
+    } else {
+      throw err;
+    }
+  }
 }
 
 function getDirByteSize(dirPath, depth = 0) {
@@ -418,6 +471,9 @@ class MigrationService {
     const presentNames = new Set((medias || []).map(m => m.name));
     const missingMap = new Map();
 
+    const idxRes = safeReadJson(path.join(paths.analysis, 'media-index.json'));
+    const idxData = idxRes.valid && idxRes.data && typeof idxRes.data === 'object' ? idxRes.data : {};
+
     const tl = timeline || safeReadJson(path.join(paths.timeline, 'timeline.json')).data;
     if (tl && Array.isArray(tl.clips)) {
       for (const clip of tl.clips) {
@@ -427,14 +483,22 @@ class MigrationService {
         const existsRaw = fs.existsSync(path.join(paths.raw, clean));
         const existsLeg = fs.existsSync(path.join(paths.legacyMedia, clean));
         if (!existsRaw && !existsLeg) {
+          const idxMeta = idxData[clean] || idxData[clip.mediaName] || null;
           if (!missingMap.has(clean)) {
             missingMap.set(clean, {
               name: clean,
-              displayName: clean.replace(/^(m|seg)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
-              kind: clip.mediaKind || (clip.type === 'audio' ? 'audio' : 'video'),
+              displayName: idxMeta?.displayName || clip.label || clean.replace(/^(m|seg)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
+              kind: idxMeta?.kind || clip.mediaKind || (clip.type === 'audio' ? 'audio' : 'video'),
+              duration: idxMeta?.duration || clip.mediaDuration || clip.duration || 0,
+              bytes: idxMeta?.bytes || clip.mediaBytes || 0,
+              width: idxMeta?.width || null,
+              height: idxMeta?.height || null,
+              fps: idxMeta?.fps || null,
+              sha256: idxMeta?.sha256 || clip.mediaSha256 || null,
+              fingerprint: idxMeta?.fingerprint || clip.mediaFingerprint || null,
               missingMedia: true,
               missing: true,
-              originalPath: clip.originalPath || clip.externalPath || path.join(paths.raw, clean),
+              originalPath: idxMeta?.originalPath || clip.originalPath || clip.externalPath || path.join(paths.raw, clean),
               path: null,
               clipIds: [clip.id]
             });
@@ -445,25 +509,28 @@ class MigrationService {
       }
     }
 
-    const idxRes = safeReadJson(path.join(paths.analysis, 'media-index.json'));
-    if (idxRes.valid && idxRes.data && typeof idxRes.data === 'object') {
-      for (const [name, meta] of Object.entries(idxRes.data)) {
-        const clean = path.basename(String(name));
-        if (presentNames.has(clean)) continue;
-        if (!fs.existsSync(path.join(paths.raw, clean)) && !fs.existsSync(path.join(paths.legacyMedia, clean))) {
-          if (!missingMap.has(clean)) {
-            missingMap.set(clean, {
-              name: clean,
-              displayName: meta?.displayName || clean,
-              kind: meta?.kind || 'video',
-              duration: meta?.duration || 0,
-              missingMedia: true,
-              missing: true,
-              originalPath: meta?.originalPath || meta?.externalPath || path.join(paths.raw, clean),
-              path: null,
-              clipIds: []
-            });
-          }
+    for (const [name, meta] of Object.entries(idxData)) {
+      const clean = path.basename(String(name));
+      if (presentNames.has(clean)) continue;
+      if (!fs.existsSync(path.join(paths.raw, clean)) && !fs.existsSync(path.join(paths.legacyMedia, clean))) {
+        if (!missingMap.has(clean)) {
+          missingMap.set(clean, {
+            name: clean,
+            displayName: meta?.displayName || clean,
+            kind: meta?.kind || 'video',
+            duration: meta?.duration || 0,
+            bytes: meta?.bytes || 0,
+            width: meta?.width || null,
+            height: meta?.height || null,
+            fps: meta?.fps || null,
+            sha256: meta?.sha256 || null,
+            fingerprint: meta?.fingerprint || null,
+            missingMedia: true,
+            missing: true,
+            originalPath: meta?.originalPath || meta?.externalPath || path.join(paths.raw, clean),
+            path: null,
+            clipIds: []
+          });
         }
       }
     }
@@ -488,9 +555,316 @@ class MigrationService {
   }
 
   /**
-   * Relinks missing project media from a specific file path or by scanning a searchDirectory.
+   * Returns a detailed integrity report for a project (missing media + timeline/JSON health).
    */
-  relinkProjectMedia(storage, projectId, { assetId, mediaName, newPath, searchDirectory } = {}) {
+  getProjectIntegrityReport(storage, projectId) {
+    const project = storage.getProject(projectId);
+    if (!project) {
+      throw Object.assign(new Error(`Projeto não encontrado: ${projectId}`), {
+        code: 'PROJECT_NOT_FOUND',
+        statusCode: 404
+      });
+    }
+
+    const paths = storage.projectPaths(projectId);
+    const corruptedFiles = [];
+
+    const tlFile = path.join(paths.timeline, 'timeline.json');
+    const tlRes = safeReadJson(tlFile);
+    if (tlRes.exists && !tlRes.valid) {
+      corruptedFiles.push({ file: 'timeline/timeline.json', error: tlRes.error || 'JSON inválido' });
+    }
+    const idxFile = path.join(paths.analysis, 'media-index.json');
+    const idxRes = safeReadJson(idxFile);
+    if (idxRes.exists && !idxRes.valid) {
+      corruptedFiles.push({ file: 'analysis/media-index.json', error: idxRes.error || 'JSON inválido' });
+    }
+    const compIdxFile = path.join(paths.compositions, 'compositions-index.json');
+    const compIdxRes = safeReadJson(compIdxFile);
+    if (compIdxRes.exists && !compIdxRes.valid) {
+      corruptedFiles.push({ file: 'compositions/compositions-index.json', error: compIdxRes.error || 'JSON inválido' });
+    }
+
+    try {
+      const tlFiles = fs.existsSync(paths.timeline) ? fs.readdirSync(paths.timeline) : [];
+      for (const f of tlFiles) {
+        if (f.startsWith('timeline.corrupted-')) {
+          corruptedFiles.push({ file: `timeline/${f}`, error: 'Backup de timeline corrompida detectado' });
+        }
+      }
+    } catch {}
+
+    const timeline = tlRes.valid && tlRes.data ? tlRes.data : null;
+    const rawFiles = [];
+    for (const dir of [paths.raw, paths.legacyMedia]) {
+      if (!fs.existsSync(dir)) continue;
+      try {
+        for (const name of fs.readdirSync(dir)) {
+          const full = path.join(dir, name);
+          try {
+            if (fs.statSync(full).isFile() && !rawFiles.some(x => x.name === name)) {
+              rawFiles.push({ name });
+            }
+          } catch {}
+        }
+      } catch {}
+    }
+
+    const augmented = this.augmentProjectMediasWithMissing(storage, projectId, rawFiles, timeline);
+    const clipsByMedia = new Map();
+    if (timeline && Array.isArray(timeline.clips)) {
+      for (const clip of timeline.clips) {
+        if (!clip?.mediaName) continue;
+        const clean = path.basename(String(clip.mediaName));
+        if (!clipsByMedia.has(clean)) clipsByMedia.set(clean, []);
+        clipsByMedia.get(clean).push({
+          clipId: clip.id,
+          trackId: clip.trackId,
+          label: clip.label || clean,
+          start: clip.start,
+          duration: clip.duration,
+          inPoint: clip.inPoint,
+          outPoint: clip.outPoint
+        });
+      }
+    }
+
+    const missingItems = augmented
+      .filter(m => m.missingMedia)
+      .map(m => {
+        const clips = clipsByMedia.get(m.name) || [];
+        return {
+          mediaName: m.name,
+          displayName: m.displayName || m.name,
+          kind: m.kind || 'video',
+          expectedBytes: Number(m.bytes) || 0,
+          expectedDuration: Number(m.duration) || 0,
+          width: m.width || null,
+          height: m.height || null,
+          fps: m.fps || null,
+          sha256: m.sha256 || null,
+          fingerprint: m.fingerprint || null,
+          lastKnownPath: m.originalPath || null,
+          usedInTimeline: clips.length > 0,
+          clipCount: clips.length,
+          clips
+        };
+      });
+
+    const missingInTimelineCount = missingItems.filter(i => i.usedInTimeline).length;
+    const presentMediaCount = augmented.length - missingItems.length;
+
+    return {
+      ok: missingItems.length === 0 && corruptedFiles.length === 0,
+      projectId,
+      totalMediaCount: augmented.length,
+      presentMediaCount,
+      missingCount: missingItems.length,
+      missingInTimelineCount,
+      missingItems,
+      corruptedFiles,
+      canAutoRelink: missingItems.length > 0
+    };
+  }
+
+  /**
+   * Walks searchDirectory and evaluates candidates for each missing media by hash, name+size, and size.
+   * Never marks ambiguous name-only matches as autoSelect.
+   */
+  scanRelinkCandidates(storage, projectId, { searchDirectory, maxDepth = 5 } = {}) {
+    if (!searchDirectory) {
+      throw Object.assign(new Error('Informe "searchDirectory" para procurar mídias.'), { statusCode: 400 });
+    }
+    const dir = path.resolve(String(searchDirectory));
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+      throw Object.assign(new Error(`Diretório de busca inválido: ${searchDirectory}`), { statusCode: 400 });
+    }
+
+    const report = this.getProjectIntegrityReport(storage, projectId);
+    const scannedFiles = [];
+    const byLowerName = new Map();
+    const bySize = new Map();
+    const skipDirs = new Set(['node_modules', '.git', 'proxies', 'temp', '$recycle.bin', 'system volume information']);
+
+    const walk = (cur, depth = 0) => {
+      if (depth > maxDepth || scannedFiles.length > 10000) return;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(cur, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        const lower = e.name.toLowerCase();
+        if (e.isDirectory()) {
+          if (skipDirs.has(lower) || lower.startsWith('.import-staging-')) continue;
+          walk(path.join(cur, e.name), depth + 1);
+        } else if (e.isFile()) {
+          const full = path.join(cur, e.name);
+          let st;
+          try { st = fs.statSync(full); } catch { continue; }
+          const rec = { name: e.name, lower, full, bytes: st.size, mtimeMs: st.mtimeMs };
+          scannedFiles.push(rec);
+          if (!byLowerName.has(lower)) byLowerName.set(lower, []);
+          byLowerName.get(lower).push(rec);
+          if (!bySize.has(st.size)) bySize.set(st.size, []);
+          bySize.get(st.size).push(rec);
+        }
+      }
+    };
+    walk(dir);
+
+    const fpCache = new Map();
+    const getFp = filePath => {
+      if (!fpCache.has(filePath)) {
+        try {
+          fpCache.set(filePath, computeQuickFingerprintSync(filePath));
+        } catch {
+          fpCache.set(filePath, { sha256: null, fingerprint: null, bytes: 0 });
+        }
+      }
+      return fpCache.get(filePath);
+    };
+
+    const items = report.missingItems.map(miss => {
+      const exactLower = path.basename(miss.mediaName).toLowerCase();
+      const displayLower = path.basename(miss.displayName || miss.mediaName).toLowerCase();
+      const origLower = miss.lastKnownPath ? path.basename(miss.lastKnownPath).toLowerCase() : '';
+
+      const nameMatches = new Map();
+      for (const nm of [exactLower, displayLower, origLower].filter(Boolean)) {
+        for (const rec of byLowerName.get(nm) || []) {
+          nameMatches.set(rec.full, rec);
+        }
+      }
+
+      const poolMap = new Map(nameMatches);
+      if (miss.expectedBytes > 0) {
+        for (const rec of bySize.get(miss.expectedBytes) || []) {
+          poolMap.set(rec.full, rec);
+        }
+      }
+
+      const sameNameCount = nameMatches.size;
+      const sameSizeCount = miss.expectedBytes > 0 ? (bySize.get(miss.expectedBytes) || []).length : 0;
+      const hasHashExpectation = Boolean(miss.sha256 || miss.fingerprint);
+
+      const candidates = [];
+      for (const rec of poolMap.values()) {
+        const sameName = nameMatches.has(rec.full);
+        const sizeMatch = miss.expectedBytes > 0 && rec.bytes === miss.expectedBytes;
+        const sizeDiffers = miss.expectedBytes > 0 && rec.bytes !== miss.expectedBytes;
+
+        let candFp = { sha256: null, fingerprint: null };
+        if (hasHashExpectation || sizeMatch || sameName) {
+          candFp = getFp(rec.full);
+        }
+
+        const hashMatch = Boolean(
+          (miss.sha256 && candFp.sha256 && miss.sha256 === candFp.sha256) ||
+          (miss.fingerprint && candFp.fingerprint && miss.fingerprint === candFp.fingerprint)
+        );
+        const hashConflict = Boolean(
+          (miss.sha256 && candFp.sha256 && miss.sha256 !== candFp.sha256) ||
+          (miss.fingerprint && candFp.fingerprint && miss.fingerprint !== candFp.fingerprint)
+        );
+
+        let matchReason = null;
+        let confidence = 'low';
+        let score = 0;
+        let ambiguous = false;
+        let autoSelect = false;
+        let warning = null;
+
+        if (hashMatch) {
+          matchReason = 'exact_hash';
+          confidence = 'high';
+          score = sameName ? 100 : 96;
+          ambiguous = false;
+          autoSelect = true;
+        } else if (sameName && sizeMatch && !hashConflict) {
+          // If another file with same name and size also exists, treat as safe only if they appear identical or single
+          matchReason = 'name_and_size';
+          confidence = sameNameCount > 1 ? 'medium' : 'high';
+          score = sameNameCount > 1 ? 82 : 90;
+          ambiguous = sameNameCount > 1;
+          autoSelect = sameNameCount === 1;
+          if (ambiguous) warning = `Existem ${sameNameCount} arquivos com este nome na pasta.`;
+        } else if (sizeMatch && !hashConflict && !hasHashExpectation) {
+          matchReason = 'size_match';
+          confidence = sameSizeCount === 1 ? 'medium' : 'low';
+          score = sameSizeCount === 1 ? 72 : 45;
+          ambiguous = sameSizeCount > 1;
+          autoSelect = sameSizeCount === 1;
+          if (ambiguous) warning = `Existem ${sameSizeCount} arquivos diferentes com o mesmo tamanho (${rec.bytes} bytes).`;
+        } else if (sameName) {
+          matchReason = 'name_only_ambiguous';
+          confidence = 'low';
+          score = 35;
+          ambiguous = true;
+          autoSelect = false;
+          if (hashConflict) {
+            warning = 'Mesmo nome, mas a assinatura SHA-256 do conteúdo é diferente do original.';
+          } else if (sizeDiffers) {
+            warning = `Mesmo nome, mas o tamanho difere do esperado (${rec.bytes} vs ${miss.expectedBytes} bytes).`;
+          } else {
+            warning = sameNameCount > 1
+              ? `Múltiplos arquivos (${sameNameCount}) possuem este nome; confirme manualmente.`
+              : 'Correspondência apenas por nome (sem tamanho/hash esperados para validar); confirme manualmente.';
+          }
+        }
+
+        if (!matchReason) continue;
+
+        candidates.push({
+          fileName: rec.name,
+          path: rec.full,
+          bytes: rec.bytes,
+          sha256: candFp.sha256,
+          fingerprint: candFp.fingerprint,
+          matchReason,
+          confidence,
+          score,
+          ambiguous,
+          autoSelect,
+          warning
+        });
+      }
+
+      candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+      const best = candidates[0] || null;
+
+      return {
+        ...miss,
+        candidates,
+        bestCandidate: best,
+        autoMatchedPath: best && best.autoSelect ? best.path : null,
+        hasAmbiguousOnly: Boolean(best && !best.autoSelect && candidates.some(c => c.ambiguous))
+      };
+    });
+
+    return {
+      ok: true,
+      projectId,
+      searchDirectory: dir,
+      scannedFilesCount: scannedFiles.length,
+      items
+    };
+  }
+
+  /**
+   * Relinks missing project media from explicit mappings, a single newPath, or a searchDirectory.
+   * Preserves all timeline clip cuts (inPoint, outPoint), keyframes, audio, and graphics.
+   */
+  relinkProjectMedia(storage, projectId, {
+    assetId,
+    mediaName,
+    newPath,
+    searchDirectory,
+    mappings,
+    allowAmbiguous = false,
+    copyToProject = true
+  } = {}) {
     const project = storage.getProject(projectId);
     if (!project) {
       const err = new Error(`Projeto não encontrado: ${projectId}`);
@@ -504,34 +878,79 @@ class MigrationService {
     const tlRes = safeReadJson(tlFile);
     const timeline = tlRes.valid && tlRes.data ? tlRes.data : null;
 
+    const idxFile = path.join(paths.analysis, 'media-index.json');
+    const idxRes = safeReadJson(idxFile);
+    const mediaIndex = idxRes.valid && idxRes.data && typeof idxRes.data === 'object' ? idxRes.data : {};
+    let indexModified = false;
+
     const targetRef = mediaName || assetId || null;
     const relinked = [];
+    const skippedAmbiguous = [];
 
-    const copyAndUpdateRefs = (oldMediaName, foundFilePath) => {
+    let snapshotTaken = false;
+    const ensurePreRelinkSnapshot = () => {
+      if (snapshotTaken) return;
+      snapshotTaken = true;
+      try {
+        const { backupRecoveryService } = require('./backup-recovery-service');
+        backupRecoveryService.createSnapshot(projectId, {
+          label: 'Backup automático antes de reconectar mídias',
+          kind: 'pre-relink',
+          createdBy: 'media-relink'
+        });
+      } catch {}
+    };
+
+    const copyAndUpdateRefs = (oldMediaName, foundFilePath, explicitAssetId = null) => {
       const resolvedSrc = path.resolve(foundFilePath);
       if (!fs.existsSync(resolvedSrc) || !fs.statSync(resolvedSrc).isFile()) {
         throw new Error(`Arquivo de mídia não encontrado para relink: ${foundFilePath}`);
       }
+      ensurePreRelinkSnapshot();
+
       const targetName = oldMediaName
         ? path.basename(oldMediaName)
         : path.basename(resolvedSrc);
       const destPath = path.join(paths.raw, targetName);
-      if (resolvedSrc.toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+      if (copyToProject !== false && resolvedSrc.toLowerCase() !== path.resolve(destPath).toLowerCase()) {
         fs.copyFileSync(resolvedSrc, destPath);
       }
+
+      const activePath = copyToProject !== false && fs.existsSync(destPath) ? destPath : resolvedSrc;
+      const st = fs.statSync(activePath);
+      let fp = { sha256: null, fingerprint: null };
+      try { fp = computeQuickFingerprintSync(activePath); } catch {}
+
+      const prevMeta = mediaIndex[targetName] || (oldMediaName ? mediaIndex[oldMediaName] : null) || {};
+      mediaIndex[targetName] = {
+        ...prevMeta,
+        name: targetName,
+        displayName: prevMeta.displayName || path.basename(resolvedSrc),
+        bytes: st.size,
+        mtimeMs: st.mtimeMs,
+        sha256: fp.sha256,
+        fingerprint: fp.fingerprint,
+        missing: false,
+        originalPath: resolvedSrc,
+        relinkedAt: new Date().toISOString()
+      };
+      indexModified = true;
 
       let updatedClips = 0;
       if (timeline && Array.isArray(timeline.clips)) {
         for (const clip of timeline.clips) {
           if (!clip) continue;
+          const refClipId = explicitAssetId || assetId;
           const matchesTarget =
             (oldMediaName && clip.mediaName === oldMediaName) ||
-            (assetId && clip.id === assetId);
+            (oldMediaName && path.basename(String(clip.mediaName || '')) === path.basename(oldMediaName)) ||
+            (refClipId && clip.id === refClipId);
           if (matchesTarget) {
             clip.mediaName = targetName;
             delete clip.missingMedia;
             delete clip.missing;
             clip.relinkedFrom = resolvedSrc;
+            clip.originalPath = resolvedSrc;
             updatedClips++;
           }
         }
@@ -540,13 +959,20 @@ class MigrationService {
       relinked.push({
         mediaName: oldMediaName || targetName,
         newName: targetName,
-        newPath: destPath,
+        newPath: activePath,
         sourcePath: resolvedSrc,
+        bytes: st.size,
+        sha256: fp.sha256,
         updatedClips
       });
     };
 
-    if (newPath) {
+    if (Array.isArray(mappings) && mappings.length > 0) {
+      for (const m of mappings) {
+        if (!m || !m.newPath) continue;
+        copyAndUpdateRefs(m.mediaName || m.assetId || null, m.newPath, m.assetId || null);
+      }
+    } else if (newPath) {
       let targetMediaName = mediaName || null;
       if (!targetMediaName && assetId && timeline && Array.isArray(timeline.clips)) {
         const matchClip = timeline.clips.find(c => c.id === assetId || c.mediaName === assetId);
@@ -555,48 +981,54 @@ class MigrationService {
       if (!targetMediaName && assetId) {
         targetMediaName = assetId;
       }
-      copyAndUpdateRefs(targetMediaName, newPath);
+      copyAndUpdateRefs(targetMediaName, newPath, assetId || null);
     } else if (searchDirectory) {
-      const dir = path.resolve(searchDirectory);
-      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-        throw new Error(`Diretório de busca inválido: ${searchDirectory}`);
-      }
-      const missingList = this.augmentProjectMediasWithMissing(storage, projectId, [], timeline)
-        .filter(m => m.missingMedia);
+      const scan = this.scanRelinkCandidates(storage, projectId, { searchDirectory });
       const targets = targetRef
-        ? missingList.filter(m => m.name === targetRef || (m.clipIds || []).includes(targetRef))
-        : missingList;
-
-      const foundFiles = [];
-      const walk = (cur, depth = 0) => {
-        if (depth > 4) return;
-        let entries = [];
-        try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
-        for (const e of entries) {
-          const full = path.join(cur, e.name);
-          if (e.isFile()) foundFiles.push({ name: e.name, lower: e.name.toLowerCase(), full });
-          else if (e.isDirectory()) walk(full, depth + 1);
-        }
-      };
-      walk(dir);
+        ? scan.items.filter(m => m.mediaName === targetRef || (m.clips || []).some(c => c.clipId === targetRef))
+        : scan.items;
 
       for (const miss of targets) {
-        const exactLower = path.basename(miss.name).toLowerCase();
-        const displayLower = path.basename(miss.displayName || miss.name).toLowerCase();
-        const hit =
-          foundFiles.find(f => f.lower === exactLower) ||
-          foundFiles.find(f => f.lower === displayLower);
-        if (hit) {
-          copyAndUpdateRefs(miss.name, hit.full);
+        const cand = miss.bestCandidate;
+        if (!cand) continue;
+        if (!cand.autoSelect && !allowAmbiguous) {
+          skippedAmbiguous.push({
+            mediaName: miss.mediaName,
+            candidatePath: cand.path,
+            matchReason: cand.matchReason,
+            warning: cand.warning || 'Correspondência ambígua requer confirmação manual.'
+          });
+          continue;
         }
+        copyAndUpdateRefs(miss.mediaName, cand.path);
       }
     } else {
-      throw new Error('Informe "newPath" ou "searchDirectory" para relinkar a mídia.');
+      throw new Error('Informe "mappings", "newPath" ou "searchDirectory" para relinkar a mídia.');
+    }
+
+    if (indexModified) {
+      writeJsonAtomic(idxFile, mediaIndex);
     }
 
     if (timeline && relinked.length > 0) {
       timeline.updatedAt = new Date().toISOString();
+      timeline.revisionNumber = (Number(timeline.revisionNumber) || 1) + 1;
+      timeline.revision = `revision-${timeline.revisionNumber}`;
+      timeline.lastSummary = `Reconexão de ${relinked.length} mídia(s)`;
       writeJsonAtomic(tlFile, timeline);
+      try {
+        writeJsonAtomic(path.join(paths.revisions, `${timeline.revision}.json`), {
+          revision: timeline.revision,
+          revisionNumber: timeline.revisionNumber,
+          projectId,
+          savedAt: timeline.updatedAt,
+          updatedBy: 'media-relink',
+          summary: timeline.lastSummary,
+          duration: timeline.duration || 0,
+          clipCount: Array.isArray(timeline.clips) ? timeline.clips.length : 0,
+          timeline
+        });
+      } catch {}
     }
 
     const remainingMissing = this.augmentProjectMediasWithMissing(storage, projectId, [], timeline)
@@ -620,6 +1052,7 @@ class MigrationService {
       ok: true,
       projectId,
       relinked,
+      skippedAmbiguous,
       remainingMissing,
       missingMedia: remainingMissing.length > 0
     };
@@ -631,5 +1064,7 @@ const migrationService = new MigrationService();
 module.exports = {
   migrationService,
   MigrationService,
-  inspectProjectMediaIntegrity
+  inspectProjectMediaIntegrity,
+  getDirByteSize,
+  computeQuickFingerprintSync
 };

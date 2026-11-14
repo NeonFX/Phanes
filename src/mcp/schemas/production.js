@@ -24,20 +24,20 @@ const SEGMENT_REF = 'Referência a material real: { segmentId } (de media_list_s
 
 const PLAN_PROPS = {
   title: { type: 'string' },
-  direction: { type: 'object', description: 'Direção do vídeo (Diretor de IA): { styleProfile (id de style_list_profiles), styleOverrides (ajustes do manifesto), audience, goal, pace, narrative, hook, effectsIntensity, visualIdentity, captionStrategy, music, ambience, broll, explainerMoments, tone, notes, colorGrade (false = não aplicar a cor do perfil) }. O perfil define formato, estilo de legenda, tema dos gráficos, mixagem e limites usados nos avisos.' },
+  direction: { type: 'object', description: 'Direção do vídeo (Diretor de IA): { styleProfile (id de style_list_profiles), styleOverrides (ajustes do manifesto), audience, goal, pace, narrative, hook, effectsIntensity, visualIdentity, captionStrategy, music, ambience, broll, explainerMoments, tone, notes, colorGrade (false = não aplicar a cor do perfil), referenceProfile (id de creative_reference action=profiles: ativa a auditoria de direção — ritmo de planos, ausência do apresentador, repetição de modos/metáforas, títulos que repetem a fala — e devolve estimate.direction.shots), presenter (false quando não há apresentador em quadro), callbacks [metáforas do gancho que retornam] }. O perfil define formato, estilo de legenda, tema dos gráficos, mixagem e limites usados nos avisos.' },
   graphics: { type: 'array', description: 'Componentes gráficos nativos (graphics_list_components): [{ id?, component, params, atItem + atWord (palavra/expressão dita no item; lead em s, padrão 0,25) | atItem/atBeat + offset | start, duration, trackId, transform, theme, rationale }]. Também podem ir dentro do item (structure[].items[].graphics).', items: { type: 'object' } },
   objective: { type: 'string', description: 'Objetivo do vídeo' },
   audience: { type: 'string', description: 'Público-alvo' },
   format: { type: 'object', description: '{ aspectRatio: "16:9"|"9:16"|"1:1", resolution: "720p"|"1080p"|"4k", fps: 24|30|60, targetDuration: segundos, platform }' },
   structure: {
     type: 'array',
-    description: `Estrutura narrativa em ordem: [{ id?, role: hook|intro|context|development|highlight|climax|cta|outro|other, title, purpose, items: [...] }]. Cada item é um trecho na faixa principal, na ordem em que aparece. ${SEGMENT_REF} Campos do item: id?, removeRanges [{start,end,reason}] (segundos da mídia a cortar de dentro do trecho), trimPauses (true = corta as pausas marcadas como "trim" pela análise, preservando as narrativas), speed, volume, muted, transition {type,duration} (entrada do item), framing {fit: contain|cover|fill, scale, x, y, cropTop…}, broll [{ segmentId|mediaName+start+end, at (segundos após o início do item), duration, volume, framing, transition }], title {text, preset, offset, duration}, rationale (justificativa editorial). Imagens usam "duration". Montagem inteligente: fromText/toText (cita as palavras ditas: o trecho começa/termina exatamente nelas, sem timecode), snapToPhrases (bordas no silêncio entre frases), removeDisfluencies ("recommended" | "high" | "all" | [IDs de speech_find_edit_candidates]), audioLead (J-cut: o som do item entra N s antes da imagem) / audioLag (L-cut: o som do item anterior continua N s), camera {preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift, intensity 0–1, at | atWord, duration, point {x,y}}, graphics [...]; no B-roll: atWord (entra quando a palavra é dita), camera.`,
+    description: `Estrutura narrativa em ordem: [{ id?, role: hook|intro|context|development|highlight|climax|cta|outro|other, title, purpose, items: [...] }]. Cada item é um trecho na faixa principal, na ordem em que aparece. ${SEGMENT_REF} Campos do item: id?, removeRanges [{start,end,reason}] (segundos da mídia a cortar de dentro do trecho), trimPauses (true = corta as pausas marcadas como "trim" pela análise, preservando as narrativas), speed, volume, muted, transition {type,duration} (entrada do item), framing {fit: contain|cover|fill, scale, x, y, cropTop…}, layout (presenter|punch-in|split-top|split-bottom|full-visual ou { type, focus:{x,y} normalizado no rosto/objeto, zoom, seam }: gera escala/posição/recorte exatos; em split-top o apresentador vai para a metade de baixo), mode (presenter|real-broll|screen-demo|explainer-2d|explainer-3d|diagram|card|combo|background: o que este plano representa, usado na auditoria de direção), broll [{ segmentId|mediaName+start+end, at (segundos após o início do item) ou atWord, duration, volume, framing, layout (split-top = visual na metade de cima), mode, transition }], title {text, preset, offset, duration}, rationale (justificativa editorial). Imagens usam "duration". Montagem inteligente: fromText/toText (cita as palavras ditas: o trecho começa/termina exatamente nelas, sem timecode), snapToPhrases (bordas no silêncio entre frases), removeDisfluencies ("recommended" | "high" | "all" | [IDs de speech_find_edit_candidates]), audioLead (J-cut: o som do item entra N s antes da imagem) / audioLag (L-cut: o som do item anterior continua N s), camera {preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift, intensity 0–1, at | atWord, duration, point {x,y}}, graphics [...]; no B-roll: atWord (entra quando a palavra é dita), camera.`,
     items: { type: 'object' }
   },
   audio: { type: 'array', description: 'Trilhas extras: [{ id?, role: music|sfx|voice|ambience, library (id de sound_library_list: trilha/efeito gerado localmente) | mediaName|segmentId, atWord + atItem (efeito no instante da palavra), start (s na timeline) OU atItem/atBeat (+ align: "end", offset em s, pode ser negativo), sourceIn, sourceOut|duration, volume, fadeIn, fadeOut, syncPeak (SFX: alinha o pico do som ao ponto de corte), fitToVideo (música: corta no fim do vídeo; padrão true) }]', items: { type: 'object' } },
   titles: { type: 'array', description: 'Títulos/textos: [{ id?, text, preset: minimal|cinematic|highlight|lower-third|caption, start OU atItem/atBeat (+offset), duration, style, transform, animation }]', items: { type: 'object' } },
   captions: { type: 'object', description: '{ mode: none|transcript|custom, stylePreset: caption|highlight|minimal, maxChars, maxWords, kinetic: none|highlight|reveal|pop|karaoke (palavra a palavra, sincronizado com a fala), emphasis [palavras em destaque], useProfileStyle (padrão true com perfil), style, transform, items [{text,start,duration}] (custom) }. "transcript" gera legendas a partir da transcrição já analisada, reposicionadas conforme os cortes.' },
-  compositions: { type: 'array', description: 'Composições de motion já criadas: [{ compositionId, start OU atItem/atBeat (+offset), duration, trackId }]', items: { type: 'object' } },
+  compositions: { type: 'array', description: 'Composições de motion já criadas e revisadas: [{ compositionId, start OU atItem/atBeat (+offset) OU atItem+atWord (+lead: entra N s antes da palavra), duration, trackId, mode (explainer-3d|explainer-2d|diagram|card|screen-demo|combo), layout (split-top quando a composição ocupa só a parte de cima e o apresentador continua embaixo), hold (plano-herói deliberado), callback (retorno intencional de uma metáfora), rationale }]', items: { type: 'object' } },
   markers: { type: 'array', description: 'Marcadores extras: [{ label, category, start OU atItem/atBeat (+offset) }]. Cada beat já gera um marcador de capítulo.', items: { type: 'object' } },
   rhythmMarkers: { type: 'object', description: '{ every: N } cria marcadores de ritmo a cada N batidas da música do plano (requer música analisada)' },
   ducking: { type: 'object', description: '{ enabled, reductionDb } — reduz a música sob a fala (padrão: ativado quando há música)' },
@@ -117,7 +117,21 @@ const PRODUCTION_TOOL_DEFINITIONS = [
       items: { type: 'object' }
     }
   }, ['segments']),
-  def('media_transcribe', 'Transcreve mídias do projeto com Faster-Whisper local (tempos por palavra) e atualiza o índice. Equivale a media_analyze_project com transcribe=true; nunca inventa texto: sem Faster-Whisper instalado, informa a indisponibilidade.', {
+  def('media_correct_transcript', 'Corrige palavras mal reconhecidas na transcrição salva (ex.: "acessa" → "acesa", nome próprio, termo técnico) sem retranscrever: os tempos das palavras são preservados, o texto original fica registrado e índice, busca, candidatos de corte e legendas geradas depois passam a usar o texto corrigido. Por padrão também atualiza as legendas já colocadas na timeline que exibem aquela palavra (nova revisão; edições manuais diferentes não são tocadas). Não remove fala: para cortar, use removeRanges no plano.', {
+    mediaName: MEDIA,
+    corrections: {
+      type: 'array', minItems: 1, maxItems: 200,
+      description: '[{ find: "texto reconhecido", replace: "texto correto", near?: segundos da mídia (escolhe a ocorrência mais próxima), all?: true (todas) } | { start, end, replace } (palavras cujo meio cai no intervalo, em segundos da mídia)]',
+      items: {
+        type: 'object', required: ['replace'],
+        properties: { find: { type: 'string' }, replace: { type: 'string', minLength: 1 }, near: { type: 'number' }, all: { type: 'boolean' }, start: { type: 'number' }, end: { type: 'number' } }
+      }
+    },
+    updateCaptions: { type: 'boolean', description: 'Atualizar legendas existentes na timeline (padrão true)' },
+    dryRun: { type: 'boolean', description: 'Só mostrar o que seria trocado' },
+    expectedRevision: { type: 'string', description: 'Revisão esperada da timeline (controle de conflito ao atualizar legendas)' }
+  }, ['mediaName', 'corrections']),
+  def('media_transcribe','Transcreve mídias do projeto com Faster-Whisper local (tempos por palavra) e atualiza o índice. Equivale a media_analyze_project com transcribe=true; nunca inventa texto: sem Faster-Whisper instalado, informa a indisponibilidade.', {
     mediaName: MEDIA, language: { type: 'string' }, whisperModel: { type: 'string', enum: ['base', 'small', 'medium', 'large-v3'] }, waitSeconds: { type: 'number' }
   }),
 
@@ -212,6 +226,7 @@ const PRODUCTION_TOOL_SCOPES = {
   media_get_audio_events: 'read',
   media_get_visual_events: 'read',
   media_tag_segments: 'edit',
+  media_correct_transcript: 'edit',
   media_transcribe: 'edit',
   creative_plan_create: 'edit',
   creative_plan_get: 'read',

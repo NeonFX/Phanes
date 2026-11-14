@@ -8,6 +8,12 @@ const {
   motionService,
   renderService,
   qaService,
+  captionService,
+  mediaIntelligenceService,
+  backupRecoveryService,
+  projectPackageService,
+  migrationService,
+  dependencyManager,
   obsAdapter,
   robloxAdapter,
   publishAdapter
@@ -44,12 +50,32 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     try {
       productionService.logActivity(args.projectId, {
         client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: toolName, ok,
-        readOnly: (TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
+        readOnly: (require('./creative').creativeActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
       });
     } catch {}
   };
+  // IDs de clipes antes de uma mutação: a resposta compacta informa o que foi criado/removido
+  const mutating = toolName !== 'timeline_get' && args && typeof args.projectId === 'string' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(toolName);
+  let beforeIds = null;
+  if (mutating && args.includeTimeline !== true) { try { beforeIds = new Set(timelineEngine.getTimeline(args.projectId).clips.map(c => c.id)); } catch {} }
   try {
     const result = await runMcpTool(toolName, args, context);
+    // A timeline inteira (centenas de KB num vídeo longo) só volta quando pedida: a resposta traz
+    // revisão, duração, contagens e os clipes criados/removidos; timeline_get continua completo.
+    if (beforeIds && result && typeof result === 'object' && result.timeline && Array.isArray(result.timeline.clips)) {
+      const t = result.timeline, after = new Set(t.clips.map(c => c.id));
+      result.timeline = {
+        revision: t.revision, duration: t.duration, clipCount: t.clips.length,
+        tracks: (t.tracks || []).map(tr => `${tr.id}:${tr.type}`),
+        createdClipIds: [...after].filter(id => !beforeIds.has(id)).slice(0, 200),
+        removedClipIds: [...beforeIds].filter(id => !after.has(id)).slice(0, 200),
+        note: 'Resumo. Use timeline_get (ou includeTimeline=true) para o JSON completo.'
+      };
+    }
+    // argumento desconhecido não é erro (compatibilidade), mas o agente precisa saber que foi ignorado
+    const known = TOOL_DEFINITIONS.find(t => t.name === toolName)?.inputSchema?.properties;
+    const ignored = known && args && typeof args === 'object' ? Object.keys(args).filter(k => !Object.hasOwn(known, k)) : [];
+    if (ignored.length && result && typeof result === 'object' && !Array.isArray(result) && !result.ignoredArguments) result.ignoredArguments = ignored;
     log(true, { revision: result?.revision && typeof result.revision === 'string' ? result.revision : undefined, summary: describeResult(result) });
     return result;
   } catch (err) {
@@ -58,10 +84,39 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
   }
 }
 
+// Schemas anunciados são contrato: sem isto, enums inválidos (ex.: fps 25) eram trocados em silêncio
+// por padrões. Valida tipo, enum e obrigatórios; propriedades extras continuam aceitas.
+let argValidators = null;
+function validateToolArgs(toolName, args) {
+  if (!argValidators) {
+    const Ajv = require('ajv');
+    const ajv = new Ajv({ strict: false, allErrors: true });
+    argValidators = new Map();
+    for (const t of TOOL_DEFINITIONS) { try { argValidators.set(t.name, ajv.compile(t.inputSchema || { type: 'object' })); } catch {} }
+  }
+  const check = argValidators.get(toolName);
+  if (!check) {
+    if (!TOOL_DEFINITIONS.some(t => t.name === toolName)) throw Object.assign(new Error(`Ferramenta desconhecida: ${toolName}`), { code: 'UNKNOWN_TOOL' });
+    return;
+  }
+  if (check(args || {})) return;
+  // "confirm" ausente fica para a própria operação, que responde CONFIRMATION_REQUIRED explicando o risco
+  const relevant = check.errors.filter(e => !(e.keyword === 'required' && e.params?.missingProperty === 'confirm'));
+  if (!relevant.length) return;
+  const errors = relevant.slice(0, 12).map(e => `${e.instancePath || '(raiz)'} ${e.message}${e.params?.allowedValues ? ` [${e.params.allowedValues.join(', ')}]` : ''}`);
+  throw Object.assign(new Error(`Argumentos inválidos para ${toolName}: ${errors.join('; ')}`), { code: 'INVALID_ARGUMENTS', errors });
+}
+
 async function runMcpTool(toolName, args = {}, context = {}) {
   const clientName = context.clientName || 'mcp-client';
   const transport = context.transport || 'mcp';
   authorizeToolCall(toolName, context.scopes);
+  validateToolArgs(toolName, args);
+  // garante o cache de capacidades sem travar o event loop (o caminho síncrono usa spawnSync)
+  try { await require('../../integrations/tool-locator').getToolCapabilitiesAsync(); } catch {}
+
+  const creative = await require('./creative').executeCreativeTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (creative !== undefined) return creative;
 
   const produced = await executeProductionTool(toolName, args, { clientName, transport });
   if (produced !== undefined) return produced;
@@ -175,6 +230,139 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       return { ok: true, editorContext: timelineEngine.getSelectionContext(updated.projectId) };
     }
 
+    case 'project_duplicate': {
+      const copy = storage.duplicateProject(args.projectId, { title: args.title });
+      try { await mediaService.listMedia(copy.id); } catch {}
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: copy.id,
+        summary: `Projeto duplicado para "${copy.title}" (${copy.id})`
+      });
+      return { ok: true, project: copy };
+    }
+
+    case 'project_delete': {
+      if (args.confirm !== true) {
+        throw Object.assign(new Error('Operação destrutiva bloqueada: informe confirm: true explicitamente para excluir o projeto.'), {
+          code: 'CONFIRMATION_REQUIRED'
+        });
+      }
+      const removed = storage.deleteProject(args.projectId, {
+        deleteFiles: args.deleteFiles !== false,
+        createBackup: args.createBackup !== false
+      });
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: args.projectId,
+        summary: `Projeto ${args.projectId} excluído (backup=${args.createBackup !== false})`
+      });
+      return { ok: true, removed };
+    }
+
+    case 'project_inspect_integrity': {
+      const report = migrationService.getProjectIntegrityReport(storage, args.projectId);
+      const snapRes = backupRecoveryService.listSnapshots(args.projectId);
+      const snapshots = Array.isArray(snapRes?.snapshots) ? snapRes.snapshots : (Array.isArray(snapRes) ? snapRes : []);
+      const recovery = backupRecoveryService.getSystemRecoveryReport();
+      return {
+        ...report,
+        snapshotCount: snapshots.length,
+        latestSnapshot: snapshots[0] || null,
+        systemRecovery: recovery
+      };
+    }
+
+    case 'project_create_snapshot': {
+      const res = backupRecoveryService.createSnapshot(args.projectId, {
+        label: args.label,
+        kind: args.kind || 'manual',
+        createdBy: clientName
+      });
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: args.projectId,
+        summary: `Snapshot ${res.snapshotId || res.snapshot?.id} criado`
+      });
+      return res;
+    }
+
+    case 'project_list_snapshots': {
+      const snapRes = backupRecoveryService.listSnapshots(args.projectId);
+      return {
+        ok: true,
+        projectId: snapRes?.projectId || args.projectId,
+        snapshots: Array.isArray(snapRes?.snapshots) ? snapRes.snapshots : [],
+        revisions: Array.isArray(snapRes?.revisions) ? snapRes.revisions : []
+      };
+    }
+
+    case 'project_restore_snapshot': {
+      if (args.confirm !== true) {
+        throw Object.assign(new Error('Restauração de snapshot requer confirm: true explicitamente.'), {
+          code: 'CONFIRMATION_REQUIRED'
+        });
+      }
+      const res = backupRecoveryService.restoreSnapshot(args.projectId, args.snapshotId, {
+        createSafetySnapshot: args.createSafetySnapshot !== false,
+        client: clientName
+      });
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: args.projectId,
+        summary: `Snapshot ${args.snapshotId} restaurado`
+      });
+      return res;
+    }
+
+    case 'project_export_package': {
+      const res = await projectPackageService.exportProjectPackage(args.projectId, {
+        mode: args.mode || 'full',
+        outputPath: args.outputPath,
+        overwrite: Boolean(args.overwrite),
+        client: clientName
+      });
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: args.projectId,
+        summary: `Pacote portátil (${res.mode}) exportado para ${res.outputPath || res.packagePath}`
+      });
+      return res;
+    }
+
+    case 'project_import_package': {
+      if ((args.conflictPolicy === 'replace_existing' || args.conflictPolicy === 'replace') && args.confirmReplace !== true) {
+        throw Object.assign(new Error('Substituir um projeto existente durante importação exige confirmReplace: true.'), {
+          statusCode: 400,
+          code: 'CONFIRMATION_REQUIRED'
+        });
+      }
+      const res = await projectPackageService.importProjectPackage(args.packagePath, {
+        conflictPolicy: args.conflictPolicy || 'new_project',
+        confirmReplace: Boolean(args.confirmReplace),
+        customTitle: args.customTitle,
+        searchMediaDirectory: args.searchMediaDirectory,
+        client: clientName
+      });
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: res.project?.id,
+        summary: `Pacote importado como "${res.project?.title}" (${res.project?.id})`
+      });
+      return res;
+    }
+
     // 2. Mídia e análise
     case 'media_import': {
       const res = await mediaService.importLocalMedia(args.projectId, args.filePath, args);
@@ -241,6 +429,73 @@ async function runMcpTool(toolName, args = {}, context = {}) {
         tool: toolName,
         projectId: args.projectId,
         summary: `Segmento extraído: ${res.extractedMediaName}`
+      });
+      return res;
+    }
+
+    case 'media_relink': {
+      if (args.scanOnly) {
+        return migrationService.scanRelinkCandidates(storage, args.projectId, {
+          searchDirectory: args.searchDirectory
+        });
+      }
+      const res = migrationService.relinkProjectMedia(storage, args.projectId, {
+        assetId: args.assetId,
+        mediaName: args.mediaName,
+        newPath: args.newPath,
+        searchDirectory: args.searchDirectory,
+        mappings: args.mappings,
+        allowAmbiguous: Boolean(args.allowAmbiguous)
+      });
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        projectId: args.projectId,
+        summary: `Reconexão de mídia: ${res.relinked?.length || 0} reconectada(s)`
+      });
+      return res;
+    }
+
+    case 'storage_get_usage':
+      return await dependencyManager.getStorageUsage();
+
+    case 'storage_cleanup': {
+      const activeIds = new Set();
+      for (const job of renderService.listJobs()) {
+        if (['running', 'queued'].includes(job.status) && job.projectId) activeIds.add(job.projectId);
+      }
+      if (captionService?.jobs) {
+        for (const job of captionService.jobs.values()) {
+          if (job.status === 'running' && job.projectId) activeIds.add(job.projectId);
+        }
+      }
+      if (mediaIntelligenceService?.jobs) {
+        for (const entry of mediaIntelligenceService.jobs.values()) {
+          if (entry?.job?.status === 'running' && entry.job.projectId) activeIds.add(entry.job.projectId);
+        }
+      }
+      const opts = {
+        categories: args.categories,
+        projectIds: args.projectIds,
+        confirmExports: Boolean(args.confirmExports),
+        confirmBackups: Boolean(args.confirmBackups),
+        activeProjectIds: [...activeIds]
+      };
+      if (args.dryRun !== false) {
+        return await dependencyManager.previewStorageCleanup(opts);
+      }
+      if (args.confirm !== true) {
+        throw Object.assign(new Error('Executar limpeza real de armazenamento requer dryRun: false e confirm: true explicitamente.'), {
+          code: 'CONFIRMATION_REQUIRED'
+        });
+      }
+      const res = await dependencyManager.executeStorageCleanup(opts);
+      storage.recordAudit({
+        client: clientName,
+        transport,
+        tool: toolName,
+        summary: `Limpeza de armazenamento: ${res.bytesFreed ?? res.freedBytes ?? 0} bytes liberados`
       });
       return res;
     }

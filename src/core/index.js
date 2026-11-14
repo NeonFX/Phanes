@@ -3,6 +3,10 @@
 const { storage, STORAGE_ROOT, uid, safeId, cleanFileName } = require('./storage');
 const { timelineEngine, RevisionConflictError, resolveDimensions } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
+const { backupRecoveryService, BackupRecoveryService } = require('./backup-recovery-service');
+const { projectPackageService, ProjectPackageService } = require('./project-package-service');
+const { migrationService } = require('./migration-service');
+const { dependencyManager } = require('./dependency-manager');
 const { audioService } = require('./audio-service');
 const { motionService, MOTION_TEMPLATES } = require('./motion-service');
 const { renderService } = require('./render-service');
@@ -28,6 +32,12 @@ module.exports = {
   RevisionConflictError,
   resolveDimensions,
   mediaService,
+  backupRecoveryService,
+  BackupRecoveryService,
+  projectPackageService,
+  ProjectPackageService,
+  migrationService,
+  dependencyManager,
   audioService,
   motionService,
   MOTION_TEMPLATES,

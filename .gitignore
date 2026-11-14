@@ -17,5 +17,6 @@ Thumbs.db
 # Artefatos de build, empacotamento Desktop e instalador
 build-runtime/
 dist/
+.qa/
 src-tauri/target/
 src-tauri/gen/

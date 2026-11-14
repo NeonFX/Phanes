@@ -3,8 +3,9 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { storage, safeId, cleanFileName, uid } = require('./storage');
+const { storage, safeId, cleanFileName, uid, atomicWriteJsonSync } = require('./storage');
 const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
 
 const SUPPORTED_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
@@ -12,6 +13,59 @@ const VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|ogg|aac|flac)$/i;
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 const BROWSER_VIDEO_CODECS = ['h264', 'vp8', 'vp9', 'av1'];
+
+const FULL_HASH_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MB
+
+function computeQuickFingerprintSync(filePath) {
+  const stat = fs.statSync(filePath);
+  const size = stat.size;
+  if (size <= FULL_HASH_THRESHOLD_BYTES) {
+    const hash = crypto.createHash('sha256');
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(Math.min(1024 * 1024, Math.max(1, size)));
+      let offset = 0;
+      while (offset < size) {
+        const read = fs.readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+        if (read <= 0) break;
+        hash.update(buf.subarray(0, read));
+        offset += read;
+      }
+      const hex = hash.digest('hex');
+      return { sha256: hex, fingerprint: `sha256:${hex}`, bytes: size };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  const chunk = 4 * 1024 * 1024;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const hash = crypto.createHash('sha256');
+    const sizeBuf = Buffer.allocUnsafe(8);
+    sizeBuf.writeBigUInt64LE(BigInt(size));
+    hash.update(sizeBuf);
+    const buf = Buffer.allocUnsafe(chunk);
+    const positions = [0, Math.floor((size - chunk) / 2), Math.max(0, size - chunk)];
+    for (const pos of positions) {
+      const read = fs.readSync(fd, buf, 0, chunk, pos);
+      if (read > 0) hash.update(buf.subarray(0, read));
+    }
+    return { sha256: null, fingerprint: `sha256p:${hash.digest('hex')}`, bytes: size };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', chunk => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', reject);
+  });
+}
 
 class MediaService {
   resolveMediaFile(projectId, mediaName) {
@@ -44,7 +98,7 @@ class MediaService {
 
   saveIndex(projectId, indexObj) {
     const file = this.getIndexFilePath(projectId);
-    fs.writeFileSync(file, JSON.stringify(indexObj, null, 2), 'utf8');
+    atomicWriteJsonSync(file, indexObj);
   }
 
   async probeFile(filePath) {
@@ -100,11 +154,17 @@ class MediaService {
       fs.copyFileSync(sourcePath, destPath);
     }
     const list = await this.listMedia(id);
+    const index = this.loadIndex(id);
+    if (index[targetName]) {
+      index[targetName].originalPath = path.resolve(sourcePath);
+      this.saveIndex(id, index);
+    }
     const found = list.find(m => m.name === targetName);
     return {
       ok: true,
       media: {
         ...(found || { name: targetName }),
+        originalPath: path.resolve(sourcePath),
         id: targetName,
         mediaName: targetName,
         filePath: destPath
@@ -148,11 +208,19 @@ class MediaService {
         if (!cached || cached.bytes !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
           const probed = await this.probeFile(fullPath);
           const isImage = IMAGE_EXT_RE.test(name);
+          let fp = { sha256: null, fingerprint: null };
+          try {
+            fp = computeQuickFingerprintSync(fullPath);
+          } catch {}
           cached = {
+            ...(cached || {}),
             name,
             displayName: name.replace(/^(m|seg)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
             bytes: stat.size,
             mtimeMs: stat.mtimeMs,
+            sha256: fp.sha256,
+            fingerprint: fp.fingerprint,
+            missing: false,
             ...probed,
             isImage,
             video: isImage ? false : probed.video,
@@ -162,6 +230,13 @@ class MediaService {
           };
           index[name] = cached;
           dirtyIndex = true;
+        } else if (!cached.fingerprint) {
+          try {
+            const fp = computeQuickFingerprintSync(fullPath);
+            cached.sha256 = fp.sha256;
+            cached.fingerprint = fp.fingerprint;
+            dirtyIndex = true;
+          } catch {}
         }
 
         const waveformFile = path.join(paths.proxies, `${name}.waveform.json`);
@@ -749,6 +824,7 @@ class MediaService {
 
   needsProxy(info) {
     if (!info || !info.video || info.isImage) return false;
+    if (/^creative_.*\.webm$/i.test(info.name || '')) return false;
     if ((info.height || 0) > 1080 || (info.width || 0) > 1920) return true;
     if ((info.bitRate || 0) > 16_000_000) return true;
     if (info.videoCodec && !BROWSER_VIDEO_CODECS.includes(info.videoCodec)) return true;
@@ -757,6 +833,7 @@ class MediaService {
 
   proxyState(projectId, info) {
     if (!info || !info.video || info.isImage) return 'none';
+    if (/^creative_.*\.webm$/i.test(info.name || '')) return 'none';
     const key = `${projectId}/${info.name}`;
     const job = this._proxyJobs?.get(key);
     if (job) return job.status === 'running' ? `running:${job.progress}` : job.status;
@@ -766,6 +843,7 @@ class MediaService {
 
   /** Dispara (sem bloquear) a geração do proxy 720p. Retorna o estado atual. */
   ensureProxy(projectId, mediaName, { force = false } = {}) {
+    if (/^creative_.*\.webm$/i.test(mediaName)) return { status: 'none', reason: 'Alpha-preserving composition; use the original WebM' };
     const info = this.lookupMediaSync(projectId, mediaName);
     if (!info) throw new Error(`Mídia não indexada: ${mediaName}`);
     const out = this.proxyPath(projectId, mediaName);
@@ -801,6 +879,7 @@ class MediaService {
 
   /** Arquivo a ser reproduzido no preview: proxy quando pronto, senão o original. */
   resolvePreviewFile(projectId, mediaName) {
+    if (/^creative_.*\.webm$/i.test(mediaName)) return this.resolveMediaFile(projectId, mediaName);
     const proxy = this.proxyPath(projectId, mediaName);
     return fs.existsSync(proxy) ? proxy : this.resolveMediaFile(projectId, mediaName);
   }
@@ -851,5 +930,7 @@ const mediaService = new MediaService();
 
 module.exports = {
   mediaService,
-  MediaService
+  MediaService,
+  computeQuickFingerprintSync,
+  computeFileSha256
 };

@@ -6,6 +6,25 @@ const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 
 let cachedCapabilities = null;
+let capabilityDiscoveryPromise = null;
+
+// Expensive binary/GPU/Python probes must not freeze the HTTP/UI event loop.
+function getToolCapabilitiesAsync(forceRefresh = false) {
+  if (cachedCapabilities && !forceRefresh) return Promise.resolve(cachedCapabilities);
+  if (!forceRefresh) { const disk = readCapabilityDiskCache(); if (disk) { cachedCapabilities = disk; return Promise.resolve(disk); } }
+  else { try { fs.rmSync(capabilityCacheFile(), { force: true }); } catch {} } // o worker não pode reaproveitar o disco num refresh
+  if (capabilityDiscoveryPromise) return capabilityDiscoveryPromise;
+  const { Worker } = require('node:worker_threads');
+  capabilityDiscoveryPromise = new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'tool-discovery-worker.js'));
+    let settled = false;
+    const timeout = setTimeout(() => { worker.terminate(); reject(new Error('Tool discovery exceeded 90 seconds')); }, 90000);
+    worker.once('message', caps => { settled = true; clearTimeout(timeout); cachedCapabilities = caps; resolve(caps); });
+    worker.once('error', err => { settled = true; clearTimeout(timeout); reject(err); });
+    worker.once('exit', code => { if (!settled) { clearTimeout(timeout); reject(new Error(`Tool discovery exited ${code}`)); } });
+  }).finally(() => { capabilityDiscoveryPromise = null; });
+  return capabilityDiscoveryPromise;
+}
 
 const ALLOWED_BARE_COMMANDS = new Set([
   'ffmpeg',
@@ -823,12 +842,44 @@ function detectWebView2() {
   return { available: false, version: null, registryKey: null, sourceTier: 'none' };
 }
 
+// Cache em disco da descoberta (~9 s a frio: spawnSync de FFmpeg e do probe Python/CUDA).
+// Só vale enquanto os binários e o script de transcrição não mudaram (mtime) e por até 12 h;
+// refresh explícito (forceRefresh) ou invalidateToolCache ignoram/apagam o arquivo.
+const DISK_CACHE_TTL_MS = 12 * 3600 * 1000;
+function capabilityCacheFile() { return path.join(getAppDataDir(), 'cache', 'tool-capabilities.json'); }
+function capabilityStamp(caps) {
+  const files = [caps?.ffmpeg?.path, caps?.ffprobe?.path, caps?.python?.path, path.join(getRepoRoot(), 'transcribe_json.py')].filter(Boolean);
+  return files.map(p => { try { return `${p}|${fs.statSync(p).mtimeMs}`; } catch { return `${p}|missing`; } }).join(';');
+}
+function readCapabilityDiskCache() {
+  try {
+    const entry = JSON.parse(fs.readFileSync(capabilityCacheFile(), 'utf8'));
+    if (!entry?.caps || Date.now() - entry.at > DISK_CACHE_TTL_MS || entry.node !== process.version) return null;
+    if (entry.stamp !== capabilityStamp(entry.caps)) return null;
+    return entry.caps;
+  } catch { return null; }
+}
+function writeCapabilityDiskCache(caps) {
+  try {
+    const file = capabilityCacheFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ at: Date.now(), node: process.version, stamp: capabilityStamp(caps), caps }));
+    fs.renameSync(tmp, file);
+  } catch {}
+}
+
 function invalidateToolCache() {
   cachedCapabilities = null;
+  try { fs.rmSync(capabilityCacheFile(), { force: true }); } catch {}
 }
 
 function getToolCapabilities(forceRefresh = false) {
   if (cachedCapabilities && !forceRefresh) return cachedCapabilities;
+  if (!forceRefresh) {
+    const disk = readCapabilityDiskCache();
+    if (disk) { cachedCapabilities = disk; return disk; }
+  }
 
   const nodeInfo = resolveNodeBinary();
   const ffResolution = resolveFfmpegBinary();
@@ -910,7 +961,8 @@ function getToolCapabilities(forceRefresh = false) {
     },
     python,
     hyperframes: {
-      available: hyperframesPaths.length > 0 || npxPaths.length > 0,
+      available: hyperframesPaths.length > 0,
+      npxAvailable: npxPaths.length > 0,
       directBinary: hyperframesPaths[0] || null,
       npxPath: npxPaths[0] || null
     },
@@ -920,6 +972,7 @@ function getToolCapabilities(forceRefresh = false) {
     webview2
   };
 
+  writeCapabilityDiskCache(cachedCapabilities);
   return cachedCapabilities;
 }
 
@@ -1114,6 +1167,7 @@ module.exports = {
   discoverToolchain,
   invalidateToolCache,
   getToolCapabilities,
+  getToolCapabilitiesAsync,
   runExecutable,
   killProcessTree
 };

@@ -1,0 +1,226 @@
+'use strict';
+
+// TRUSTED worker. Never eval/require/import composition source in Node.
+// The Windows supervisor places this worker and every descendant in a bounded Job.
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const puppeteer = require('puppeteer-core');
+const { prepareDocument } = require('./creative-source');
+const sha = b => crypto.createHash('sha256').update(b).digest('hex');
+
+async function main(requestFile) {
+  const req = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
+  let browser, encoder, server;
+  const diagnostics = { errors: [], deniedRequests: [], frames: [], deterministic: false };
+  const fail = e => { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: false, error: String(e.message || e), diagnostics })); };
+  try {
+    const token = crypto.randomBytes(24).toString('hex');
+    const nonce = crypto.randomBytes(24).toString('hex');
+    const files = new Map([
+      ['runtime/gsap.js', { path: require.resolve('gsap/dist/gsap.min.js'), mime: 'text/javascript' }],
+      ['runtime/three.module.js', { path: path.join(path.dirname(require.resolve('three')), 'three.module.js'), mime: 'text/javascript' }],
+      ['runtime/three.core.js', { path: path.join(path.dirname(require.resolve('three')), 'three.core.js'), mime: 'text/javascript' }],
+      // Original Creative Studio stage kit (lit set, clay primitives, camera rig, seek-safe motion).
+      ['runtime/stage-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), mime: 'text/javascript' }]
+    ]);
+    for (const f of req.assets) files.set(`assets/${f.id}`, { path: f.path, mime: f.mime });
+    for (const name of ['Inter-400', 'Inter-700', 'EBGaramond-400', 'EBGaramond-700', 'JetBrainsMono-400']) files.set(`assets/${name}.woff2`, { path: path.join(__dirname, '../assets/fonts', `${name}.woff2`), mime: 'font/woff2' });
+    let host, html;
+    server = http.createServer((r, s) => {
+      const relative = r.url?.startsWith(`/${token}/`) ? r.url.slice(token.length + 2) : null;
+      s.setHeader('Access-Control-Allow-Origin', '*');
+      s.setHeader('Cache-Control', 'no-store');
+      s.setHeader('X-Content-Type-Options', 'nosniff');
+      if (relative === 'host') { s.setHeader('Content-Type', 'text/html'); s.end(`<style>html,body{margin:0;background:transparent;overflow:hidden}iframe{border:0;width:100vw;height:100vh}</style><iframe sandbox="allow-scripts" src="${host}/composition"></iframe>`); return; }
+      if (relative === 'composition') {
+        s.setHeader('Content-Type', 'text/html');
+        s.setHeader('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}' ${host}/runtime/; style-src 'unsafe-inline'; img-src data: ${host}/assets/; font-src ${host}/assets/; media-src ${host}/assets/; connect-src 'none'; worker-src 'none'; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'`);
+        s.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), clipboard-read=(), clipboard-write=()');
+        s.end(html); return;
+      }
+      const file = files.get(relative);
+      if (!file) { s.writeHead(404); s.end(); return; }
+      s.setHeader('Content-Type', file.mime);
+      // Range (206) para mídia: sem isso o Chromium rebaixa o arquivo inteiro a cada seek de <video>.
+      s.setHeader('Accept-Ranges', 'bytes');
+      let size; try { size = fs.statSync(file.path).size; } catch { s.writeHead(404); s.end(); return; }
+      const m = /^bytes=(\d*)-(\d*)$/.exec(r.headers.range || '');
+      let start = 0, end = size - 1;
+      if (m && (m[1] || m[2])) {
+        if (m[1]) { start = Number(m[1]); if (m[2]) end = Math.min(size - 1, Number(m[2])); }
+        else start = Math.max(0, size - Number(m[2]));
+        if (start > end || start >= size) { s.writeHead(416, { 'Content-Range': `bytes */${size}` }); s.end(); return; }
+        s.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+      } else s.writeHead(200, { 'Content-Length': size });
+      if (r.method === 'HEAD') { s.end(); return; }
+      const stream = fs.createReadStream(file.path, { start, end }); stream.on('error', () => s.destroy()); stream.pipe(s);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    host = `http://127.0.0.1:${server.address().port}/${token}`;
+    html = await prepareDocument(req.html, req.spec, { nonce, host });
+    // No --no-sandbox, --disable-web-security, file access, extensions, inherited
+    // profile, CDP TCP listener, Node bindings or native host APIs.
+    browser = await puppeteer.launch({ executablePath: req.browserPath, headless: true, pipe: true, protocolTimeout: 15000,
+      env: Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'LOCALAPPDATA', 'USERPROFILE'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
+      args: ['--enable-sandbox', '--deterministic-mode', '--disable-lcd-text', '--font-render-hinting=none', '--disable-threaded-animation', '--disable-threaded-scrolling', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=128', '--force-color-profile=srgb', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-shader-disk-cache'] });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    await page.setViewport({ width: req.spec.width, height: req.spec.height, deviceScaleFactor: 1 });
+    await page.setRequestInterception(true);
+    page.on('request', r => {
+      const url = r.url();
+      if (url === `${new URL(host).origin}/favicon.ico`) { r.respond({ status: 204 }).catch(() => {}); return; }
+      if (url === `${host}/host` || url === `${host}/composition` || (url.startsWith(`${host}/`) && files.has(url.slice(host.length + 1))) || url.startsWith('data:image/')) r.continue().catch(() => {});
+      else { if (diagnostics.deniedRequests.length < 30) diagnostics.deniedRequests.push(url.slice(0, 180)); r.abort().catch(() => {}); }
+    });
+    page.on('pageerror', e => { if (diagnostics.errors.length < 30) diagnostics.errors.push(e.message); });
+    await page.goto(`${host}/host`, { waitUntil: 'networkidle0' });
+    const frame = page.frames().find(f => f.url() === `${host}/composition`);
+    if (!frame) throw new Error('Sandbox frame unavailable');
+    const layerFrames = [];
+    if (req.spec.mode === 'modular') {
+      const layers = await frame.evaluate(() => window.__creativeLayers || []);
+      if (layers.length > 24) throw new Error('Layer limit exceeded');
+      for (const layer of layers) {
+        layer.source = layer.source.replaceAll('__MODULAR_NONCE__', nonce).replaceAll('__MODULAR_HOST__', host);
+        await frame.evaluate(l => {
+          const el = document.getElementById(l.id);
+          el.style.width = `${l.width}px`; el.style.height = `${l.height}px`;
+          if (l.parent) document.getElementById(l.parent).append(el);
+          const iframe = document.createElement('iframe');
+          iframe.name = `creative-layer-${l.id}`;
+          iframe.setAttribute('sandbox', 'allow-scripts');
+          iframe.style.cssText = 'width:100%;height:100%;border:0;background:transparent';
+          iframe.srcdoc = l.source; el.append(iframe);
+        }, layer);
+        const lf = await page.waitForFrame(f => f.name() === `creative-layer-${layer.id}`);
+        await lf.waitForFunction(() => typeof window.__creativeRender === 'function' || Object.keys(window.__timelines || {}).length > 0);
+        await lf.evaluate(async () => { await document.fonts.ready; await Promise.all([...document.images].map(i => i.decode())); });
+        layerFrames.push({ frame: lf, layer });
+      }
+    }
+    const contract = await frame.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all(['400 32px Inter', '700 32px Inter', '400 32px "EB Garamond"', '700 32px "EB Garamond"', '400 32px "JetBrains Mono"'].map(f => document.fonts.load(f)));
+      await Promise.all([...document.images].map(i => i.decode()));
+      return { custom: typeof window.__creativeRender === 'function', timelines: Object.keys(window.__timelines || {}), native: Boolean(window.__TAURI__ || window.require || window.process) };
+    });
+    if (contract.native || (!contract.custom && !contract.timelines.length)) throw new Error('Composition must implement __creativeRender(t, params) or register a paused HyperFrames timeline');
+    const seekFrame = async (target, time) => {
+      await target.evaluate(async t => {
+        window.__creativeTime = t;
+        for (const tl of Object.values(window.__timelines || {})) tl.pause().totalTime(t, false);
+        window.gsap?.ticker.sleep();
+        const pending = [];
+        window.dispatchEvent(new CustomEvent('hf-seek', { detail: { time: t, waitUntil: p => pending.push(p) } }));
+        for (const el of document.querySelectorAll('.clip[data-start][data-duration]')) {
+          const start = Number(el.dataset.start), duration = Number(el.dataset.duration);
+          el.style.visibility = t >= start && t < start + duration ? 'visible' : 'hidden';
+        }
+        // CSS/WAAPI animations are also sought, never allowed to free-run.
+        for (const anim of document.getAnimations()) { anim.pause(); anim.currentTime = t * 1000; }
+        if (window.__creativeRender) await window.__creativeRender(t, window.__creativeParams);
+        await Promise.all(pending);
+        for (const v of document.querySelectorAll('video, audio')) {
+          if (v.tagName === 'AUDIO' || !v.muted) throw new Error('Composition audio must be placed on the canonical audio timeline');
+          v.pause();
+          const target = Math.max(0, t - Number(v.dataset.start || 0) + Number(v.dataset.mediaStart || 0));
+          if (Math.abs(v.currentTime - target) > 0.001) {
+            // 'seeked' does not guarantee the new frame is composited yet; also wait for the
+            // presented frame (requestVideoFrameCallback) so captures never show the previous frame.
+            const presented = v.requestVideoFrameCallback ? new Promise(resolve => { const id = v.requestVideoFrameCallback(() => resolve()); setTimeout(() => { v.cancelVideoFrameCallback?.(id); resolve(); }, 1500); }) : Promise.resolve();
+            await new Promise((resolve, reject) => { v.addEventListener('seeked', resolve, { once: true }); v.addEventListener('error', reject, { once: true }); v.currentTime = target; });
+            await presented;
+          }
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, time);
+    };
+    const rasterDiff = async (pngA, pngB) => {
+      try {
+        const { createCanvas, loadImage } = require('@napi-rs/canvas');
+        const [a, b] = [await loadImage(pngA), await loadImage(pngB)];
+        if (a.width !== b.width || a.height !== b.height) return null;
+        const px = im => { const c = createCanvas(im.width, im.height), x = c.getContext('2d'); x.drawImage(im, 0, 0); return x.getImageData(0, 0, im.width, im.height).data; };
+        const A = px(a), B = px(b); let pixels = 0, max = 0;
+        for (let k = 0; k < A.length; k += 4) {
+          const d = Math.max(Math.abs(A[k] - B[k]), Math.abs(A[k + 1] - B[k + 1]), Math.abs(A[k + 2] - B[k + 2]), Math.abs(A[k + 3] - B[k + 3]));
+          if (d) { pixels++; if (d > max) max = d; }
+        }
+        return { pixels, max, total: A.length / 4 };
+      } catch { return null; }
+    };
+    const renderAt = async time => {
+      await seekFrame(frame, time);
+      for (const { frame: child, layer } of layerFrames) {
+        await frame.evaluate(({ l, t }) => {
+          const el = document.getElementById(l.id), local = t - l.start;
+          let x = l.x, y = l.y, scale = l.scale, opacity = l.opacity;
+          const keys = [...l.keyframes].sort((a, b) => a.time - b.time);
+          for (const property of ['x', 'y', 'scale', 'opacity']) {
+            const points = keys.filter(k => Number.isFinite(k[property]) && Number.isFinite(k.time));
+            if (!points.length) continue;
+            const a = [...points].reverse().find(k => k.time <= local) || points[0], b = points.find(k => k.time >= local) || points.at(-1);
+            const p = a.time === b.time ? 0 : Math.max(0, Math.min(1, (local - a.time) / (b.time - a.time)));
+            const value = a[property] + (b[property] - a[property]) * p;
+            if (property === 'x') x = value; if (property === 'y') y = value; if (property === 'scale') scale = value; if (property === 'opacity') opacity = value;
+          }
+          el.style.transformOrigin = '0 0'; el.style.transform = `translate(${x}px,${y}px) scale(${scale * l.baseScale})`;
+          el.style.opacity = opacity; el.style.visibility = local >= 0 && local < l.duration ? 'visible' : 'hidden';
+        }, { l: layer, t: time });
+        await seekFrame(child, Math.max(0, Math.min(layer.duration - 0.00001, time - layer.start)));
+      }
+      const png = Buffer.from(await page.screenshot({ type: 'png', omitBackground: true, optimizeForSpeed: true }));
+      if (req.width === req.spec.width) return png;
+      // Avoid fractional browser device scale and adaptive text raster caches.
+      // Decode at design resolution, then use a fixed raster resampler for output.
+      const { createCanvas, loadImage } = require('@napi-rs/canvas');
+      const output = createCanvas(req.width, Math.round(req.spec.height * req.width / req.spec.width / 2) * 2);
+      output.getContext('2d').drawImage(await loadImage(png), 0, 0, output.width, output.height);
+      return output.toBuffer('image/png');
+    };
+    const samples = [...new Set([req.start, (req.start + req.end) / 2, Math.max(req.start, req.end - 1 / req.spec.fps)])];
+    const baseline = [];
+    for (let i = 0; i < samples.length; i++) {
+      const png = await renderAt(samples[i]); baseline.push(sha(png));
+      const file = path.join(req.framesDir, `sample-${i}.png`); fs.writeFileSync(file, png);
+      diagnostics.frames.push({ time: samples[i], file, hash: sha(png) });
+    }
+    // Reverse order detects state accumulation, not just a stable first frame.
+    for (let i = samples.length - 1; i >= 0; i--) {
+      const again = await renderAt(samples[i]);
+      if (sha(again) === baseline[i]) continue;
+      // Chromium rasteriza texto/curvas com ruído de ±1 em poucos pixels entre capturas idênticas.
+      // Ruído assim não é estado acumulado (que desloca/acumula e gera Δ grande): aceita Δ1 em até 5%
+      // dos pixels ou Δ2 em até 0,05%, e registra em diagnostics.rasterNoise.
+      const noise = await rasterDiff(fs.readFileSync(diagnostics.frames[i].file), again);
+      if (noise && ((noise.max <= 1 && noise.pixels <= noise.total * 0.05) || (noise.max <= 2 && noise.pixels <= noise.total * 0.0005))) { (diagnostics.rasterNoise = diagnostics.rasterNoise || []).push({ time: samples[i], pixels: noise.pixels, max: noise.max }); continue; }
+      fs.writeFileSync(path.join(req.framesDir, `mismatch-${i}.png`), again);
+      throw new Error(`Non-deterministic composition at ${samples[i]}s${noise ? ` (${noise.pixels} px differ, max Δ${noise.max})` : ''}`);
+    }
+    diagnostics.deterministic = true;
+    if (diagnostics.errors.length) throw new Error(`Composition script errors: ${diagnostics.errors.join('; ')}`);
+    if (diagnostics.deniedRequests.length) throw new Error('Undeclared dependencies/assets were blocked; localize them before rendering');
+    if (req.stillsOnly) { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract })); return; }
+    encoder = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(req.spec.fps), '-i', 'pipe:0', '-an', '-c:v', 'libvpx-vp9', '-lossless', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-row-mt', '1', '-threads', '2', '-f', 'webm', req.outputFile], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = ''; encoder.stderr.on('data', b => { err = (err + b).slice(-3000); });
+    const done = once(encoder, 'close');
+    encoder.stdin.on('error', () => {});
+    const count = Math.max(1, Math.ceil((req.end - req.start) * req.spec.fps - 1e-7));
+    for (let n = 0; n < count; n++) {
+      const png = await renderAt(req.start + n / req.spec.fps);
+      if (!encoder.stdin.write(png)) await once(encoder.stdin, 'drain');
+    }
+    encoder.stdin.end();
+    const [code] = await done;
+    if (code !== 0) throw new Error(`Composition encoder failed: ${err}`);
+    if (diagnostics.errors.length || diagnostics.deniedRequests.length) throw new Error('Composition failed during render; see diagnostics');
+    fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, frameCount: count, bytes: fs.statSync(req.outputFile).size, outputHash: sha(fs.readFileSync(req.outputFile)) }));
+  } catch (e) { fail(e); process.exitCode = 1; }
+  finally { encoder?.kill(); await browser?.close().catch(() => {}); server?.closeAllConnections(); server?.close(); }
+}
+if (require.main === module) main(process.argv[2]).catch(e => { console.error(e.message); process.exitCode = 1; });

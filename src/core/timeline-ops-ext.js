@@ -526,8 +526,9 @@ function executeExtendedOperation(engine, timeline, op) {
 
     case 'setEffects': {
       const clip = findClip(timeline, op.clipId, 'efeitos');
+      assertUnlocked(timeline, clip);
       applyClipPatch(clip, { effects: op.effects, ...(op.color ? { color: op.color } : {}) });
-      return `${clip.effects.length} efeito(s) encadeado(s) em "${clip.id}"`;
+      return `${(clip.effects || []).length} efeito(s) encadeado(s) em "${clip.id}"`;
     }
 
     case 'duplicateClip': {

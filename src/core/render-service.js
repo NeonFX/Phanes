@@ -536,12 +536,15 @@ class RenderService {
     storage.saveStateSync();
 
     try {
-      // Ensure all motion compositions attached to timeline are rendered to video assets
+      // A composition clip binds an explicitly rendered/reviewed media version.
+      // Preserve that binding: rerendering here can replace manual edits with a
+      // newer draft, and an incompatible result shape used to drop mediaName.
       for (const clip of timeline.clips) {
         if (signal?.aborted) throw Object.assign(new Error('Render cancelado'), { name: 'AbortError' });
         if (clip.compositionId) {
-          const compRender = await motionService.renderComposition(projectId, clip.compositionId);
-          clip.mediaName = compRender.renderedMediaName;
+          let boundFile = null;
+          try { if (clip.mediaName) boundFile = mediaService.resolveMediaFile(projectId, clip.mediaName); } catch {}
+          if (!boundFile || !fs.existsSync(boundFile)) throw Object.assign(new Error(`Composição "${clip.compositionId}" sem mídia vinculada no clipe "${clip.id}". Renderize, revise e atualize explicitamente esse clipe antes de exportar.`), { code: 'COMPOSITION_MEDIA_MISSING' });
         }
       }
 

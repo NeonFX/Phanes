@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { verifyEditorModules } = require('./verify-editor-modules');
 
 const ROOT = path.resolve(__dirname, '..');
 const SRC_TAURI_DIR = path.join(ROOT, 'src-tauri');
@@ -226,6 +227,10 @@ function sha256Sync(filePath) {
 
 function main() {
   const env = buildToolEnv();
+  if (args.has('--sandbox-only') || args.has('--native-only')) {
+    runStep('cargo', args.has('--sandbox-only') ? ['build', '--release', '--bin', 'creative-studio-sandbox'] : ['build', '--release'], { cwd: SRC_TAURI_DIR, env });
+    return;
+  }
   if (PRINT_ENV) {
     console.log(JSON.stringify({
       PATH_head: env.PATH.split(';').slice(0, 6),
@@ -240,6 +245,7 @@ function main() {
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version || '1.0.0';
+  verifyEditorModules(ROOT);
 
   const manifestPath = path.join(BUILD_RUNTIME_DIR, 'runtime', 'manifest.json');
   if (SKIP_STAGE && fs.existsSync(manifestPath)) {
@@ -247,6 +253,8 @@ function main() {
   } else {
     runStep(process.execPath, [path.join(ROOT, 'scripts', 'stage-runtime.js')], { env });
   }
+
+  verifyEditorModules(path.join(BUILD_RUNTIME_DIR, 'runtime', 'backend'));
 
   if (!SKIP_CARGO) {
     const cargoToml = path.join(SRC_TAURI_DIR, 'Cargo.toml');
@@ -274,6 +282,9 @@ function main() {
   const mcpExeDest = path.join(BUILD_RUNTIME_DIR, 'creative-studio-mcp.exe');
   fs.copyFileSync(guiExeSrc, guiExeDest);
   fs.copyFileSync(mcpExeSrc, mcpExeDest);
+  const sandboxSrc = path.join(targetReleaseDir, 'creative-studio-sandbox.exe');
+  if (!fs.existsSync(sandboxSrc)) fail('Missing composition resource supervisor. Build without --skip-cargo.');
+  fs.copyFileSync(sandboxSrc, path.join(BUILD_RUNTIME_DIR, 'creative-studio-sandbox.exe'));
 
   log(`Copied ${guiExeSrc} -> ${guiExeDest} (${(fs.statSync(guiExeDest).size / (1024 * 1024)).toFixed(2)} MB)`);
   log(`Copied ${mcpExeSrc} -> ${mcpExeDest} (${(fs.statSync(mcpExeDest).size / (1024 * 1024)).toFixed(2)} MB)`);

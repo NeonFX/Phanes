@@ -48,7 +48,11 @@ class RawVideoDecoder {
     this.hasFrame = false;
     const ffmpeg = getToolCapabilities().ffmpeg.path;
     this.proc = spawn(ffmpeg, [
-      '-hide_banner', '-loglevel', 'error', '-ss', this.startSource.toFixed(3), '-i', file, '-an', '-sn',
+      '-hide_banner', '-loglevel', 'error', '-ss', this.startSource.toFixed(3),
+      // FFmpeg's native VP9 decoder discards alpha. Browser and export must both
+      // preserve the transparent frames produced by Open Creative Engine.
+      ...(/^creative_.*\.webm$/i.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
+      '-i', file, '-an', '-sn',
       '-vf', `fps=${fps},scale=${width}:${height}:flags=bilinear,setsar=1`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
     ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     this.proc.stdout.on('data', chunk => {
@@ -166,7 +170,7 @@ class FrameSource {
       const clip = layer.clip;
       if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption') continue;
       const file = this.resolve(clip.mediaName);
-      if (!file) continue;
+      if (!file) throw new Error(`Mídia não encontrada no clipe ${clip.id}: ${clip.mediaName}`);
       if (IMAGE_RE.test(clip.mediaName)) {
         if (!this.images.has(clip.mediaName)) {
           try {
@@ -188,6 +192,7 @@ class FrameSource {
         this.decoders.set(clip.id, dec);
       }
       if (await dec.seekTo(st)) this.current.set(clip.id, { image: dec.canvas, width: dec.width, height: dec.height });
+      else if (clip.compositionId) throw new Error(`Não foi possível decodificar a composição no clipe ${clip.id}`);
     }
     for (const [id, dec] of this.decoders) {
       if (!needed.has(id)) { dec.close(); this.decoders.delete(id); }

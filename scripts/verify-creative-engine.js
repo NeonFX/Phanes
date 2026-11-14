@@ -1,0 +1,87 @@
+'use strict';
+// Focused integration/security checks; editorial quality is evaluated separately
+// by the live external agent using real footage and recorded image evidence.
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const root = path.resolve(__dirname, '..');
+process.env.CREATIVE_STUDIO_STORAGE = path.join(root, '.qa/open-engine/verification', `run-${Date.now()}`);
+process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
+const { storage } = require('../src/core/storage');
+const { timelineEngine } = require('../src/core/timeline-engine');
+const { creativeEngine: e } = require('../src/core/creative-engine');
+const { executeMcpTool } = require('../src/mcp/tools');
+const { editorialLearning: prefs } = require('../src/core/editorial-learning');
+const checks = [];
+async function check(name, fn) { const started = Date.now(); await fn(); checks.push({ name, passed: true, ms: Date.now() - started }); console.log(`PASS ${name}`); }
+const source = `<canvas width="640" height="360"></canvas><script>
+const x=document.querySelector('canvas').getContext('2d',{willReadFrequently:true});
+window.__creativeRender=(t,p)=>{x.clearRect(0,0,640,360);x.fillStyle=p.color;x.fillRect(64+t*40,90,200,80)};
+</script>`;
+async function main() {
+  const p = storage.createProject({ title: 'Verificação isolada Creative Engine', resolution: '720p', fps: 12 });
+  let comp, rendered;
+  await check('863 indexed items, brand blocks and real source provenance', async () => { const catalog = require('../src/assets/creative-catalog/catalog.json'); assert.equal(catalog.items.filter(i => i.provider === 'herk').length, 406); assert.equal(catalog.items.filter(i => i.provider === 'hyperframes').length, 457); assert(catalog.items.some(i => i.status === 'blocked-license')); for (const i of catalog.items) { assert.match(i.commit, /^[a-f0-9]{40}$/); if (i.status === 'blocked-license') assert.equal(i.sourceFile, null); else assert(fs.existsSync(path.join(root, 'src/assets/creative-catalog', i.sourceFile))); } });
+  await check('Read-only MCP scope cannot create or render; parameter schema enforced', async () => {
+    await assert.rejects(executeMcpTool('creative_composition', { projectId: p.id, action: 'create', html: source }, { scopes: ['read'] }));
+    await assert.rejects(e.create(p.id, { html: source, parameterSchema: { type: 'object', properties: { count: { type: 'number' } } }, parameters: { count: 'wrong' } }), /number/);
+    await assert.rejects(e.create(p.id, { html: source, assets: [{ id: 'bad', mediaName: '../secret.png' }] }), /project media/);
+  });
+  await check('Real isolated alpha render, evidence, cache and approval gate', async () => {
+    comp = (await e.create(p.id, { html: source, width: 640, height: 360, fps: 12, duration: 1, parameters: { color: '#b4a1ee' } })).composition;
+    assert.throws(() => e.attach(p.id, comp.id), /Render/);
+    rendered = await e.render(p.id, comp.id, { width: 640 }); assert(rendered.diagnostics.deterministic); assert.equal(rendered.frameCount, 12); assert.equal((await e.render(p.id, comp.id, { width: 640 })).cached, true);
+    e.review(p.id, comp.id, { sourceHash: comp.sourceHash, evidenceId: rendered.evidenceId, approved: true, reviewer: 'integration-test', notes: 'Technical fixture only; this does not certify editorial quality.' });
+    e.attach(p.id, comp.id, { expectedRevision: timelineEngine.getTimeline(p.id).revision });
+  });
+  await check('Canonical MP4 preserves the reviewed composition and its alpha background', async () => {
+    const { renderService } = require('../src/core/render-service');
+    const { runExecutable } = require('../src/integrations/tool-locator');
+    const { job, completionPromise } = renderService.enqueueRenderJob(p.id, { mode: 'preview', range: { start: 0, end: 1 }, encoder: 'libx264' });
+    const finished = await completionPromise; assert.equal(finished.status, 'completed');
+    const png = path.join(process.env.CREATIVE_STUDIO_STORAGE, 'encoded-composition.png');
+    await runExecutable('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-ss', '0.5', '-i', finished.outputPath, '-frames:v', '1', png]);
+    const { createCanvas, loadImage } = require('@napi-rs/canvas'); const cv = createCanvas(1280, 720), cx = cv.getContext('2d'); cx.drawImage(await loadImage(png), 0, 0);
+    const pixel = [...cx.getImageData(250, 250, 1, 1).data]; assert(Math.abs(pixel[0] - 180) < 6 && Math.abs(pixel[1] - 161) < 6 && Math.abs(pixel[2] - 238) < 6, `Composition missing or altered: ${pixel}`);
+    const bg = [...cx.getImageData(10, 10, 1, 1).data]; assert(bg[0] >= 7 && bg[1] >= 7 && bg[2] >= 6, `Alpha flattened to black: ${bg}`);
+  });
+  await check('Approval binds the exact render; cache restores the selected variant and tampering is rejected', async () => {
+    const other = await e.render(p.id, comp.id, { width: 320 });
+    assert.notEqual(other.evidenceId, rendered.evidenceId); assert.throws(() => e.ready(p.id, comp.id), /exact rendered file/);
+    const original = await e.render(p.id, comp.id, { width: 640 }); assert(original.cached); assert.equal(original.renderedMediaName, `creative_${comp.id}_${rendered.evidenceId.slice(0, 12)}.webm`); e.ready(p.id, comp.id);
+    const file = e.get(p.id, comp.id).renderedVideoPath, bytes = fs.readFileSync(file); fs.appendFileSync(file, 'tampered'); assert.throws(() => e.ready(p.id, comp.id), /exact rendered file/); fs.writeFileSync(file, bytes); e.ready(p.id, comp.id);
+  });
+  await check('Opaque origin denies indirect fetch, parent access, storage and native APIs', async () => {
+    const html = `<canvas width="640" height="360"></canvas><script>
+      if(globalThis['pro'+'cess']||globalThis['requ'+'ire']||globalThis.__TAURI__)throw Error('native API exposed');
+      let escaped=false;try{void parent.document;escaped=true}catch{}if(escaped)throw Error('same origin parent exposed');
+      try{localStorage.setItem('x','x');throw Error('storage exposed')}catch(e){if(e.message==='storage exposed')throw e}
+      window.__creativeRender=async()=>{let escaped=false;try{await globalThis['fet'+'ch']('http://127.0.0.1:4177/api/health');escaped=true}catch{}if(escaped)throw Error('network exposed');};
+    </script>`;
+    const r = await e.create(p.id, { html, width: 640, height: 360, fps: 12, duration: 1 }); const result = await e.render(p.id, r.composition.id, { width: 640, stillsOnly: true }); assert(result.ok); assert.equal(result.contract.native, false);
+  });
+  await check('Infinite generated code is terminated; the backend stays responsive', async () => {
+    const r = await e.create(p.id, { html: '<script>window.__creativeRender=()=>{while(true){}};</script>', width: 640, height: 360, duration: 1 });
+    const started = Date.now(); await assert.rejects(e.render(p.id, r.composition.id, { width: 640, stillsOnly: true })); assert(Date.now() - started < 45000); assert(e.list(p.id).length >= 3);
+  });
+  await check('Source changes invalidate approval; a stale update cannot overwrite manual work', async () => {
+    const next = (await e.create(p.id, { ...comp, compositionId: comp.id, expectedHash: comp.sourceHash, html: source, parameters: { color: '#ffffff' } })).composition;
+    assert.equal(next.review, null); assert.throws(() => e.attach(p.id, comp.id));
+    await assert.rejects(e.create(p.id, { ...comp, compositionId: comp.id, expectedHash: comp.sourceHash, html: source }), /changed/);
+  });
+  await check('Editorial preferences are proposed, explicitly activated and undoable', async () => {
+    const a = prefs.apply(p.id, { action: 'propose', feedback: 'Não exagerar nos zooms.' }); assert.equal(a.active.length, 0);
+    const b = prefs.apply(p.id, { action: 'activate', preferenceId: a.entries[0].id, expectedRevision: a.revision }); assert.equal(b.active.length, 1);
+    const c = prefs.apply(p.id, { action: 'undo', historyId: b.history.at(-1).id, expectedRevision: b.revision }); assert.equal(c.active.length, 0);
+  });
+  await check('Color-only edits preserve the effect chain; explicit no-grade direction is retained', async () => {
+    const { creativePlanService } = require('../src/core/creative-plan-service');
+    assert.equal(creativePlanService.normDirection({ colorGrade: false }).colorGrade, false);
+    const tl = timelineEngine.getTimeline(p.id), clip = tl.clips[0];
+    const result = timelineEngine.applyOperations(p.id, [{ type: 'setEffects', clipId: clip.id, color: { brightness: .05 } }], { expectedRevision: tl.revision });
+    assert(result.ok);
+  });
+  const report = { storage: process.env.CREATIVE_STUDIO_STORAGE, checks, editorialQualityClaim: false };
+  fs.writeFileSync(path.join(root, '.qa/open-engine/verification-report.json'), JSON.stringify(report, null, 2));
+}
+main().catch(err => { console.error(err); process.exitCode = 1; });

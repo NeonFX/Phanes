@@ -79,31 +79,12 @@ function escapeDrawtext(str) {
     .replace(/\r?\n/g, ' ');
 }
 
-function validateSafeCustomHtml(html) {
-  const text = String(html || '');
-  const forbiddenPatterns = [
-    /\brequire\s*\(/i,
-    /\bprocess\.env\b/i,
-    /\bchild_process\b/i,
-    /\bfs\s*\./i,
-    /\bfetch\s*\(\s*['"`]https?:/i,
-    /\bXMLHttpRequest\b/i,
-    /\bWebSocket\s*\(/i
-  ];
-  for (const re of forbiddenPatterns) {
-    if (re.test(text)) {
-      throw new Error(`Composição customizada rejeitada pela política de isolamento: padrão não permitido (${re})`);
-    }
-  }
-  return text;
-}
-
 class MotionService {
   listTemplates() {
     return {
       templates: MOTION_TEMPLATES,
       palettes: Object.keys(PALETTES),
-      engines: ['hyperframes', 'threejs-canvas', 'gsap-css', 'ffmpeg-compositor', 'blender-optional', 'remotion-adapter']
+      engines: ['isolated-chromium', 'shared-canvas-compositor'], creativeEngine: require('./creative-engine').creativeEngine.capabilities()
     };
   }
 
@@ -331,283 +312,46 @@ class MotionService {
   }
 
   async createComposition(projectId, input = {}) {
-    const id = safeId(projectId);
-    if (!id) throw new Error(`projectId inválido: ${projectId}`);
-    const project = storage.getProject(id);
-    const paths = storage.projectPaths(id);
-
-    const compId = safeId(input.compositionId || input.id) || uid('comp');
-    const compDir = path.join(paths.compositions, compId);
-    await fsp.mkdir(compDir, { recursive: true });
-
-    const aspectRatio = input.aspectRatio || project?.format || '16:9';
-    const resolution = input.resolution || project?.resolution || '1080p';
-    const [width, height] = resolveDimensions(aspectRatio, resolution);
-
-    const rawTemplate = input.template || input.templateId;
-    const paramsObj = input.parameters && typeof input.parameters === 'object' ? input.parameters : {};
-    const mergedInput = { ...paramsObj, ...input };
-    const template = MOTION_TEMPLATES.some(t => t.id === rawTemplate)
-      ? rawTemplate
-      : (mergedInput.customHtml ? 'custom-html-safe' : 'cinematic-title');
-
-    const spec = {
-      id: compId,
-      projectId: id,
-      template,
-      name: String(mergedInput.name || mergedInput.text || mergedInput.title || `Composição ${template}`).slice(0, 120),
-      text: String(mergedInput.text || mergedInput.title || 'CREATIVE STUDIO').slice(0, 200),
-      subtitle: String(mergedInput.subtitle || '').slice(0, 240),
-      eyebrow: String(mergedInput.eyebrow || mergedInput.tag || '').slice(0, 100),
-      chapterNumber: mergedInput.chapterNumber || null,
-      beforeLabel: mergedInput.beforeLabel || 'ANTES',
-      afterLabel: mergedInput.afterLabel || 'DEPOIS',
-      metricDelta: mergedInput.metricDelta || '+42%',
-      unit: mergedInput.unit || '%',
-      series: Array.isArray(mergedInput.series) ? mergedInput.series : undefined,
-      nodes: Array.isArray(mergedInput.nodes) ? mergedInput.nodes : undefined,
-      animation: String(mergedInput.animation || 'dramatic-reveal'),
-      duration: Math.max(0.5, Math.min(60, Number(mergedInput.duration) || 4.0)),
-      aspectRatio,
-      resolution,
-      width,
-      height,
-      fps: Number(mergedInput.fps) || project?.fps || 30,
-      style: {
-        palette: PALETTES[mergedInput.style?.palette] ? mergedInput.style.palette : 'warm-dark',
-        depth: Number.isFinite(+mergedInput.style?.depth) ? +mergedInput.style.depth : 0.65
-      },
-      rationale: String(mergedInput.rationale || 'Elemento visual contextualizado para reforçar a narrativa').slice(0, 400),
-      renderedVideoPath: null,
-      renderedMediaName: null,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    };
-
-    const html = mergedInput.customHtml
-      ? validateSafeCustomHtml(mergedInput.customHtml)
-      : this.buildCompositionHtml(spec);
-
-    await fsp.writeFile(path.join(compDir, 'index.html'), html, 'utf8');
-    await fsp.writeFile(path.join(compDir, 'spec.json'), JSON.stringify(spec, null, 2), 'utf8');
-
-    const list = this.listCompositions(id).filter(c => c.id !== compId);
-    list.unshift(spec);
-    this.saveCompositionsIndex(id, list);
-
-    storage.recordAudit({
-      client: input.client || 'mcp-client',
-      tool: 'motion_create_composition',
-      projectId: id,
-      summary: `Composição 2D/3D "${spec.name}" (${compId}) criada com template ${spec.template}`
-    });
-
-    if (input.attachToTimeline) {
-      const attached = await this.attachToTimeline(id, {
-        compositionId: compId,
-        trackId: input.trackId || 'ov1',
-        start: input.start ?? input.startTime ?? 0,
-        duration: spec.duration,
-        expectedRevision: input.expectedRevision,
-        client: input.client
-      });
-      return {
-        ok: true,
-        composition: {
-          ...attached.composition,
-          renderPath: attached.composition.renderedVideoPath
-        },
-        timelineRevision: attached.timelineRevision,
-        htmlPath: `compositions/${compId}/index.html`,
-        previewUrl: `/api/projects/${encodeURIComponent(id)}/compositions/${encodeURIComponent(compId)}/html`
-      };
+    const { creativeEngine } = require('./creative-engine');
+    if (input.customHtml || input.mode || input.componentId) {
+      return creativeEngine.create(projectId, { ...input, html: input.html || input.customHtml, mode: input.mode || (input.componentId ? 'library' : 'code') });
     }
-
-    return {
-      ok: true,
-      composition: spec,
-      htmlPath: `compositions/${compId}/index.html`,
-      previewUrl: `/api/projects/${encodeURIComponent(id)}/compositions/${encodeURIComponent(compId)}/html`
-    };
+    const project = storage.getProject(projectId);
+    if (!project) throw new Error('Projeto não encontrado');
+    const params = { ...(input.parameters || {}), ...input };
+    const template = params.template || params.templateId || 'cinematic-title';
+    if (!MOTION_TEMPLATES.some(t => t.id === template)) throw new Error('Template desconhecido');
+    const [width, height] = resolveDimensions(params.aspectRatio || project.format || '16:9', params.resolution || project.resolution || '1080p');
+    const spec = { ...params, template, width, height, duration: params.duration || 4, fps: params.fps || project.fps || 30, style: params.style || {} };
+    const html = this.buildCompositionHtml(spec).replace('</body>', '<script>window.__creativeRender=()=>{};</script></body>');
+    return creativeEngine.create(projectId, { ...spec, compositionId: input.compositionId || input.id, mode: 'code', html, classic: spec, parameters: params.parameters || {}, name: params.name || params.text || params.title || template });
   }
 
   async updateComposition(projectId, compositionId, patch = {}) {
-    const id = safeId(projectId);
-    const compId = safeId(compositionId);
-    const list = this.listCompositions(id);
-    const existing = list.find(c => c.id === compId);
-    if (!existing) throw new Error(`Composição não encontrada: ${compositionId}`);
-
-    const merged = {
-      ...existing,
-      ...patch,
-      id: compId,
-      projectId: id,
-      style: { ...existing.style, ...(patch.style || {}) },
-      updatedAt: new Date().toISOString()
-    };
-
-    return this.createComposition(id, merged);
+    const { creativeEngine } = require('./creative-engine');
+    const spec = creativeEngine.get(projectId, compositionId);
+    if (spec.classic && !patch.html) return this.createComposition(projectId, { ...spec.classic, ...patch, compositionId, expectedHash: patch.expectedHash });
+    return creativeEngine.create(projectId, { ...spec, html: creativeEngine.source(projectId, compositionId), ...patch, compositionId, expectedHash: patch.expectedHash });
   }
 
   async renderComposition(projectId, compositionId, options = {}) {
-    const id = safeId(projectId);
-    const compId = safeId(compositionId);
-    const paths = storage.projectPaths(id);
-    const compDir = path.join(paths.compositions, compId);
-    const specFile = path.join(compDir, 'spec.json');
-    if (!fs.existsSync(specFile)) {
-      throw new Error(`Composição "${compositionId}" não encontrada no projeto "${projectId}"`);
+    const { creativeEngine } = require('./creative-engine');
+    const existing = this.listCompositions(projectId).find(c => c.id === compositionId);
+    if (existing?.engine !== 'open-creative/1') {
+      throw Object.assign(new Error('Composição legada: a mídia já renderizada permanece utilizável. Para renderizar novamente, crie uma composição no Creative Engine e revise o resultado.'), { code: 'LEGACY_COMPOSITION_REQUIRES_MIGRATION' });
     }
-
-    const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
-    const outMediaName = `motion_${compId}.mp4`;
-    const outRawPath = path.join(paths.raw, outMediaName);
-    const caps = getToolCapabilities();
-
-    let engineUsed = 'ffmpeg-motion-synthesizer';
-
-    // Try HyperFrames CLI if requested and direct binary is installed
-    if (options.preferHyperframes && caps.hyperframes.directBinary) {
-      try {
-        await runExecutable(caps.hyperframes.directBinary, ['render', '--output', outRawPath], {
-          cwd: compDir,
-          timeout: 180000
-        });
-        engineUsed = 'hyperframes-cli';
-      } catch {}
-    }
-
-    // Reliable local FFmpeg 9.0.2 motion graphics render (uses drawtext + animated gradients/boxes + NVENC/libx264)
-    if (!fs.existsSync(outRawPath)) {
-      const palette = PALETTES[spec.style?.palette] || PALETTES['warm-dark'];
-      const w = spec.width || 1920;
-      const h = spec.height || 1080;
-      const dur = Math.max(1, Number(spec.duration) || 4);
-      const fps = spec.fps || 30;
-      const bgHex = palette.bg.replace('#', '0x');
-      const accentHex = palette.accent.replace('#', '0x');
-      const primaryHex = palette.primary.replace('#', '0x');
-
-      const titleTxt = escapeDrawtext(spec.text || spec.name || 'CREATIVE STUDIO');
-      const subTxt = escapeDrawtext(spec.subtitle || spec.rationale || '');
-      const eyeTxt = escapeDrawtext(spec.eyebrow || spec.template.toUpperCase());
-
-      const vFilters = [
-        `drawbox=x=iw*0.08:y=ih*0.14:w=iw*0.84:h=ih*0.72:color=${ palette.bg2.replace('#', '0x') }@0.85:t=fill`,
-        `drawbox=x=iw*0.08:y=ih*0.14:w=iw*0.84:h=ih*0.72:color=${accentHex}@0.65:t=4`
-      ];
-
-      if (caps.ffmpeg.filters?.drawtext) {
-        const winFont = 'C:/Windows/Fonts/arial.ttf';
-        const fontOpt = fs.existsSync(winFont) ? `fontfile='C\\:/Windows/Fonts/arial.ttf':` : '';
-        vFilters.push(
-          `drawtext=${fontOpt}expansion=none:text='${eyeTxt}':fontcolor=${accentHex}:fontsize=${Math.round(h * 0.026)}:x=(w-text_w)/2:y=h*0.28`,
-          `drawtext=${fontOpt}expansion=none:text='${titleTxt}':fontcolor=${primaryHex}:fontsize=${Math.round(h * 0.062)}:x=(w-text_w)/2:y=(h-text_h)/2`
-        );
-        if (subTxt) {
-          vFilters.push(
-            `drawtext=${fontOpt}expansion=none:text='${subTxt.slice(0, 75)}':fontcolor=${primaryHex}@0.8:fontsize=${Math.round(h * 0.03)}:x=(w-text_w)/2:y=h*0.64`
-          );
-        }
-      }
-
-      vFilters.push(
-        `fade=t=in:st=0:d=0.35`,
-        `fade=t=out:st=${Math.max(0.35, dur - 0.4).toFixed(2)}:d=0.4`,
-        `format=yuv420p`
-      );
-
-      const encoder = caps.ffmpeg.preferredVideoEncoder || 'libx264';
-      const encArgs = encoder === 'h264_nvenc'
-        ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '21']
-        : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20'];
-
-      await runExecutable(
-        'ffmpeg',
-        [
-          '-hide_banner', '-loglevel', 'error', '-y',
-          '-f', 'lavfi', '-i', `color=c=${bgHex}:s=${w}x${h}:r=${fps}:d=${dur.toFixed(3)}`,
-          '-f', 'lavfi', '-i', `anullsrc=r=48000:cl=stereo:d=${dur.toFixed(3)}`,
-          '-vf', vFilters.join(','),
-          ...encArgs,
-          '-c:a', 'aac', '-b:a', '128k',
-          '-shortest',
-          outRawPath
-        ],
-        { timeout: 120000 }
-      );
-    }
-
-    spec.renderedVideoPath = outRawPath;
-    spec.renderedMediaName = outMediaName;
-    spec.engineUsed = engineUsed;
-    spec.updatedAt = new Date().toISOString();
-    await fsp.writeFile(specFile, JSON.stringify(spec, null, 2), 'utf8');
-
-    const list = this.listCompositions(id).map(c => (c.id === compId ? spec : c));
-    this.saveCompositionsIndex(id, list);
-
-    return {
-      ok: true,
-      projectId: id,
-      compositionId: compId,
-      engineUsed,
-      renderedMediaName: outMediaName,
-      duration: spec.duration
-    };
+    return creativeEngine.render(projectId, compositionId, options);
   }
 
   async attachToTimeline(projectId, params = {}) {
-    const id = safeId(projectId);
-    const compId = safeId(params.compositionId);
-    const list = this.listCompositions(id);
-    const comp = list.find(c => c.id === compId);
-    if (!comp) throw new Error(`Composição "${params.compositionId}" não encontrada`);
-
-    if (!comp.renderedMediaName || !fs.existsSync(path.join(storage.projectPaths(id).raw, comp.renderedMediaName))) {
-      await this.renderComposition(id, compId);
-    }
-
-    const updatedList = this.listCompositions(id);
-    const updatedComp = updatedList.find(c => c.id === compId) || comp;
-
-    const trackId = params.trackId || 'ov1';
-    const opResult = timelineEngine.applyOperations(
-      id,
-      [
-        {
-          type: 'addClip',
-          trackId,
-          clipType: 'composition',
-          compositionId: compId,
-          mediaName: updatedComp.renderedMediaName,
-          label: updatedComp.name,
-          text: updatedComp.text,
-          start: params.start ?? 0,
-          duration: params.duration ?? updatedComp.duration,
-          inPoint: 0,
-          transform: params.transform || {},
-          transitionIn: { type: 'fade', duration: 0.3 },
-          transitionOut: { type: 'fade', duration: 0.3 },
-          notes: updatedComp.rationale
-        }
-      ],
-      {
-        expectedRevision: params.expectedRevision,
-        client: params.client || 'mcp-client',
-        tool: 'motion_attach_to_timeline',
-        summary: `Composição "${updatedComp.name}" anexada na faixa ${trackId}`
-      }
-    );
-
-    return {
-      ok: true,
-      composition: updatedComp,
-      timelineRevision: opResult.revision,
-      timelineDuration: opResult.duration
-    };
+    const { creativeEngine } = require('./creative-engine');
+    const comp = this.listCompositions(projectId).find(c => c.id === params.compositionId);
+    if (comp?.engine === 'open-creative/1') return creativeEngine.attach(projectId, params.compositionId, params);
+    if (!comp?.renderedMediaName || !fs.existsSync(path.join(storage.projectPaths(projectId).raw, comp.renderedMediaName))) throw new Error('Composição legada sem mídia. Recrie e revise no Creative Engine.');
+    const result = timelineEngine.applyOperations(projectId, [{ type: 'addClip', trackId: params.trackId || 'ov1', clipType: 'composition', compositionId: comp.id, mediaName: comp.renderedMediaName, label: comp.name, start: params.start ?? 0, duration: params.duration ?? comp.duration, inPoint: 0 }], { expectedRevision: params.expectedRevision, client: params.client || 'mcp-client', summary: 'Inserir mídia de composição legada existente' });
+    return { ok: true, composition: comp, timelineRevision: result.revision };
   }
+
 }
 
 const motionService = new MotionService();

@@ -261,6 +261,7 @@ Section "Creative Studio Desktop" SecMain
   SetOutPath "$INSTDIR"
   File "..\build-runtime\Creative Studio.exe"
   File "..\build-runtime\creative-studio-mcp.exe"
+  File "..\build-runtime\creative-studio-sandbox.exe"
 
 !ifndef PREVIEW_ONLY
   DetailPrint "Instalando runtime (editor, FFmpeg, Node.js e servidor MCP)..."
@@ -315,6 +316,7 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\runtime"
   Delete "$INSTDIR\Creative Studio.exe"
   Delete "$INSTDIR\creative-studio-mcp.exe"
+  Delete "$INSTDIR\creative-studio-sandbox.exe"
   Delete "$INSTDIR\Uninstall Creative Studio.exe"
   RMDir "$INSTDIR"
 

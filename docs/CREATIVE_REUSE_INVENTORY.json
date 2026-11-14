@@ -1,0 +1,240 @@
+{
+  "schemaVersion": 1,
+  "auditedOn": "2026-11-14",
+  "inventory": [
+    {
+      "name": "herk",
+      "repository": "https://github.com/nateherkai/herk-edit-kit",
+      "commit": "10511e5af86fc47756ea89803b397422e2d89284",
+      "license": "MIT + Pipeline Use Permission; AIS and third-party media excluded",
+      "inspectedFiles": [
+        {
+          "file": "style-library/registry.json",
+          "present": true
+        },
+        {
+          "file": "style-library/01-vox-explainer/cards/tier1/t1-stat.html",
+          "present": true
+        },
+        {
+          "file": ".agents/skills/cut-mistakes/scripts/find-cut-candidates.mjs",
+          "present": true
+        },
+        {
+          "file": "scripts/validate-beat-sync.mjs",
+          "present": true
+        },
+        {
+          "file": "scripts/preflight.mjs",
+          "present": true
+        }
+      ],
+      "result": "406 catalog records, eligible HTML sources, slot metadata and 15 workflow documents. Own brand-neutral tokens and local fonts. Existing Portuguese editing heuristics refined to prevent automatic retake cuts on semantic contrast.",
+      "limitations": "GSAP, bundled OFL fonts, isolated Chromium. Drafts require per-variant evidence/review.",
+      "redistribution": "Eligible source only; upstream licenses retained"
+    },
+    {
+      "name": "hyperframes",
+      "repository": "https://github.com/heygen-com/hyperframes",
+      "commit": "b5e9bc6893a7a5b4ab306151c362f46b1b24e4e1",
+      "license": "Apache-2.0; third-party media/brands not included",
+      "inspectedFiles": [
+        {
+          "file": "registry/blocks/lt-clean-bar/lt-clean-bar.html",
+          "present": true
+        },
+        {
+          "file": "registry/blocks/data-chart/registry-item.json",
+          "present": true
+        },
+        {
+          "file": "packages/core/src/runtime/adapters/seek-dispatch.ts",
+          "present": true
+        },
+        {
+          "file": "packages/producer/src/services/distributed/chunkFrames.ts",
+          "present": true
+        }
+      ],
+      "result": "457 indexed blocks/components. Eligible standalone HTML reused through a bounded adapter for paused timelines, clip windows, hf-seek promises and deterministic sample capture; no second editor. Full upstream compiler/Studio is not bundled.",
+      "limitations": "Additional source modules/assets are classified as pending; no CDN runtime. Hosted media/cloud/generation require separate services and are not enabled.",
+      "redistribution": "Eligible source only; upstream licenses retained"
+    },
+    {
+      "name": "motion3js",
+      "repository": "https://github.com/fancellu/motion3js",
+      "commit": "c65d0cdbaf518c8dacde8aa393e4bf4986addcdf",
+      "license": "No root general license found; copying blocked",
+      "inspectedFiles": [
+        {
+          "file": "PLAYBOOK.md",
+          "present": true
+        },
+        {
+          "file": "idea-to-app/src/lib.js",
+          "present": true
+        },
+        {
+          "file": "idea-to-app/src/main.js",
+          "present": true
+        },
+        {
+          "file": "idea-to-app/src/scenes.js",
+          "present": true
+        },
+        {
+          "file": "idea-to-app/render.mjs",
+          "present": true
+        }
+      ],
+      "result": "Technical concepts only. The original resource-cycles-3d example uses public Three.js APIs; no motion3js source copied.",
+      "limitations": "Three.js MIT. GPU/render speed claims from upstream are not claimed for this implementation.",
+      "redistribution": "No upstream source redistributed"
+    },
+    {
+      "name": "makemyclip",
+      "repository": "https://github.com/MakeMyClip/editor",
+      "commit": "7b12e942d171d9e8a7a7101eba3ead4d3378e9d8",
+      "license": "MIT",
+      "inspectedFiles": [
+        {
+          "file": "src/timeline/silence.ts",
+          "present": true
+        },
+        {
+          "file": "src/timeline/interchange-fcpxml.ts",
+          "present": true
+        },
+        {
+          "file": "src/timeline/interchange-layout.ts",
+          "present": true
+        },
+        {
+          "file": "src/mcp/server.ts",
+          "present": true
+        }
+      ],
+      "result": "Compared transcript operations, operation logs, keep regions and FCPXML layout to existing canonical engine. Kept Faster-Whisper/FFmpeg and existing transaction/history machinery; no disconnected TypeScript editor copied.",
+      "limitations": "Direct exporter reuse needs its typed Composition/Layout model. OTIO official API selected for optional interchange; native project ZIP preserves all effects.",
+      "redistribution": "No upstream source redistributed"
+    },
+    {
+      "name": "whisperx",
+      "repository": "https://github.com/m-bain/whisperX",
+      "commit": "b904f02b7e1f26fd10fb04840d655ff27e88e464",
+      "license": "BSD-2-Clause at audited commit",
+      "inspectedFiles": [
+        {
+          "file": "whisperx/alignment.py",
+          "present": true
+        },
+        {
+          "file": "whisperx/diarize.py",
+          "present": true
+        },
+        {
+          "file": "whisperx/asr.py",
+          "present": true
+        }
+      ],
+      "result": "Optional forced alignment/diarization evaluated. Not installed or claimed available. Existing Faster-Whisper word timestamps and retiming preserved.",
+      "limitations": "Torch/transformers/alignment models, and separately gated diarization models/tokens. Hardware, weights licensing and model downloads require an explicit setup.",
+      "redistribution": "No upstream source redistributed"
+    },
+    {
+      "name": "auto-editor",
+      "repository": "https://github.com/WyattBlue/auto-editor",
+      "commit": "548ba9d782e09f6745c60f9415fda1cfeb105fb2",
+      "license": "Unlicense at audited commit",
+      "inspectedFiles": [
+        {
+          "file": "src/analyze/audio.nim",
+          "present": true
+        },
+        {
+          "file": "src/analyze/motion.nim",
+          "present": true
+        }
+      ],
+      "result": "Audited current Nim implementation (not the older Python project). Existing FFmpeg silence/movement measurements avoid a duplicate timeline/runtime. No binary auto-download.",
+      "limitations": "Nim/native FFmpeg toolchain and licensing of transitive native libraries if distributed.",
+      "redistribution": "No upstream source redistributed"
+    },
+    {
+      "name": "motion-canvas",
+      "repository": "https://github.com/motion-canvas/motion-canvas",
+      "commit": "7b91435c301d530351dcf5ebb91dd139c002e405",
+      "license": "MIT",
+      "inspectedFiles": [
+        {
+          "file": "packages/core/src/scenes/GeneratorScene.ts",
+          "present": true
+        },
+        {
+          "file": "packages/core/src/scenes/Random.ts",
+          "present": true
+        }
+      ],
+      "result": "Generator-based scene runtime assessed. Source projects are not executed in Node; externally compiled self-contained browser compositions can be adapted to the isolated code contract. No automatic TS/React execution.",
+      "limitations": "Vite/TSX build system and renderer/exporter conventions would be additional dependencies.",
+      "redistribution": "No upstream source redistributed"
+    },
+    {
+      "name": "sam2",
+      "repository": "https://github.com/facebookresearch/sam2",
+      "commit": "2b90b9f5ceec907a1c18123530e92e794ad901a4",
+      "license": "Apache-2.0 code; additional BSD-3-Clause cctorch notice",
+      "inspectedFiles": [
+        {
+          "file": "sam2/sam2_video_predictor.py",
+          "present": true
+        },
+        {
+          "file": "sam2/build_sam.py",
+          "present": true
+        }
+      ],
+      "result": "Video tracking and CPU offload evaluated. Heavy segmentation remains optional and uninstalled; existing masking/tracking unchanged.",
+      "limitations": "Torch/CUDA, checkpoints and per-weight/dependency terms require a separate optional installation and hardware validation.",
+      "redistribution": "No upstream source redistributed"
+    },
+    {
+      "name": "otio",
+      "repository": "https://github.com/AcademySoftwareFoundation/OpenTimelineIO",
+      "commit": "bad7ab5a40ac1a95d9d78a87c95a688d8b57cf28",
+      "license": "Apache-2.0",
+      "inspectedFiles": [
+        {
+          "file": "src/opentimelineio/clip.h",
+          "present": true
+        },
+        {
+          "file": "src/py-opentimelineio/opentimelineio/adapters/otio_json.py",
+          "present": true
+        }
+      ],
+      "result": "Functional optional adapter uses official Python API, writes .otio and reads it back. Media, lanes, gaps and linear speed are interoperable; unsupported effects retained as Creative Studio metadata with explicit warnings.",
+      "limitations": "Optional opentimelineio environment; no heavy models. Other-editor pixel parity is not promised.",
+      "redistribution": "Original bridge only; official library optional"
+    },
+    {
+      "name": "remotion",
+      "repository": "https://github.com/remotion-dev/remotion",
+      "commit": "0ea78e938f8b46031e25d574a577945e9ca98466",
+      "license": "Remotion-specific license; not blanket unrestricted OSS",
+      "inspectedFiles": [
+        {
+          "file": "LICENSE.md",
+          "present": true
+        },
+        {
+          "file": "packages/core/src/Composition.tsx",
+          "present": true
+        }
+      ],
+      "result": "Inspected implementation and license. No Remotion runtime/source distributed. Existing rendered media can be imported if the producing party has applicable rights.",
+      "limitations": "Eligibility/company-license conditions and restrictions on reselling a derivative apply. Automation/distribution needs its own licensing review.",
+      "redistribution": "No upstream source redistributed"
+    }
+  ]
+}

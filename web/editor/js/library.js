@@ -1,5 +1,6 @@
 // Biblioteca: mídia, áudio, textos, legendas, transições e efeitos.
-import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
+import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, mediaUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
+import { openRelinkModal } from './home.js';
 import { icon } from './icons.js';
 import { openModal, openMenu } from './ui.js';
 import * as A from './actions.js';
@@ -7,11 +8,12 @@ import { setDragItem } from './timeline.js';
 import { requestRender } from './player.js';
 import { intelligenceTab, agentTab, mountIntelligence, refreshIntelligenceTab } from './intelligence.js';
 import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
+import { creativeTab } from './creative.js';
 
 const TABS = [
   ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['text', 'text', 'Texto'],
   ['captions', 'captions', 'Legendas'], ['graphics', 'motion', 'Gráficos'], ['sounds', 'vol', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
-  ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
+  ['creative', 'motion', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
 ];
 const MOTION_TEMPLATES = [
   { id: 'cinematic-title', name: 'Título Cinematográfico 3D', category: '3D / Títulos', defaultDuration: 4.0 },
@@ -131,10 +133,36 @@ async function relinkMedia(m) {
   }
 }
 
+const isMissingMedia = m => Boolean(m?.missingMedia || m?.missing || m?.status === 'missing');
+
+function missingMediaBanner(tabMissingCount) {
+  const allMissing = state.medias.filter(isMissingMedia);
+  if (!allMissing.length) return null;
+  const count = tabMissingCount > 0 ? tabMissingCount : allMissing.length;
+  const label = tabMissingCount > 0
+    ? `${count} mídia${count > 1 ? 's' : ''} ausente${count > 1 ? 's' : ''} nesta aba`
+    : `${count} mídia${count > 1 ? 's' : ''} ausente${count > 1 ? 's' : ''} no projeto`;
+  return h('div', { class: 'lib-missing-banner' },
+    h('div', { class: 'lib-missing-info' },
+      h('span', { class: 'lib-missing-ic', html: desktopIcon('warn', 14) }),
+      h('span', {}, label)
+    ),
+    h('button', {
+      type: 'button',
+      class: 'btn sm',
+      onclick: () => openRelinkModal(state.projectId, state.project?.title, {
+        onRelinked: async () => {
+          await Promise.all([refreshMedias(), reloadTimeline(true)]);
+        }
+      })
+    }, 'Reconectar em Lote…')
+  );
+}
+
 function openMediaMenu(ev, m) {
   ev.preventDefault();
   ev.stopPropagation();
-  const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+  const isMissing = isMissingMedia(m);
   openMenu(ev.clientX, ev.clientY, [
     { label: 'Adicionar no playhead', icon: 'plus', disabled: isMissing, action: () => A.addMedia(m) },
     { label: 'Revelar no Explorador', icon: 'expand', disabled: isMissing && !m.resolvedPath && !m.path, action: () => revealMedia(m) },
@@ -149,8 +177,9 @@ function importNote() { return importMsg ? h('div', { class: 'note' }, importMsg
 
 function mediaTab() {
   const items = state.medias.filter(m => m.kind !== 'audio');
+  const tabMissing = items.filter(isMissingMedia).length;
   const grid = h('div', { class: 'media-grid' }, items.map(m => {
-    const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+    const isMissing = isMissingMedia(m);
     const el = h('div', {
       class: `media${isMissing ? ' missing' : ''}`,
       title: isMissing
@@ -176,6 +205,7 @@ function mediaTab() {
   }));
   return [
     head('Mídia do projeto', h('button', { class: 'btn sm primary', onclick: () => pickFiles('video/*,image/*,audio/*') }, 'Importar')),
+    missingMediaBanner(tabMissing),
     importNote(),
     items.length ? grid : h('div', { class: 'dropzone' }, h('div', { html: icon('media', 26) }), h('div', { style: { marginTop: '6px' } }, 'Importe ou solte vídeos e imagens aqui'))
   ];
@@ -183,12 +213,14 @@ function mediaTab() {
 
 function audioTab() {
   const items = state.medias.filter(m => m.kind === 'audio');
+  const tabMissing = items.filter(isMissingMedia).length;
   const withAudio = selectedClips().filter(c => clipKind(c) === 'video');
   return [
     head('Áudio', h('button', { class: 'btn sm primary', onclick: () => pickFiles('audio/*') }, 'Importar')),
+    missingMediaBanner(tabMissing),
     importNote(),
     items.length ? items.map(m => {
-      const isMissing = Boolean(m.missingMedia || m.missing || m.status === 'missing');
+      const isMissing = isMissingMedia(m);
       const row = h('div', {
         class: `audio-row${isMissing ? ' missing' : ''}`,
         title: isMissing ? 'Arquivo de áudio ausente — clique em Relinkar' : 'Arraste para uma faixa de áudio · Botão direito para opções',
@@ -426,7 +458,8 @@ function motionTab() {
           style: { palette: motionDraft.palette }
         }
       });
-      await attachComp(created.composition, snapFrame(state.playhead));
+      await refreshCompositions();
+      toast('Composição criada. Abra Creative → Projeto para renderizar, revisar e inserir.');
     } catch (err) {
       toast(err.message, true);
     } finally {
@@ -439,7 +472,7 @@ function motionTab() {
     openModal({
       title: comp.name || comp.template,
       width: 760,
-      body: h('iframe', { src, class: 'motion-preview-frame', sandbox: 'allow-scripts' })
+      body: comp.renderedMediaName ? h('video', { src: mediaUrl(comp.renderedMediaName, false), controls: true, style: { width: '100%' } }) : h('div', { class: 'note' }, 'Abra Creative → Projeto para renderizar e revisar esta composição.')
     });
   };
   const comps = state.compositions || [];
@@ -463,7 +496,7 @@ function motionTab() {
       h('input', { type: 'number', class: 'field', min: 0.5, max: 30, step: 0.5, value: motionDraft.duration, title: 'Duração (s)', onchange: e => { motionDraft.duration = Math.max(0.5, Math.min(30, +e.target.value || tpl.defaultDuration)); } })
     ),
     h('button', { class: 'btn primary', style: { width: '100%' }, disabled: motionDraft.busy, onclick: createAndAttach },
-      motionDraft.busy ? 'Gerando composição…' : 'Criar e inserir em ov1 no playhead')
+      motionDraft.busy ? 'Criando composição…' : 'Criar composição para revisão')
   );
   return [
     head('Motion 2D/3D', h('button', { class: 'ib', title: 'Atualizar lista', html: icon('reset', 13), onclick: refreshCompositions })),
@@ -481,7 +514,7 @@ function motionTab() {
       ? comps.map(c => h('div', { class: 'motion-comp' },
           h('div', { class: 'motion-comp-info' }, h('b', {}, c.name || c.template), h('span', {}, `${c.template} · ${c.duration}s`)),
           h('div', { class: 'row' },
-            h('button', { class: 'btn sm ghost', title: 'Pré-visualizar HTML', onclick: () => previewComp(c) }, 'HTML'),
+            h('button', { class: 'btn sm ghost', title: 'Pré-visualizar vídeo renderizado', onclick: () => previewComp(c) }, 'Preview'),
             h('button', { class: 'btn sm', title: 'Inserir em ov1 no playhead', onclick: () => attachComp(c, snapFrame(state.playhead)) }, '+ ov1')
           )))
       : h('div', { class: 'note' }, 'Nenhuma composição criada neste projeto ainda.')
@@ -493,7 +526,7 @@ function render() {
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
-  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;
@@ -530,7 +563,7 @@ export function mountLibrary(root) {
   mountIntelligence();
   onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent', 'motion', 'graphics', 'sounds'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
   on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });

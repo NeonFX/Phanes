@@ -8,6 +8,7 @@ function getStudioCapabilities(forceRefresh = false) {
 
   return {
     product: 'Creative Studio MCP-First',
+    creativeEngine: require('../core/creative-engine').creativeEngine.capabilities(),
     architecture: '4-layer-mcp-native',
     aiIndependence: {
       internalLlmOrchestrator: false,

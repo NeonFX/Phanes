@@ -455,7 +455,7 @@ fn http_request(
 
 fn check_healthy_status(port: u16) -> Option<Value> {
     let (status, body) =
-        http_request(port, "GET", "/api/status", None, Duration::from_millis(750)).ok()?;
+        http_request(port, "GET", "/api/health", None, Duration::from_millis(750)).ok()?;
     if status != 200 {
         return None;
     }

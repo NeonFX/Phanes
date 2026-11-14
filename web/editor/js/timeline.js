@@ -390,7 +390,8 @@ function bindPointer() {
     const clipEl = target.closest('.clip');
     if (clipEl) {
       const clip = clipById(clipEl.dataset.id);
-      const track = trackById(clip.trackId);
+      const track = clip && trackById(clip.trackId);
+      if (!clip || !track) return; // DOM obsoleto (troca de projeto/re-render em andamento)
       if (track.locked) { select(clip.id); return; }
       if (ev.altKey && state.selection.has(clip.id)) { // Alt+clique: cria keyframes no ponto clicado
         setPlayhead(snapFrame(Math.max(clip.start, Math.min(clip.start + clip.duration, tNow))));
@@ -617,7 +618,7 @@ function bindPointer() {
     const clipEl = ev.target.closest('.clip');
     if (clipEl) {
       const c = clipById(clipEl.dataset.id);
-      if (c.type === 'text' || c.type === 'caption') emit('focus-text', { clipId: c.id });
+      if (c && (c.type === 'text' || c.type === 'caption')) emit('focus-text', { clipId: c.id });
     }
   });
 
@@ -652,7 +653,7 @@ function bindPointer() {
     const marker = ev.target.closest('.marker');
     if (marker) return openMenu(ev.clientX, ev.clientY, [{ label: 'Remover marcador', icon: 'trash', action: () => commit({ type: 'removeMarker', markerId: marker.dataset.marker }, 'Remover marcador') }]);
     const clipEl = ev.target.closest('.clip');
-    if (clipEl) {
+    if (clipEl && clipById(clipEl.dataset.id)) {
       if (!state.selection.has(clipEl.dataset.id)) select(clipEl.dataset.id);
       const c = clipById(clipEl.dataset.id);
       const isVideo = clipKind(c) === 'video';

@@ -235,21 +235,51 @@ class SpeechEditingService {
         const openB = fold(phr[j].text).split(/\s+/).slice(0, 3).join(' ');
         const sameOpening = openA.length > 4 && openA === openB;
         if (score >= 0.4 || (score >= 0.25 && sameOpening)) {
+          // Lexical overlap is not a retake decision. In Portuguese a single
+          // "não" can reverse the meaning while most content words stay equal.
+          const polarity = text => /\b(nao|nunca|jamais|sem|not|never|without)\b/.test(fold(text));
+          const semanticContrast = polarity(phr[i].text) !== polarity(phr[j].text) || /\b(por outro lado|em contraste|ao contrario|on the other hand)\b/.test(fold(phr[j].text));
           const shortFirst = phr[i].end - phr[i].start < 5;
           // remove a tomada anterior (e o que houver entre ela e a nova tomada)
           const lastRemoved = j - 1;
           push({
             type: sameOpening && shortFirst && phr[j].start - phr[i].end < 12 ? 'false_start' : 'retake',
             confidence: score >= 0.55 ? 'high' : score >= 0.4 ? 'medium' : 'low',
-            recommend: score >= 0.4 ? 'cut' : 'review', phraseSafe: true, score: r3(score),
+            recommend: 'review', requiresExplicitDecision: true, semanticContrast, phraseSafe: true, score: r3(score),
             cut: { start: phr[i].cutIn, end: phr[lastRemoved].cutOut >= phr[j].cutIn ? phr[j].cutIn : phr[j].cutIn },
             removes: phr.slice(i, j).map(p => p.text).join(' … '), keeps: phr[j].text,
             gapBetween: r3(phr[j].start - phr[i].end),
-            note: `frase ${phr[i].id} ≈ frase ${phr[j].id} (semelhança ${score.toFixed(2)}${sameOpening ? ', mesma abertura' : ''}); mantém a última tomada`
+            note: `frase ${phr[i].id} ≈ frase ${phr[j].id} (semelhança lexical ${score.toFixed(2)}${sameOpening ? ', mesma abertura' : ''}); ${semanticContrast ? 'negação/contraste: preserve a explicação até revisão contextual' : 'o agente precisa distinguir retomada de repetição intencional'}`
           });
           used.add(i);
           break;
         }
+      }
+    }
+
+    // 5) som sem palavra entre duas falas: o Whisper descarta hesitações ("ahn", "hum") e
+    // respirações, então elas não aparecem nos itens 1–2. Com silêncio dos dois lados o corte
+    // é limpo (regra do Herk: só cortar um enchimento isolado por silêncio). Pode ser uma
+    // palavra não reconhecida: sempre revisão, nunca "recommended".
+    const silences = mi.loadRecord(projectId, mediaName)?.audio?.silences || [];
+    if (silences.length) {
+      for (let i = 1; i < words.length; i++) {
+        const a = words[i - 1].end, b = words[i].start;
+        if (b - a < 0.6) continue;
+        const sil = silences.filter(s => s.end > a && s.start < b).map(s => ({ start: Math.max(a, s.start), end: Math.min(b, s.end) })).sort((x, y) => x.start - y.start);
+        if (sil.length < 2) continue;
+        const before = sil[0], after = sil[sil.length - 1];
+        // trecho sonoro = entre o fim do primeiro silêncio e o início do último
+        const s0 = before.end, s1 = after.start;
+        if (s1 - s0 < 0.15 || s1 - s0 > 1.5 || before.end - before.start < 0.2 || after.end - after.start < 0.2) continue;
+        if (before.start - a > 0.15 || b - after.end > 0.15) continue; // som encostado nas palavras: não é isolado
+        push({
+          type: 'untranscribed_sound', confidence: 'medium', recommend: 'review', phraseSafe: true,
+          cut: { start: r3(a + Math.min(0.12, (s0 - a) / 2)), end: r3(b - Math.min(0.12, (b - s1) / 2)) },
+          sound: { start: r3(s0), end: r3(s1) },
+          removes: `[som sem transcrição ${r3(s1 - s0)}s]`, context: ctx(i - 1, i),
+          note: 'som isolado por silêncio sem palavra reconhecida: provável hesitação ou respiração. Ouça com media_get_clip antes de cortar; o corte remove também a pausa ao redor.'
+        });
       }
     }
 

@@ -190,7 +190,7 @@ export const fmtDur = sec => {
 export const fps = () => state.timeline?.settings?.fps || 30;
 export const frameDur = () => 1 / fps();
 export const snapFrame = t => Math.max(0, Math.round(t * fps()) / fps());
-export const mediaUrl = (name, proxy = true) => apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy ? '&proxy=1' : ''}`);
+export const mediaUrl = (name, proxy = true) => apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy && !/^creative_.*\.webm$/i.test(name) ? '&proxy=1' : ''}`);
 export const thumbUrl = name => apiUrl(`/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`);
 
 export const clipById = id => state.timeline?.clips.find(c => c.id === id) || null;
@@ -349,7 +349,7 @@ export async function refreshMedias() {
 }
 
 export async function loadProject(id, { resetView = true } = {}) {
-  const bundle = await api(`/projects/${encodeURIComponent(id)}`);
+  const bundle = await api(`/projects/${encodeURIComponent(id)}${resetView ? '?open=1' : ''}`);
   state.projectId = id;
   state.project = bundle.project;
   state.medias = bundle.medias || [];
@@ -466,7 +466,15 @@ const DESKTOP_ICONS = {
   sparkles: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
   external: '<path d="M14 3h7v7M10 14L21 3M18 14v5a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h5"/>',
   harddrive: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18M7 16.5h.01M10.5 16.5h.01"/>',
-  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>'
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 00-1-1H5a1 1 0 00-1 1v10a1 1 0 001 1h3"/>',
+  pin: '<path d="M12 17v5M9 3h6l-1 7 3 3v2H7v-2l3-3z"/>',
+  history: '<path d="M3 12a9 9 0 103-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
+  package: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5M8 5.2l8 4.5"/>',
+  shield: '<path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  upload: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>',
+  sort: '<path d="M3 7h12M3 12h9M3 17h5M17 6v12M14 15l3 3 3-3"/>'
 };
 
 export function desktopIcon(name, size = 16) {

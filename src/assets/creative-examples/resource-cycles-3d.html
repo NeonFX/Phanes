@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><style>
+html,body{margin:0;width:1280px;height:720px;overflow:hidden;background:#0c1816;color:#f2eee5;font-family:Inter,sans-serif}canvas{position:absolute;inset:0}header{position:absolute;left:76px;top:48px;z-index:2}header p{font-size:14px;letter-spacing:.22em;color:#9fc5ab;margin:0 0 14px}h1{font-size:48px;letter-spacing:-.04em;margin:0;font-weight:700}.legend{position:absolute;top:518px;width:450px;border-top:1px solid #ffffff38;padding-top:14px}.legend strong{display:block;font-size:29px;letter-spacing:-.025em;margin-bottom:8px}.legend span{font-size:19px;color:#bdc7bf}.left{left:100px}.right{right:100px}.left strong{color:#a7d9ae}.right strong{color:#efc893}.foot{position:absolute;left:76px;top:610px;font-size:12px;color:#7f9488;letter-spacing:.08em}
+</style></head><body>
+<header><p>RECURSOS NATURAIS · O TEMPO FAZ A DIFERENÇA</p><h1 id="title">Dois ritmos de reposição</h1></header>
+<div class="legend left"><strong id="leftTitle">Renováveis</strong><span id="leftCaption">Fluxos e ciclos de reposição</span></div>
+<div class="legend right"><strong id="rightTitle">Não renováveis</strong><span id="rightCaption">Reservas com formação muito lenta</span></div>
+<div class="foot">ILUSTRAÇÃO CONCEITUAL · SEM ESCALA QUANTITATIVA</div>
+<script type="module">
+// Original Creative Studio example. Uses only public Three.js APIs (MIT).
+import * as THREE from 'three';
+const scene=new THREE.Scene();scene.background=new THREE.Color('#0c1816');
+const camera=new THREE.PerspectiveCamera(36,1280/720,.1,80);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:false,preserveDrawingBuffer:true});
+renderer.setSize(1280,720);renderer.setPixelRatio(1);renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+scene.add(new THREE.AmbientLight(0xc8e4d4,2.1));
+const key=new THREE.DirectionalLight(0xffecd0,4);key.position.set(2,8,5);key.castShadow=true;key.shadow.mapSize.set(1024,1024);scene.add(key);
+const fill=new THREE.DirectionalLight(0xa3c8ed,1.7);fill.position.set(-6,3,-3);scene.add(fill);
+const matte=color=>new THREE.MeshStandardMaterial({color,roughness:.6,metalness:.12});
+const green=matte(0x8fbf9d), dark=matte(0x29473c), gold=matte(0xe1b976), ore=matte(0x5d6865), white=matte(0xe3e9df);
+function mesh(geometry,material,parent,x=0,y=0,z=0){const m=new THREE.Mesh(geometry,material);m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m}
+const left=new THREE.Group(),right=new THREE.Group();left.position.x=-2.35;right.position.x=2.35;scene.add(left,right);
+mesh(new THREE.CylinderGeometry(1.85,1.95,.28,64),dark,left,0,-.2,0);
+mesh(new THREE.CylinderGeometry(1.85,1.95,.28,64),matte(0x433d2d),right,0,-.2,0);
+// Solar flow, wind turbine and cyclic arrows: a conceptual renewable system.
+const sun=mesh(new THREE.IcosahedronGeometry(.36,2),new THREE.MeshStandardMaterial({color:0xf3d790,emissive:0xe8b25f,emissiveIntensity:.45,roughness:.5}),left,-.9,1.55,-.35);
+const panel=mesh(new THREE.BoxGeometry(1,.07,.7),matte(0x547d92),left,-.85,.3,.5);panel.rotation.z=.18;
+for(let i=0;i<5;i++)mesh(new THREE.BoxGeometry(.012,.012,.68),white,panel,-.4+i*.2,.045,0);
+mesh(new THREE.CylinderGeometry(.055,.08,1.9,12),white,left,.7,.82,0);
+const blades=new THREE.Group();blades.position.set(.7,1.78,0);left.add(blades);
+mesh(new THREE.SphereGeometry(.12,16,16),gold,blades);
+for(let i=0;i<3;i++){const arm=new THREE.Group();arm.rotation.z=i*Math.PI*2/3;blades.add(arm);mesh(new THREE.BoxGeometry(.12,.82,.055),white,arm,0,.43,0)}
+const cycle=new THREE.Group();cycle.position.y=.035;left.add(cycle);
+const ring=mesh(new THREE.TorusGeometry(1.5,.025,8,80,Math.PI*1.65),green,cycle);ring.rotation.x=Math.PI/2;
+const tip=mesh(new THREE.ConeGeometry(.14,.32,3),green,cycle,1.5,0,0);tip.rotation.z=-Math.PI/2;
+// A finite stock visibly decreases; there is deliberately no invented statistic.
+const deposits=[];
+for(let row=0;row<3;row++)for(let col=0;col<4;col++){const block=mesh(new THREE.BoxGeometry(.48,.42,.48),row===0?gold:ore,right,-.84+col*.56,.08+row*.44,-.1);deposits.push({block,row,col})}
+for(let i=0;i<6;i++){const rock=mesh(new THREE.DodecahedronGeometry(.2+(i%2)*.09),ore,right,Math.cos(i)*1.35,.03,Math.sin(i)*1.25);rock.rotation.set(.2*i,.4*i,.1*i)}
+const ground=mesh(new THREE.PlaneGeometry(40,40),new THREE.ShadowMaterial({opacity:.14}),scene,0,-.36,0);ground.rotation.x=-Math.PI/2;
+window.__creativeRender=(t,p)=>{
+ document.getElementById('title').textContent=p.title||'Dois ritmos de reposição';
+ document.getElementById('leftTitle').textContent=p.leftTitle||'Renováveis';
+ document.getElementById('rightTitle').textContent=p.rightTitle||'Não renováveis';
+ document.getElementById('leftCaption').textContent=p.leftCaption||'Fluxos e ciclos de reposição';
+ document.getElementById('rightCaption').textContent=p.rightCaption||'Reservas com formação muito lenta';
+ blades.rotation.z=-t*1.6;cycle.rotation.y=-t*.55;sun.rotation.y=t*.2;
+ const progress=Math.max(0,Math.min(1,(t-.8)/5.4));
+ for(const {block,row,col} of deposits){const remaining=Math.max(.015,Math.min(1,1-(progress*12-(row*4+col))));block.scale.y=remaining;block.position.y=.08+row*.44-(1-remaining)*.21;block.visible=remaining>.02}
+ camera.position.set(.25*Math.sin(t*.19),6.8,10.7);camera.lookAt(0,.35,0);
+ renderer.render(scene,camera);
+};
+</script></body></html>
