@@ -506,6 +506,11 @@ class DependencyManager {
         });
       }
 
+      case 'qwen3_tts': {
+        const s = require('./tts-model-manager').status();
+        const ready = s.runtime.installed && s.models.some(m => m.installed);
+        return this._normalizeEntry({ id: 'qwen3_tts', name: 'Vozes IA — Qwen3-TTS (opcional)', requiredVersion: 'qwen-tts 0.1.1 / PyTorch 2.9.1', detectedVersion: s.runtime.receipt?.qwenTts || null, architecture: process.arch, expectedPath: s.root, resolvedPath: s.runtime.installed ? s.runtime.python : null, sourceTier: 'managed', status: ready ? 'ready' : 'requires_download', lastVerifiedAt: now, functionalCheckPassed: false, optional: true, details: ready ? 'Runtime e checkpoint presentes; a homologação depende de geração real. Gerencie em Vozes IA.' : 'Instalação e remoção opcionais em Vozes IA. O editor funciona sem Qwen.', fallback: 'Gravação humana, importação de áudio e TTS Windows continuam disponíveis.' });
+      }
       case 'mcp_server': {
         const launcher = resolveMcpLauncherBinary();
         const stdioScript = launcher.stdioScriptPath;
@@ -721,6 +726,7 @@ class DependencyManager {
       'python_runtime',
       'faster_whisper',
       'whisper_models',
+      'qwen3_tts',
       'mcp_server',
       'storage_engine',
       'webview2',
@@ -1198,7 +1204,7 @@ class DependencyManager {
         }
         if (selectedCategories.has('analysisCache')) {
           // NEVER remove media-index.json
-          await addFilesRecursive('analysisCache', pid, path.join(projBase, 'analysis'), name => name !== 'media-index.json' && !name.endsWith('.tmp'), 'Cache de análise do projeto');
+          await addFilesRecursive('analysisCache', pid, path.join(projBase, 'analysis'), (name, full) => name !== 'media-index.json' && !name.endsWith('.tmp') && !path.relative(path.join(projBase, 'analysis'), full).replace(/\\/g, '/').startsWith('narrations/'), 'Cache de análise do projeto');
         }
         if (selectedCategories.has('exports') && options.confirmExports === true) {
           await addFilesRecursive('exports', pid, path.join(projBase, 'exports'), name => !/\.(tmp|part)$/i.test(name), 'Exportação de projeto autorizada');

@@ -4,6 +4,11 @@ workspace/
 node_modules/
 __pycache__/
 *.pyc
+*.safetensors
+*.pt
+*.pth
+.venv-tts/
+qwen3-tts-runtime/
 .venv
 # Segredos e configurações pessoais
 .env

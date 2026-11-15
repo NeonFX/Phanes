@@ -1,0 +1,4 @@
+# Isolated optional environment. Never included by NSIS or shared with Whisper.
+qwen-tts==0.1.1
+psutil==7.1.3
+safetensors==0.7.0

@@ -14,6 +14,9 @@ ManifestDPIAware true
 !ifndef PRODUCT_VERSION
   !define PRODUCT_VERSION "1.0.0"
 !endif
+!ifndef RUNTIME_SOURCE
+  !define RUNTIME_SOURCE "..\build-runtime"
+!endif
 
 !define PRODUCT_NAME "Creative Studio"
 !define PRODUCT_PUBLISHER "Creative Studio"
@@ -154,6 +157,7 @@ FunctionEnd
 !insertmacro DARK_THEME_FUNCTIONS "un."
 
 Var WebView2Version
+Var QaInstall
 
 Function CheckWebView2
   StrCpy $WebView2Version ""
@@ -244,13 +248,24 @@ Function .onInit
   ${EndIf}
   SetRegView 64
   SetShellVarContext current
+  ; Isolated clean-install validation: identical payload, without touching the
+  ; user's running app, shortcuts or Add/Remove Programs registration.
+  StrCpy $QaInstall "0"
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/QA" $R1
+  ${IfNot} ${Errors}
+    StrCpy $QaInstall "1"
+  ${EndIf}
 FunctionEnd
 
 Section "Creative Studio Desktop" SecMain
   SectionIn RO
 
-  Call StopRunningInstances
-  Call EnsureWebView2
+  ${If} $QaInstall != "1"
+    Call StopRunningInstances
+    Call EnsureWebView2
+  ${EndIf}
 
   ; Remove previous runtime directory cleanly on upgrade so stale files are not left behind
   ${If} ${FileExists} "$INSTDIR\runtime\*.*"
@@ -259,17 +274,24 @@ Section "Creative Studio Desktop" SecMain
   ${EndIf}
 
   SetOutPath "$INSTDIR"
-  File "..\build-runtime\Creative Studio.exe"
-  File "..\build-runtime\creative-studio-mcp.exe"
-  File "..\build-runtime\creative-studio-sandbox.exe"
+  File "${RUNTIME_SOURCE}\Creative Studio.exe"
+  File "${RUNTIME_SOURCE}\creative-studio-mcp.exe"
+  File "${RUNTIME_SOURCE}\creative-studio-sandbox.exe"
 
 !ifndef PREVIEW_ONLY
   DetailPrint "Instalando runtime (editor, FFmpeg, Node.js e servidor MCP)..."
   SetOutPath "$INSTDIR\runtime"
-  File /r "..\build-runtime\runtime\*.*"
+  File /r "${RUNTIME_SOURCE}\runtime\*.*"
 !endif
 
   WriteUninstaller "$INSTDIR\Uninstall Creative Studio.exe"
+
+  ${If} $QaInstall == "1"
+    FileOpen $0 "$INSTDIR\qa-install.marker" w
+    FileWrite $0 "Isolated payload validation; no user registration or shortcuts."
+    FileClose $0
+    Goto registration_done
+  ${EndIf}
 
   ; Shortcuts (current user)
   SetShellVarContext current
@@ -290,6 +312,7 @@ Section "Creative Studio Desktop" SecMain
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "EstimatedSize" $0
+  registration_done:
 SectionEnd
 
 Function un.onInit
@@ -299,6 +322,11 @@ FunctionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  StrCpy $QaInstall "0"
+  ${If} ${FileExists} "$INSTDIR\qa-install.marker"
+    StrCpy $QaInstall "1"
+    Goto uninstall_payload
+  ${EndIf}
 
   nsExec::Exec 'taskkill /F /T /IM "Creative Studio.exe"'
   Pop $0
@@ -313,17 +341,24 @@ Section "Uninstall"
   Delete "$DESKTOP\Creative Studio.lnk"
 
   ; Remove installed binaries & runtime
+  uninstall_payload:
   RMDir /r "$INSTDIR\runtime"
   Delete "$INSTDIR\Creative Studio.exe"
   Delete "$INSTDIR\creative-studio-mcp.exe"
   Delete "$INSTDIR\creative-studio-sandbox.exe"
   Delete "$INSTDIR\Uninstall Creative Studio.exe"
+  Delete "$INSTDIR\qa-install.marker"
   RMDir "$INSTDIR"
 
   ; Remove ARP registration
-  DeleteRegKey HKCU "${PRODUCT_UNINST_KEY}"
+  ${If} $QaInstall != "1"
+    DeleteRegKey HKCU "${PRODUCT_UNINST_KEY}"
+  ${EndIf}
 
   ; Preserve %LOCALAPPDATA%\CreativeStudio user projects & settings by default
+  ${If} $QaInstall == "1"
+    Goto uninstall_done
+  ${EndIf}
   ${IfNot} ${Silent}
     ${If} ${FileExists} "$LOCALAPPDATA\CreativeStudio\*.*"
       MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Deseja também remover seus projetos, mídias, modelos Whisper e configurações locais em $LOCALAPPDATA\CreativeStudio?$\r$\n$\r$\nEscolha Não para preservar todos os seus dados (recomendado)." IDNO skip_appdata_wipe
@@ -331,4 +366,5 @@ Section "Uninstall"
       skip_appdata_wipe:
     ${EndIf}
   ${EndIf}
+  uninstall_done:
 SectionEnd

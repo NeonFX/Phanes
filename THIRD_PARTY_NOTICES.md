@@ -125,3 +125,8 @@ Os sons de origem `pack` vêm de pacotes **CC0 1.0 (domínio público)** da Kenn
 - **Kenney Music Jingles 1.0**: https://kenney.nl/assets/music-jingles
 
 Músicas e vídeos que o usuário importa continuam sob a licença de origem; verificá-la é responsabilidade de quem importa.
+# Qwen3-TTS — componentes opcionais locais
+
+O provider consulta os checkpoints oficiais Qwen3-TTS 12Hz 0.6B/1.7B, cujas revisões e declarações Apache-2.0 estão em `src/assets/tts/checkpoints.json`. Aviso do upstream: `src/assets/tts/LICENSE-QWEN3-TTS.txt`. Fontes: https://github.com/QwenLM/Qwen3-TTS e https://huggingface.co/Qwen.
+
+Os pesos, qwen-tts, PyTorch/torchaudio, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Creative Studio**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA, com inventário e avisos próprios dos wheels preservados. qwen-tts 0.1.1: Apache-2.0; torch 2.9.1: BSD-3-Clause; torchaudio 2.9.1: BSD-2-Clause segundo o LICENSE efetivo do wheel; dependências e componentes NVIDIA têm seus próprios termos. Consulte `docs/QWEN3_TTS_INTEGRATION.md` e o recibo local antes de redistribuir qualquer ambiente opcional.

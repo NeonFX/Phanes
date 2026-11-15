@@ -23,7 +23,11 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const BUILD_RUNTIME_DIR = path.join(ROOT, 'build-runtime');
+const BUILD_RUNTIME_DIR = process.env.CREATIVE_STUDIO_STAGE_DIR ? path.resolve(process.env.CREATIVE_STUDIO_STAGE_DIR) : path.join(ROOT, 'build-runtime');
+if (process.env.CREATIVE_STUDIO_STAGE_DIR) {
+  const relative = path.relative(path.join(ROOT, '.qa'), BUILD_RUNTIME_DIR);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Isolated staging must be inside this workspace .qa directory');
+}
 const RUNTIME_DIR = path.join(BUILD_RUNTIME_DIR, 'runtime');
 const STRIPPED_WIN_PATH = 'C:\\Windows\\System32;C:\\Windows';
 
@@ -328,6 +332,9 @@ async function stagePython(pythonBase, venvSitePackages, destPythonDir) {
       return false;
     }
     if (path.dirname(srcPath) === venvSitePackages) {
+      // Qwen/PyTorch are optional user data. Never ship them even if a developer
+      // accidentally installed them in the Whisper environment.
+      if (/^(torch|torchaudio|torchvision|qwen_tts|transformers|accelerate|gradio|gradio_client|safetensors|triton)([-_.]|$)/i.test(lower)) return false;
       if (
         lower === 'cv2' ||
         lower.startsWith('opencv_python') ||

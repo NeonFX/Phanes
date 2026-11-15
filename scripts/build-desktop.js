@@ -255,6 +255,7 @@ function main() {
   }
 
   verifyEditorModules(path.join(BUILD_RUNTIME_DIR, 'runtime', 'backend'));
+  require('./verify-tts-package').verifyOptionalTtsExcluded(path.join(BUILD_RUNTIME_DIR, 'runtime'));
 
   if (!SKIP_CARGO) {
     const cargoToml = path.join(SRC_TAURI_DIR, 'Cargo.toml');
