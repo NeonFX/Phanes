@@ -1081,7 +1081,7 @@ function createHttpServer(options = {}) {
       // canonical operations. No arbitrary backend command/tool dispatch.
       if (pathname.startsWith('/api/creative/') && req.method === 'POST') {
         const name = pathname.slice('/api/creative/'.length);
-        const allowed = new Set([...require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS].map(t => t.name));
+        const allowed = new Set([...require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/direction').DIRECTION_TOOL_DEFINITIONS].map(t => t.name));
         if (!allowed.has(name)) return sendError(res, 404, 'Operação criativa desconhecida');
         const body = await readJsonBody(req);
         const result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] });
@@ -1442,6 +1442,7 @@ function createHttpServer(options = {}) {
       if (pathname === '/api/desktop/shutdown' && req.method === 'POST') {
         sendJson(res, 200, { ok: true, shuttingDown: true });
         setTimeout(() => {
+          try { require('./src/core/voice-service').voiceService.shutdown(); } catch {}
           try { storage.flushOnShutdown(); } catch {}
           for (const entry of httpTransports.values()) {
             try { entry.transport.close(); } catch {}
@@ -1680,6 +1681,7 @@ function createHttpServer(options = {}) {
           if (sub2 === 'export' && req.method === 'POST') {
             const body = await readJsonBody(req);
             const result = await projectPackageService.exportProjectPackage(projectId, {
+              includePrivateVoiceReferences: body.includePrivateVoiceReferences === true,
               mode: body.mode || 'full',
               outputPath: body.outputPath || undefined,
               overwrite: Boolean(body.overwrite),
@@ -1968,7 +1970,7 @@ function createHttpServer(options = {}) {
         }
         // Diretor de IA: as mesmas tools MCP de estilo, gráficos, sons e evidência, chamadas pela interface
         if (sub1 === 'director' && sub2 && req.method === 'POST') {
-          const allowed = ['style_list_profiles', 'style_apply_profile', 'style_save_profile', 'sound_library_place', 'graphics_add', 'review_get_evidence', 'speech_find_edit_candidates', 'media_get_overview'];
+          const allowed = ['style_list_profiles', 'style_apply_profile', 'style_save_profile', 'sound_library_place', 'audio_balance', 'graphics_add', 'review_get_evidence', 'speech_find_edit_candidates', 'media_get_overview'];
           if (!allowed.includes(sub2)) return sendError(res, 404, 'Ação do diretor desconhecida');
           const body = await readJsonBody(req);
           const { executeDirectorTool } = require('./src/mcp/tools/director');
@@ -2026,6 +2028,17 @@ function createHttpServer(options = {}) {
 
       // 5. Rotas de Mídia, Upload e Jobs (Compatíveis com Web UI e fluxos existentes)
       // Prévia de um som do catálogo (mesmo arquivo materializado que entra na timeline).
+      if (pathname === '/api/voice' && req.method === 'GET') {
+        const { voiceService } = require('./src/core/voice-service');
+        const pid = url.searchParams.get('project');
+        return sendJson(res, 200, { ...require('./src/core/tts-model-manager').status(), ...voiceService.voices({ language: url.searchParams.get('language') || 'Portuguese', locale: url.searchParams.get('locale') || undefined, cloneMode: url.searchParams.get('cloneMode') || undefined }), ...(pid ? voiceService.list(pid) : {}), providerState: require('./src/core/tts-provider').ttsProvider.status() });
+      }
+      if (pathname === '/api/voice' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const { tool, ...args } = body;
+        if (!['voice_models', 'voice_library', 'voice_narration'].includes(tool)) return sendJson(res, 400, { error: 'Domínio de voz inválido' });
+        return sendJson(res, 200, await require('./src/mcp/tools').executeMcpTool(tool, args, { clientName: 'voice-studio-ui', transport: 'http', scopes: ['read', 'edit'] }));
+      }
       const sndAudio = /^\/api\/sound-library\/([\w.-]+)\/audio$/.exec(pathname);
       if (sndAudio && req.method === 'GET') {
         const lib = require('./src/core/sound-library');
@@ -2033,6 +2046,22 @@ function createHttpServer(options = {}) {
         if (!snd) return sendError(res, 404, 'Som inexistente na biblioteca');
         const mat = lib.materializeSound(snd.id, { duration: snd.variableDuration ? 20 : undefined });
         return await streamFileWithRange(req, res, mat.file, mat.fileName);
+      }
+      // bibliotecas profissionais: o usuário baixa da página oficial; aqui só detecta e importa os zips dele
+      if (pathname === '/api/sound-sources' && req.method === 'GET') {
+        return sendJson(res, 200, { sources: require('./src/core/sound-sources').status() });
+      }
+      const srcAct = /^\/api\/sound-sources\/([\w-]+)\/(detect|import)$/.exec(pathname);
+      if (srcAct && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const ss = require('./src/core/sound-sources');
+        if (srcAct[2] === 'detect') return sendJson(res, 200, ss.detect(srcAct[1], { dir: body.dir }));
+        return sendJson(res, 200, ss.importSource(srcAct[1], { dir: body.dir, confirmLicense: body.confirmLicense === true, allowPartial: body.allowPartial === true }));
+      }
+      if (pathname === '/api/sound-library-local/audio' && req.method === 'GET') {
+        const item = require('./src/core/sound-design-service').soundDesignService.findLocal(String(url.searchParams.get('id') || ''));
+        if (!item?.file) return sendError(res, 404, 'Som local não encontrado');
+        return await streamFileWithRange(req, res, item.file, require('node:path').basename(item.file));
       }
       if (pathname === '/api/sound-library' && req.method === 'GET') {
         return sendJson(res, 200, { sounds: require('./src/core/sound-library').listSounds({ category: url.searchParams.get('category') || undefined }) });
@@ -2330,6 +2359,7 @@ if (require.main === module) {
   });
 
   const handleTerm = () => {
+    try { require('./src/core/voice-service').voiceService.shutdown(); } catch {}
     try { storage.flushOnShutdown(); } catch {}
     try {
       server.close(() => process.exit(0));

@@ -53,6 +53,7 @@ class RenderService {
 
   cleanupJobFiles(job) {
     if (!job || !job.projectId || !job.id) return 0;
+    if (job.kind === 'tts') return 0; // narration segments are durable assets, including after cancellation
     let removed = 0;
     let paths;
     try { paths = storage.projectPaths(job.projectId); } catch { return 0; }
@@ -157,6 +158,7 @@ class RenderService {
     const iso = new Date(now).toISOString();
     let cleanedJobs = 0;
     for (const job of state.jobs || []) {
+      if (job.kind === 'tts') continue; // reconciled by the owning voice service
       if (['running', 'queued'].includes(job.status) && !activeIds.has(job.id)) {
         const ageMs = now - Date.parse(job.updatedAt || job.createdAt || 0);
         const ownerDead = job.pid ? (job.pid === process.pid || !isPidAlive(job.pid)) : ageMs > STALE_ORPHAN_MS;
@@ -231,6 +233,7 @@ class RenderService {
     const stateJob = (state.jobs || []).find(j => j.id === jobId) || null;
     const job = this.getJob(jobId) || stateJob;
     if (!job) throw Object.assign(new Error(`Job não encontrado: ${jobId}`), { statusCode: 404 });
+    if (job.kind === 'tts') return require('./voice-service').voiceService.cancel(job.projectId, job.id);
 
     if (job.status === 'queued') {
       job.status = 'cancelled';
@@ -435,11 +438,15 @@ class RenderService {
 
   async processQueue() {
     if (this.runningCount >= this.maxConcurrency || this.queue.length === 0) return;
+    let release;
+    try { release = require('./gpu-lease').acquire('render'); }
+    catch (e) { if (e.code !== 'GPU_BUSY') throw e; setTimeout(() => this.processQueue(), 1000).unref(); return; }
     const nextItem = this.queue.shift();
-    if (!nextItem) return;
+    if (!nextItem) { release(); return; }
 
     const { job, options, resolvePromise, rejectPromise } = nextItem;
     if (job.status === 'cancelled') {
+      release();
       resolvePromise(job);
       setImmediate(() => this.processQueue());
       return;
@@ -457,6 +464,7 @@ class RenderService {
     } catch (err) {
       rejectPromise(err);
     } finally {
+      release();
       this.activeControllers.delete(job.id);
       setTimeout(() => this.liveJobs.delete(job.id), 5000);
       this.runningCount--;

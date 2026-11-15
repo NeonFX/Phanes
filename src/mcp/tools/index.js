@@ -50,7 +50,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     try {
       productionService.logActivity(args.projectId, {
         client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: toolName, ok,
-        readOnly: (require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
+        readOnly: (require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
       });
     } catch {}
   };
@@ -59,7 +59,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
   let beforeIds = null;
   if (mutating && args.includeTimeline !== true) { try { beforeIds = new Set(timelineEngine.getTimeline(args.projectId).clips.map(c => c.id)); } catch {} }
   try {
-    const result = await runMcpTool(toolName, args, context);
+    const result = await require('../../core/agent-context').run(context, () => runMcpTool(toolName, args, context));
     // A timeline inteira (centenas de KB num vídeo longo) só volta quando pedida: a resposta traz
     // revisão, duração, contagens e os clipes criados/removidos; timeline_get continua completo.
     if (beforeIds && result && typeof result === 'object' && result.timeline && Array.isArray(result.timeline.clips)) {
@@ -112,10 +112,15 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   const transport = context.transport || 'mcp';
   authorizeToolCall(toolName, context.scopes);
   validateToolArgs(toolName, args);
+  const voiceResult = await require('./voice').executeVoiceTool(toolName, args, context);
+  if (voiceResult !== undefined) return voiceResult;
   const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (workflowResult !== undefined) return workflowResult;
   // garante o cache de capacidades sem travar o event loop (o caminho síncrono usa spawnSync)
   try { await require('../../integrations/tool-locator').getToolCapabilitiesAsync(); } catch {}
+
+  const directionTool = await require('./direction').executeDirectionTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (directionTool !== undefined) return directionTool;
 
   const depthTool = await require('./depth').executeDepthTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (depthTool !== undefined) return depthTool;
@@ -333,6 +338,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
         outputPath: args.outputPath,
         overwrite: Boolean(args.overwrite),
         excludeRestricted: Boolean(args.excludeRestricted),
+        includePrivateVoiceReferences: args.includePrivateVoiceReferences === true,
         client: clientName
       });
       storage.recordAudit({

@@ -16,7 +16,7 @@ async function executeDepthTool(name, args, context = {}) {
   const def = DEPTH_TOOL_DEFINITIONS.find(d => d.name === name);
   const action = args.action, pid = args.projectId;
   if (!def.inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', `Ação desconhecida em ${name}`);
-  const GLOBAL = ['list', 'modes', 'looks', 'libraries', 'register-library', 'remove-library', 'status', 'install-models', 'art'];
+  const GLOBAL = ['list', 'modes', 'looks', 'libraries', 'register-library', 'remove-library', 'status', 'install-models', 'art', 'sources', 'source-detect', 'source-import', 'index-status'];
   if (!pid && !GLOBAL.includes(action)) fail('PROJECT_REQUIRED', `${name} action=${action} exige projectId`);
   if (depthActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
   const ctx = { clientName: context.clientName, transport: context.transport, expectedRevision: args.expectedRevision };
@@ -59,6 +59,9 @@ async function executeDepthTool(name, args, context = {}) {
     if (action === 'register-library') return sd.registerLibrary({ dir: args.dir, name: args.name, license: args.license, redistribution: args.redistribution, confirmRights: args.confirmRights });
     if (action === 'remove-library') return sd.removeLibrary(args.libraryId);
     if (action === 'sync-report') return { sfx: sd.syncReport(pid) };
+    if (action === 'sources' || action === 'index-status') return { sources: require('../../core/sound-sources').status() };
+    if (action === 'source-detect') return require('../../core/sound-sources').detect(args.sourceId || 'sonniss-gdc-2026', { dir: args.dir });
+    if (action === 'source-import') return require('../../core/sound-sources').importSource(args.sourceId || 'sonniss-gdc-2026', { dir: args.dir, confirmLicense: args.confirmLicense, allowPartial: args.allowPartial });
     const opts = { mode: args.mode, style: args.style, maxPerMinute: args.maxPerMinute, minSpacing: args.minSpacing, sources: args.sources, events: args.events, dryRun: action === 'plan' };
     return sd.design(pid, opts, ctx);
   }

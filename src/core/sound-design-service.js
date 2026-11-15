@@ -26,6 +26,7 @@ const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
 const soundLibrary = require('./sound-library');
 const { getToolCapabilities } = require('../integrations/tool-locator');
+const levels = require('./audio-levels');
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const r3 = v => Math.round(v * 1000) / 1000;
@@ -34,6 +35,14 @@ const AUDIO_RE = /\.(wav|mp3|m4a|aac|ogg|flac|aif|aiff)$/i;
 
 /** Vocabulário comum de categorias; palavras-chave de pastas/arquivos/catálogos externos. */
 const CATEGORY_WORDS = [
+  ['ambience', /^amb|ambien|room ?tone|atmos|walla|crowd|exterior|interior wind|\bloop/],
+  ['music', /music|jingle|song/],
+  ['riser', /riser|uplifter|\brise|build ?up|tension|swell|reverse/],
+  ['impact', /sub ?drop|bass ?drop|downer|braam|boom|impact|\bimp[ct]|\bhit\b|thud|slam|punch|stomp|trailer/],
+  ['glitch', /glitch|gltch|stutter|bitcrush|malfunction|\bzap/],
+  ['whoosh', /whoosh|whsh|swish|swsh|swoosh|woosh|swipe|pass ?by|fly ?by|transition|swing/],
+  ['click', /type ?writer|typing|keyboard|key ?press/],
+  ['ui', /\bui\b|interface|infographic|notif|confirm|select|toggle|beep|menu|\bhud\b|button/],
   ['whoosh', /whoosh|swish|swoosh|woosh|swipe|pass|fly|transition|move/],
   ['impact', /impact|hit|boom|thud|slam|punch|drop|stomp/],
   ['riser', /riser|rise|build|tension|swell/],
@@ -47,7 +56,7 @@ const CATEGORY_WORDS = [
   ['ambience', /ambien|room|tone|atmos/]
 ];
 function categoryOf(text) {
-  const s = String(text || '').toLowerCase();
+  const s = String(text || '').toLowerCase().replace(/[_-]+/g, ' ');
   for (const [cat, re] of CATEGORY_WORDS) if (re.test(s)) return cat;
   return null;
 }
@@ -113,26 +122,80 @@ function normEntry(e, lib) {
     durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : null, hitMs: Number.isFinite(hitMs) && hitMs >= 0 ? hitMs : null,
     intensity, styles: Array.isArray(e.styles) ? e.styles.map(String) : [], context: String(e.use_when || e.use || e.context || '').slice(0, 200),
     loudDb: Number.isFinite(+e.loud_db) ? +e.loud_db : Number.isFinite(+e.loudDb) ? +e.loudDb : null,
-    rights: lib.rights
+    rights: lib.rights, libraryName: lib.name,
+    mediaName: ('sfxlib_' + lib.id + '_' + path.basename(file).replace(/[^\w.-]+/g, '_')).slice(0, 120)
   };
 }
 
-/** Indexa uma biblioteca local: usa catalog.json (formato genérico) ou varre a pasta e mede cada arquivo. */
+function libCacheFile(lib) { return path.join(getDesktopConfigDir(), `sound-library-${lib.id}.json`); }
+const LOCAL_INDEX = new Map(); // id do som → item (todas as bibliotecas lidas)
+function remember(items) { for (const it of items) LOCAL_INDEX.set(it.id, it); return items; }
+const pending = new Set();
+
+/**
+ * Lê o índice da biblioteca (cache v3: medição BS.1770 + trechos). Sem cache válido, devolve [] e agenda
+ * a indexação em segundo plano (pastas grandes levam minutos; a interface mostra o progresso).
+ */
 function indexLibrary(lib) {
-  const cacheFile = path.join(getDesktopConfigDir(), `sound-library-${lib.id}.json`);
-  try { const c = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); if (c.dirMtime === fs.statSync(lib.dir).mtimeMs && c.version === 2) return c.items; } catch {}
-  let items = [];
-  const catalog = path.join(lib.dir, lib.catalog || 'catalog.json');
-  if (fs.existsSync(catalog)) {
-    let raw = JSON.parse(fs.readFileSync(catalog, 'utf8'));
-    if (!Array.isArray(raw)) raw = raw.items || raw.sounds || [];
-    items = raw.map(e => normEntry(e, lib)).filter(Boolean).filter(e => fs.existsSync(e.file));
-  } else {
-    const walk = (d, depth = 0) => fs.readdirSync(d, { withFileTypes: true }).flatMap(x => x.isDirectory() && depth < 4 ? walk(path.join(d, x.name), depth + 1) : x.isFile() && AUDIO_RE.test(x.name) ? [path.join(d, x.name)] : []);
-    items = walk(lib.dir).slice(0, 2000).map(f => normEntry({ file: path.relative(lib.dir, f) }, lib)).filter(Boolean);
-  }
-  for (const it of items) if (it.hitMs === null || it.durationMs === null) { const a = analyzeFile(it.file); if (a) { it.hitMs ??= a.hitMs; it.durationMs ??= a.durationMs; it.loudDb ??= a.rmsDb; } }
-  try { atomicWriteJsonSync(cacheFile, { version: 2, dirMtime: fs.statSync(lib.dir).mtimeMs, items }); } catch {}
+  try { const c = JSON.parse(fs.readFileSync(libCacheFile(lib), 'utf8')); if (c.version === 3 && c.dirMtime === fs.statSync(lib.dir).mtimeMs) return remember(c.items); } catch {}
+  if (!pending.has(lib.id)) { pending.add(lib.id); indexLibraryAsync(lib).catch(() => {}).finally(() => pending.delete(lib.id)); }
+  return [];
+}
+
+function walkAudio(dir, max = 6000) {
+  const out = [];
+  const walk = (d, depth) => {
+    if (out.length >= max) return;
+    let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const x of es) { if (out.length >= max) return; const f = path.join(d, x.name); if (x.isDirectory() && depth < 6) walk(f, depth + 1); else if (x.isFile() && AUDIO_RE.test(x.name)) out.push(f); }
+  };
+  walk(dir, 0); return out;
+}
+
+/** Item de catálogo a partir da medição (arquivo inteiro ou trecho). */
+function entryFrom(lib, file, a, slice, idx) {
+  const rel = path.relative(lib.dir, file);
+  const base = normEntry({ file: rel }, lib); if (!base) return null;
+  const nameText = rel.replace(/[\\/]/g, ' ');
+  const category = base.category !== 'other' ? base.category
+    : a.durationMs > 1500 && a.hitMs > a.durationMs * 0.6 ? 'riser' : a.durationMs < 350 ? 'click' : a.attackMs <= 30 && a.tailMs > 400 ? 'impact' : 'other';
+  const role = levels.roleOf({ category, name: nameText, analysis: a });
+  // qualidade técnica para vídeo: sem silêncio inicial longo, nível útil, duração compatível com o papel
+  const quality = Math.round(100 * Math.max(0, Math.min(1, 1 - (a.leadSilenceMs > 120 ? 0.3 : 0) - (a.momentaryMaxLufs < -40 ? 0.4 : 0) - (category !== 'ambience' && category !== 'music' && a.durationMs > 8000 ? 0.25 : 0)))) / 100;
+  return {
+    ...base, id: slice ? `${base.id}#${idx}` : base.id, name: slice ? `${base.name} [${idx + 1}]` : base.name, category, role,
+    durationMs: slice ? slice.endMs - slice.startMs : a.durationMs, hitMs: a.hitMs, sliceStartMs: slice ? slice.startMs : 0,
+    intensity: Math.max(0, Math.min(1, (a.momentaryMaxLufs + 40) / 34)), loudDb: a.momentaryMaxLufs,
+    analysis: { momentaryMaxLufs: a.momentaryMaxLufs, integratedLufs: a.integratedLufs, attackMs: a.attackMs, tailMs: a.tailMs, brightness: a.brightness, leadSilenceMs: a.leadSilenceMs },
+    quality, context: `${lib.name}: ${path.dirname(rel).split(/[\\/]/).filter(Boolean).slice(-2).join(' / ')}`.slice(0, 200)
+  };
+}
+
+/** Indexa (mede) todos os arquivos de uma biblioteca, com concorrência, e grava o cache v3. */
+async function indexLibraryAsync(libOrId, onProgress) {
+  const lib = typeof libOrId === 'string' ? readLibraries().find(l => l.id === libOrId) : libOrId;
+  if (!lib) fail('LIBRARY_NOT_FOUND', 'Biblioteca não registrada');
+  const files = walkAudio(lib.dir);
+  const items = []; let done = 0;
+  const queue = files.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const f = queue.shift();
+      const m = await levels.measureWithSlices(f, { maxSeconds: 90 }).catch(() => null);
+      if (m) {
+        if (m.slices.length) m.slices.forEach((sl, i) => { const e = entryFrom(lib, f, sl.analysis, sl, i); if (e) items.push(e); });
+        else { const e = entryFrom(lib, f, m.whole, null, 0); if (e) items.push(e); }
+      }
+      done++; if (onProgress && (done % 5 === 0 || done === files.length)) onProgress(done, files.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, files.length || 1) }, worker));
+  levels.flush();
+  items.sort((x, y) => x.id.localeCompare(y.id));
+  try { atomicWriteJsonSync(libCacheFile(lib), { version: 3, dirMtime: fs.statSync(lib.dir).mtimeMs, files: files.length, items }); } catch {}
+  const list = readLibraries(); const L = list.find(l => l.id === lib.id);
+  if (L) { L.sounds = items.length; L.files = files.length; L.indexedAt = new Date().toISOString(); writeLibraries(list); }
+  remember(items);
   return items;
 }
 
@@ -192,19 +255,29 @@ class SoundDesignService {
   }
 
   /** Registra uma biblioteca local AUTORIZADA (arquivos ficam onde estão; nada é copiado agora). */
-  registerLibrary({ dir, name, license, redistribution = false, confirmRights, catalog } = {}) {
+  registerLibrary({ dir, name, license, licenseUrl, sourceUrl, sourceId, aiTraining, redistribution = false, confirmRights, catalog, deferIndex } = {}) {
     if (!confirmRights) fail('RIGHTS_CONFIRMATION_REQUIRED', 'Confirme (confirmRights=true) que você tem licença para usar estes sons nas suas produções. Os arquivos não serão redistribuídos pelo Creative Studio.');
     const abs = path.resolve(String(dir || ''));
     if (!dir || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) fail('LIBRARY_DIR_INVALID', `Pasta inexistente: ${dir}`);
     const id = crypto.createHash('sha1').update(abs.toLowerCase()).digest('hex').slice(0, 8);
-    const lib = { id, name: String(name || path.basename(abs)).slice(0, 60), dir: abs, catalog: catalog || undefined, rights: { license: String(license || 'Licença do usuário (uso nas próprias produções)').slice(0, 200), redistribution: Boolean(redistribution), confirmedAt: new Date().toISOString() } };
+    const lib = { id, name: String(name || path.basename(abs)).slice(0, 60), dir: abs, catalog: catalog || undefined, sourceId: sourceId || undefined, rights: { license: String(license || 'Licença do usuário (uso nas próprias produções)').slice(0, 600), licenseUrl: licenseUrl || undefined, sourceUrl: sourceUrl || undefined, redistribution: Boolean(redistribution), aiTraining: aiTraining === undefined ? undefined : Boolean(aiTraining), confirmedAt: new Date().toISOString() } };
     const list = readLibraries().filter(l => l.id !== id);
     list.push(lib); writeLibraries(list);
+    if (deferIndex) return { ok: true, library: { id, name: lib.name, dir: abs, rights: lib.rights }, indexing: true };
     const items = indexLibrary(lib);
     const cats = {}; for (const i of items) cats[i.category] = (cats[i.category] || 0) + 1;
     return { ok: true, library: { id, name: lib.name, dir: abs, sounds: items.length, categories: cats, rights: lib.rights }, note: 'Os arquivos permanecem na pasta original e não entram no Git, no instalador nem em pacotes redistribuíveis; só são copiados para projetos onde forem usados, com proveniência registrada.' };
   }
 
+  indexLibraryAsync(id, onProgress) { return indexLibraryAsync(id, onProgress); }
+  /** Item de biblioteca local pelo id (local:<lib>:<hash>[#trecho]). */
+  findLocal(id) {
+    if (LOCAL_INDEX.has(id)) return LOCAL_INDEX.get(id);
+    for (const l of readLibraries()) if (fs.existsSync(l.dir)) indexLibrary(l);
+    return LOCAL_INDEX.get(id) || null;
+  }
+  /** Sons das bibliotecas locais (somente índices prontos; os demais são indexados em segundo plano). */
+  localSounds() { const out = []; for (const l of readLibraries()) if (fs.existsSync(l.dir)) out.push(...indexLibrary(l)); return out; }
   removeLibrary(id) { const list = readLibraries(); writeLibraries(list.filter(l => l.id !== id)); return { ok: true, removed: list.length - readLibraries().length }; }
 
   async catalog(pid, { sources } = {}) {
@@ -250,11 +323,8 @@ class SoundDesignService {
     const replace = opts.replace !== false;
     const kept = replace ? manual : sfxClips;
     const hitOf = c => c.start - (c.inPoint || 0) + (c.sfx?.hitOffset ?? 0);
-    const voiceLufs = (() => {
-      const mi = require('./media-intelligence-service').mediaIntelligenceService;
-      const v = timeline.clips.filter(c => c.mediaName && (c.trackId === 'v1' || c.trackId === 'a1') && !c.audio?.muted).map(c => mi.loadRecord(pid, c.mediaName)?.audio?.loudness?.integratedLufs).filter(Number.isFinite).sort((a, b) => a - b);
-      return v.length ? v[v.length >> 1] : -18;
-    })();
+    // voz EFETIVA (loudness medida × ganhos atuais): os efeitos ficam relativos ao que se ouve
+    const voiceLufs = require('./audio-balance').voiceReference(pid, timeline)?.lufs ?? -18;
     const usage = new Map();
     for (const c of kept) usage.set(c.mediaName, (usage.get(c.mediaName) || 0) + 1);
     const placed = [], skipped = [];
@@ -296,16 +366,18 @@ class SoundDesignService {
       cand.sort((a, b) => b.score - a.score || a.s.id.localeCompare(b.s.id));
       const s = cand[0].s;
       const hitOffset = s.hitMs / 1000;
-      let start = e.t - hitOffset, inPoint = 0;
+      let start = e.t - hitOffset, inPoint = 0; const sliceIn = (s.sliceStartMs || 0) / 1000;
       if (start < 0) { inPoint = -start; start = 0; }
       const len = Math.max(0.05, s.durationMs / 1000 - inPoint);
       if (placed.filter(p => p.start < start + len && start < p.start + p.duration).length + kept.filter(c => c.start < start + len && start < c.start + c.duration).length >= 2) { why('OVERLAP_LIMIT'); continue; }
-      // nível: relativo à voz; mais baixo sobre palavras e para eventos fracos
-      const rel = e.kind === 'title-reveal' || e.kind === 'freeze' ? -6 : e.kind === 'card-in' || e.kind === 'ui-confirm' ? -11 : -9;
-      const level = s.loudDb ?? -20;
-      let db = voiceLufs + rel - level - (inSpeech ? 4 : 0) - (1 - clamp(e.strength, 0, 1)) * 4 + (Number(opts.volumeDb) || 0);
-      const volume = r3(clamp(Math.pow(10, db / 20), 0.03, 1.6));
-      placed.push({ t: e.t, hitAt: e.t, kind: e.kind, group: e.group, eventClipId: e.clipId, soundId: s.id, source: s.source, category: s.category, start: r3(start), inPoint: r3(inPoint), duration: r3(len), hitOffset: r3(hitOffset), volume, inSpeech, rights: s.rights, _s: s });
+      // nível: alvo do papel do efeito relativo à voz (loudness momentânea medida, BS.1770);
+      // eventos fracos ficam até 4 dB abaixo e efeitos sobre palavras 3 dB abaixo
+      const analysis = s.analysis || (s.source === 'builtin' ? levels.measureFile(soundLibrary.materializeSound(s.soundId, {}).file) : s.source === 'project' ? levels.measureFile(mediaService.resolveMediaFile(pid, s.mediaName)) : null);
+      const role = s.role || levels.roleOf({ category: s.category, name: s.name, analysis });
+      const levelDb = -(1 - clamp(e.strength, 0, 1)) * 4 + (Number(opts.volumeDb) || 0);
+      const gain = levels.effectGain({ analysis, role, voiceLufs, levelDb, inSpeech });
+      const volume = gain ? gain.volume : 0.2;
+      placed.push({ t: e.t, hitAt: e.t, kind: e.kind, group: e.group, eventClipId: e.clipId, soundId: s.id, source: s.source, category: s.category, role, levelDb: Math.round(levelDb * 10) / 10, start: r3(start), inPoint: r3(inPoint), duration: r3(len), hitOffset: r3(hitOffset), volume, inSpeech, rights: s.rights, _s: s });
       hits.push(e.t);
       usage.set(s.mediaName || s.id, (usage.get(s.mediaName || s.id) || 0) + 1);
       lastFile = s.id;
@@ -345,7 +417,7 @@ class SoundDesignService {
       (busy[trackId] ||= []).push([p.start, p.start + p.duration]);
       if (!trackIds.has(trackId)) { ops.push({ type: 'addTrack', trackId, kind: 'audio', role: 'sfx', name: `SFX ${trackId.slice(2).toUpperCase()}`.trim() }); trackIds.add(trackId); }
       const clipId = `sfx-${Math.round(p.hitAt * 1000)}-${i}`;
-      ops.push({ type: 'addMedia', clipId, mediaName, trackId, start: p.start, duration: p.duration, inPoint: p.inPoint, audio: { volume: p.volume }, label: `SFX · ${p.kind} · ${s.name}`.slice(0, 100), pass: 'audio', sfx: { auto: true, group: p.group || null, event: p.kind, eventClipId: p.eventClipId, hitAt: p.hitAt, hitOffset: p.hitOffset, soundId: s.id, source: s.source } });
+      ops.push({ type: 'addMedia', clipId, mediaName, trackId, start: p.start, duration: p.duration, inPoint: r3(p.inPoint + ((s.sliceStartMs || 0) / 1000)), audio: { volume: p.volume }, label: `SFX · ${p.kind} · ${s.name}`.slice(0, 100), pass: 'audio', sfx: { auto: true, group: p.group || null, event: p.kind, eventClipId: p.eventClipId, hitAt: p.hitAt, hitOffset: p.hitOffset, soundId: s.id, source: s.source, role: p.role, levelDb: p.levelDb } });
       p.clipId = clipId; p.mediaName = mediaName; p.trackId = trackId;
     }
     this.saveProvenance(pid, provenance);

@@ -116,6 +116,59 @@ async function main(requestFile) {
         layerFrames.push({ frame: lf, layer });
       }
     }
+    // tempo de leitura: registra o texto desenhado em cada quadro (só medição; não altera o desenho)
+    const instrument = () => {
+      if (window.__textProbe) return;
+      const log = []; window.__textProbe = log;
+      const wrap = proto => {
+        if (!proto) return;
+        for (const m of ['fillText', 'strokeText']) {
+          const orig = proto[m];
+          proto[m] = function (text, ...rest) {
+            try {
+              const px = parseFloat(/(\d+(?:\.\d+)?)px/.exec(this.font)?.[1] || '10');
+              const tr = this.getTransform ? this.getTransform() : null;
+              const sc = tr ? Math.sqrt(Math.abs(tr.a * tr.d - tr.b * tr.c)) : 1;
+              if (log.length < 600) log.push([String(text), px * sc, this.globalAlpha]);
+            } catch {}
+            return orig.call(this, text, ...rest);
+          };
+        }
+      };
+      wrap(window.CanvasRenderingContext2D?.prototype); wrap(window.OffscreenCanvasRenderingContext2D?.prototype);
+    };
+    const collectText = () => {
+      const out = (window.__textProbe || []).splice(0);
+      // texto DOM visível (opacidade efetiva ≥ 0,35, dentro do quadro)
+      const W = innerWidth, H = innerHeight; let n = 0;
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node && n < 300; node = walker.nextNode()) {
+        const txt = node.nodeValue.trim(); if (txt.length < 2) continue;
+        const el = node.parentElement; if (!el || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(el.tagName)) continue; n++;
+        if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        let op = 1; for (let e = el; e && op > 0.05; e = e.parentElement) op *= parseFloat(getComputedStyle(e).opacity);
+        const r = el.getBoundingClientRect(); if (r.right < 0 || r.bottom < 0 || r.left > W || r.top > H || !r.width) continue;
+        const fs = parseFloat(getComputedStyle(el).fontSize) || 10; const k = el.offsetHeight ? r.height / el.offsetHeight : 1;
+        out.push([txt, fs * k, op]);
+      }
+      return out;
+    };
+    await frame.evaluate(instrument);
+    for (const { frame: child } of layerFrames) await child.evaluate(instrument).catch(() => {});
+    const textSpans = new Map(), closedSpans = [];
+    const minPx = Math.min(req.spec.width, req.spec.height) * 0.028; // abaixo disso é textura/detalhe, não algo a ler
+    const trackText = async time => {
+      const items = await frame.evaluate(collectText).catch(() => []);
+      for (const { frame: child } of layerFrames) items.push(...await child.evaluate(collectText).catch(() => []));
+      const seen = new Map();
+      for (const [raw, px, alpha] of items) {
+        const t = raw.replace(/\s+/g, ' ').trim(); if (t.replace(/[^\p{L}\p{N}]/gu, '').length < 2 || px < minPx || !(alpha >= 0.35)) continue;
+        seen.set(t, Math.max(seen.get(t) || 0, px));
+      }
+      const step = 1 / req.spec.fps;
+      for (const [t, px] of seen) { const o = textSpans.get(t); if (o && time - o.end <= step * 2.5) { o.end = time; o.px = Math.max(o.px, px); } else { if (o) closedSpans.push(o); textSpans.set(t, { text: t, start: time, end: time, px }); } }
+      for (const [t, o] of textSpans) if (!seen.has(t) && time - o.end > step * 2.5) { closedSpans.push(o); textSpans.delete(t); }
+    };
     const contract = await frame.evaluate(async () => {
       window.__creativeWaapi.discover();
       window.__creativeWaapi.pause();
@@ -242,9 +295,12 @@ async function main(requestFile) {
     encoder.stdin.on('error', () => {});
     const count = Math.max(1, Math.ceil((req.end - req.start) * req.spec.fps - 1e-7));
     progress('frames', 0, count, true);
+    await frame.evaluate(() => { window.__textProbe?.splice(0); }).catch(() => {});
+    for (const { frame: child } of layerFrames) await child.evaluate(() => { window.__textProbe?.splice(0); }).catch(() => {});
     for (let n = 0; n < count; n++) {
       progress('frames', n, count);
       const png = await renderAt(req.start + n / req.spec.fps);
+      await trackText(req.start + n / req.spec.fps);
       if (encoderClosed) throw new Error(`Composition encoder exited early at frame ${n}/${count}: ${err.trim() || 'no stderr (likely memory limit of the sandbox job)'}`);
       if (!encoder.stdin.write(png)) { const tw = Date.now(); await once(encoder.stdin, 'drain'); timing.encodeWaitMs += Date.now() - tw; }
     }
@@ -253,6 +309,8 @@ async function main(requestFile) {
     const [code] = await done;
     if (code !== 0) throw new Error(`Composition encoder failed: ${err}`);
     if (diagnostics.errors.length || diagnostics.deniedRequests.length) throw new Error('Composition failed during render; see diagnostics');
+    // intervalos de visibilidade de cada texto (tempo da composição; o fim inclui o último quadro)
+    diagnostics.textSpans = [...closedSpans, ...textSpans.values()].map(o => ({ text: o.text.slice(0, 160), start: +o.start.toFixed(3), end: +(o.end + 1 / req.spec.fps).toFixed(3), px: Math.round(o.px) })).sort((a, b) => a.start - b.start).slice(0, 2000);
     fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, frameCount: count, bytes: fs.statSync(req.outputFile).size, outputHash: sha(fs.readFileSync(req.outputFile)), timing: finishTiming() }));
   } catch (e) { fail(e); process.exitCode = 1; }
   finally { encoder?.kill(); await browser?.close().catch(() => {}); server?.closeAllConnections(); server?.close(); }

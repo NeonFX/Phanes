@@ -20,7 +20,7 @@ const contracts = [
 ].map(([id, name, compatibleMaterial, objective]) => ({
   id, version: 1, name, objective, compatibleMaterial,
   preconditions: ['Imported authorized source', 'Empty unlocked canonical timeline', 'Local transcription available or verified source transcript', 'No downloads or paid services'],
-  inputs: ['mediaName', 'materialType', 'language?', 'mode?', 'profileId?', 'compositions? [{id,start|startQuote,duration,componentId,parameters,cueQuotes?}]', 'evidenceRegions? [{rect,sourceTextPx,minOutputTextPx,action,sourceInterval}]', 'audioProfile? {lufs,truePeak}', 'captions?'],
+  inputs: ['mediaName OR narration? {text,modelId,language,speaker,instructions,voiceId,seed,device} OR narrationId?', 'materialType (narration for synthetic speech)', 'language?', 'mode?', 'profileId?', 'compositions? [{id,start|startQuote,duration,componentId,parameters,cueQuotes?}]', 'evidenceRegions? [{rect,sourceTextPx,minOutputTextPx,action,sourceInterval}]', 'audioProfile? {lufs,truePeak}', 'captions?'],
   dependencies: ['Existing local media intelligence/Whisper', 'Canonical timeline and captions', 'CreativeEngine sandbox for compositions', 'Existing editorial/technical reviewers', 'FFmpeg'],
   operations: ['media_get_info', 'media_analyze_project', 'speech_find_edit_candidates', 'timeline_apply_operations', 'captions_generate', 'editorial_director', 'creative_composition', 'sound_design', 'render_export', 'qa_analyze_export'],
   outputs: ['Canonical clips with source map', 'Editable compositions + reviewed rendered assets', 'Retimed transcript', 'MP4', 'Source/license manifest', 'Editorial decisions, actual frames, review and delivery hash'],
@@ -53,14 +53,19 @@ function timelineGuard(run) { if (timelineEngine.getTimeline(run.projectId).revi
 async function start(pid, input, ctx) {
   requireScope(ctx, 'edit'); const c = definition(input.workflowId), timeline = timelineEngine.getTimeline(pid);
   if (timeline.clips.length) fail('EMPTY_TIMELINE_REQUIRED', 'Start this workflow on a new disposable project; it never clears an existing edit');
-  if (!input.inputs || !c.compatibleMaterial.includes(input.inputs.materialType) || typeof input.inputs.mediaName !== 'string' || path.basename(input.inputs.mediaName) !== input.inputs.mediaName) fail('INVALID_WORKFLOW_INPUT', 'Imported mediaName and a compatible materialType are required');
-  require('./media-service').mediaService.resolveMediaFile(pid, input.inputs.mediaName);
+  if (!input.inputs || !c.compatibleMaterial.includes(input.inputs.materialType) || (!input.inputs.narration && !input.inputs.narrationId && (typeof input.inputs.mediaName !== 'string' || path.basename(input.inputs.mediaName) !== input.inputs.mediaName))) fail('INVALID_WORKFLOW_INPUT', 'Use imported mediaName or optional narration {text,modelId,...} with compatible materialType');
+  if (!input.inputs.narration && !input.inputs.narrationId) require('./media-service').mediaService.resolveMediaFile(pid, input.inputs.mediaName);
   const inputs = JSON.parse(JSON.stringify(input.inputs));
   if (Buffer.byteLength(JSON.stringify(inputs)) > 128 * 1024) fail('WORKFLOW_INPUT_LIMIT', 'Workflow inputs exceed 128 KiB');
   if (c.id === 'software-demonstration' && (!inputs.evidenceRegions?.length || inputs.evidenceRegions.some(r => !Array.isArray(r.rect) || r.rect.length !== 4 || r.rect.some(n => !Number.isFinite(n) || n < 0 || n > 1) || r.rect[0] + r.rect[2] > 1 || r.rect[1] + r.rect[3] > 1 || r.rect[2] <= 0 || r.rect[3] <= 0 || !r.action || !Number.isFinite(r.sourceTextPx)))) fail('EVIDENCE_REGION_REQUIRED', 'Software demonstration requires a real source region, measured source text size and visible action');
   const profile = inputs.audioProfile || { lufs: -16, truePeak: -1.5 };
   if (!Number.isFinite(profile.lufs) || profile.lufs < -24 || profile.lufs > -12 || !Number.isFinite(profile.truePeak) || profile.truePeak < -6 || profile.truePeak > -1) fail('INVALID_AUDIO_PROFILE', 'Specify an explicit profile: -24..-12 LUFS, -6..-1 dBTP');
   inputs.audioProfile = profile;
+  if (inputs.narration) {
+    if (inputs.materialType !== 'narration') fail('INVALID_WORKFLOW_INPUT', 'Synthetic narration requires materialType=narration');
+    const generated = require('./voice-service').voiceService.start(pid, inputs.narration);
+    inputs.narrationId = generated.narration.id; delete inputs.narration;
+  }
   const run = { id: uid('wf'), projectId: pid, workflowId: c.id, contractVersion: c.version, version: 0, cursor: 0, status: 'ready', inputs, timelineRevision: timeline.revision, results: {}, decisions: {}, receipts: [], createdAt: new Date().toISOString(), ownerPid: null, provenance };
   return view(save(run));
 }
@@ -82,15 +87,20 @@ function scenesOf(run) {
   const t = timelineEngine.getTimeline(run.projectId); t.projectId = run.projectId;
   const words = reviewEvidence.editedWords(t);
   const scenes = run.decisions['story-review']?.compositions ?? run.inputs.compositions ?? [];
-  if (!Array.isArray(scenes) || scenes.length > 6) fail('SCENE_LIMIT', 'Maximum six explicit compositions per workflow');
+  // Sem teto artificial de "6 cenas": o limite é operacional (cada cena é um render revisado).
+  if (!Array.isArray(scenes) || scenes.length > 60) fail('SCENE_LIMIT', 'Maximum 60 explicit compositions per workflow run');
   const ids = new Set();
   return scenes.map(s => {
     if (!s.id || ids.has(s.id)) fail('SCENE_ID_REQUIRED', 'Unique scene id required'); ids.add(s.id); validId(s.id);
     const start = s.startQuote ? locateQuote(words, s.startQuote) : s.start;
     if (!Number.isFinite(start) || start < 0 || !Number.isFinite(s.duration) || s.duration < .5 || start + s.duration > t.duration + 1 / t.settings.fps) fail('SCENE_OUT_OF_TIMELINE', `Invalid scene interval ${s.id}`);
     const parameters = { ...s.parameters };
+    // Três formas, todas pelo mesmo Creative Engine: (1) composição já autorada pelo agente (código livre,
+    // modular, plano de creative_world) via compositionId; (2) componente de catálogo via componentId;
+    // (3) studio.signal-to-story com cueQuotes (contrato anterior, preservado).
+    if (s.compositionId) { creativeEngine.get(run.projectId, s.compositionId); return { ...s, start, parameters, authored: true }; }
     if (s.cueQuotes) { if (s.cueQuotes.length !== 3) fail('INVALID_CUES', 'Use three word quotes after the initial cue'); parameters.cues = [0, ...s.cueQuotes.map(q => locateQuote(words, q, start) - start)]; }
-    if (s.componentId !== 'studio.signal-to-story') fail('COMPONENT_UNQUALIFIED', 'Use studio.signal-to-story, or create/review other compositions through the existing director');
+    if (!s.componentId) fail('SCENE_SOURCE_REQUIRED', `Scene ${s.id}: give compositionId (authored composition/world shot) or componentId`);
     return { ...s, start, parameters, compositionId: `${run.id}-${s.id}` };
   });
 }
@@ -119,7 +129,15 @@ function evidenceFraming(tl, regions, mediaName) {
 async function step(run, ctx) {
   const pid = run.projectId, I = run.inputs, name = STAGES[run.cursor];
   const call = (tool, args) => operation(run, ctx, tool, args);
-  if (name === 'inspect') return call('media_get_info', { mediaName: I.mediaName });
+  if (name === 'inspect') {
+    if (I.narrationId) {
+      const n = require('./voice-service').voiceService.get(pid, I.narrationId);
+      if (['queued', 'running'].includes(n.status)) return { pending: true, jobId: n.id, provider: 'qwen3-tts' };
+      if (n.status !== 'completed') fail('NARRATION_INCOMPLETE', 'Inspect voice_narration status and resume the existing narration before continuing');
+      I.mediaName = n.mediaName; save(run);
+    }
+    return call('media_get_info', { mediaName: I.mediaName });
+  }
   if (name === 'transcribe') {
     const record = require('./media-intelligence-service').mediaIntelligenceService.loadRecord(pid, I.mediaName);
     if (record?.transcript?.file && record.steps?.audio?.status === 'done') return { cached: true, transcript: record.transcript, sourceInfo: record.info };
@@ -138,7 +156,8 @@ async function step(run, ctx) {
     const p = readJson(path.join(dir(pid), `${run.id}-speech.json`), null), tl = timelineEngine.getTimeline(pid);
     if (tl.clips.length) fail('WORKFLOW_ALREADY_EDITED', 'Rough cut expects the original empty timeline; inspect receipts before retrying');
     const edl = professionalSpeech.conform(p, run.decisions['cut-review'], tl.settings.fpsRate || tl.settings.fps);
-    await call('timeline_apply_operations', { expectedRevision: tl.revision, operations: edl.keeps.map((k, i) => ({ type: 'addMedia', clipId: `${run.id}-cut${i}`, mediaName: I.mediaName, trackId: 'v1', start: k.start, duration: k.duration, inPoint: k.sourceStart })) });
+    const source = require('./media-service').mediaService.lookupMediaSync(pid, I.mediaName);
+    await call('timeline_apply_operations', { expectedRevision: tl.revision, operations: edl.keeps.map((k, i) => ({ type: 'addMedia', clipId: `${run.id}-cut${i}`, mediaName: I.mediaName, trackId: source?.audio && !source.video ? 'a1' : 'v1', start: k.start, duration: k.duration, inPoint: k.sourceStart })) });
     atomicWriteJsonSync(path.join(dir(pid), `${run.id}-edl.json`), edl);
     return edl;
   }
@@ -147,17 +166,29 @@ async function step(run, ctx) {
     if (I.captions !== false) await call('captions_generate', { language: I.language || 'pt' });
     const analysis = await call('editorial_director', { action: 'analyze' });
     const plan = await call('editorial_director', { action: 'plan', mode: I.mode || 'natural', assets: { baseIsScreen: I.materialType === 'screen-with-narration' } });
-    return { argument: { subject: analysis.subject, objective: analysis.objective, structure: analysis.structure }, directorScenes: plan.scenes, preferences, choices: 'Use the existing director scenes or supply explicit persistent compositions in the story-review checkpoint. Every visual needs a rationale and evidence; keeping the base shot is valid.' };
+    let direction = null; try { const d = require('./creative-direction').creativeDirection; direction = { plan: d.plan(pid), analysis: d.analyze(pid) }; } catch {}
+    return { argument: { subject: analysis.subject, objective: analysis.objective, structure: analysis.structure }, directorScenes: plan.scenes, directionPlan: direction, preferences,
+      choices: 'Director scenes are SUGGESTIONS from a closed heuristic vocabulary, not a requirement. Prefer your own direction: write the brief and beats in creative_direction, author compositions or creative_world shots freely, then pass them at story-review as compositions [{id, compositionId, start|startQuote, duration, trackId?, inPoint?, captions?: hide|keep, events?}]. An empty compositions list with director scenes skipped is valid when staying on the base footage serves the material better. Every visual needs a rationale and evidence.' };
   }
   if (name === 'build') {
     const scenes = scenesOf(run);
     if (!scenes.length) {
+      // "ficar no material base" é uma decisão válida: sem cenas e sem diretor heurístico
+      if (run.decisions['story-review']?.useDirector === false || I.useDirector === false) return { director: false, scenes: [], note: 'No added compositions by decision' };
       const r = await call('editorial_director', { action: 'build' });
       if (r.scenes.some(s => s.status === 'failed')) fail('SCENE_BUILD_FAILED', 'A director scene failed; inspect the existing director result');
       return { director: true, ...r };
     }
     const out = [];
     for (const s of scenes) {
+      if (s.authored) {
+        // composição autoral: o workflow não reescreve a fonte; só garante o render final atual
+        const spec = creativeEngine.get(pid, s.compositionId);
+        const render = spec.renderedMediaName && spec.renderEvidenceId && spec.review?.sourceHash === spec.sourceHash ? { sourceHash: spec.sourceHash, evidenceId: spec.renderEvidenceId, videoPath: spec.renderedVideoPath, diagnostics: { frames: [], deterministic: true } } : await call('creative_composition', { action: 'render', compositionId: s.compositionId });
+        out.push({ ...s, sourceHash: render.sourceHash, evidenceId: render.evidenceId, videoPath: render.videoPath, frames: render.diagnostics.frames, deterministic: render.diagnostics.deterministic });
+        run.results.build = { director: false, scenes: out }; save(run);
+        continue;
+      }
       let old; try { old = creativeEngine.get(pid, s.compositionId); } catch {}
       const prepared = require('./professional-components').prepare({ mode: 'library', componentId: s.componentId, parameters: s.parameters, duration: s.duration });
       if (!old || stable(old.parameters) !== stable(prepared.parameters)) await call('creative_composition', { action: 'create', compositionId: s.compositionId, mode: 'library', componentId: s.componentId, duration: s.duration, parameters: s.parameters, rationale: s.rationale || 'Persistent transformation synchronized to narration', ...(old ? { expectedHash: old.sourceHash } : {}) });
@@ -179,10 +210,16 @@ async function step(run, ctx) {
       const spec = creativeEngine.ready(pid, s.compositionId);
       const clipId = `${run.id}-${s.id}-clip`;
       if (tl.clips.some(c => c.id === clipId)) fail('WORKFLOW_ALREADY_ASSEMBLED', 'Composition exists; reconcile interrupted assemble instead of replaying it');
-      ops.push({ type: 'addClip', clipId, trackId: 'ov1', clipType: 'composition', compositionId: spec.id, mediaName: spec.renderedMediaName, start: s.start, duration: s.duration, inPoint: 0, scene: { sceneId: s.id, events: spec.parameters.cues.slice(1).map((t, i) => ({ t, kind: i === 2 ? 'land' : 'slide', strength: .4, label: spec.parameters.steps[i + 1] })) } });
-      for (const c of tl.clips.filter(c => c.type === 'caption' && c.start + c.duration / 2 >= s.start && c.start + c.duration / 2 < s.start + s.duration)) ops.push({ type: 'setClipProps', clipId: c.id, props: { disabled: true } });
+      // eventos de som só quando a cena declara pontos (cues ou events); nada é inventado para cenas autorais
+      const cues = Array.isArray(spec.parameters?.cues) ? spec.parameters.cues : null;
+      const events = Array.isArray(s.events) ? s.events.slice(0, 40) : cues ? cues.slice(1).map((t, i) => ({ t, kind: i === 2 ? 'land' : 'slide', strength: .4, label: spec.parameters.steps?.[i + 1] })) : [];
+      ops.push({ type: 'addClip', clipId, trackId: s.trackId || 'ov1', clipType: 'composition', compositionId: spec.id, mediaName: spec.renderedMediaName, start: s.start, duration: Math.min(s.duration, spec.duration), inPoint: Number(s.inPoint) || 0, ...(s.transform ? { transform: s.transform } : {}), scene: { sceneId: s.id, events } });
+      // legendas sob a cena: o contrato antigo (cards em tela cheia) ocultava sempre; agora é decisão da cena
+      const hide = s.captions === 'hide' || (s.captions === undefined && !s.authored);
+      if (hide) for (const c of tl.clips.filter(c => c.type === 'caption' && c.start + c.duration / 2 >= s.start && c.start + c.duration / 2 < s.start + s.duration)) ops.push({ type: 'setClipProps', clipId: c.id, props: { disabled: true } });
     }
     const framing = evidenceFraming(tl, I.evidenceRegions, I.mediaName); ops.push(...framing.operations);
+    if (!ops.length) return { skipped: true, note: 'Nothing to assemble: base footage kept by decision', evidenceFraming: [] };
     return { ...await call('timeline_apply_operations', { operations: ops, expectedRevision: tl.revision }), evidenceFraming: framing.evidence };
   }
   if (name === 'mix') {
@@ -295,4 +332,4 @@ function reconcile(pid, input, ctx) {
   if (fs.existsSync(lease)) { const owner = readJson(lease, {}); let alive = false; try { process.kill(owner.pid, 0); alive = true; } catch {} if (alive && owner.pid !== process.pid) fail('WORKFLOW_BUSY', 'Previous owner is still alive'); fs.rmSync(lease); }
   return view(save(run));
 }
-module.exports = { skillExecution: { contracts, definition, get, view, start, resume, checkpoint, reconcile, stages: STAGES } };
+module.exports = { skillExecution: { contracts, definition, get, view, start, resume, checkpoint, reconcile, stages: STAGES }, _scenesOf: scenesOf };

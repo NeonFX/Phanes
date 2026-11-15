@@ -9,11 +9,13 @@ import { requestRender } from './player.js';
 import { intelligenceTab, agentTab, mountIntelligence, refreshIntelligenceTab } from './intelligence.js';
 import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
 import { creativeTab } from './creative.js';
+import { directionTab } from './direction.js';
+import { voicesTab } from './voices.js';
 
 const TABS = [
-  ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['text', 'text', 'Texto'],
+  ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['voices', 'audio', 'Vozes IA'], ['text', 'text', 'Texto'],
   ['captions', 'captions', 'Legendas'], ['graphics', 'motion', 'Gráficos'], ['sounds', 'vol', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
-  ['creative', 'motion', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
+  ['direction', 'agent', 'Direção'], ['creative', 'motion', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
 ];
 const MOTION_TEMPLATES = [
   { id: 'cinematic-title', name: 'Título Cinematográfico 3D', category: '3D / Títulos', defaultDuration: 4.0 },
@@ -532,7 +534,7 @@ function render() {
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
-  const fn = { media: mediaTab, audio: audioTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;
@@ -569,7 +571,7 @@ export function mountLibrary(root) {
   mountIntelligence();
   onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
   on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });

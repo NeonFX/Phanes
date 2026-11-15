@@ -22,10 +22,12 @@ async function main() {
   const transport = new StdioServerTransport();
 
   process.on('SIGINT', () => {
+    require('../core/voice-service').voiceService.shutdown();
     removeMcpSession(session.sessionId);
     process.exit(0);
   });
   process.on('SIGTERM', () => {
+    require('../core/voice-service').voiceService.shutdown();
     removeMcpSession(session.sessionId);
     process.exit(0);
   });

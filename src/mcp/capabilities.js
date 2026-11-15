@@ -8,6 +8,7 @@ function getStudioCapabilities(forceRefresh = false) {
 
   return {
     product: 'Creative Studio MCP-First',
+    voiceStudio: { provider: 'Qwen3-TTS', optional: true, tools: ['voice_models', 'voice_library', 'voice_narration'], models: require('../core/tts-model-manager').status(), supportsScriptWithoutRecording: true },
     creativeEngine: require('../core/creative-engine').creativeEngine.capabilities(),
     architecture: '4-layer-mcp-native',
     aiIndependence: {

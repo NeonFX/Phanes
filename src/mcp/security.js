@@ -7,7 +7,9 @@ const DEFAULT_SCOPES = ['read', 'edit', 'render', 'capture', 'publish'];
 const TOOL_REQUIRED_SCOPE = {
   ...require('./schemas/creative').CREATIVE_TOOL_SCOPES,
   ...require('./schemas/depth').DEPTH_TOOL_SCOPES,
+  ...require('./schemas/voice').VOICE_TOOL_SCOPES,
   ...require('./schemas/workflow').WORKFLOW_TOOL_SCOPES,
+  ...require('./schemas/direction').DIRECTION_TOOL_SCOPES,
   ...require('./schemas/editor').EDITOR_TOOL_SCOPES,
   studio_get_capabilities: 'read',
   studio_get_status: 'read',

@@ -302,3 +302,41 @@ Contrato completo, diagnóstico e tabela de equivalências em [CREATIVE_STUDIO_U
 
 **Paridade.** O estado de produto é o mesmo nos dois lados. Continuam só no MCP: argumentos técnicos (`sourceEdits`, `timeOffset`, `segments`, `allowStaleSync`) e os planos editoriais do agente (§4 do documento da biblioteca). Não é paridade total de interface.
 
+
+## 12. Direção criativa autoral (15/11/2026, terceira etapa)
+
+Detalhes, evidências e custos estão em [CREATIVE_DIRECTION.md](CREATIVE_DIRECTION.md). Resumo:
+
+- **Autoria.** `creative_world` cria um mundo único com objetos e estado persistentes, fatiado em planos que são composições normais.
+  - A invalidação é seletiva por plano.
+  - Tem histórico e revert por `worldHash`.
+  - O kit ganhou `world`, `shot`, `stateAt` e `roleOf`.
+- **Direção.** `creative_direction` mantém brief e beats de vocabulário livre, objetos, necessidades de assets, pedidos do usuário e takes.
+  - Os workflows aceitam até 60 cenas, incluindo composições autorais que nunca são reescritas.
+  - Com `useDirector:false`, nada é gerado automaticamente.
+- **Revisão.** `observe` mede, ao longo do tempo:
+  - cortes, flashes, trechos parados e quadros pretos;
+  - palavras cortadas e cortes no meio de palavras;
+  - pausas de fala.
+  - Cada flag é marcada como técnica ou heurística, e o relatório lista o que não julga.
+  - Takes podem ser salvos, comparados e restaurados.
+- **Controle do usuário.** Faixas protegidas que o agente não altera (`PROTECTED_RANGE`). O ripple uniforme move a faixa junto.
+  - A aba **Direção** no editor oferece: pedido em linguagem natural, "manter como está", salvar versão e comparar/usar take.
+- **Exemplo real.** Short 9:16 "Roblox + IA" com voz clonada, produzido só por ferramentas MCP de agente, em `.qa/short-roblox/entrega/`:
+  - 35,8 s, −15,3 LUFS, QA de exportação aprovada;
+  - pacote importável.
+
+## 13. Mixagem voz primeiro, bibliotecas profissionais e tempo de leitura (15/11/2026, quarta etapa)
+
+Detalhes em [AUDIO_MIX_AND_READABILITY.md](AUDIO_MIX_AND_READABILITY.md).
+
+- **`audio_balance`** (MCP e editor): mede voz, trilha e efeitos (BS.1770) e leva a voz ao alvo do preset (shorts, youtube, podcast, cinematic). Trilha e efeitos são reposicionados pelo papel, relativos à voz.
+- **Nível automático em todo som**: narração gerada, sons da biblioteca e sound design automático entram já nivelados.
+- **Kit moderno de 16 efeitos sintetizados**: sub-drop, boom, soco, sugada reversa, swipe, whoosh com chegada, glitch, digitação, obturador, notificação.
+- **Sonniss GDC**:
+  - página oficial e licença no painel Sons; o usuário baixa os zips;
+  - importação local com medição de cada som;
+  - fora de Git, instalador e pacotes;
+  - sem redistribuição nem treino de IA.
+- **QA de mixagem**: efeito acima da voz, trilha alta, voz baixa e picos no MP4 acima da fala.
+- **Tempo de leitura**: medido quadro a quadro no render das composições; `TEXT_TOO_FAST` e helpers `readTime`/`hold` no kit.

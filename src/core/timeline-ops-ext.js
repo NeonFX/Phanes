@@ -312,7 +312,7 @@ function applyClipPatch(clip, p = {}) {
     else { const m = normMeta(p.subject, 1200); if (!m?.sourceClipId) throw new Error('subject.sourceClipId é obrigatório'); clip.subject = m; }
     mark('subject');
   }
-  for (const k of ['fx', 'sfx', 'scene']) if (p[k] !== undefined) { const m = normMeta(p[k]); if (m === null) delete clip[k]; else if (m) clip[k] = m; mark(k); }
+  for (const k of ['fx', 'sfx', 'scene', 'syntheticVoice']) if (p[k] !== undefined) { const m = normMeta(p[k]); if (m === null) delete clip[k]; else if (m) clip[k] = m; mark(k); }
   if (p.freeze !== undefined && clip.mediaName && clip.mediaKind !== 'image') { if (p.freeze) { clip.freeze = true; clip.speed = 1; clip.speedRamp = null; } else delete clip.freeze; mark('freeze'); }
   // texto editado sem novos tempos de palavra: realinha as palavras existentes (mesma quantidade → mantém os tempos;
   // quantidade diferente → redistribui no mesmo intervalo, proporcional ao tamanho de cada palavra)
@@ -1083,6 +1083,33 @@ function executeExtendedOperation(engine, timeline, op) {
         n++;
       }
       return `Estilo aplicado a ${n} legenda(s)`;
+    }
+
+    case 'restoreClips': {
+      // Versões de trecho (direction takes): substitui clipes por cópias exatas guardadas antes.
+      // Só aceita clipes em faixas existentes; ids removidos precisam existir. Proteções e bloqueios
+      // continuam valendo (applyOperations compara o conteúdo protegido depois).
+      const remove = new Set(Array.isArray(op.removeClipIds) ? op.removeClipIds.map(String) : []);
+      const clips = Array.isArray(op.clips) ? op.clips : [];
+      if (!remove.size && !clips.length) throw new Error('restoreClips exige removeClipIds e/ou clips');
+      if (clips.length > 2000) throw new Error('restoreClips: no máximo 2000 clipes');
+      for (const id of remove) {
+        const c = timeline.clips.find(x => x.id === id);
+        if (!c) throw new Error(`Clipe não encontrado: ${id}`);
+        const tr = timeline.tracks.find(t => t.id === c.trackId);
+        if (c.locked || tr?.locked) throw new Error(`Clipe ou faixa bloqueados: ${id}`);
+      }
+      timeline.clips = timeline.clips.filter(c => !remove.has(c.id));
+      for (const raw of clips) {
+        if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !/^[\w.-]{1,120}$/.test(raw.id)) throw new Error('restoreClips: clipe sem id válido');
+        if (timeline.clips.some(c => c.id === raw.id)) throw new Error(`restoreClips: id já existe: ${raw.id}`);
+        const tr = timeline.tracks.find(t => t.id === raw.trackId);
+        if (!tr) throw new Error(`restoreClips: faixa inexistente ${raw.trackId}`);
+        if (tr.locked) throw new Error(`Faixa "${tr.name}" está bloqueada`);
+        if (!Number.isFinite(raw.start) || raw.start < 0 || !Number.isFinite(raw.duration) || raw.duration <= 0) throw new Error(`restoreClips: tempo inválido em ${raw.id}`);
+        timeline.clips.push(JSON.parse(JSON.stringify(raw)));
+      }
+      return `${clips.length} clipe(s) restaurado(s), ${remove.size} substituído(s)`;
     }
 
     case 'shiftClips': {

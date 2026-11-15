@@ -62,7 +62,7 @@ async function executeCreativeTool(name, args, context) {
         if (first.job) { promise.catch(() => {}); return { job: engine.jobStatus(pid, first.job.id), note: 'Poll status by jobId (live: phase, chunks done/cached/running/pending, frames, observed ETA), then retrieve render evidence with render again (cached).' }; }
         result = first.r;
       } else result = await promise;
-      return { ...result, ...(result.draft ? { note: 'Draft render: inspect motion with action=sheet (evidenceId); approve only a final-quality render.' } : {}), _images: await Promise.all(result.diagnostics.frames.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(f => preview(f.file))) };
+      return { ...result, diagnostics: result.diagnostics && { ...result.diagnostics, textSpans: undefined, textSpansCount: result.diagnostics.textSpans?.length }, ...(result.readability?.tooFast ? { readabilityNote: `${result.readability.tooFast} texto(s) somem antes de dar tempo de ler (readability.items). Segure-os com hold/readTime do kit.` } : {}), ...(result.draft ? { note: 'Draft render: inspect motion with action=sheet (evidenceId); approve only a final-quality render.' } : {}), _images: await Promise.all(result.diagnostics.frames.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(f => preview(f.file))) };
     }
     if (action === 'status') return { job: engine.jobStatus(pid, args.jobId) };
     if (action === 'history') return engine.history(pid, args.compositionId);
@@ -104,6 +104,15 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'list') return reviews.list(pid);
     if (action === 'inspect') { const result = await reviews.inspect(pid, args); return { ...result, frames: result.frames.map(({ time }) => ({ time })), _images: result.frames.map(f => image(f.buffer, 'image/jpeg')) }; }
     if (action === 'render') { render(); return reviews.render(pid, args); }
+    if (['observe', 'observation', 'observations', 'compare'].includes(action)) {
+      const pr = require('../../core/perceptual-review').perceptualReview;
+      if (action === 'observations') return { observations: pr.list(pid) };
+      if (action === 'observation') { const o = pr.get(pid, args.observationId); return { ...o, motionCurve: undefined, _images: await Promise.all(o.strips.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(s => preview(s.file, 1600))) }; }
+      if (action === 'compare') { const r = await pr.compare(pid, args); return { ...r, _images: [await preview(r.file, 1400)] }; }
+      render();
+      const o = await pr.observe(pid, args);
+      return { ...o, motionCurve: undefined, motionCurveSamples: o.motionCurve.length, _images: await Promise.all(o.strips.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(s => preview(s.file, 1600))) };
+    }
     edit();
     if (action === 'begin') return reviews.begin(pid, { ...args, reviewer: args.reviewer || context.clientName });
     if (action === 'correct') return reviews.correct(pid, args);

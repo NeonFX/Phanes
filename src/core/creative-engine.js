@@ -159,6 +159,13 @@ class CreativeEngine {
     else if (input.context && typeof input.context === 'object') spec.context = clone(input.context);
     if (spec.context && input.timeOffset !== undefined) spec.context.timeOffset = number(Number(input.timeOffset), -86400, 86400, 'timeOffset');
     else if (!spec.context && input.timeOffset !== undefined && Number(input.timeOffset) !== 0) spec.context = { version: 1, timeOffset: number(Number(input.timeOffset), -86400, 86400, 'timeOffset') };
+    // Plano de um mundo persistente (creative_world): identidade, objetos e estado compartilhado
+    // entram no contexto (e no hash). O código autoral é o mesmo em todos os planos.
+    if (input.world && typeof input.world === 'object') {
+      const w = clone(input.world);
+      spec.world = { id: validId(w.id), shotId: validId(w.shotId), from: Number(w.from) || 0, to: Number(w.to) || 0, worldHash: String(w.worldHash || '').slice(0, 80), objects: Array.isArray(w.objects) ? w.objects : [], state: w.state && typeof w.state === 'object' ? w.state : {} };
+      spec.context = { ...(spec.context || { version: 1, timeOffset: Number(input.timeOffset) || 0 }), world: { id: spec.world.id, shotId: spec.world.shotId, from: spec.world.from, to: spec.world.to, objects: spec.world.objects, state: spec.world.state } };
+    }
     if (existing?.syncAttach && spec.context?.sync && !spec.context.sync.mediaName) spec.syncAttach = existing.syncAttach; // clipes anexados continuam onde estavam
     if (spec.context && Buffer.byteLength(stable(spec.context)) > 160 * 1024) fail('CONTEXT_TOO_LARGE', 'Sync context exceeds 160 KiB; shorten the range');
     // Existing saved compositions retain their original hash contract. New
@@ -406,6 +413,57 @@ class CreativeEngine {
     const file = path.join(projectDir(pid).compositions, 'compositions-index.json');
     const list = readJson(file, []).filter(c => c.id !== spec.id); list.unshift(spec); atomicWriteJsonSync(file, list);
   }
+  /**
+   * Tempo de leitura dos textos de um render, medido no tempo da TIMELINE: os intervalos do worker são
+   * posicionados pelos clipes da composição e costurados com os renders ligados das composições vizinhas
+   * (texto que continua no plano seguinte não conta como "sumiu no corte").
+   */
+  readability(pid, spec, result) {
+    const own = result?.diagnostics?.textSpans; if (!Array.isArray(own)) return null;
+    try {
+      const tl = timelineEngine.getTimeline(pid);
+      const all = []; let win = null;
+      const clipsOf = id => tl.clips.filter(x => x.compositionId === id);
+      const place = (spans, c) => { const off = c.start - (c.inPoint || 0); for (const s of spans) { const a = Math.max(c.start, s.start + off), b = Math.min(c.start + c.duration, s.end + off); if (b > a + 1e-3) all.push({ ...s, start: a, end: b }); } };
+      const mine = clipsOf(spec.id);
+      if (mine.length) for (const c of mine) { place(own, c); win = win ? [Math.min(win[0], c.start), Math.max(win[1], c.start + c.duration)] : [c.start, c.start + c.duration]; }
+      else { const off = spec.context?.timelineStart ?? 0; for (const s of own) all.push({ ...s, start: s.start + off, end: s.end + off }); win = [off, off + spec.duration]; }
+      const near = new Set(tl.clips.filter(x => x.compositionId && x.compositionId !== spec.id && x.start <= win[1] + 0.05 && x.start + x.duration >= win[0] - 0.05).map(x => x.compositionId));
+      for (const id of near) for (const c of clipsOf(id)) { const sp = this.boundSpans(pid, id, c.mediaName); if (sp) place(sp, c); }
+      const words = require('./review-evidence').reviewEvidence.editedWords(tl) || [];
+      return require('./text-timing').analyze(all, { words, end: tl.duration, window: win });
+    } catch { return null; }
+  }
+  /** Intervalos de texto do render ligado à timeline (o que vai para o vídeo). */
+  boundSpans(pid, id, mediaName = null) {
+    // o render que o CLIPE usa (creative_<id>_<12 hex>.webm), não o mais recente da composição:
+    // depois de um novo render, a timeline só muda com refresh/attach
+    const m = mediaName && /_([0-9a-f]{12})\.webm$/.exec(mediaName);
+    if (m) {
+      const cache = path.join(compDir(pid, id), 'cache');
+      let dir = null; try { dir = fs.readdirSync(cache).find(d => d.startsWith(m[1])); } catch {}
+      return dir ? readJson(path.join(cache, dir, 'result.json'), null)?.diagnostics?.textSpans || null : null;
+    }
+    let s; try { s = this.get(pid, id); } catch { return null; }
+    if (!s.renderEvidenceId) return null;
+    return readJson(path.join(compDir(pid, id), 'cache', s.renderEvidenceId, 'result.json'), null)?.diagnostics?.textSpans || null;
+  }
+  /** Leitura do render ligado à timeline de uma composição. */
+  renderReadability(pid, id) {
+    const spec = this.get(pid, id); const spans = this.boundSpans(pid, id);
+    return spans ? this.readability(pid, spec, { diagnostics: { textSpans: spans } }) : null;
+  }
+  /** Leitura de TODAS as composições da timeline numa passada (QA do vídeo inteiro). */
+  timelineReadability(pid) {
+    const tl = timelineEngine.getTimeline(pid);
+    const all = [];
+    for (const id of new Set(tl.clips.filter(x => x.compositionId).map(x => x.compositionId))) {
+      for (const c of tl.clips.filter(x => x.compositionId === id)) { const sp = this.boundSpans(pid, id, c.mediaName); if (!sp) continue; const off = c.start - (c.inPoint || 0); for (const s of sp) { const a = Math.max(c.start, s.start + off), b = Math.min(c.start + c.duration, s.end + off); if (b > a + 1e-3) all.push({ ...s, start: a, end: b }); } }
+    }
+    if (!all.length) return null;
+    const words = require('./review-evidence').reviewEvidence.editedWords(tl) || [];
+    return require('./text-timing').analyze(all, { words, end: tl.duration });
+  }
   bindRender(pid, id, spec, key, result, outputFile) {
     const current = this.get(pid, id);
     if (current.sourceHash !== spec.sourceHash) fail('COMPOSITION_CONFLICT', 'Source changed while rendering', 409);
@@ -441,7 +499,7 @@ class CreativeEngine {
     const cached = readJson(resultFile, null);
     if (cached?.ok && cached.diagnostics?.frames?.every(f => fs.existsSync(f.file) && sha(fs.readFileSync(f.file)) === f.hash) && (opts.stillsOnly || fs.existsSync(outputFile) && await computeFileSha256(outputFile) === cached.outputHash)) {
       const renderedMediaName = !opts.stillsOnly && !draft && start === 0 && end === spec.duration ? this.bindRender(pid, id, spec, key, cached, outputFile) : null;
-      return { ...cached, cached: true, evidenceId: key, sourceHash: spec.sourceHash, start, end, width, videoPath: opts.stillsOnly ? null : outputFile, renderedMediaName };
+      return { ...cached, readability: this.readability(pid, spec, cached) || undefined, cached: true, evidenceId: key, sourceHash: spec.sourceHash, start, end, width, videoPath: opts.stillsOnly ? null : outputFile, renderedMediaName };
     }
     if (this.running.has(key)) { opts.onJob?.(this.running.get(key).job); return this.running.get(key).promise; }
     if (this.running.size >= 4) fail('RENDER_QUEUE_FULL', 'Maximum four queued composition jobs; wait or cancel one', 409);
@@ -524,7 +582,7 @@ class CreativeEngine {
       const sum = k => results.reduce((acc, x) => acc + (x.timing?.[k] || 0), 0);
       const frames = results.flatMap(x => x.diagnostics.frames);
       const merged = { ok: true, chunked: true,
-        diagnostics: { errors: [], deniedRequests: [], frames: [frames[0], frames[Math.floor(frames.length / 2)], frames[frames.length - 1]].filter(Boolean), deterministic: results.every(x => x.diagnostics.deterministic), rasterNoise: results.flatMap(x => x.diagnostics.rasterNoise || []), checkedSamples: frames.length },
+        diagnostics: { errors: [], deniedRequests: [], frames: [frames[0], frames[Math.floor(frames.length / 2)], frames[frames.length - 1]].filter(Boolean), deterministic: results.every(x => x.diagnostics.deterministic), rasterNoise: results.flatMap(x => x.diagnostics.rasterNoise || []), checkedSamples: frames.length, textSpans: results.some(x => x.diagnostics.textSpans) ? require('./text-timing').mergeSpans(results.flatMap(x => x.diagnostics.textSpans || []), 2.5 / renderSpec.fps) : undefined },
         contract: results[0].contract, frameCount: results.reduce((acc, x) => acc + (x.frameCount || 0), 0), bytes: fs.statSync(outputFile).size, outputHash: fileHashSync(outputFile),
         chunks: chunks.map((c, i) => ({ index: i, start: +c.a.toFixed(3), end: +c.b.toFixed(3), evidenceId: c.key, cached: reused.has(i), seconds: results[i].timing ? Math.round(results[i].timing.totalMs / 100) / 10 : null })),
         timing: { parallel, chunks: chunks.length, rendered: todo.length, launchMs: sum('launchMs'), loadMs: sum('loadMs'), seekMs: sum('seekMs'), captureMs: sum('captureMs'), resizeMs: sum('resizeMs'), encodeWaitMs: sum('encodeWaitMs'), frames: sum('frames'), workerMs: sum('totalMs'), wallMs: 0 } };
@@ -543,6 +601,7 @@ class CreativeEngine {
         else { const lc = live.chunks[0]; fs.rmSync(lc.file, { force: true }); lc.state = 'running'; lc.startedAt = Date.now(); try { await runWorker(requestFile, resultFile); lc.state = 'done'; } catch (e) { lc.state = 'failed'; lc.error = e.message.slice(0, 400); throw e; } }
         live.phase = 'finalize';
         const result = { ...readJson(resultFile, {}), evidenceId: key, sourceHash: spec.sourceHash, jobId, start, end, width, draft, fps: renderSpec.fps, videoPath: opts.stillsOnly ? null : outputFile, renderSeconds: (Date.now() - t0) / 1000 };
+        result.readability = this.readability(pid, spec, result) || undefined;
         atomicWriteJsonSync(resultFile, result);
         const currentSpec = this.get(pid, id);
         if (currentSpec.sourceHash === spec.sourceHash && !opts.stillsOnly && !draft && start === 0 && end === spec.duration) {

@@ -570,6 +570,25 @@ class TimelineEngine {
         clip.mediaWidth = info?.width || spec.width; clip.mediaHeight = info?.height || spec.height;
         return `Fonte da composição atualizada em ${clip.id}; tempo, enquadramento e keyframes preservados`;
       }
+      case 'refreshNarration': {
+        if (!Number.isFinite(op.oldDuration) || !Number.isFinite(op.newDuration) || op.newDuration <= 0 || !op.mediaName || path.basename(op.mediaName) !== op.mediaName) throw new Error('Fonte de narração inválida');
+        const actual = this.lookupMedia(timeline.projectId, op.mediaName);
+        if (!actual?.syntheticVoice || actual.syntheticVoice.narrationId !== op.narrationId || Math.abs(actual.duration - op.newDuration) > .05) throw new Error('A duração deve corresponder ao asset de narração medido');
+        const targets = timeline.clips.filter(c => c.mediaName === op.mediaName && c.syntheticVoice?.narrationId === op.narrationId);
+        const affected = new Set(targets.map(c => c.id));
+        for (const c of targets.sort((a, b) => b.start - a.start)) {
+          const tr = timeline.tracks.find(t => t.id === c.trackId);
+          if (c.locked || tr?.locked || c.inPoint > .001 || c.speedRamp || Math.abs((c.speed || 1) - 1) > .001 || Math.abs(c.duration - op.oldDuration) > .05) throw new Error('Edição manual/bloqueio requer revisão antes de regenerar');
+          const end = c.start + c.duration, delta = op.newDuration - c.duration;
+          for (const next of timeline.clips.filter(x => x.trackId === c.trackId && x.start >= end - .001 && x.syntheticVoice?.narrationId === op.narrationId)) {
+            if (next.locked) throw new Error('Narração posterior bloqueada');
+            next.start = roundTime(next.start + delta);
+          }
+          c.duration = op.newDuration; c.mediaDuration = op.newDuration; c.outPoint = op.newDuration;
+        }
+        timeline.clips = timeline.clips.filter(c => !(c.type === 'caption' && (affected.has(c.sourceAnchor?.clipId) || c.sourceAnchor?.mediaName === op.mediaName)));
+        return 'Fonte da narração atualizada; tempos recalculados e legendas afetadas invalidadas';
+      }
       case 'addClip':
       case 'addMedia': {
         if (op.compositionId) {
@@ -635,7 +654,8 @@ class TimelineEngine {
         if (op.extendsProduction !== undefined) clip.extendsProduction = Boolean(op.extendsProduction);
         if (op.pass) clip.pass = String(op.pass).slice(0, 20);
         const extra = {};
-        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'disabled', 'freeze']) if (op[k] !== undefined) extra[k] = op[k];
+        if (info?.syntheticVoice && !op.syntheticVoice) extra.syntheticVoice = info.syntheticVoice;
+        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze']) if (op[k] !== undefined) extra[k] = op[k];
         if (op.transform && (op.transform.tiltX || op.transform.tiltY)) extra.transform = { tiltX: op.transform.tiltX, tiltY: op.transform.tiltY };
         if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
         if (clip.mediaKind && clip.mediaKind !== 'image') {
@@ -889,11 +909,14 @@ class TimelineEngine {
     const working = JSON.parse(JSON.stringify(current));
     const appliedSummaries = [];
     bindCaptions(working);
+    // Base para a verificação de trechos protegidos (depois do vínculo de legendas, para comparar igual com igual)
+    const protectionBaseline = (working.protectedRanges || []).length ? JSON.parse(JSON.stringify(working)) : null;
+    const actor = require('./agent-context').current();
 
     for (let i = 0; i < operations.length; i++) {
       try {
         const before = JSON.parse(JSON.stringify(working));
-        const msg = this.executeSingleOperation(working, operations[i]);
+        const msg = require('./range-protection').execute(working, { ...operations[i], type: operations[i]?.type || operations[i]?.op }, actor) ?? this.executeSingleOperation(working, operations[i]);
         syncLinks(before, working, operations[i]);
         appliedSummaries.push(msg);
       } catch (err) {
@@ -904,6 +927,7 @@ class TimelineEngine {
     // áudio separado (J/L-cut) acompanha o clipe de vídeo: se o vídeo foi removido, o áudio vinculado também sai
     const ids = new Set(working.clips.map(c => c.id));
     working.clips = working.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
+    if (protectionBaseline) require('./range-protection').enforce(protectionBaseline, working, actor);
 
     working.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
     working.revision = `revision-${working.revisionNumber}`;
@@ -962,6 +986,7 @@ class TimelineEngine {
       throw new Error('O histórico desta alteração não está mais disponível');
     }
     const restored = JSON.parse(JSON.stringify(snapshot.timeline));
+    this._guardRestore(current, restored);
     const other = direction < 0 ? [...(hist.redo || [])] : [...(hist.undo || [])];
     other.push(Number(current.revisionNumber) || 1);
     restored.history = direction < 0 ? { undo: from, redo: other.slice(-150) } : { undo: other.slice(-150), redo: from };
@@ -1093,6 +1118,7 @@ class TimelineEngine {
 
     const snapshot = this.getRevisionSnapshot(projectId, targetRevision);
     const restored = JSON.parse(JSON.stringify(snapshot.timeline));
+    this._guardRestore(current, restored);
 
     restored.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
     restored.revision = `revision-${restored.revisionNumber}`;
@@ -1122,6 +1148,17 @@ class TimelineEngine {
       revision: restored.revision,
       timeline: restored
     };
+  }
+
+  /**
+   * Restaurar um snapshot (desfazer/refazer/rollback) feito por um agente não pode apagar decisões do
+   * usuário: as proteções atuais são mantidas e o conteúdo protegido não pode mudar.
+   */
+  _guardRestore(current, restored) {
+    const protection = require('./range-protection'), actor = require('./agent-context').current();
+    if (!actor?.agent || !(current.protectedRanges || []).length) return;
+    restored.protectedRanges = JSON.parse(JSON.stringify(current.protectedRanges));
+    protection.enforce(current, restored, actor);
   }
 
   compareRevisions(projectId, revA, revB) {

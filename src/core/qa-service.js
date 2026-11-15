@@ -209,7 +209,13 @@ class QAService {
         }
         const peak = record.audio?.loudness?.truePeakDbfs;
         const vol = (clip.audio?.volume ?? 1) * (track.volume ?? 1);
-        if (Number.isFinite(peak) && vol > 1.05 && peak + 20 * Math.log10(vol) > 0.5) {
+        const over = Number.isFinite(peak) ? peak + 20 * Math.log10(Math.max(1e-6, vol)) : -Infinity;
+        // mixagem em ponto flutuante + limitador de pico no master: até ~3 dB acima é contido pelo limitador
+        // (picos curtos de fala), não distorce; acima disso o limitador passa a achatar a voz de forma audível
+        const limited = timeline.settings?.audioNormalize && timeline.settings?.clippingProtection !== false;
+        if (limited && vol > 1.05 && over > 0.5 && over <= 3.5) {
+          issues.push({ severity: 'info', code: 'VOICE_PEAK_LIMITED', category: 'audio', clipId: clip.id, timeRange: range, message: `Volume ${vol.toFixed(2)}x no clipe "${clip.id}": pico ${r2(over)} dB acima de 0 dBFS antes do master; o limitador contém (mixagem em ponto flutuante).` });
+        } else if (Number.isFinite(peak) && vol > 1.05 && over > 0.5) {
           issues.push({ severity: 'warning', code: 'VOLUME_TOO_HIGH', category: 'audio', clipId: clip.id, timeRange: range, message: `Volume ${vol.toFixed(2)}x no clipe "${clip.id}" leva o pico (${peak} dBFS na origem) acima de 0 dBFS: vai distorcer.`, suggestedOperation: { type: 'setClip', clipId: clip.id, props: { audio: { volume: r2(Math.max(0.1, 10 ** ((-1 - peak) / 20) / (track.volume ?? 1))) } } } });
         }
         if (speechTrack) {
@@ -398,6 +404,20 @@ class QAService {
     // 7. Cortes e áudio confrontados com a análise das mídias
     try { this.sourceChecks(id, timeline, issues); } catch {}
 
+    // 8. Mixagem voz primeiro: voz efetiva, efeitos e trilha relativos à voz (loudness medida, BS.1770)
+    let mix = null;
+    try { mix = require('./mix-check').timelineMix(id, timeline); issues.push(...mix.issues); } catch {}
+    // 9. Tempo de leitura medido nos renders das composições/mundos (texto que some antes de dar para ler)
+    try { const rd = require('./creative-engine').creativeEngine.timelineReadability(id); if (rd) issues.push(...rd.issues); } catch {}
+    // 10. Clipe de composição tocando um render antigo (houve render novo, mas o clipe não foi atualizado)
+    try {
+      const { creativeEngine } = require('./creative-engine');
+      for (const c of timeline.clips.filter(x => x.compositionId)) {
+        let spec = null; try { spec = creativeEngine.get(id, c.compositionId); } catch {}
+        if (spec?.renderedMediaName && c.mediaName && spec.renderedMediaName !== c.mediaName) issues.push({ severity: 'warning', code: 'COMPOSITION_CLIP_OUTDATED', category: 'timeline', clipId: c.id, timeRange: [r2(c.start), r2(c.start + c.duration)], message: `O clipe usa um render antigo de "${c.compositionId}" (${c.mediaName}); o render atual é ${spec.renderedMediaName}. Revise e atualize (creative_composition action=review + refresh) antes de exportar.` });
+      }
+    } catch {}
+
     issues.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || (a.timeRange?.[0] ?? 0) - (b.timeRange?.[0] ?? 0));
     const errorCount = issues.filter(i => i.severity === 'error').length;
     const warningCount = issues.filter(i => i.severity === 'warning').length;
@@ -554,6 +574,10 @@ class QAService {
     if (integratedLufs !== null && integratedLufs > -9) issues.push({ severity: 'warning', code: 'EXPORT_TOO_LOUD', category: 'audio', timeRange: tr(0, probeInfo.duration || 0), message: `Volume integrado de ${integratedLufs} LUFS: excessivo (plataformas normalizam em torno de -14 LUFS).` });
     if (integratedLufs !== null && integratedLufs < -30 && integratedLufs > -70) issues.push({ severity: 'warning', code: 'EXPORT_TOO_QUIET', category: 'audio', timeRange: tr(0, probeInfo.duration || 0), message: `Volume integrado de ${integratedLufs} LUFS: muito baixo.` });
 
+    // o que realmente se ouve: picos do arquivo acima do nível típico da fala
+    let exportMix = null;
+    if (probeInfo.audio && !analysisFailed) { try { exportMix = require('./mix-check').exportSpikes(id, targetFile, { offset, tl: timeline }); if (exportMix) issues.push(...exportMix.issues); } catch {} }
+
     const timelineQa = await this.analyzeProject(id);
     const allIssues = [...issues, ...timelineQa.issues].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || (a.timeRange?.[0] ?? 0) - (b.timeRange?.[0] ?? 0));
     const blockingErrors = allIssues.filter(i => i.severity === 'error');
@@ -574,7 +598,7 @@ class QAService {
       validVideo: Boolean(probeInfo.duration > 0 && probeInfo.video),
       disclaimer: timelineQa.disclaimer,
       exportProbe: { ...probeInfo, bytes },
-      exportAudio: { integratedLufs, truePeakDbfs, silentIntervals },
+      exportAudio: { integratedLufs, truePeakDbfs, silentIntervals, speechMomentaryMedianLufs: exportMix?.speechMomentaryMedianLufs ?? null, spikes: exportMix?.spikes || [] },
       blackIntervals,
       sampleFrames,
       metrics: { ...timelineQa.metrics, errorCount: blockingErrors.length, warningCount: allIssues.filter(i => i.severity === 'warning').length },

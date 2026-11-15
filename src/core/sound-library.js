@@ -351,6 +351,148 @@ function musicBed({ dur = 90, bpm = 72, chords, drums = false, arp = false, dron
 
 /* ------------------------------------------------------------------ catálogo */
 
+
+/* ---------------------------------------------- kit moderno (Shorts/retenção): graves, cortes e interface */
+
+const sat = (x, drive) => Math.tanh(x * drive) / Math.tanh(drive);
+
+/** Sub-drop: seno que despenca (90→30 Hz) com saturação leve — "peso" sob títulos e viradas. */
+function subDrop({ dur = 1.8, f0 = 92, f1 = 30, drive = 2.2, seed = 61 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed); const lp = onePoleLP();
+  let ph = 0;
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    ph += (f1 + (f0 - f1) * expDecay(t, 0.32)) / SR;
+    const env = Math.min(1, t / 0.004) * expDecay(t, dur * 0.42);
+    const click = lp(rnd() * 2 - 1, 0.35) * expDecay(t, 0.006) * 0.8;
+    b.add(i, sat(fsin(ph) * env, drive) * 0.95 + click, 0);
+  }
+  return normalize(b, -2);
+}
+
+/** Boom de trailer: impacto grave saturado + ruído de corpo + cauda longa. */
+function bassBoom({ dur = 2.6, seed = 63 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed); const lp = onePoleLP(); const lp2 = onePoleLP();
+  let ph = 0;
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    ph += (38 + 120 * expDecay(t, 0.05)) / SR;
+    const sub = sat(fsin(ph) * expDecay(t, 0.55), 3) * Math.min(1, t / 0.002);
+    const body = lp(rnd() * 2 - 1, 0.05) * expDecay(t, 0.18) * 2.2;
+    const crack = lp2(rnd() * 2 - 1, 0.6) * expDecay(t, 0.012) * 0.7;
+    b.add(i, sub + body + crack, (rnd() - 0.5) * 0.1);
+  }
+  return normalize(reverb(b, 0.32, 1.5), -2);
+}
+
+/** Soco curto e seco (kick + estalo): texto que "bate" na tela, contador que trava. */
+function punch({ dur = 0.5, seed = 65 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed); const hp = svf();
+  let ph = 0;
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    ph += (55 + 180 * expDecay(t, 0.025)) / SR;
+    const kick = sat(fsin(ph) * expDecay(t, 0.11), 2.5);
+    const snap = hp(rnd() * 2 - 1, 2500, 0.8).high * expDecay(t, 0.018) * 0.9;
+    b.add(i, kick + snap, 0);
+  }
+  return normalize(reverb(b, 0.08, 0.6), -2);
+}
+
+/** Swell reverso: sopro que cresce e corta seco no ponto (o "sugar" antes de uma revelação). */
+function reverseSwell({ dur = 1.6, seed = 67 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed); const flt = svf(); const flt2 = svf();
+  for (let i = 0; i < b.n; i++) {
+    const p = i / b.n;
+    const env = Math.pow(p, 3.2) * (p > 0.985 ? (1 - p) / 0.015 : 1);
+    const n = rnd() * 2 - 1;
+    const v = flt(n, 400 + 7000 * p * p, 1.2).band * 0.9 + flt2(n, 9000, 0.9).high * 0.25 * p;
+    b.add(i, v * env, Math.sin(p * 9) * 0.4 * p);
+  }
+  return normalize(b, -3);
+}
+
+/** Swipe curto e brilhante: cortes rápidos, cards deslizando, troca de palavra. */
+function swipe({ dur = 0.24, f0 = 1800, f1 = 7500, seed = 69, dir = 1 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed); const flt = svf();
+  for (let i = 0; i < b.n; i++) {
+    const p = i / b.n;
+    const env = Math.pow(bell(Math.pow(p, 0.55)), 1.3);
+    const v = flt(rnd() * 2 - 1, f0 + (f1 - f0) * p, 1.6).band;
+    b.add(i, v * env, dir * (-0.8 + 1.6 * p));
+  }
+  return normalize(b, -4);
+}
+
+/** Glitch digital: blocos de sample-and-hold, bitcrush e repetições (stutter). */
+function glitch({ dur = 0.45, seed = 71 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed);
+  let i = 0;
+  while (i < b.n) {
+    const len = Math.round(SR * (0.012 + rnd() * 0.05));
+    const kind = rnd(); const f = 120 + rnd() * 2400; const hold = 4 + Math.floor(rnd() * 40); const bits = 3 + Math.floor(rnd() * 4);
+    const gate = rnd() < 0.18 ? 0 : 1; const pan = (rnd() - 0.5) * 1.4;
+    const reps = rnd() < 0.35 ? 2 + Math.floor(rnd() * 3) : 1;
+    const seg = new Float32Array(len); let held = 0;
+    for (let k = 0; k < len; k++) {
+      if (k % hold === 0) held = kind < 0.4 ? rnd() * 2 - 1 : kind < 0.75 ? Math.sign(fsin((k * f) / SR)) : fsin((k * f) / SR);
+      const q = Math.pow(2, bits); seg[k] = Math.round(held * q) / q * gate;
+    }
+    for (let r = 0; r < reps && i < b.n; r++) for (let k = 0; k < len && i < b.n; k++, i++) b.add(i, seg[k] * (1 - (r * 0.18)) * Math.min(1, k / 30, (len - k) / 30), pan);
+  }
+  return normalize(b, -5);
+}
+
+/** Rajada de digitação: teclas mecânicas em ritmo humano (prompt sendo escrito). */
+function typing({ dur = 1.4, rate = 13, seed = 73 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed);
+  let t = 0.01;
+  while (t < dur - 0.08) {
+    const i0 = Math.round(t * SR); const tone = 2200 + rnd() * 2600; const amp = 0.55 + rnd() * 0.45; const hp = svf(); const pan = (rnd() - 0.5) * 0.5;
+    for (let k = 0; k < SR * 0.05; k++) {
+      const tt = k / SR;
+      const v = hp(rnd() * 2 - 1, tone, 1.4).band * expDecay(tt, 0.006) + fsin((tt * 180)) * expDecay(tt, 0.012) * 0.35;
+      b.add(i0 + k, v * amp, pan);
+    }
+    t += (1 / rate) * (0.55 + rnd() * 0.9) + (rnd() < 0.1 ? 0.12 : 0);
+  }
+  return normalize(reverb(b, 0.06, 0.5), -6);
+}
+
+/** Obturador: dois estalos mecânicos (print, "foto" de tela, congelamento de quadro). */
+function shutter({ dur = 0.32, seed = 75 }) {
+  const b = new Buf(dur); const rnd = mulberry32(seed); const f1 = svf(); const f2 = svf();
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const a = f1(rnd() * 2 - 1, 3200, 1.2).band * expDecay(t, 0.008);
+    const t2 = t - 0.065; const c = t2 > 0 ? f2(rnd() * 2 - 1, 2100, 1.4).band * expDecay(t2, 0.014) * 0.85 : 0;
+    b.add(i, a + c, 0);
+  }
+  return normalize(reverb(b, 0.08, 0.5), -4);
+}
+
+/** Notificação suave (marimba de duas notas): mensagem, conquista, item desbloqueado. */
+function notify({ dur = 0.9, f1 = 880, f2 = 1318.5 }) {
+  const b = new Buf(dur);
+  for (let i = 0; i < b.n; i++) {
+    const t = i / SR;
+    const n1 = (fsin(t * f1) + fsin(t * f1 * 3.98) * 0.18) * expDecay(t, 0.16) * Math.min(1, t / 0.002);
+    const t2 = t - 0.11; const n2 = t2 > 0 ? (fsin(t2 * f2) + fsin(t2 * f2 * 3.98) * 0.18) * expDecay(t2, 0.22) * Math.min(1, t2 / 0.002) : 0;
+    b.add(i, n1 * 0.7 + n2, 0.15);
+  }
+  return normalize(reverb(b, 0.14, 0.7), -5);
+}
+
+/** Whoosh que termina em impacto (transição completa: movimento + chegada). Pico em ~0,55 s. */
+function whooshHit({ seed = 77 }) {
+  const w = whoosh({ dur: 0.6, f0: 400, f1: 5200, f2: 2600, q: 1.2, seed, air: 0.7 });
+  const h = punch({ dur: 0.9, seed: seed + 1 });
+  const b = new Buf(1.4); const at = Math.round(0.52 * SR);
+  for (let i = 0; i < w.n; i++) { b.L[i] += w.L[i] * 0.8; b.R[i] += w.R[i] * 0.8; }
+  for (let i = 0; i < h.n && at + i < b.n; i++) { b.L[at + i] += h.L[i]; b.R[at + i] += h.R[i]; }
+  return normalize(b, -2);
+}
+
 const CATALOG = [
   { id: 'whoosh-soft', category: 'whoosh', intensity: 2, duration: 0.75, use: 'Movimento espacial real na tela (slide, entrada de cartão, troca de cena). Discreto.', build: () => whoosh({ dur: 0.75, f0: 350, f1: 2600, f2: 700, seed: 7 }) },
   { id: 'whoosh-fast', category: 'whoosh', intensity: 3, duration: 0.45, use: 'Whip/transição rápida ou entrada enérgica de título.', build: () => whoosh({ dur: 0.45, f0: 500, f1: 4200, f2: 1200, q: 1.1, seed: 8 }) },
@@ -368,6 +510,23 @@ const CATALOG = [
   { id: 'chime-warm', category: 'chime', intensity: 2, duration: 2, use: 'Confirmação positiva, resultado alcançado.', build: () => chime({ seed: 19 }) },
   { id: 'confirm-tone', category: 'chime', intensity: 1, duration: 0.7, use: 'Check/acerto curto; marca de "certo" em comparações.', build: () => twoTone({}) },
   { id: 'stop-dry', category: 'ui', intensity: 2, duration: 0.3, use: 'Marca de "errado"/X, interrupção seca.', build: () => tap({ dur: 0.3, freqs: [180, 420], decay: 0.05, noise: 0.5, seed: 21, body: 1.2 }) },
+  // kit moderno: graves, cortes rápidos e interface para Shorts e vídeos de alta retenção
+  { id: 'sub-drop', category: 'impact', intensity: 3, duration: 1.8, use: 'Sub-drop: peso grave sob a virada principal, título que entra ou mudança de bloco. Sentido mais que ouvido; 2–4 por Short.', build: () => subDrop({}) },
+  { id: 'sub-drop-short', category: 'impact', intensity: 2, duration: 0.9, use: 'Sub-drop curto para viradas menores (alterne com sub-drop).', build: () => subDrop({ dur: 0.9, f0: 110, f1: 40, seed: 62 }) },
+  { id: 'bass-boom', category: 'impact', intensity: 4, duration: 2.6, use: 'Boom de trailer: a grande revelação / payoff. No máximo 1 por vídeo curto.', build: () => bassBoom({}) },
+  { id: 'punch-hit', category: 'impact', intensity: 3, duration: 0.5, use: 'Soco seco: palavra ou número que bate na tela, contador que trava, corte no beat.', build: () => punch({}) },
+  { id: 'punch-hit-2', category: 'impact', intensity: 3, duration: 0.5, use: 'Variação do soco seco (alterne para não repetir).', build: () => punch({ seed: 66 }) },
+  { id: 'reverse-swell', category: 'riser', intensity: 3, duration: 1.6, use: 'Sugada reversa que corta seco no fim: alinhe o FIM no corte/revelação (pico no final).', build: () => reverseSwell({}) },
+  { id: 'reverse-swell-short', category: 'riser', intensity: 2, duration: 0.8, use: 'Sugada reversa curta antes de uma palavra-chave.', build: () => reverseSwell({ dur: 0.8, seed: 68 }) },
+  { id: 'swipe-short', category: 'whoosh', intensity: 2, duration: 0.24, use: 'Swipe curto e brilhante: corte rápido, card deslizando, troca de palavra.', build: () => swipe({}) },
+  { id: 'swipe-short-2', category: 'whoosh', intensity: 2, duration: 0.24, use: 'Swipe curto na direção oposta (alterne com swipe-short).', build: () => swipe({ seed: 70, dir: -1, f0: 1400, f1: 6200 }) },
+  { id: 'whoosh-hit', category: 'whoosh', intensity: 3, duration: 1.4, use: 'Transição completa (movimento + chegada com soco). Use syncPeak: o pico é a chegada.', build: () => whooshHit({}) },
+  { id: 'glitch-stutter', category: 'glitch', intensity: 3, duration: 0.45, use: 'Glitch digital: erro na tela, falha, troca brusca de estado, interface corrompida.', build: () => glitch({}) },
+  { id: 'glitch-stutter-2', category: 'glitch', intensity: 2, duration: 0.3, use: 'Glitch curto (alterne com glitch-stutter).', build: () => glitch({ dur: 0.3, seed: 72 }) },
+  { id: 'typing-burst', category: 'click', intensity: 1, duration: 1.4, use: 'Digitação: prompt/código sendo escrito na tela (cubra só o trecho que digita).', build: () => typing({}) },
+  { id: 'typing-burst-short', category: 'click', intensity: 1, duration: 0.6, use: 'Digitação curta (algumas teclas).', build: () => typing({ dur: 0.6, seed: 74 }) },
+  { id: 'shutter', category: 'ui', intensity: 2, duration: 0.32, use: 'Obturador: print de tela, quadro congelado, "foto" de um resultado.', build: () => shutter({}) },
+  { id: 'notify-soft', category: 'chime', intensity: 1, duration: 0.9, use: 'Notificação suave: mensagem, conquista, item desbloqueado.', build: () => notify({}) },
   { id: 'ambience-room', category: 'ambience', intensity: 1, duration: 30, variableDuration: true, use: 'Tom de sala sob B-roll sem som ou para colar cortes secos.', build: d => ambience({ dur: d || 30, kind: 'room' }) },
   { id: 'ambience-air', category: 'ambience', intensity: 1, duration: 30, variableDuration: true, use: 'Ar/externo suave sob planos abertos.', build: d => ambience({ dur: d || 30, kind: 'air', seed: 31 }) },
   { id: 'bed-calm', category: 'music', mood: 'calm', bpm: 72, intensity: 1, duration: 90, variableDuration: true, use: 'Fundo calmo para explicações e métodos (pads + arpejo leve).', build: d => musicBed({ dur: d || 90, bpm: 72, chords: [[57, 60, 64, 67], [53, 57, 60, 64], [48, 52, 55, 59], [55, 59, 62, 64]], arp: true, seed: 29 }) },

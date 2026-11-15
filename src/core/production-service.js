@@ -252,7 +252,7 @@ class ProductionService {
 
     let phase;
     let next;
-    if (!overview.mediaCount) { phase = 'empty'; next = 'Importe gravações com media_import.'; }
+    if (!overview.mediaCount) { phase = 'empty'; next = 'Comece com um roteiro: voice_models status → voice_narration generate → insert → align; ou importe gravações com media_import. Nenhuma gravação própria é obrigatória.'; }
     else if (overview.status === 'running') { phase = 'analyzing'; next = 'Acompanhe com media_get_analysis_status até concluir.'; }
     else if (overview.status !== 'ready') { phase = 'needs_analysis'; next = 'Chame media_analyze_project (o que já foi analisado é reaproveitado).'; }
     else if (!plans.length) { phase = 'needs_plan'; next = 'Consulte media_list_segments / media_get_storyboard e crie o plano com creative_plan_create.'; }

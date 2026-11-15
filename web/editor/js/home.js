@@ -1043,6 +1043,7 @@ export function openExportPackageModal(project) {
   let estimate = null;
   let outputPath = '';
   let overwrite = false;
+  let includePrivateVoiceReferences = false;
   let exporting = false;
   let exportResult = null;
   let errorMsg = null;
@@ -1107,6 +1108,7 @@ export function openExportPackageModal(project) {
           mode,
           outputPath: outputPath.trim() || undefined,
           overwrite,
+          includePrivateVoiceReferences,
           client: 'web-ui'
         }
       });
@@ -1224,6 +1226,10 @@ export function openExportPackageModal(project) {
             onchange: e => { overwrite = e.target.checked; }
           }),
           h('span', {}, 'Sobrescrever arquivo se já existir no destino')
+        ),
+        h('label', { class: 'pm-check-row' },
+          h('input', { type: 'checkbox', checked: includePrivateVoiceReferences, disabled: exporting, onchange: e => { includePrivateVoiceReferences = e.target.checked; } }),
+          h('span', {}, 'Incluir referências privadas de clonagem de voz (somente com autorização para compartilhar)')
         )
       ),
       errorMsg ? h('div', { class: 'pm-alert err' }, errorMsg) : null

@@ -15,8 +15,9 @@ class AudioService {
     const waveform = await mediaService.generateWaveform(projectId, mediaName, 25);
     const silences = await mediaService.detectSilences(projectId, mediaName, { noiseDb: -32, minDuration: 0.3 });
 
-    let integratedLufs = -18.0;
-    let truePeakDbfs = -1.5;
+    let integratedLufs = null;
+    let truePeakDbfs = null;
+    let measurementError = null;
 
     try {
       const { stderr } = await runExecutable(
@@ -24,20 +25,21 @@ class AudioService {
         ['-hide_banner', '-nostats', '-i', filePath, '-af', 'ebur128=peak=true', '-f', 'null', '-'],
         { timeout: 60000 }
       );
-      const iMatch = /I:\s*(-?[0-9.]+)\s*LUFS/.exec(stderr);
-      const tpMatch = /Peak:\s*(-?[0-9.]+)\s*dBFS/.exec(stderr);
+      const iMatch = [...stderr.matchAll(/I:\s*(-?[0-9.]+)\s*LUFS/g)].pop();
+      const tpMatch = [...stderr.matchAll(/Peak:\s*(-?[0-9.]+)\s*dBFS/g)].pop();
       if (iMatch) integratedLufs = +iMatch[1];
       if (tpMatch) truePeakDbfs = +tpMatch[1];
-    } catch {}
+    } catch (e) { measurementError = e.message; }
 
     const report = {
       projectId,
       mediaName: path.basename(mediaName),
       integratedLufs,
       truePeakDbfs,
+      measurementError,
       maxPeakLinear: waveform.summary.maxPeak,
       avgPeakLinear: waveform.summary.avgPeak,
-      clippingDetected: truePeakDbfs > -0.2 || waveform.summary.maxPeak >= 0.995,
+      clippingDetected: (truePeakDbfs !== null && truePeakDbfs > -0.2) || waveform.summary.maxPeak >= 0.995,
       silenceCount: silences.silenceCount,
       totalSilenceDuration: silences.totalSilenceDuration,
       activeSpeechSegments: silences.activeSegments

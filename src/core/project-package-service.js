@@ -723,6 +723,12 @@ class ProjectPackageService {
         originalFileName: stripAbsolutePath(idxMeta.originalPath || idxMeta.displayName || cleanName),
         includedInPackage: Boolean(cleanMode === 'full' && disk)
       };
+      if (idxMeta.syntheticVoice) portableEntry.syntheticVoice = idxMeta.syntheticVoice;
+      if (idxMeta.privateVoiceReference) {
+        portableEntry.privateVoiceReference = true;
+        portableEntry.includedInPackage = planOptions.includePrivateVoiceReferences === true && portableEntry.includedInPackage;
+        rightsNotices.push({ mediaName: cleanName, included: portableEntry.includedInPackage, message: 'Referência privada de voz; excluída por padrão. Compartilhamento exige escolha explícita.' });
+      }
       const rights = soundRights[cleanName]?.rights;
       const restricted = rights && rights.redistribution === false;
       if (restricted) {
@@ -805,7 +811,7 @@ class ProjectPackageService {
       if (!fs.existsSync(dir)) return;
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, ent.name), rel = `${prefix}/${ent.name}`;
-          if (ent.isDirectory() && ['intelligence', 'depth', 'direction', 'professional-workflows', 'professional-speech'].includes(ent.name)) collectMetadata(full, rel);
+          if (ent.isDirectory() && ['intelligence', 'depth', 'direction', 'professional-workflows', 'professional-speech', 'narrations'].includes(ent.name)) collectMetadata(full, rel);
         if (!ent.isFile() || !ent.name.endsWith('.json') || ent.name === 'media-index.json' || /jobs|lease|request/i.test(ent.name)) continue;
         const data = readJsonSafe(full);
         if (!data || fs.statSync(full).size > MAX_SINGLE_METADATA_BYTES) continue;
@@ -1119,7 +1125,7 @@ class ProjectPackageService {
   exportProjectPackage(projectId, options = {}) {
     const cleanMode = options.mode === 'lightweight' ? 'lightweight' : 'full';
     const overwrite = Boolean(options.overwrite);
-    const plan = this._collectProjectExportPlan(projectId, cleanMode, { excludeRestricted: Boolean(options.excludeRestricted) });
+    const plan = this._collectProjectExportPlan(projectId, cleanMode, { excludeRestricted: options.excludeRestricted !== false, includePrivateVoiceReferences: options.includePrivateVoiceReferences === true });
 
     let outPath = String(options.outputPath || '').trim();
     if (!outPath) {

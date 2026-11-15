@@ -176,71 +176,8 @@ async function graphicsPreview(ids, profile) {
 }
 
 /** Operações de importação + clipes para sons da biblioteca. */
-async function placeSounds(pid, items, timeline) {
-  const tracks = new Set(timeline.tracks.map(t => t.id));
-  const ops = [];
-  const placed = [];
-  const media = await mediaService.listMedia(pid);
-  const voiceLufs = (() => {
-    const v = timeline.clips.filter(c => c.mediaName && (c.trackId === 'v1' || c.trackId === 'a1') && !c.audio?.muted).map(c => mi.loadRecord(pid, c.mediaName)?.audio?.loudness?.integratedLufs).filter(Number.isFinite).sort((a, b) => a - b);
-    return v.length ? v[v.length >> 1] : null;
-  })();
-  const profile = profileFor(pid);
-  const busy = {};
-  for (const c of timeline.clips) if (/^a3/.test(c.trackId)) (busy[c.trackId] = busy[c.trackId] || []).push([c.start, c.start + c.duration]);
-  for (const [i, it] of items.entries()) {
-    const snd = soundLibrary.getSound(it.soundId || it.library || it.id);
-    if (!snd) throw Object.assign(new Error(`Som inexistente na biblioteca: "${it.soundId}". Use sound_library_list.`), { code: 'SOUND_NOT_FOUND' });
-    let start = fin(it.start) ? +it.start : null;
-    if (it.atClip) {
-      const c = timeline.clips.find(x => x.id === it.atClip);
-      if (!c) throw new Error(`atClip "${it.atClip}" não existe na timeline.`);
-      start = it.align === 'end' ? c.start + c.duration : c.start;
-    }
-    if (it.atWord) {
-      const w = spokenAt(timeline, it.atWord, { after: fin(it.after) ? +it.after : 0, mediaName: it.mediaName });
-      if (!w) throw Object.assign(new Error(`"${it.atWord}" não é dito na timeline editada.`), { code: 'WORD_NOT_FOUND' });
-      start = w.time;
-    }
-    if (start === null) start = 0;
-    start += fin(it.offset) ? +it.offset : 0;
-    const music = snd.category === 'music';
-    const amb = snd.category === 'ambience';
-    const dur = snd.variableDuration ? clamp(Math.round(fin(it.duration) ? +it.duration : Math.ceil(timeline.duration - start) + 1), 5, 1200) : snd.duration;
-    const mat = soundLibrary.materializeSound(snd.id, { duration: dur });
-    const mediaName = soundLibrary.projectMediaName(snd.id, dur);
-    if (!media.some(m => m.name === mediaName)) await mediaService.importLocalMedia(pid, mat.file, { targetName: mediaName });
-    if (it.syncPeak && !snd.variableDuration) start -= soundLibrary.peakTime(snd.id) || 0;
-    let inPoint = 0;
-    if (start < 0) { inPoint = -start; start = 0; }
-    let length = (snd.variableDuration ? dur : snd.duration) - inPoint;
-    if ((music || amb) && it.fitToVideo !== false && timeline.duration > 0) length = Math.min(length, timeline.duration - start);
-    let volume = fin(it.volume) ? +it.volume : null;
-    let mixNote;
-    if (volume === null && music) {
-      const under = profile?.audio?.music?.levelUnderVoiceDb ?? 12;
-      const duck = Math.abs(timeline.settings.audioDucking?.reductionDb ?? profile?.audio?.music?.duckingDb ?? -12);
-      const ml = mat.loudness?.integratedLufs;
-      volume = Number.isFinite(ml) && Number.isFinite(voiceLufs) ? clamp(Math.pow(10, ((voiceLufs - under + duck) - ml) / 20), 0.02, 1.5) : 0.3;
-      if (Number.isFinite(ml) && Number.isFinite(voiceLufs)) mixNote = `voz ${voiceLufs} LUFS, trilha ${ml} LUFS, alvo ${under} dB abaixo com ducking de ${duck} dB`;
-    }
-    if (volume === null) volume = amb ? (profile?.audio?.ambience?.level ?? 0.12) : 0.5;
-    let trackId = it.trackId || (music ? 'a2' : amb ? 'amb1' : null);
-    if (!trackId) {
-      for (let lane = 0; lane < 6 && !trackId; lane++) {
-        const id = lane ? `a3${String.fromCharCode(97 + lane)}` : 'a3';
-        if (!(busy[id] || []).some(([a, b]) => start < b && a < start + length)) trackId = id;
-      }
-      trackId = trackId || 'a3f';
-      (busy[trackId] = busy[trackId] || []).push([start, start + length]);
-    }
-    if (!tracks.has(trackId)) { ops.push({ type: 'addTrack', trackId, kind: 'audio', name: trackId === 'amb1' ? 'Ambiente' : trackId === 'a2' ? 'Música' : `SFX ${trackId.slice(2).toUpperCase() || ''}`.trim() }); tracks.add(trackId); }
-    const clipId = it.clipId || `snd-${snd.id}-${Math.round(start * 1000)}`;
-    ops.push({ type: 'addMedia', clipId, mediaName, trackId, start: r3(start), duration: r3(length), inPoint: r3(inPoint), audio: { volume: r3(volume), fadeIn: fin(it.fadeIn) ? +it.fadeIn : music ? 1 : amb ? 1 : 0, fadeOut: fin(it.fadeOut) ? +it.fadeOut : music ? 2 : amb ? 1 : 0 }, label: `${music ? 'Música' : amb ? 'Ambiente' : 'SFX'} · ${snd.id}`, notes: [it.rationale, mixNote].filter(Boolean).join(' · ').slice(0, 300), pass: 'audio' });
-    placed.push({ index: i, clipId, soundId: snd.id, mediaName, trackId, start: r3(start), duration: r3(length), volume: r3(volume), mixNote });
-  }
-  if (placed.some(p => p.trackId === 'a2') && !timeline.settings.audioDucking?.enabled) ops.push({ type: 'configureDucking', enabled: true, reductionDb: profile?.audio?.music?.duckingDb ?? -12 });
-  return { ops, placed };
+function placeSounds(pid, items, timeline) {
+  return require('../../core/sound-placement').placeSounds(pid, items, timeline, { spokenAt, profile: profileFor(pid) });
 }
 
 async function executeDirectorTool(toolName, args = {}, { clientName, transport } = {}) {
@@ -340,15 +277,33 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport 
     }
 
     case 'sound_library_list': {
-      const items = soundLibrary.listSounds({ category: args.category, mood: args.mood, source: args.source, query: args.query, maxIntensity: args.maxIntensity, limit: args.limit });
-      return { ok: true, count: items.length, sounds: items, note: 'source=generated: sintetizado localmente (original). source=pack: gravação CC0 vendorizada (Kenney; crédito opcional). Varie entre ids da mesma categoria para não repetir o mesmo som. Coloque com sound_library_place (syncPeak alinha o pico ao instante) ou no plano: audio [{ library: "<id>", atItem|start, syncPeak }].' };
+      const limit = Number.isFinite(+args.limit) && +args.limit > 0 ? Math.min(400, +args.limit) : 120;
+      let items = args.source === 'local' ? [] : soundLibrary.listSounds({ category: args.category, mood: args.mood, source: args.source, query: args.query, maxIntensity: args.maxIntensity });
+      // bibliotecas locais autorizadas (ex.: Sonniss importado pelo usuário): mesmo catálogo, com licença e medições
+      if (!args.source || args.source === 'local') {
+        const norm = v => String(v || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        const cats = args.category ? String(args.category).split(',').map(x => x.trim()) : null;
+        const terms = args.query ? norm(args.query).split(/\s+/).filter(Boolean) : [];
+        const local = require('../../core/sound-design-service').soundDesignService.localSounds()
+          .filter(x => (!cats || cats.includes(x.category) || cats.includes(x.role)) && terms.every(t => norm(`${x.name} ${x.category} ${x.role} ${x.context}`).includes(t)))
+          .sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0))
+          .map(x => ({ id: x.id, category: x.category, role: x.role, duration: Math.round(x.durationMs) / 1000, hit: Math.round(x.hitMs) / 1000, name: x.name, use: x.context, source: 'local', library: x.libraryName, license: x.rights?.license?.split(' — ')[0], redistribution: x.rights?.redistribution, momentaryMaxLufs: x.analysis?.momentaryMaxLufs, attackMs: x.analysis?.attackMs, tailMs: x.analysis?.tailMs, brightness: x.analysis?.brightness, quality: x.quality }));
+        items = [...local, ...items]; // gravações profissionais primeiro
+      }
+      items = items.slice(0, limit);
+      return { ok: true, count: items.length, sounds: items, levels: 'O nível é automático: alvo do papel (impact −3, boom/drop −4, whoosh/riser −7, glitch −8, chime −9, pop/ui −10, click −12, typing −14 dB) relativo à voz; use "level" para deslocar.', note: 'source=generated: sintetizado localmente (original). source=pack: gravação CC0 vendorizada (Kenney; crédito opcional). Varie entre ids da mesma categoria para não repetir o mesmo som. Coloque com sound_library_place (syncPeak alinha o pico ao instante) ou no plano: audio [{ library: "<id>", atItem|start, syncPeak }].' };
     }
 
     case 'sound_library_place': {
       const timeline = timelineEngine.getTimeline(pid);
-      const { ops, placed } = await placeSounds(pid, args.items || [], timeline);
+      const { ops, placed, warnings } = await placeSounds(pid, args.items || [], timeline);
       const res = timelineEngine.applyOperations(pid, ops, { expectedRevision: args.expectedRevision, summary: `${placed.length} som(ns) da biblioteca`, client: clientName, transport, tool: 'sound_library_place' });
-      return { ok: true, placed, previousRevision: res.previousRevision, revision: res.revision, next: 'Confira o nível com review_get_evidence (include: ["audio"]).' };
+      return { ok: true, placed, warnings: warnings.length ? warnings : undefined, previousRevision: res.previousRevision, revision: res.revision, next: 'Níveis relativos à voz atual. Antes de exportar rode audio_balance (preset do formato): leva a voz ao alvo e move trilha e efeitos junto.' };
+    }
+
+    case 'audio_balance': {
+      const r = await require('../../core/audio-balance').balance(pid, { preset: args.preset, voiceLufs: args.voiceLufs, music: args.music, effects: args.effects, master: args.master, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision, client: clientName, transport });
+      return r;
     }
 
     case 'review_get_evidence': {

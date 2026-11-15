@@ -60,18 +60,28 @@ const DIRECTOR_TOOL_DEFINITIONS = [
     expectedRevision: { type: 'string' }
   }, ['items']),
 
-  def('sound_library_list', 'Biblioteca sonora local: (1) sons sintetizados no próprio computador (originais) — trilhas de fundo com BPM/clima e duração ajustável, whooshes, risers, ambientes; (2) gravações reais CC0 vendorizadas (Kenney: cliques, switches, ticks, pops, confirmações, erros, glitches, ~130 impactos de materiais e 85 vinhetas curtas). Cada som traz categoria, intensidade, duração, uso recomendado, origem e licença. Filtre por category, source (generated|pack) ou query (texto). Nunca invente arquivos: use os ids daqui.', {
+  def('sound_library_list', 'Biblioteca sonora local: (1) sons sintetizados no próprio computador (originais) — trilhas de fundo com BPM/clima e duração ajustável, whooshes, risers, ambientes; (2) gravações reais CC0 vendorizadas (Kenney: cliques, switches, ticks, pops, confirmações, erros, glitches, ~130 impactos de materiais e 85 vinhetas curtas). (3) bibliotecas profissionais importadas pelo usuário (ex.: Sonniss GDC — sound_design action=sources), listadas primeiro, com papel (role), medição BS.1770 (momentaryMaxLufs, ataque, cauda) e qualidade. Cada som traz categoria, intensidade, duração, uso recomendado, origem e licença. Filtre por category, source (generated|pack|local) ou query (texto). Nunca invente arquivos: use os ids daqui.', {
     category: { type: 'string', description: 'Uma ou mais (vírgula): music, jingle, whoosh, tap, click, tick, pop, impact, riser, chime, paper, ui, glitch, ambience' },
     mood: { type: 'string' },
-    source: { type: 'string', enum: ['generated', 'pack'] },
+    source: { type: 'string', enum: ['generated', 'pack', 'local'] },
     query: { type: 'string', description: 'Busca textual no id/uso (ex.: "metal", "erro", "8-bit", "contador")' },
     maxIntensity: { type: 'number', minimum: 1, maximum: 4 },
     limit: { type: 'number', minimum: 1, maximum: 400 }
   }, [], false),
-  def('sound_library_place', 'Coloca sons da biblioteca na timeline em lote (uma transação): gera o arquivo localmente, importa como mídia do projeto e cria os clipes. Item: { soundId, start | atClip (+ align: start|end, offset), duration (trilhas/ambientes), volume (música: automático a partir da voz), syncPeak (alinha o pico do efeito ao instante), fadeIn, fadeOut, trackId, clipId }. Efeitos simultâneos vão para faixas separadas; música entra na faixa de música com ducking.', {
+  def('sound_library_place', 'Coloca sons da biblioteca na timeline em lote (uma transação): gera o arquivo localmente, importa como mídia do projeto e cria os clipes. Item: { soundId, start | atClip (+ align: start|end, offset), duration (trilhas/ambientes), syncPeak (alinha o pico do efeito ao instante), level (dB relativo ao alvo do papel; padrão 0), role (impact|boom|drop|whoosh|swipe|riser|glitch|pop|tap|click|ui|chime|paper|typing|...; padrão: detectado), maxDuration, fadeIn, fadeOut, trackId, clipId }. O VOLUME É AUTOMÁTICO: cada efeito é medido (loudness momentânea) e posicionado abaixo da voz pelo papel (impactos −3 dB, whooshes −7, cliques −12…; −3 dB a mais sobre palavras). "volume" manual só em último caso — avisa se passar da voz. Efeitos simultâneos vão para faixas separadas; música entra na faixa de música com ducking.', {
     items: { type: 'array', items: { type: 'object' } },
     expectedRevision: { type: 'string' }
   }, ['items']),
+
+  def('audio_balance', 'Mixagem com a voz em primeiro lugar, numa transação: mede a loudness real (BS.1770) de cada clipe de voz, música e efeito; nivela cada trecho de voz ao alvo do preset; reposiciona trilha (abaixo da voz, com ducking), ambiente e cada efeito pelo papel (impacto, whoosh, clique…) relativo à voz; liga normalização do master (LUFS/true peak do preset). Clipes com audio.levelLocked e, para agentes, trechos protegidos não são alterados. Rode depois de inserir narração/sons e antes de exportar; dryRun mostra as mudanças.', {
+    preset: { type: 'string', enum: ['shorts', 'youtube', 'podcast', 'cinematic'], description: 'shorts: voz −16, master −14 LUFS; youtube: voz −17, master −14; podcast: voz −18, master −16; cinematic: voz −20, master −16' },
+    voiceLufs: { type: 'number', description: 'Alvo da voz (sobrepõe o preset)' },
+    music: { type: 'boolean', description: 'Ajustar trilha (padrão true)' },
+    effects: { type: 'boolean', description: 'Ajustar efeitos (padrão true)' },
+    master: { type: 'boolean', description: 'Ligar normalização do master (padrão true)' },
+    dryRun: { type: 'boolean' },
+    expectedRevision: { type: 'string' }
+  }),
 
   def('review_get_evidence', 'Passagem E (revisão): evidência objetiva da edição atual, sem renderizar o vídeo. Editorial: transcrição como ficou após os cortes, cada corte com as palavras dos dois lados, cortes dentro de palavras, trechos repetidos, silêncios, hesitações que sobraram, ritmo dos planos contra o perfil. Visual: componentes, densidade, câmera, transições, legendas (velocidade de leitura, cobertura). Áudio: voz (LUFS), música abaixo da voz (dB, com ducking), efeitos alinhados ao que aparece, densidade. frames=true anexa uma folha com quadros logo antes/depois dos cortes. A avaliação subjetiva é sua: use isto + render_frame/render_preview.', {
     include: { type: 'array', items: { type: 'string', enum: ['editorial', 'visual', 'audio'] } },
@@ -93,6 +103,7 @@ const DIRECTOR_TOOL_SCOPES = {
   graphics_add: 'edit',
   sound_library_list: 'read',
   sound_library_place: 'edit',
+  audio_balance: 'edit',
   review_get_evidence: 'read'
 };
 

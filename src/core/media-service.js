@@ -131,6 +131,10 @@ class MediaService {
   noteContentChange(projectId, mediaName, from, to) {
     const paths = storage.projectPaths(projectId), base = path.basename(mediaName);
     const derived = [this.proxyPath(projectId, mediaName), path.join(paths.proxies, `${mediaName}.waveform.json`), path.join(paths.analysis, `${mediaName}.silences.json`), path.join(paths.analysis, `${mediaName}.scenes.json`)];
+    // Word timestamps are acoustic evidence from the previous bytes. Keep manual
+    // transcript corrections, but never let automatic Whisper caches survive a
+    // regenerated narration or another in-place media replacement.
+    try { for (const name of fs.readdirSync(paths.analysis)) if (name.startsWith(`${base}.whisper.`) && name.endsWith('.json')) derived.push(path.join(paths.analysis, name)); } catch {}
     try { const td = path.join(paths.proxies, 'thumbs'); for (const f of fs.readdirSync(td)) if (f === `${base}.jpg` || f.startsWith(`${base}.strip.`)) derived.push(path.join(td, f)); } catch {}
     const removed = [];
     for (const f of derived) { try { if (fs.existsSync(f)) { fs.rmSync(f, { force: true }); removed.push(path.basename(f)); } } catch {} }

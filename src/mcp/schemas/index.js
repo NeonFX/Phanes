@@ -220,7 +220,8 @@ const TOOL_DEFINITIONS = [
         mode: { type: 'string', enum: ['full', 'lightweight'], description: 'full inclui mídias originais; lightweight mantém metadados e hashes para reconexão.' },
         outputPath: { type: 'string', description: 'Caminho .zip de destino (opcional; padrão na pasta de exportações).' },
         overwrite: { type: 'boolean' },
-        excludeRestricted: { type: 'boolean', description: 'Deixa fora sons de bibliotecas licenciadas sem direito de redistribuição (rightsNotices lista quais).' }
+        excludeRestricted: { type: 'boolean', description: 'Deixa fora sons de bibliotecas licenciadas sem direito de redistribuição (rightsNotices lista quais).' },
+        includePrivateVoiceReferences: { type: 'boolean', description: 'Somente com escolha explícita do usuário: incluir referências privadas de clonagem. Padrão false; não inferir autorização de exportar o projeto.' }
       }
     }
   },
@@ -1064,7 +1065,9 @@ for (const t of TOOL_DEFINITIONS) {
 
 // Profundidade com apresentador, efeitos, sound design e direção por cena (respostas já compactas).
 TOOL_DEFINITIONS.push(...require('./depth').DEPTH_TOOL_DEFINITIONS);
+TOOL_DEFINITIONS.push(...require('./voice').VOICE_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./workflow').WORKFLOW_TOOL_DEFINITIONS);
+TOOL_DEFINITIONS.push(...require('./direction').DIRECTION_TOOL_DEFINITIONS);
 
 module.exports = {
   TOOL_DEFINITIONS

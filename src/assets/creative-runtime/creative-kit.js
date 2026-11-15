@@ -62,6 +62,24 @@ export function spring(dt, { stiffness = 170, damping = 18, mass = 1 } = {}) {
 const easeOf = e => typeof e === 'function' ? e : Array.isArray(e) ? bezier(...e) : ease[e] || ease.inOutCubic;
 /** janela com easing: 0 antes de at, 1 depois de at+dur */
 export const win = (t, at, dur, e = 'outCubic') => easeOf(e)(seg(t, at, at + dur));
+
+/* ---------------- tempo de leitura ----------------
+ * O render mede quanto tempo cada texto fica legível (readability.items, código TEXT_TOO_FAST).
+ * Use hold() para que um texto nunca saia antes de dar tempo de ler: ~200 palavras/min + tempo para o
+ * olho achar o texto; menos quando o texto repete a fala do momento (spoken). */
+const foldWords = text => String(text || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).length;
+/** Segundos mínimos de leitura de um texto (ou de n palavras). */
+export function readTime(text, { spoken = false } = {}) {
+  const n = typeof text === 'number' ? text : foldWords(text);
+  return spoken ? Math.min(2.5, Math.max(0.45, 0.25 + n / 5)) : Math.min(4.5, Math.max(0.8, 0.45 + n / 3.3));
+}
+/** Instante mínimo em que um texto que entra em `at` pode começar a sair. */
+export const readEnd = (at, text, { inDur = .25, spoken = false, min = 0 } = {}) => at + inDur + Math.max(min, readTime(text, { spoken }));
+/** Opacidade 0..1 de um texto que entra em `at` e fica pelo menos o tempo de leitura (ou até `until`, se maior). */
+export function hold(t, at, text, { inDur = .25, outDur = .2, until = null, spoken = false, min = 0, e = 'outCubic' } = {}) {
+  const end = Math.max(until ?? -Infinity, readEnd(at, text, { inDur, spoken, min }));
+  return win(t, at, inDur, e) * (1 - win(t, end, outDur, 'inQuad'));
+}
 /**
  * Trilha de keyframes: keys = [{ t, v, e? }] ou [[t, v, e?]]; v número ou array (posição, cor, câmera).
  * e = nome do easing, [x1,y1,x2,y2] ou função, aplicado no trecho que TERMINA nesse keyframe.
@@ -83,6 +101,39 @@ const fold = s => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLo
 export const context = () => window.__creativeContext || { words: [], markers: [], timeOffset: 0 };
 /** relógio do mundo: t local + timeOffset (várias composições compartilham um mundo contínuo) */
 export const worldTime = t => t + (context().timeOffset || 0);
+/* ---------------- mundo persistente (creative_world): objetos e estados entre planos ---------------- */
+/** descrição do mundo deste plano: { id, shotId, from, to, objects:[{id,description,roles}], state } ou null */
+export const world = () => context().world || null;
+/** plano atual: { id, from, to } (tempo do mundo) ou null */
+export const shot = () => { const w = world(); return w ? { id: w.shotId, from: w.from, to: w.to } : null; };
+/**
+ * Estado compartilhado ao longo do tempo do MUNDO. keys = [{ at, ...props }] (ordenado por at).
+ * Números são interpolados (easing por chave: e), demais valores mudam no instante `at`.
+ * Ex.: stateAt(world().state.chart, worldTime(t)) → { value: 42, label: 'Mar' }.
+ * Assim um gráfico/objeto evolui com a história e cada plano mostra o estado correto.
+ */
+export function stateAt(keys, wt, dur = .6) {
+  if (!Array.isArray(keys) || !keys.length) return {};
+  let prev = keys[0];
+  if (wt <= prev.at) return { ...prev };
+  for (let i = 1; i < keys.length; i++) {
+    const k = keys[i];
+    if (wt < k.at) return { ...prev };
+    const d = k.dur ?? dur, p = d > 0 ? easeOf(k.e)(seg(wt, k.at, k.at + d)) : 1, out = { ...k };
+    for (const key of Object.keys(k)) if (typeof k[key] === 'number' && typeof prev[key] === 'number' && !['at', 'dur'].includes(key)) out[key] = lerp(prev[key], k[key], p);
+    if (p < 1 && wt < k.at + d) { prev = out; if (i === keys.length - 1 || wt < keys[i + 1].at) return out; continue; }
+    prev = out;
+  }
+  return { ...prev };
+}
+/** papel atual de um objeto persistente (roles:[{at, meaning}]) no tempo do mundo */
+export function roleOf(objectId, wt) {
+  const o = (world()?.objects || []).find(x => x.id === objectId);
+  if (!o?.roles?.length) return null;
+  let cur = null; for (const r of o.roles) if (wt >= r.at) cur = r;
+  return cur;
+}
+
 /** palavras sincronizadas (tempo local da composição) */
 export const words = () => context().words || [];
 /** índice da palavra falada em t (ou -1) */

@@ -257,7 +257,9 @@ function render() {
   }
 
   // marcadores
-  rulerEl.querySelectorAll('.marker').forEach(m => m.remove());
+  rulerEl.querySelectorAll('.marker, .prot-range').forEach(m => m.remove());
+  // trechos protegidos pelo usuário (Direção): faixa no topo da régua
+  for (const r of tl.protectedRanges || []) rulerEl.append(h('div', { class: `prot-range${r.grant && Date.parse(r.grant.until) > Date.now() ? ' granted' : ''}`, title: `Protegido: ${r.note || 'trecho aprovado'} (${r.start.toFixed(2)}–${r.end.toFixed(2)} s)`, style: { left: `${px(r.start)}px`, width: `${Math.max(2, px(r.end) - px(r.start))}px` } }));
   for (const m of tl.markers || []) {
     rulerEl.append(h('div', { class: 'marker', title: m.label, dataset: { marker: m.id }, style: { left: `${px(m.time)}px`, background: m.color || '#eeb879' } }));
   }

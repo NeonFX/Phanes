@@ -42,6 +42,22 @@ function sounds(health) {
     placement: ['music', 'ambience'].includes(s.category) ? 'background' : 'playhead',
     preview: { audio: `/api/sound-library/${encodeURIComponent(s.id)}/audio` },
     resolve: { tool: 'sound_library_place', args: { items: [{ soundId: s.id }] } }
+  })).concat(localSounds(health));
+}
+
+/** Sons das bibliotecas profissionais que o usuário importou (ex.: Sonniss GDC): ficam só nesta máquina. */
+function localSounds(health) {
+  let items = [];
+  try { items = require('./sound-design-service').soundDesignService.localSounds(); } catch (e) { health.sound.errors.push(`Bibliotecas locais: ${e.message}`); return []; }
+  return items.map(s => entry({
+    id: s.id, kind: 'sound', category: s.category, name: s.name, description: s.context,
+    tags: [s.category, s.role, 'local', s.libraryName].filter(Boolean), origin: s.libraryName || 'Biblioteca local',
+    sourceUrl: s.rights?.sourceUrl || null, license: s.rights?.license?.split(' — ')[0] || 'Licença do usuário', version: null,
+    availability: 'ready', duration: Math.round(s.durationMs) / 1000, variableDuration: false, intensity: Math.round((s.intensity || 0.5) * 4), bpm: null, mood: null,
+    pack: s.libraryName || null, source: 'local', role: s.role, quality: s.quality, redistribution: s.rights?.redistribution ?? false,
+    placement: ['music', 'ambience'].includes(s.category) ? 'background' : 'playhead',
+    preview: { audio: `/api/sound-library-local/audio?id=${encodeURIComponent(s.id)}` },
+    resolve: { tool: 'sound_library_place', args: { items: [{ soundId: s.id }] } }
   }));
 }
 
