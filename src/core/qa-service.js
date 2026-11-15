@@ -308,7 +308,7 @@ class QAService {
       for (let i = 1; i < list.length; i++) {
         const prev = list[i - 1], cur = list[i];
         const over = prev.start + prev.duration - cur.start;
-        if (over > 0.05) issues.push({ severity: 'error', code: 'CLIP_OVERLAP', category: 'continuity', clipId: cur.id, relatedClipId: prev.id, timeRange: [r2(cur.start), r2(cur.start + over)], message: `Os clipes "${prev.id}" e "${cur.id}" se sobrepõem por ${over.toFixed(2)}s na faixa ${track.id}; só um deles aparece/toca corretamente.`, suggestedOperation: { type: 'move', clipId: cur.id, start: r2(prev.start + prev.duration) } });
+        if (over > 0.05 && track.type !== 'audio') issues.push({ severity: 'error', code: 'CLIP_OVERLAP', category: 'continuity', clipId: cur.id, relatedClipId: prev.id, timeRange: [r2(cur.start), r2(cur.start + over)], message: `Os clipes "${prev.id}" e "${cur.id}" se sobrepõem por ${over.toFixed(2)}s na faixa ${track.id}; só um deles aparece/toca corretamente.`, suggestedOperation: { type: 'move', clipId: cur.id, start: r2(prev.start + prev.duration) } });
       }
     }
 
@@ -323,7 +323,7 @@ class QAService {
         const m = mediaMap.get(clip.mediaName);
         if (!m) {
           issues.push({ severity: 'error', code: 'MISSING_MEDIA_FILE', category: 'media', clipId: clip.id, timeRange: range, message: `O clipe "${clip.id}" referencia a mídia inexistente "${clip.mediaName}".` });
-        } else if (m.duration > 0 && !m.isImage && clip.outPoint > m.duration + 0.15) {
+        } else if (m.duration > 0 && !m.isImage && !clip.audio?.loop && clip.outPoint > m.duration + 0.15) {
           issues.push({ severity: 'warning', code: 'CLIP_EXCEEDS_SOURCE_DURATION', category: 'media', clipId: clip.id, timeRange: range, message: `O clipe "${clip.id}" termina em ${clip.outPoint.toFixed(2)}s na origem, mas "${clip.mediaName}" tem apenas ${m.duration.toFixed(2)}s.`, suggestedOperation: { type: 'trim', clipId: clip.id, duration: Math.max(0.2, Math.round((m.duration - clip.inPoint) * 1000) / 1000) } });
         }
       }
@@ -443,10 +443,15 @@ class QAService {
       exportFileName = job.outputName;
     }
     let target = null;
+    // Custom desktop destinations are validated when the render job is created.
+    // Resolve only that registered output, never a caller-supplied absolute path.
+    if (job?.outputPath && /\.mp4$/i.test(job.outputPath) && fs.existsSync(job.outputPath)) {
+      target = job.outputPath;
+    }
     if (exportFileName) {
       for (const dir of [paths.exports, paths.legacyOutputs]) {
         const candidate = path.join(dir, path.basename(exportFileName));
-        if (fs.existsSync(candidate)) { target = candidate; break; }
+        if (!target && fs.existsSync(candidate)) { target = candidate; break; }
       }
     } else if (fs.existsSync(paths.exports)) {
       const files = fs.readdirSync(paths.exports).filter(f => f.endsWith('.mp4'));

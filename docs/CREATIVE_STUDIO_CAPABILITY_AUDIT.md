@@ -230,3 +230,18 @@ Licença: MIT + "Pipeline Use Permission". Nenhuma skill foi "incorporada integr
 - `media/`: geração do material bruto.
 - `run.sh`: wrapper do cliente MCP externo (`scripts/mcp-agent-session.js`); os recibos estão em `agent-calls.json` de cada pasta.
 - `verify-creative.log` e `check.log`.
+
+
+## Adendo — implementação dos fundamentos profissionais (14/11/2026)
+
+Os problemas de FPS, J/L-cuts, PiP/rampas, música `fitToVideo` e portabilidade de inteligência/evidências foram tratados na implementação descrita em [PROFESSIONAL_EDITING_FUNDAMENTALS.md](PROFESSIONAL_EDITING_FUNDAMENTALS.md). As classificações acima registram o estado da auditoria anterior; este adendo substitui as pendências específicas abaixo.
+
+- **FPS:** oito taxas racionais, corte por frame e persistência; MP4 25 e 30000/1001 exercitados, este último com 300 frames exatos.
+- **J/L-cuts:** export com ambos no mesmo clipe, preservação dos handles e retranscrição das três frases completas no MP4.
+- **PiP/velocidade:** presets de enquadramento, borda/cantos/sombra e animação no compositor compartilhado; integral comum de rampa, split/trim, geração e acompanhamento de legendas.
+- **Áudio:** trilha curta em loop até o fim do overlay, roteamento por faixas e ganho mínimo no ducking; medição no AAC final de −10,29 dB de redução. Export narrado: −16,2 LUFS/−1,8 dBTP, sem silêncio ou preto inesperado.
+- **Pacotes:** manifesto v2 transporta inteligência, planos e evidências ativas; round-trip em outro armazenamento preservou transcrição sem reanálise e aprovação válida. Alterações no HTML ou render invalidaram a aprovação. Leve sem mídia exige nova revisão.
+- **Correção de transcrição:** revisão/bloqueios/ambiguidade validados antes da escrita, rollback em falha de I/O e controle na UI.
+- **Regressões:** portabilidade 9/9 e Creative Engine 10/10. Limitações de voz sintética, extremos de playback e reverse estão no relatório; não equivalem a homologação humana prolongada.
+
+O instalador foi reconstruído e o executável novo passou no smoke test com PATH mínimo. Cliques nativos cobriram projeto antigo, criação em 29,97, importação, PiP, áudio, reabertura e exportação; o MP4 exportado pela UI passou no QA final. A resolução do QA para destinos personalizados também foi corrigida. Consulte a seção Desktop do relatório de implementação para evidências e limites.

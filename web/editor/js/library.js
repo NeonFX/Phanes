@@ -176,7 +176,8 @@ function head(title, ...actions) { return h('div', { class: 'lib-head' }, h('b',
 function importNote() { return importMsg ? h('div', { class: 'note' }, importMsg) : null; }
 
 function mediaTab() {
-  const items = state.medias.filter(m => m.kind !== 'audio');
+  // máscaras de profundidade e fundos gerados são mídia derivada (geridas pelo efeito, não pelo usuário)
+  const items = state.medias.filter(m => m.kind !== 'audio' && !/^(matte|bgplate|evidence)_/i.test(m.name));
   const tabMissing = items.filter(isMissingMedia).length;
   const grid = h('div', { class: 'media-grid' }, items.map(m => {
     const isMissing = isMissingMedia(m);
@@ -197,6 +198,8 @@ function mediaTab() {
       : (m.kind === 'image' ? h('span', { class: 'badge' }, 'IMG') : h('span', { class: 'dur' }, fmtDur(m.duration))),
     !isMissing && m.proxy?.status === 'running' ? h('span', { class: 'badge' }, `proxy ${Math.round(m.proxy.progress || 0)}%`) : null,
     h('div', { class: 'nm' }, m.displayName || m.name),
+    !isMissing && m.contentChangedAt ? h('span', { class: 'badge', title: `Arquivo substituído (${m.contentChangedAt.slice(0, 16).replace('T', ' ')}): miniaturas, proxy e forma de onda refeitos; análise e transcrição marcadas para nova análise.` }, 'conteúdo novo') : null,
+    !isMissing && m.duplicateOf ? h('span', { class: 'badge', title: `Mesmo conteúdo de ${m.duplicateOf}` }, 'duplicada') : null,
     isMissing ? h('button', { class: 'btn sm relink-btn', title: 'Localizar arquivo movido', onclick: ev => { ev.stopPropagation(); relinkMedia(m); } }, 'Relinkar mídia') : null,
     h('button', { class: 'del', title: 'Remover do projeto', html: icon('trash'), onclick: ev => { ev.stopPropagation(); removeMedia(m); } }),
     !isMissing ? h('button', { class: 'reveal', title: 'Revelar no Explorador', html: desktopIcon('folder', 12), onclick: ev => { ev.stopPropagation(); revealMedia(m); } }) : null,
@@ -228,7 +231,10 @@ function audioTab() {
         oncontextmenu: ev => openMediaMenu(ev, m)
       },
       h('span', { class: 'muted', html: icon('audio', 15) }),
-      h('div', { class: 'nm' }, m.displayName || m.name),
+      h('div', { class: 'nm' }, m.displayName || m.name,
+        // mesmos selos dos cartões de vídeo/imagem: áudio substituído também invalida forma de onda, análise e transcrição
+        !isMissing && m.contentChangedAt ? h('span', { class: 'tagc warn', style: { marginLeft: '6px' }, title: `Arquivo substituído (${m.contentChangedAt.slice(0, 16).replace('T', ' ')}): forma de onda refeita; análise e transcrição marcadas para nova análise.` }, 'conteúdo novo') : null,
+        !isMissing && m.duplicateOf ? h('span', { class: 'tagc', style: { marginLeft: '6px' }, title: `Mesmo conteúdo de ${m.duplicateOf}` }, 'duplicada') : null),
       isMissing ? h('span', { class: 'tagc warn' }, 'Ausente') : h('span', { class: 'muted' }, fmtDur(m.duration)),
       isMissing
         ? h('button', { class: 'btn sm', title: 'Relinkar mídia', onclick: () => relinkMedia(m) }, 'Relinkar')

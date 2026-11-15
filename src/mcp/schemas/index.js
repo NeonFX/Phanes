@@ -62,7 +62,7 @@ const TOOL_DEFINITIONS = [
         type: { type: 'string', enum: ['longo', 'trailer', 'short', 'documentario', 'educacional', 'anuncio'] },
         format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
-        fps: { type: 'number', enum: [24, 30, 60] },
+        fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
         pinned: { type: 'boolean' },
         topic: { type: 'string' },
         hook: { type: 'string' },
@@ -219,7 +219,8 @@ const TOOL_DEFINITIONS = [
         projectId: { type: 'string' },
         mode: { type: 'string', enum: ['full', 'lightweight'], description: 'full inclui mídias originais; lightweight mantém metadados e hashes para reconexão.' },
         outputPath: { type: 'string', description: 'Caminho .zip de destino (opcional; padrão na pasta de exportações).' },
-        overwrite: { type: 'boolean' }
+        overwrite: { type: 'boolean' },
+        excludeRestricted: { type: 'boolean', description: 'Deixa fora sons de bibliotecas licenciadas sem direito de redistribuição (rightsNotices lista quais).' }
       }
     }
   },
@@ -455,7 +456,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'timeline_apply_operations',
-    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, jlCut {clipId (clipe que entra), mode: J|L|NONE, offset}) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke}.',
+    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke}.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'operations'],
@@ -885,7 +886,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         projectId: { type: 'string' },
         aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
-        fps: { type: 'number', enum: [24, 30, 60] },
+        fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
         waitForCompletion: { type: 'boolean', description: 'Se true, aguarda o término de renders curtos antes de responder' }
       }
     }
@@ -900,7 +901,7 @@ const TOOL_DEFINITIONS = [
         projectId: { type: 'string' },
         aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
-        fps: { type: 'number', enum: [24, 30, 60] },
+        fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
         quality: { type: 'string', enum: ['draft', 'standard', 'high', 'max'] },
         engine: { type: 'string', enum: ['canvas', 'ffmpeg-legacy'], description: 'canvas (padrão): mesmo compositor do preview do editor' },
         waitForCompletion: { type: 'boolean' }
@@ -1060,6 +1061,10 @@ TOOL_DEFINITIONS.push(...PRODUCTION_TOOL_DEFINITIONS);
 for (const t of TOOL_DEFINITIONS) {
   if (t.name === 'media_analyze' || t.name === 'media_detect_silences' || t.name === 'media_detect_scenes') t.description += ' (Baixo nível, por arquivo. Para o índice completo de segmentos use media_analyze_project.)';
 }
+
+// Profundidade com apresentador, efeitos, sound design e direção por cena (respostas já compactas).
+TOOL_DEFINITIONS.push(...require('./depth').DEPTH_TOOL_DEFINITIONS);
+TOOL_DEFINITIONS.push(...require('./workflow').WORKFLOW_TOOL_DEFINITIONS);
 
 module.exports = {
   TOOL_DEFINITIONS

@@ -501,7 +501,7 @@ function buildRenderEnqueueOptions(body = {}, tl = {}, defaultMode = 'export') {
     mode: body.mode || defaultMode,
     aspectRatio: body.aspectRatio || tl.settings?.aspectRatio || '16:9',
     resolution: body.resolution || tl.settings?.resolution || '1080p',
-    fps: body.fps !== undefined ? Number(body.fps) : (tl.settings?.fps || 30),
+    fps: body.fps !== undefined ? body.fps : (tl.settings?.fps || 30),
     engine: body.engine,
     quality: body.quality,
     presetId: body.presetId,
@@ -1081,7 +1081,7 @@ function createHttpServer(options = {}) {
       // canonical operations. No arbitrary backend command/tool dispatch.
       if (pathname.startsWith('/api/creative/') && req.method === 'POST') {
         const name = pathname.slice('/api/creative/'.length);
-        const allowed = new Set(require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS.map(t => t.name));
+        const allowed = new Set([...require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS].map(t => t.name));
         if (!allowed.has(name)) return sendError(res, 404, 'Operação criativa desconhecida');
         const body = await readJsonBody(req);
         const result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] });
@@ -1102,6 +1102,9 @@ function createHttpServer(options = {}) {
         const rel = pathname.slice('/editor/'.length);
         if (!/^[\w./-]+$/.test(rel) || rel.includes('..')) return sendError(res, 400, 'Caminho inválido');
         return await streamFileWithRange(req, res, path.join(EDITOR_DIR, rel), rel);
+      }
+      if (pathname === '/core/timebase.js') {
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'timebase.js'), 'timebase.js');
       }
       if (pathname === '/core/compositor.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
@@ -1924,6 +1927,11 @@ function createHttpServer(options = {}) {
           if (!sub2 && req.method === 'GET') {
             return sendJson(res, 200, await mediaIntelligenceService.overview(projectId));
           }
+          if (sub2 === 'correct-transcript' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const result = await executeMcpTool('media_correct_transcript', { ...body, projectId }, {clientName:'desktop-user',transport:'web',scopes:['read','edit']});
+            return sendJson(res, 200, result);
+          }
           if (sub2 === 'analyze' && req.method === 'POST') {
             const body = await readJsonBody(req);
             return sendJson(res, 202, await mediaIntelligenceService.startAnalysis(projectId, { ...body, client: 'web-ui' }));
@@ -2017,6 +2025,15 @@ function createHttpServer(options = {}) {
       }
 
       // 5. Rotas de Mídia, Upload e Jobs (Compatíveis com Web UI e fluxos existentes)
+      // Prévia de um som do catálogo (mesmo arquivo materializado que entra na timeline).
+      const sndAudio = /^\/api\/sound-library\/([\w.-]+)\/audio$/.exec(pathname);
+      if (sndAudio && req.method === 'GET') {
+        const lib = require('./src/core/sound-library');
+        const snd = lib.getSound(sndAudio[1]);
+        if (!snd) return sendError(res, 404, 'Som inexistente na biblioteca');
+        const mat = lib.materializeSound(snd.id, { duration: snd.variableDuration ? 20 : undefined });
+        return await streamFileWithRange(req, res, mat.file, mat.fileName);
+      }
       if (pathname === '/api/sound-library' && req.method === 'GET') {
         return sendJson(res, 200, { sounds: require('./src/core/sound-library').listSounds({ category: url.searchParams.get('category') || undefined }) });
       }

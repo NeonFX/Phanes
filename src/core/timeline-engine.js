@@ -1,10 +1,12 @@
 'use strict';
+const timebase = require('./timebase');
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { storage, uid, safeId, atomicWriteJsonSync } = require('./storage');
 const compositor = require('./compositor');
 const ext = require('./timeline-ops-ext');
+const { bindCaptions, syncLinks } = require('./timeline-links');
 
 const ASPECT_DIMENSIONS = {
   '16:9': { '1080p': [1920, 1080], '720p': [1280, 720], '4k': [3840, 2160] },
@@ -58,12 +60,13 @@ function defaultAudioProps(overrides = {}) {
     fadeOut: Math.max(0, Math.min(10, Number(overrides.fadeOut) || 0)),
     pan: Math.max(-1, Math.min(1, Number(overrides.pan) || 0)),
     playDuringFreeze: Boolean(overrides.playDuringFreeze),
-    muteOnSpeedRamp: Boolean(overrides.muteOnSpeedRamp)
+    muteOnSpeedRamp: Boolean(overrides.muteOnSpeedRamp),
+    preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo)
   };
 }
 
 function roundTime(v) {
-  return Math.max(0, Math.round((Number(v) || 0) * 1000) / 1000);
+  return Math.max(0, Math.round((Number(v) || 0) * 1e9) / 1e9);
 }
 
 class RevisionConflictError extends Error {
@@ -114,7 +117,8 @@ class TimelineEngine {
         resolution,
         width,
         height,
-        fps: proj?.fps || 30,
+        fps: timebase.value(proj?.fpsRate ?? proj?.fps ?? 30),
+        fpsRate: timebase.rate(proj?.fpsRate ?? proj?.fps ?? 30),
         backgroundColor: '#0a0a09',
         audioNormalize: false,
         clippingProtection: true,
@@ -325,7 +329,7 @@ class TimelineEngine {
     let maxEnd = 0;
     for (const clip of timeline.clips || []) {
       clip.start = roundTime(clip.start);
-      clip.duration = Math.max(0.05, roundTime(clip.duration));
+      clip.duration = Math.max(1/240, roundTime(clip.duration));
       clip.inPoint = roundTime(clip.inPoint);
       clip.outPoint = roundTime(clip.inPoint + compositor.sourceSpan(clip));
       const end = roundTime(clip.start + clip.duration);
@@ -335,7 +339,13 @@ class TimelineEngine {
     if (Array.isArray(timeline.markers)) {
       timeline.markers.sort((a, b) => a.time - b.time);
     }
-    timeline.duration = roundTime(maxEnd);
+    const effective = compositor.productionDuration(timeline);
+    timeline.duration = roundTime(effective.duration);
+    timeline.durationInfo = effective;
+    for (const clip of timeline.clips) if (clip.audio?.fitToVideo) {
+      clip.duration = Math.max(0, timeline.duration - clip.start);
+      clip.outPoint = roundTime(clip.inPoint + compositor.sourceSpan(clip));
+    }
     return timeline;
   }
 
@@ -426,7 +436,7 @@ class TimelineEngine {
       remove_marker: 'removeMarker',
       clear_track: 'clearTrack',
       pack_track: 'packTrack',
-      set_settings: 'setSettings',
+      set_settings: 'setSettings', apply_layout: 'applyLayout', jl_cut: 'jlCut',
       add_track: 'addTrack',
       update_track: 'updateTrack',
       add_text: 'addText', set_clip: 'setClip', set_volume: 'setVolume', set_speed: 'setSpeed', set_speed_ramp: 'setSpeedRamp',
@@ -437,6 +447,7 @@ class TimelineEngine {
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
       remove_track: 'removeTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips'
     };
+    for (const key of ['startFrame','durationFrames','atFrame','inPointFrame']) if (rawOp[key] !== undefined && (!Number.isSafeInteger(rawOp[key]) || rawOp[key] < (key === 'durationFrames' ? 1 : 0))) throw new Error(`${key} deve ser um índice inteiro não negativo (duração ≥ 1).`);
     const rawType = rawOp.type || rawOp.op;
     const normalizedType = opAliasMap[rawType] || rawType;
     const nested = rawOp.clip || rawOp.marker || {};
@@ -444,9 +455,11 @@ class TimelineEngine {
       ...nested,
       ...rawOp,
       type: normalizedType,
+      at: rawOp.atFrame !== undefined ? timebase.frameTime(rawOp.atFrame, timeline.settings.fpsRate ?? timeline.settings.fps) : rawOp.at,
+      duration: rawOp.durationFrames !== undefined ? timebase.frameTime(rawOp.durationFrames, timeline.settings.fpsRate ?? timeline.settings.fps) : (rawOp.duration ?? nested.duration),
       mediaName: rawOp.mediaName || rawOp.mediaId || nested.mediaName || nested.mediaId || rawOp.file || nested.file,
-      start: rawOp.start ?? rawOp.startTime ?? nested.start ?? nested.startTime,
-      inPoint: rawOp.inPoint ?? rawOp.sourceIn ?? nested.inPoint ?? nested.sourceIn,
+      start: rawOp.startFrame !== undefined ? timebase.frameTime(rawOp.startFrame, timeline.settings.fpsRate ?? timeline.settings.fps) : rawOp.start ?? rawOp.startTime ?? nested.start ?? nested.startTime,
+      inPoint: rawOp.inPointFrame !== undefined ? timebase.frameTime(rawOp.inPointFrame, rawOp.sourceFpsRate ?? this.lookupMedia(timeline.projectId, rawOp.mediaName || timeline.clips.find(c => c.id === rawOp.clipId)?.mediaName)?.fpsRate ?? timeline.settings.fpsRate ?? timeline.settings.fps) : rawOp.inPoint ?? rawOp.sourceIn ?? nested.inPoint ?? nested.sourceIn,
       outPoint: rawOp.outPoint ?? rawOp.sourceOut ?? nested.outPoint ?? nested.sourceOut,
       replaceExisting: rawOp.replaceExisting ?? rawOp.clearExisting
     };
@@ -465,8 +478,8 @@ class TimelineEngine {
         const [w, h] = resolveDimensions(timeline.settings.aspectRatio, timeline.settings.resolution);
         const prevW = timeline.settings.width;
         const prevH = timeline.settings.height;
-        timeline.settings.width = Number(op.width) || w;
-        timeline.settings.height = Number(op.height) || h;
+        timeline.settings.width = Number(op.width) || (op.aspectRatio || op.resolution ? w : prevW || w);
+        timeline.settings.height = Number(op.height) || (op.aspectRatio || op.resolution ? h : prevH || h);
         if (prevW && prevH && (prevW !== timeline.settings.width || prevH !== timeline.settings.height)) {
           // mantém a posição relativa dos elementos ao mudar proporção/resolução
           const kx = timeline.settings.width / prevW;
@@ -483,8 +496,13 @@ class TimelineEngine {
             }
           }
         }
-        if (op.fps && [24, 30, 60].includes(Number(op.fps))) {
-          timeline.settings.fps = Number(op.fps);
+        if (op.fps !== undefined || op.fpsRate !== undefined) {
+          timeline.settings.fpsRate = timebase.rate(op.fpsRate ?? op.fps);
+          timeline.settings.fps = timebase.value(timeline.settings.fpsRate);
+        }
+        if (op.finalDuration !== undefined) {
+          if (op.finalDuration !== null && !(Number(op.finalDuration) > 0)) throw new Error('finalDuration deve ser positivo ou null');
+          timeline.settings.finalDuration = op.finalDuration === null ? null : Number(op.finalDuration);
         }
         if (op.backgroundColor) {
           timeline.settings.backgroundColor = String(op.backgroundColor).slice(0, 20);
@@ -517,12 +535,13 @@ class TimelineEngine {
           name: String(op.name || `Faixa ${trackId.toUpperCase()}`).slice(0, 80),
           type: trackType,
           role: String(op.role || trackType).slice(0, 30),
-          index: timeline.tracks.length,
+          index: Number.isInteger(op.index) ? Math.max(0, Math.min(timeline.tracks.length, op.index)) : timeline.tracks.length,
           muted: Boolean(op.muted),
           hidden: Boolean(op.hidden),
           locked: Boolean(op.locked),
           volume: Number.isFinite(+op.volume) ? Math.max(0, Math.min(2, +op.volume)) : 1.0
         };
+        if (Number.isInteger(op.index)) for (const t of timeline.tracks) if (t.index >= newTrack.index) t.index += 1;
         timeline.tracks.push(newTrack);
         return `Faixa "${newTrack.name}" (${newTrack.id}) adicionada`;
       }
@@ -574,7 +593,7 @@ class TimelineEngine {
         }
         start = roundTime(start);
         const inPoint = roundTime(op.inPoint ?? op.mediaStart ?? 0);
-        const duration = Math.max(0.1, roundTime(op.duration ?? 4.0));
+        const duration = Math.max(1/240, roundTime(op.duration ?? 4.0));
         const speed = Math.max(0.1, Math.min(8.0, Number(op.speed) || 1.0));
         const mediaName = op.mediaName || op.file || null;
         const info = mediaName ? this.lookupMedia(timeline.projectId, mediaName) : null;
@@ -594,6 +613,7 @@ class TimelineEngine {
           mediaName,
           mediaKind: track.type === 'audio' ? 'audio' : info?.isImage ? 'image' : mediaName ? 'video' : undefined,
           mediaDuration: info && !info.isImage ? info.duration : undefined,
+          sourceFpsRate: info?.fpsRate || (info?.fps ? timebase.rate(info.fps) : undefined),
           mediaWidth: info?.width || undefined,
           mediaHeight: info?.height || undefined,
           compositionId: op.compositionId || null,
@@ -612,9 +632,11 @@ class TimelineEngine {
           keyframes: {},
           notes: String(op.notes || '').slice(0, 300)
         };
+        if (op.extendsProduction !== undefined) clip.extendsProduction = Boolean(op.extendsProduction);
         if (op.pass) clip.pass = String(op.pass).slice(0, 20);
         const extra = {};
-        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey']) if (op[k] !== undefined) extra[k] = op[k];
+        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'disabled', 'freeze']) if (op[k] !== undefined) extra[k] = op[k];
+        if (op.transform && (op.transform.tiltX || op.transform.tiltY)) extra.transform = { tiltX: op.transform.tiltX, tiltY: op.transform.tiltY };
         if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
         if (clip.mediaKind && clip.mediaKind !== 'image') {
           const max = ext.maxDurationFor(clip);
@@ -643,10 +665,23 @@ class TimelineEngine {
       case 'trimClip': {
         const clip = timeline.clips.find(c => c.id === op.clipId);
         if (!clip) throw new Error(`Clipe não encontrado para trim: ${op.clipId}`);
+        const track = timeline.tracks.find(t => t.id === clip.trackId);
+        if (track?.locked) throw new Error('Faixa bloqueada para trim');
+        if (clip.speedRamp && op.speed === undefined) {
+          const sourceIn = Number(op.inPoint ?? clip.inPoint), sourceOut = clip.inPoint + compositor.sourceSpan(clip), oldDuration = clip.duration;
+          const localFor = source => source < clip.inPoint ? (source-clip.inPoint)/compositor.speedAt(clip,0) : source > sourceOut ? oldDuration+(source-sourceOut)/compositor.speedAt(clip,1) : compositor.localTimeForSource(clip,source);
+          const offset = localFor(sourceIn);
+          const dur = Number(op.duration ?? (op.outPoint !== undefined ? localFor(Number(op.outPoint))-offset : oldDuration-offset));
+          if (!(dur > 0)) throw new Error('Trim deve preservar duração positiva');
+          clip.speedRamp = ext.sliceRamp(clip, offset/oldDuration, (offset+dur)/oldDuration);
+          clip.inPoint = Math.max(0,sourceIn); clip.duration = dur;
+          if (op.start !== undefined) clip.start = roundTime(op.start);
+          return `Trim da rampa em "${clip.id}" preservou o mapeamento da origem`;
+        }
         if (op.inPoint !== undefined) clip.inPoint = Math.max(0, roundTime(op.inPoint));
         if (op.start !== undefined) clip.start = Math.max(0, roundTime(op.start));
         if (op.duration !== undefined) {
-          clip.duration = Math.max(0.1, roundTime(op.duration));
+          clip.duration = Math.max(1/240, roundTime(op.duration));
         } else if (op.outPoint !== undefined) {
           const outPt = Math.max(clip.inPoint + 0.1, roundTime(op.outPoint));
           clip.duration = roundTime((outPt - clip.inPoint) / (Number(clip.speed) || 1));
@@ -736,6 +771,8 @@ class TimelineEngine {
       case 'setAudio': {
         const clip = timeline.clips.find(c => c.id === op.clipId);
         if (!clip) throw new Error(`Clipe não encontrado para ajuste de áudio: ${op.clipId}`);
+        const track = timeline.tracks.find(t => t.id === clip.trackId);
+        if (track?.locked) throw new Error('Faixa de áudio bloqueada para edição');
         clip.audio = defaultAudioProps({
           ...clip.audio,
           ...(op.audio || op)
@@ -744,15 +781,18 @@ class TimelineEngine {
       }
 
       case 'configureDucking': {
+        for (const k of ['thresholdDb','reductionDb','minGainDb','attackMs','releaseMs']) if (op[k] !== undefined && !Number.isFinite(Number(op[k]))) throw new Error(`Parâmetro inválido de ducking: ${k}`);
+        for (const k of ['voiceTrackId','musicTrackId']) if (op[k] && !timeline.tracks.some(t=>t.id===op[k])) throw new Error(`Faixa de ducking não encontrada: ${op[k]}`);
         timeline.settings.audioDucking = {
           ...timeline.settings.audioDucking,
           enabled: op.enabled !== undefined ? Boolean(op.enabled) : true,
           voiceTrackId: op.voiceTrackId || timeline.settings.audioDucking?.voiceTrackId || 'a1',
           musicTrackId: op.musicTrackId || timeline.settings.audioDucking?.musicTrackId || 'a2',
-          thresholdDb: Number.isFinite(+op.thresholdDb) ? +op.thresholdDb : -24,
-          reductionDb: Number.isFinite(+op.reductionDb) ? +op.reductionDb : -15,
-          attackMs: Number.isFinite(+op.attackMs) ? +op.attackMs : 80,
-          releaseMs: Number.isFinite(+op.releaseMs) ? +op.releaseMs : 350
+          thresholdDb: Math.max(-60, Math.min(-1, Number(op.thresholdDb ?? timeline.settings.audioDucking?.thresholdDb ?? -24))),
+          reductionDb: -Math.max(0, Math.min(40, Math.abs(Number(op.reductionDb ?? timeline.settings.audioDucking?.reductionDb ?? -15)))),
+          minGainDb: -Math.max(0, Math.min(60, Math.abs(Number(op.minGainDb ?? op.reductionDb ?? timeline.settings.audioDucking?.minGainDb ?? -15)))),
+          attackMs: Math.max(0.1, Math.min(2000, Number(op.attackMs ?? timeline.settings.audioDucking?.attackMs ?? 80))),
+          releaseMs: Math.max(20, Math.min(9000, Number(op.releaseMs ?? timeline.settings.audioDucking?.releaseMs ?? 500)))
         };
         return `Ducking automático configurado (enabled=${timeline.settings.audioDucking.enabled}, reduction=${timeline.settings.audioDucking.reductionDb}dB)`;
       }
@@ -848,10 +888,13 @@ class TimelineEngine {
     // Work on an isolated deep clone for full transactional atomicity
     const working = JSON.parse(JSON.stringify(current));
     const appliedSummaries = [];
+    bindCaptions(working);
 
     for (let i = 0; i < operations.length; i++) {
       try {
+        const before = JSON.parse(JSON.stringify(working));
         const msg = this.executeSingleOperation(working, operations[i]);
+        syncLinks(before, working, operations[i]);
         appliedSummaries.push(msg);
       } catch (err) {
         throw new Error(`Erro transacional na operação #${i + 1} (${operations[i]?.type || 'unknown'}): ${err.message}. Nenhuma alteração foi persistida.`);

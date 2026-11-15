@@ -340,8 +340,8 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport 
     }
 
     case 'sound_library_list': {
-      const items = soundLibrary.listSounds({ category: args.category, mood: args.mood });
-      return { ok: true, count: items.length, sounds: items, note: 'Sons gerados localmente (originais, sem licença de terceiros). Coloque com sound_library_place ou no plano: audio [{ library: "<id>", atItem|start, syncPeak }].' };
+      const items = soundLibrary.listSounds({ category: args.category, mood: args.mood, source: args.source, query: args.query, maxIntensity: args.maxIntensity, limit: args.limit });
+      return { ok: true, count: items.length, sounds: items, note: 'source=generated: sintetizado localmente (original). source=pack: gravação CC0 vendorizada (Kenney; crédito opcional). Varie entre ids da mesma categoria para não repetir o mesmo som. Coloque com sound_library_place (syncPeak alinha o pico ao instante) ou no plano: audio [{ library: "<id>", atItem|start, syncPeak }].' };
     }
 
     case 'sound_library_place': {

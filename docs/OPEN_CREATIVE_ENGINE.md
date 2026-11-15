@@ -83,3 +83,20 @@ Para OTIO configure `CREATIVE_STUDIO_OTIO_PYTHON` com um Python separado que ten
 `npm run creative:verify` executa os pontos críticos de isolamento, determinismo, aprovação, cache, export com alpha, concorrência de revisão e preferências. `npm run check` inclui parsing ES-module real do editor. `node scripts/verify-project-manager-portability.js` verifica nove cenários existentes. `npm run desktop:installer` gera supervisor, desktop, runtime e NSIS. Nenhum teste sintético é certificado editorial.
 
 O relatório de homologação e suas limitações está em `OPEN_CREATIVE_ENGINE_DELIVERY.md`. Ele distingue a demonstração real, as correções, as medições e o aceite editorial que ainda exige material bruto/referência e escuta humana.
+
+
+## Portabilidade e timebase (14/11/2026)
+
+Composições aceitam FPS racional e usam por padrão a taxa atual da timeline; o render recebe a razão exata. HTML servido pelo worker declara UTF-8, inclusive quando a fonte não possui meta charset.
+
+Pacotes v2 incluem as amostras e o resultado da evidência ativa, sem transportar o cache completo. Uma importação só conserva a aprovação se fonte, parâmetros, dependências/assets, bibliotecas, worker/adaptador, amostras e bytes do render corresponderem. Se o pacote leve não contém as mídias necessárias, a aprovação é invalidada; render/revisão após relink continuam disponíveis. Pacotes v1 permanecem legíveis, mas aprovações sem evidência verificável não são presumidas válidas. Detalhes e evidência de round-trip: [PROFESSIONAL_EDITING_FUNDAMENTALS.md](PROFESSIONAL_EDITING_FUNDAMENTALS.md).
+
+## Extensões profissionais (15/11/2026)
+
+Resumo; detalhes, medições e pendências em [CREATIVE_STUDIO_PROFESSIONAL_CAPABILITIES.md](CREATIVE_STUDIO_PROFESSIONAL_CAPABILITIES.md).
+
+- **`creative/kit`** (`src/assets/creative-runtime/creative-kit.js`): tempo (janelas, easing, `bezier`, `spring`, `track`), sincronia (`cue`, `env`, `marker`, `words`, `worldTime`), câmera 2D (`focusRect`, `cameraTrack`, `motionBlur`) e 3D pinhole (`camera3d`, `project`), tipografia por palavra (`revealWords`, `splitWords`/`animateWords`, `wordsFromSpeech`) e traçados progressivos (`strokePartial`, `drawSvgPath`). Funções puras de `t`.
+- **`sync`** em create/update preenche `window.__creativeContext` (palavras da timeline editada ou da gravação, envelope RMS por quadro, marcadores) em tempo local; `timeOffset` dá um relógio de mundo comum a várias composições. O contexto entra no `sourceHash`: mudar o corte e reaplicar `sync` invalida a revisão, como deve. `syncState` (em list/get) detecta quando fala, marcadores, áudio ou a posição do clipe anexado mudaram; `attach`/`refresh` recusam com `SYNC_STALE` até `resync` (ou `allowStaleSync`).
+- **Render**: `quality: "draft"` (meia largura, meio FPS, não aprovável); blocos de 4 s em sandboxes novos, em cache, retomáveis e paralelos (`parallel` 1–4, padrão por núcleos/RAM); `timing` por fase em todo resultado; encoder que morre informa o quadro.
+- **Edição**: `parametersPatch`, `sourceEdits`, `history`/`revert`; `sheet` (folha de contato); `attach` com `segments`.
+- **Regra de canvas**: sob SwiftShader, `ctx.filter` em canvas acelerado pode repetir a camada filtrada do quadro anterior (medido: círculo com blur duplicado; a verificação de determinismo rejeitou o render). Use `canvas2d()` do kit (canvas em CPU + `reset()` por quadro) e poucos offscreens, que ocupam a memória do Job.

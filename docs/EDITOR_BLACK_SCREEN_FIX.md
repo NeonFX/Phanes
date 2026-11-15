@@ -59,3 +59,8 @@ Correções:
 - `timeline.js` ignora cliques em clipes que já não existem no estado.
 
 Validação: cinco ciclos Projeto→Home→Projeto com atraso variável terminaram no editor correto (24 e 51 clipes, canvas presente, sem Home residual). O preview renderizou em 0:00 e não houve novos erros de console. O instalador **não** foi reconstruído: o desktop instalado ainda não tem essas correções.
+
+
+## Adendo — build e homologação dos fundamentos (14/11/2026)
+
+O instalador foi reconstruído novamente, incluindo as correções de navegação e os contratos de FPS, edição e portabilidade. A janela nativa do executável reconstruído foi homologada por cliques em armazenamento isolado: Home↔Editor, projeto antigo de 24 clipes, edição com PiP, propriedades de mixagem, salvar/reabrir, criação em 30000/1001, importação pelo seletor do Windows e exportação MP4. O MP4 de 720p passou no QA codificado (−16,2 LUFS/−1,8 dBTP; sem preto ou silêncio inesperado). Detalhes, runtime, hashes e limites em [PROFESSIONAL_EDITING_FUNDAMENTALS.md](PROFESSIONAL_EDITING_FUNDAMENTALS.md). A instalação existente não foi sobrescrita nesta entrega.

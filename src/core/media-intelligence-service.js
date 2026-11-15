@@ -813,7 +813,7 @@ class MediaIntelligenceService {
           duration: kind === 'image' ? 0 : media.duration || 0,
           width: media.width || null,
           height: media.height || null,
-          fps: kind === 'video' ? media.fps || null : null,
+          fps: kind === 'video' ? media.fps || null : null, fpsRate: media.fpsRate || null,
           orientation: media.width && media.height ? (media.width > media.height ? 'landscape' : media.width < media.height ? 'portrait' : 'square') : null,
           hasVideo: kind === 'video',
           hasAudio: kind !== 'image' && Boolean(media.audio),
@@ -1357,7 +1357,7 @@ class MediaIntelligenceService {
    * Devolve as palavras alteradas, em tempos da mídia, para propagar às legendas da timeline.
    */
   correctTranscript(projectId, mediaName, corrections = [], { client = 'mcp-client', dryRun = false } = {}) {
-    const record = this.requireRecord(projectId, mediaName);
+    const record = JSON.parse(JSON.stringify(this.requireRecord(projectId, mediaName)));
     const file = this.transcriptFile(projectId, record);
     const transcript = file ? readJson(file) : null;
     if (!transcript?.segments?.length) throw Object.assign(new Error(`"${mediaName}" não tem transcrição salva. Execute media_analyze_project (transcribe=true) antes de corrigir.`), { code: 'TRANSCRIPT_MISSING' });
@@ -1413,7 +1413,7 @@ class MediaIntelligenceService {
     for (let k = 1; k < changes.length; k++) if (changes[k].span[0] <= changes[k - 1].span[1]) { errors.push({ index: changes[k].index, code: 'OVERLAP', message: `A correção sobrepõe outra no trecho ${changes[k].start}s.` }); changes.splice(k--, 1); }
     const summary = changes.map(c => ({ from: c.from, to: c.to, start: c.start, end: c.end }));
     // lote atômico: com qualquer erro nada é gravado (o agente corrige o pedido e reenvia)
-    if (dryRun || !changes.length || errors.length) return { ok: errors.length === 0 && changes.length > 0, applied: false, dryRun: Boolean(dryRun), mediaName, changes: summary, errors, changed: [] };
+    if (dryRun || !changes.length || errors.length) return { ok: errors.length === 0 && changes.length > 0, applied: false, dryRun: Boolean(dryRun), mediaName, changes: summary, errors, changed: errors.length ? [] : changes.map(c => ({ from: c.from, to: c.to, oldWords: c.oldWords, words: c.words })) };
 
     // aplica de trás para frente (índices estáveis) segmento a segmento
     for (const ch of [...changes].reverse()) {
@@ -1436,7 +1436,7 @@ class MediaIntelligenceService {
       s.start = Math.min(s.start, s.words[0].start); s.end = Math.max(s.end, s.words[s.words.length - 1].end);
     }
     transcript.segments = transcript.segments.filter(s => !Array.isArray(s.words) || s.words.length);
-    fs.writeFileSync(file, JSON.stringify(transcript));
+    writeJsonAtomic(file, transcript);
 
     // índice: falas, pausas e segmentos refletem o texto corrigido (tempos e quadros preservados)
     const oldFrames = new Map((record.segments || []).map(s => [s.id, s.frames]));
@@ -1444,7 +1444,7 @@ class MediaIntelligenceService {
     record.utterances = built.utterances;
     record.pauses = built.pauses;
     record.segments = built.segments.map(s => ({ ...s, frames: oldFrames.get(s.id) || s.frames || [] }));
-    record.transcript = { ...record.transcript, corrections: (transcript.corrections || []).length, correctedAt: new Date().toISOString() };
+    record.transcript = { ...record.transcript, segmentCount: transcript.segments.length, wordCount: transcript.segments.reduce((n,s)=>n+(s.words?.length || 0),0), corrections: (transcript.corrections || []).length, correctedAt: new Date().toISOString() };
     this.saveRecord(projectId, record);
     this.wordCache = null;
     this.remapAnnotations(projectId, record);

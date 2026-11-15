@@ -1,0 +1,92 @@
+'use strict';
+const C = require('./compositor');
+const copy = o => JSON.parse(JSON.stringify(o));
+const same = (a, b) => Math.abs(a - b) < 1e-7;
+
+function bindCaptions(timeline) {
+  for (const cap of timeline.clips) {
+    if (cap.type !== 'caption' || cap.sourceAnchor || !cap.words?.length) continue;
+    const mid = cap.start + cap.duration / 2;
+    const source = timeline.clips.filter(c => c.mediaName && !c.linkedAudioId && !c.audio?.muted && c.mediaKind !== 'image' && c.start <= mid && c.start + c.duration >= mid).sort((a, b) => (a.trackId === 'v1' || a.linkedTo ? -1 : 1) - (b.trackId === 'v1' || b.linkedTo ? -1 : 1))[0];
+    if (!source) continue;
+    cap.sourceAnchor = { clipId: source.id, mediaName: source.mediaName, start: C.sourceTime(source, cap.start - source.start), end: C.sourceTime(source, cap.start + cap.duration - source.start), words: cap.words.map(w => ({ start: C.sourceTime(source, cap.start + w.t - source.start), end: C.sourceTime(source, cap.start + w.t + w.d - source.start) })) };
+  }
+}
+
+function syncLinks(before, timeline, op) {
+  const old = new Map(before.clips.map(c => [c.id, c]));
+  // Video moves, trims and ripple edits carry their detached audio. Direct audio
+  // edits remain independent, and a batch that already moved both is not doubled.
+  for (const c of timeline.clips.filter(c => c.linkedAudioId)) {
+    const prev = old.get(c.id), audio = timeline.clips.find(a => a.id === c.linkedAudioId);
+    if (!prev || !audio || op.clipId === audio.id || op.type === 'jlCut') continue;
+    const prevAudio = old.get(audio.id); if (!prevAudio) continue;
+    if (audio.jlHandles && (c.start !== prev.start || c.duration !== prev.duration || c.inPoint !== prev.inPoint || c.speed !== prev.speed || JSON.stringify(c.speedRamp) !== JSON.stringify(prev.speedRamp))) {
+      const firstSpeed = C.speedAt(c, 0), lastSpeed = C.speedAt(c, 1);
+      const pre = Math.max(0, Math.min(audio.jlHandles.pre, c.start, c.inPoint / firstSpeed));
+      const post = Math.max(0, Math.min(audio.jlHandles.post, (Number(c.mediaDuration || Infinity) - c.inPoint - C.sourceSpan(c)) / lastSpeed));
+      audio.jlHandles = { pre, post };
+      audio.start = c.start - pre; audio.duration = c.duration + pre + post;
+      audio.inPoint = Math.max(0, c.inPoint + C.sourceOffset(c, -pre)); audio.speed = c.speed;
+      if (c.speedRamp) {
+        const w = c.speedRamp.window || { from: 0, to: 1 }, span = w.to - w.from;
+        audio.speedRamp = { ...copy(c.speedRamp), window: { from: w.from - pre / c.duration * span, to: w.to + post / c.duration * span } };
+      } else audio.speedRamp = null;
+      continue;
+    }
+    if (same(audio.start, prevAudio.start)) audio.start = Math.max(0, audio.start + c.start - prev.start);
+    if (same(audio.inPoint, prevAudio.inPoint)) audio.inPoint = Math.max(0, audio.inPoint + c.inPoint - prev.inPoint);
+    if (same(audio.duration, prevAudio.duration)) audio.duration = Math.max(1/240, audio.duration + c.duration - prev.duration);
+    if (c.speed !== prev.speed || JSON.stringify(c.speedRamp) !== JSON.stringify(prev.speedRamp)) { audio.speed = c.speed; audio.speedRamp = copy(c.speedRamp || null); }
+  }
+  const ids = new Set(timeline.clips.map(c => c.id));
+  timeline.clips = timeline.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
+  for (const cap of [...timeline.clips]) {
+    const anchor = cap.sourceAnchor, prev = old.get(cap.id);
+    if (!anchor || !prev || op.clipId === cap.id) continue;
+    const source = timeline.clips.find(c => c.id === anchor.clipId);
+    const prevSource = old.get(anchor.clipId);
+    if (!source || !prevSource) { timeline.clips = timeline.clips.filter(c => c.id !== cap.id); continue; }
+    if (same(source.start, prevSource.start) && same(source.inPoint, prevSource.inPoint) && same(source.duration, prevSource.duration) && source.speed === prevSource.speed && JSON.stringify(source.speedRamp) === JSON.stringify(prevSource.speedRamp)) continue;
+    const start = source.start + C.localTimeForSource(source, anchor.start);
+    const end = source.start + C.localTimeForSource(source, anchor.end);
+    if (end <= start + 1e-8) { timeline.clips = timeline.clips.filter(c => c.id !== cap.id); continue; }
+    cap.start = start; cap.duration = end - start;
+    if (cap.words && anchor.words) cap.words = cap.words.map((w, i) => anchor.words[i] ? { ...w, t: Math.max(0, source.start + C.localTimeForSource(source, anchor.words[i].start) - start), d: Math.max(0.001, C.localTimeForSource(source, anchor.words[i].end) - C.localTimeForSource(source, anchor.words[i].start)) } : w).filter(w => w.t < cap.duration);
+  }
+  bindCaptions(timeline);
+  syncDepthGroups(old, timeline, op);
+}
+
+/**
+ * Grupos de efeito de profundidade seguem o clipe-base pelo TEMPO DE ORIGEM da âncora
+ * (fx.anchorSource): mover, aparar ou fazer ripple no apresentador desloca recorte, elementos e
+ * sons do grupo juntos. Divisão do clipe: reassocia ao pedaço que contém a âncora. Se a âncora
+ * deixa de existir na edição, o grupo é removido (nunca fica um recorte órfão fora de sincronia).
+ */
+function syncDepthGroups(old, timeline, op) {
+  const heads = timeline.clips.filter(c => c.subject && c.fx?.role === 'subject' && c.fx.baseClipId && Number.isFinite(c.fx.anchorSource));
+  for (const head of heads) {
+    const group = head.fx.group;
+    const members = timeline.clips.filter(c => c.fx?.group === group || c.sfx?.group === group);
+    if (members.some(m => m.id === op.clipId) && op.type !== 'rippleDelete') continue; // edição direta do próprio efeito
+    let base = timeline.clips.find(c => c.id === head.fx.baseClipId);
+    const prevBase = old.get(head.fx.baseClipId);
+    const covers = c => c && c.mediaName === (prevBase || base)?.mediaName && !c.subject && !c.fx && c.inPoint <= head.fx.anchorSource + 1e-6 && c.inPoint + C.sourceSpan(c) >= head.fx.anchorSource - 1e-6;
+    if (!covers(base)) {
+      const ref = prevBase || base;
+      base = ref ? timeline.clips.find(c => c.trackId === ref.trackId && covers(c)) : null;
+      if (!base) { timeline.clips = timeline.clips.filter(c => !members.includes(c)); continue; }
+      head.fx.baseClipId = base.id;
+      if (head.subject.sourceClipId === (prevBase?.id || head.subject.sourceClipId) && !head.freeze) head.subject.sourceClipId = base.id;
+      if (head.fx.punch) head.fx.punch.clipId = base.id;
+    }
+    const newT0 = base.start + C.localTimeForSource(base, head.fx.anchorSource);
+    const delta = newT0 - head.fx.window[0];
+    if (Math.abs(delta) < 1e-4) continue;
+    for (const m of members) m.start = Math.max(0, Math.round((m.start + delta) * 1e9) / 1e9);
+    head.fx.window = head.fx.window.map(t => Math.round((t + delta) * 1000) / 1000);
+    if (Array.isArray(head.fx.allEvents)) for (const e of head.fx.allEvents) e.t = Math.round((e.t + delta) * 1000) / 1000;
+  }
+}
+module.exports = { bindCaptions, syncLinks, syncDepthGroups };

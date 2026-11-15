@@ -50,7 +50,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     try {
       productionService.logActivity(args.projectId, {
         client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: toolName, ok,
-        readOnly: (require('./creative').creativeActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
+        readOnly: (require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
       });
     } catch {}
   };
@@ -65,7 +65,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     if (beforeIds && result && typeof result === 'object' && result.timeline && Array.isArray(result.timeline.clips)) {
       const t = result.timeline, after = new Set(t.clips.map(c => c.id));
       result.timeline = {
-        revision: t.revision, duration: t.duration, clipCount: t.clips.length,
+        revision: t.revision, duration: t.duration, durationInfo: t.durationInfo, fpsRate: t.settings.fpsRate, clipCount: t.clips.length,
         tracks: (t.tracks || []).map(tr => `${tr.id}:${tr.type}`),
         createdClipIds: [...after].filter(id => !beforeIds.has(id)).slice(0, 200),
         removedClipIds: [...beforeIds].filter(id => !after.has(id)).slice(0, 200),
@@ -112,8 +112,13 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   const transport = context.transport || 'mcp';
   authorizeToolCall(toolName, context.scopes);
   validateToolArgs(toolName, args);
+  const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (workflowResult !== undefined) return workflowResult;
   // garante o cache de capacidades sem travar o event loop (o caminho síncrono usa spawnSync)
   try { await require('../../integrations/tool-locator').getToolCapabilitiesAsync(); } catch {}
+
+  const depthTool = await require('./depth').executeDepthTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (depthTool !== undefined) return depthTool;
 
   const creative = await require('./creative').executeCreativeTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (creative !== undefined) return creative;
@@ -327,6 +332,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
         mode: args.mode || 'full',
         outputPath: args.outputPath,
         overwrite: Boolean(args.overwrite),
+        excludeRestricted: Boolean(args.excludeRestricted),
         client: clientName
       });
       storage.recordAudit({

@@ -1,5 +1,15 @@
 # Avisos de terceiros
 
+## Integração profissional (15/11/2026)
+
+`src/vendor/professional/manifest.json` registra cada arquivo original e cada saída incorporada com SHA-256. O planejador `herk-cut-silences.mjs` foi incorporado sem alterações do snapshot local Herk Edit Kit 2.0.0, sob MIT (Nate Herk, 2026) e com a permissão de pipeline preservada. O executor usa somente seu planejamento de EDL: não usa a concatenação/renderização intermediária do script.
+
+Do HyperFrames, commit `e426ce4eb44517db3f65105f1e05cb7b762cd950`, foram incorporados o adapter WAAPI e `holdAnimationAt` com remoção de tipos/imports e adaptação do diagnóstico. A geometria de `offset-path-traveler` preserva a amostragem de posição/tangente SVG; o setter GSAP foi substituído por transform DOM. O algoritmo de animação WAAPI é o original. Os arquivos completos de licença Apache-2.0 e MIT acompanham esse diretório e o runtime. `scripts/vendor-professional-sources.js` reproduz a adaptação a partir das fontes locais revisadas, sem download ou execução do kit de referência.
+
+`signal-to-story.html` é uma composição original, com waveform ilustrativa, parâmetros e timing próprios; usa essas unidades HyperFrames no sandbox existente. Não inclui código, sons ou assets do Motion Graphics MAX, motion3js, marcas AIS ou mídia dos exemplos. Não há nova dependência npm transitiva nessa integração (as unidades usam apenas APIs do navegador e built-ins do Node).
+
+A licença GSAP atual foi verificada em <https://gsap.com/community/standard-license/>. Ela não deve ser confundida com MIT/Apache: há restrições para ferramentas visuais concorrentes de Webflow e exigência de consentimento escrito nos usos proibidos. Não foi estabelecida autorização específica para a autoria visual do Creative Studio. As novas composições profissionais e as novas curvas do renderer narrativo não usam GSAP; a dependência antiga permanece identificada separadamente, sem nova afirmação de liberação comercial.
+
 Este arquivo cobre o material incorporado ou adaptado pelo Diretor e Open Creative Engine. Dependências npm, Python e Rust mantêm seus avisos nos próprios pacotes, incluídos no runtime quando distribuídos. O inventário completo com commits está em `docs/CREATIVE_REUSE_INVENTORY.json`.
 
 ## Herk Edit Kit
@@ -105,6 +115,13 @@ Embutidas em `src/assets/fonts` (WOFF2, pesos 400 e 700), sob a SIL Open Font Li
 
 ## Sons
 
-Os sons da biblioteca (`src/core/sound-library.js`) são **gerados por síntese no próprio computador**, a partir de código deste repositório. Não há gravações nem amostras de terceiros, e não há licença externa a cumprir.
+Os sons de origem `synth` da biblioteca (`src/core/sound-library.js`) são **gerados por síntese no próprio computador**, a partir de código deste repositório.
+
+Os sons de origem `pack` vêm de pacotes **CC0 1.0 (domínio público)** da Kenney (www.kenney.nl), copiados sem alteração para `src/assets/sound-packs/` pelo script `scripts/vendor-sound-packs.js`. Cada pacote mantém o `License.txt` original; crédito é opcional e cada item do catálogo registra origem, URL e licença:
+
+- **Kenney Interface Sounds 1.0**: https://kenney.nl/assets/interface-sounds
+- **Kenney Impact Sounds 1.0**: https://kenney.nl/assets/impact-sounds
+- **Kenney UI Audio 1.0**: https://kenney.nl/assets/ui-audio
+- **Kenney Music Jingles 1.0**: https://kenney.nl/assets/music-jingles
 
 Músicas e vídeos que o usuário importa continuam sob a licença de origem; verificá-la é responsabilidade de quem importa.

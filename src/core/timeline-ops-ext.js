@@ -10,10 +10,11 @@
 const { uid, safeId } = require('./storage');
 const compositor = require('./compositor');
 const graphicsLib = require('./graphics');
+const direction = require('./motion-direction');
 
 const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
-const round = v => Math.max(0, Math.round((Number(v) || 0) * 1000) / 1000);
+const round = v => Math.max(0, Math.round((Number(v) || 0) * 1e9) / 1e9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fin = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -150,20 +151,32 @@ function normChromaKey(input, prev = {}) {
 
 function normSpeedRamp(input) {
   const pts = input && Array.isArray(input.points) ? input.points : null;
-  if (!pts || pts.length < 2) return null;
+  if (!pts || pts.length < 2) { if (input) throw new Error('Rampa exige ao menos dois pontos'); return null; }
   const points = pts
-    .map(p => ({ t: clamp(fin(p.t), 0, 1), speed: clamp(fin(p.speed, 1), 0.1, 8) }))
+    .map(p => ({ t: clamp(fin(p.t), 0, 1), speed: clamp(fin(p.speed, 1), 0.1, 8), e: ['linear', 'ease', 'hold'].includes(p.e) ? p.e : 'ease' }))
     .sort((a, b) => a.t - b.t)
     .slice(0, 16);
   points[0].t = 0;
   points[points.length - 1].t = 1;
-  return { points, preset: input.preset ? String(input.preset).slice(0, 30) : undefined };
+  if (input.window && (!Number.isFinite(input.window.from) || !Number.isFinite(input.window.to) || input.window.to <= input.window.from)) throw new Error('Janela da rampa inválida');
+  if (points.some((p, i) => i && p.t <= points[i - 1].t)) throw new Error('Pontos de velocidade devem ter tempos distintos');
+  return { points, preset: input.preset ? String(input.preset).slice(0, 30) : undefined, ...(input.window ? { window: clone(input.window) } : {}) };
 }
 
 const KF_LIMITS = {
   x: [-20000, 20000], y: [-20000, 20000], scale: [0.01, 20], rotation: [-3600, 3600], opacity: [0, 1], volume: [0, 4],
-  'mask.x': [-1, 1], 'mask.y': [-1, 1], 'mask.w': [0.02, 3], 'mask.h': [0.02, 3], 'mask.feather': [0, 300]
+  'mask.x': [-1, 1], 'mask.y': [-1, 1], 'mask.w': [0.02, 3], 'mask.h': [0.02, 3], 'mask.feather': [0, 300],
+  depth: [-10, 10], tiltX: [-85, 85], tiltY: [-85, 85]
 };
+
+/** Metadados de efeito de profundidade/sound design: só objetos simples, tamanho limitado. */
+function normMeta(v, maxChars = 6000) {
+  if (v === null) return null;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const json = JSON.stringify(v);
+  if (json.length > maxChars) throw new Error('Metadados de efeito grandes demais');
+  return JSON.parse(json);
+}
 
 function normKeyframeList(list, prop, duration) {
   if (!Array.isArray(list)) return [];
@@ -223,6 +236,7 @@ function applyClipPatch(clip, p = {}) {
   const changed = [];
   const mark = k => changed.push(k);
   if (p.label !== undefined) { clip.label = String(p.label).slice(0, 100); mark('label'); }
+  if (p.extendsProduction !== undefined) { clip.extendsProduction = Boolean(p.extendsProduction); mark('extendsProduction'); }
   if (p.notes !== undefined) { clip.notes = String(p.notes).slice(0, 300); mark('notes'); }
   if (p.text !== undefined) {
     clip.text = String(p.text).slice(0, 2000);
@@ -231,17 +245,18 @@ function applyClipPatch(clip, p = {}) {
   }
   if (p.speed !== undefined) {
     const next = clamp(fin(p.speed, 1), 0.1, 8);
-    const prev = Number(clip.speed) || 1;
+    if (!(Number(p.speed) > 0)) throw new Error('Velocidade deve ser positiva; reverse ainda não é suportado.');
+    const prev = compositor.sourceSpan(clip) / clip.duration;
     if (!p.keepDuration && clip.mediaName && !clip.freeze) {
       const ratio = prev / next;
       if (clip.keyframes) for (const list of Object.values(clip.keyframes)) for (const k of list) k.t = round(k.t * ratio);
-      clip.duration = Math.max(0.1, round(clip.duration * ratio));
+      clip.duration = Math.max(1/240, round(clip.duration * ratio));
     }
     clip.speed = next;
     clip.speedRamp = null;
     mark('speed');
   }
-  if (p.duration !== undefined) { clip.duration = Math.max(0.1, round(p.duration)); mark('duration'); }
+  if (p.duration !== undefined) { clip.duration = Math.max(1/240, round(p.duration)); mark('duration'); }
   if (p.transform) {
     const t = { ...clip.transform, ...p.transform };
     clip.transform = {
@@ -253,6 +268,8 @@ function applyClipPatch(clip, p = {}) {
       cropLeft: clamp(fin(t.cropLeft), 0, 0.9), cropRight: clamp(fin(t.cropRight), 0, 0.9),
       fit: ['contain', 'cover', 'fill'].includes(t.fit) ? t.fit : 'contain'
     };
+    if (fin(t.tiltX)) clip.transform.tiltX = clamp(fin(t.tiltX), -85, 85);
+    if (fin(t.tiltY)) clip.transform.tiltY = clamp(fin(t.tiltY), -85, 85);
     mark('transform');
   }
   if (p.audio && typeof p.audio === 'object') {
@@ -264,11 +281,13 @@ function applyClipPatch(clip, p = {}) {
     };
     if (a.playDuringFreeze !== undefined) clip.audio.playDuringFreeze = Boolean(a.playDuringFreeze);
     if (a.muteOnSpeedRamp !== undefined) clip.audio.muteOnSpeedRamp = Boolean(a.muteOnSpeedRamp);
+    for (const k of ['preservePitch', 'loop', 'fitToVideo']) if (a[k] !== undefined) clip.audio[k] = Boolean(a[k]);
     mark('audio');
   }
   if (p.video) {
     const v = { ...clip.video, ...p.video };
-    clip.video = { fadeIn: clamp(fin(v.fadeIn), 0, 30), fadeOut: clamp(fin(v.fadeOut), 0, 30) };
+    clip.video = { fadeIn: clamp(fin(v.fadeIn), 0, 30), fadeOut: clamp(fin(v.fadeOut), 0, 30), borderWidth: clamp(fin(v.borderWidth), 0, 40), borderColor: color(v.borderColor, '#ffffff'), radius: clamp(fin(v.radius), 0, 300), shadow: clamp(fin(v.shadow), 0, 100) };
+    if (v.outline && fin(v.outline.width) > 0) clip.video.outline = { width: clamp(fin(v.outline.width), 0, 60), color: color(v.outline.color, '#ffffff') };
     mark('video');
   }
   if (p.color) { clip.color = normColor(p.color, clip.color); mark('color'); }
@@ -286,6 +305,15 @@ function applyClipPatch(clip, p = {}) {
   if (p.transitionIn) { clip.transitionIn = normTransition(p.transitionIn); mark('transitionIn'); }
   if (p.transitionOut) { clip.transitionOut = normTransition(p.transitionOut); mark('transitionOut'); }
   if (p.groupId !== undefined) { clip.groupId = p.groupId ? safeId(String(p.groupId)) : null; mark('groupId'); }
+  if (p.depth !== undefined) { if (p.depth === null) delete clip.depth; else clip.depth = clamp(fin(p.depth), -10, 10); mark('depth'); }
+  if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
+  if (p.subject !== undefined) {
+    if (p.subject === null) delete clip.subject;
+    else { const m = normMeta(p.subject, 1200); if (!m?.sourceClipId) throw new Error('subject.sourceClipId é obrigatório'); clip.subject = m; }
+    mark('subject');
+  }
+  for (const k of ['fx', 'sfx', 'scene']) if (p[k] !== undefined) { const m = normMeta(p[k]); if (m === null) delete clip[k]; else if (m) clip[k] = m; mark(k); }
+  if (p.freeze !== undefined && clip.mediaName && clip.mediaKind !== 'image') { if (p.freeze) { clip.freeze = true; clip.speed = 1; clip.speedRamp = null; } else delete clip.freeze; mark('freeze'); }
   // texto editado sem novos tempos de palavra: realinha as palavras existentes (mesma quantidade → mantém os tempos;
   // quantidade diferente → redistribui no mesmo intervalo, proporcional ao tamanho de cada palavra)
   if (p.text !== undefined && p.words === undefined && Array.isArray(clip.words) && clip.words.length) {
@@ -300,6 +328,7 @@ function applyClipPatch(clip, p = {}) {
     }
     mark('words');
   }
+  if ((p.words !== undefined || p.text !== undefined) && clip.sourceAnchor) delete clip.sourceAnchor;
   if (p.words !== undefined && (clip.type === 'caption' || clip.type === 'text')) { const w = normWords(p.words, clip.duration); if (w) clip.words = w; else delete clip.words; mark('words'); }
   if (clip.keyframes) {
     for (const [k, list] of Object.entries(clip.keyframes)) {
@@ -330,15 +359,14 @@ function splitKeyframes(clip, offset) {
 function sliceRamp(clip, u0, u1) {
   const pts = clip.speedRamp?.points;
   if (!pts || pts.length < 2) return null;
-  const span = u1 - u0;
-  const inner = pts.filter(p => p.t > u0 + 0.001 && p.t < u1 - 0.001).map(p => ({ t: (p.t - u0) / span, speed: p.speed }));
-  return normSpeedRamp({ points: [{ t: 0, speed: compositor.speedAt(clip, u0) }, ...inner, { t: 1, speed: compositor.speedAt(clip, u1) }] });
+  const w = clip.speedRamp.window || { from: 0, to: 1 };
+  return { ...clone(clip.speedRamp), window: { from: w.from + u0 * (w.to - w.from), to: w.from + u1 * (w.to - w.from) } };
 }
 
 /** Divide um clipe em dois no instante absoluto da timeline (usado por split e freezeFrame). */
 function splitClipAt(timeline, clip, at, newId) {
   const offset = round(at - clip.start);
-  if (offset <= 0.04 || offset >= clip.duration - 0.04) {
+  if (offset <= 1e-9 || offset >= clip.duration - 1e-9) {
     throw new Error(`Instante de corte (${at}s) deve estar dentro do clipe [${clip.start}s, ${round(clip.start + clip.duration)}s]`);
   }
   const second = clone(clip);
@@ -361,14 +389,38 @@ function splitClipAt(timeline, clip, at, newId) {
   if (clip.video) { second.video = { ...second.video, fadeIn: 0 }; clip.video = { ...clip.video, fadeOut: 0 }; }
   if (clip.audio) { second.audio = { ...second.audio, fadeIn: 0 }; clip.audio = { ...clip.audio, fadeOut: 0 }; }
   timeline.clips.push(second);
+  if (clip.linkedAudioId) {
+    const audio = timeline.clips.find(c => c.id === clip.linkedAudioId);
+    if (audio && at > audio.start && at < audio.start + audio.duration) {
+      const secondAudio = splitClipAt(timeline, audio, at, `${second.id}.aud`);
+      secondAudio.linkedTo = second.id; second.linkedAudioId = secondAudio.id;
+      if (audio.jlHandles) { audio.jlHandles.post = 0; secondAudio.jlHandles.pre = 0; }
+    }
+  }
+  for (const cap of [...timeline.clips]) if (cap.sourceAnchor?.clipId === clip.id || (clip.linkedAudioId && cap.sourceAnchor?.clipId === clip.linkedAudioId)) {
+    const target = cap.sourceAnchor.clipId === clip.id ? second.id : second.linkedAudioId;
+    if (cap.start >= at - 1e-8) cap.sourceAnchor.clipId = target;
+    else if (cap.start + cap.duration > at + 1e-8 && cap.words?.length) {
+      const capB = clone(cap), local = at - cap.start;
+      capB.id = uid('cap'); capB.start = at; capB.duration = cap.duration - local;
+      const pairs = cap.words.map((w,i)=>({w, anchor:cap.sourceAnchor.words?.[i]}));
+      const left = pairs.filter(({w})=>w.t + w.d/2 < local), right = pairs.filter(({w})=>w.t + w.d/2 >= local);
+      cap.words = left.map(({w})=>w); cap.sourceAnchor.words = left.map(({anchor})=>anchor);
+      capB.words = right.map(({w})=>({...w,t:Math.max(0,w.t-local)})); capB.sourceAnchor.words = right.map(({anchor})=>anchor);
+      cap.duration = local; cap.sourceAnchor.end = compositor.sourceTime(clip, clip.duration);
+      capB.sourceAnchor.clipId = target; capB.sourceAnchor.start = second.inPoint;
+      cap.text = cap.words.map(w=>w.w).join(' '); capB.text = capB.words.map(w=>w.w).join(' ');
+      if (capB.words.length) timeline.clips.push(capB);
+    }
+  }
   return second;
 }
 
 function maxDurationFor(clip) {
-  if (!clip.mediaName || clip.freeze || !Number.isFinite(+clip.mediaDuration) || +clip.mediaDuration <= 0) return Infinity;
+  if (!clip.mediaName || clip.freeze || clip.audio?.loop || !Number.isFinite(+clip.mediaDuration) || +clip.mediaDuration <= 0) return Infinity;
   if (clip.mediaKind === 'image') return Infinity;
   const speed = clip.speedRamp ? compositor.sourceSpan(clip) / Math.max(0.001, clip.duration) : (Number(clip.speed) || 1);
-  return Math.max(0.1, (clip.mediaDuration - clip.inPoint) / speed);
+  return Math.max(1/240, (clip.mediaDuration - clip.inPoint) / speed);
 }
 
 /**
@@ -412,7 +464,7 @@ function detachLinked(timeline, clip) {
   if (!track) track = ensureTrack(timeline, 'audio', 'adlg', 'Diálogo');
   au = {
     id: safeId(`${clip.id}.aud`) || uid('clip'), trackId: track.id, type: 'audio', mediaName: clip.mediaName, mediaKind: 'audio', mediaDuration: clip.mediaDuration,
-    label: `${clip.label} (áudio)`, start: clip.start, duration: clip.duration, inPoint: clip.inPoint, speed: clip.speed, speedRamp: null,
+    label: `${clip.label} (áudio)`, start: clip.start, duration: clip.duration, inPoint: clip.inPoint, speed: clip.speed, speedRamp: clone(clip.speedRamp || null),
     transform: clone(clip.transform), transitionIn: normTransition(), transitionOut: normTransition(),
     audio: { ...clone(clip.audio || {}), muted: false }, keyframes: clip.keyframes?.volume ? { volume: clone(clip.keyframes.volume) } : {},
     linkedTo: clip.id
@@ -472,6 +524,34 @@ function executeExtendedOperation(engine, timeline, op) {
       return `Texto "${clip.label}" (${clip.id}) adicionado em ${clip.start}s na faixa ${track.id}`;
     }
 
+    case 'applyLayout': {
+      const layout = String(op.layout || 'pip-bottom-right');
+      const W = timeline.settings.width, H = timeline.settings.height;
+      const ids = op.clipIds || [op.clipId];
+      const pair = ['split-horizontal', 'split-vertical', 'presenter-screen', 'gameplay-webcam', 'demo-chart'].includes(layout);
+      if (pair && ids.length !== 2) throw new Error('Este layout exige dois clipIds em ordem: principal e secundário.');
+      if (!pair && !['full', 'pip-bottom-right', 'pip-bottom-left', 'pip-top-right', 'pip-top-left', 'split-left', 'split-right', 'split-top', 'split-bottom'].includes(layout)) throw new Error('Layout desconhecido');
+      ids.forEach((id, i) => {
+        const c = findClip(timeline, id, 'layout'); assertUnlocked(timeline, c);
+        if (!c.mediaWidth || !c.mediaHeight || c.type === 'audio') throw new Error('Layout exige mídia visual com dimensões conhecidas.');
+        let type = layout;
+        if (pair) type = layout === 'gameplay-webcam' ? (i ? 'pip-bottom-right' : 'full') : layout === 'split-vertical' ? (i ? 'split-bottom' : 'split-top') : (i ? 'split-right' : 'split-left');
+        const seam = clamp(fin(op.seam, 0.5), 0.2, 0.8), size = clamp(fin(op.size, 0.28), 0.1, 0.8), margin = clamp(fin(op.margin, 0.04), 0, 0.2);
+        let R = { x: 0, y: 0, w: W, h: H };
+        if (type.startsWith('pip-')) {
+          const w = W * size, h = Math.min(H * 0.6, w * fin(op.aspectHeight, 9) / fin(op.aspectWidth, 16));
+          R = { x: type.endsWith('left') ? W * margin : W * (1-margin) - w, y: type.includes('top') ? H * margin : H * (1-margin) - h, w, h };
+        } else if (type === 'split-left') R.w = W * seam;
+        else if (type === 'split-right') { R.x = W * seam; R.w = W * (1-seam); }
+        else if (type === 'split-top') R.h = H * seam;
+        else if (type === 'split-bottom') { R.y = H * seam; R.h = H * (1-seam); }
+        const t = direction.layoutFraming('full-visual', { mw: c.mediaWidth, mh: c.mediaHeight, W, H, region: R, focus: op.focus, zoom: op.zoom });
+        applyClipPatch(c, { transform: { cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, ...t }, video: { radius: type.startsWith('pip') ? fin(op.radius, 20) : 0, borderWidth: fin(op.borderWidth, type.startsWith('pip') ? 3 : 0), borderColor: op.borderColor || '#ffffff', shadow: fin(op.shadow, type.startsWith('pip') ? 18 : 0) }, ...(op.animation ? { animation: op.animation } : {}) });
+        c.layout = { type, size, margin, seam };
+      });
+      return `Layout ${layout} aplicado a ${ids.length} clipe(s)`;
+    }
+
     case 'setClip':
     case 'setClipProps': {
       const clip = findClip(timeline, op.clipId, 'edição de propriedades');
@@ -491,7 +571,10 @@ function executeExtendedOperation(engine, timeline, op) {
 
     case 'setSpeed': {
       const clip = findClip(timeline, op.clipId, 'velocidade');
+      assertUnlocked(timeline, clip);
+      const before = clip.duration;
       applyClipPatch(clip, { speed: op.speed, keepDuration: op.keepDuration });
+      if (op.ripple) for (const c of timeline.clips) if (c.trackId === clip.trackId && c.id !== clip.id && c.start >= clip.start + before - 1e-7) c.start = round(c.start + clip.duration - before);
       const max = maxDurationFor(clip);
       if (clip.duration > max) clip.duration = round(max);
       return `Velocidade de "${clip.id}" definida para ${clip.speed}x (duração ${clip.duration}s)`;
@@ -500,7 +583,14 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'setSpeedRamp': {
       const clip = findClip(timeline, op.clipId, 'rampa de velocidade');
       if (!clip.mediaName || clip.mediaKind === 'image') throw new Error('Rampa de velocidade só se aplica a clipes de vídeo');
+      assertUnlocked(timeline, clip);
+      const sourceSpan = compositor.sourceSpan(clip), before = clip.duration;
       applyClipPatch(clip, { speedRamp: op.points ? { points: op.points, preset: op.preset } : (op.speedRamp ?? null) });
+      if (!op.keepDuration) {
+        clip.duration = round(sourceSpan / (compositor.sourceSpan(clip) / before));
+        for (const list of Object.values(clip.keyframes || {})) for (const k of list) k.t *= clip.duration / before;
+      }
+      if (op.ripple) for (const c of timeline.clips) if (c.trackId === clip.trackId && c.id !== clip.id && c.start >= clip.start + before - 1e-7) c.start = round(c.start + clip.duration - before);
       const max = maxDurationFor(clip);
       if (clip.duration > max) clip.duration = round(max);
       return clip.speedRamp ? `Rampa de velocidade aplicada em "${clip.id}" (${clip.speedRamp.points.length} pontos)` : `Rampa de velocidade removida de "${clip.id}"`;
@@ -607,11 +697,14 @@ function executeExtendedOperation(engine, timeline, op) {
         const speed = clip.speedRamp ? compositor.speedAt(clip, 0) : (Number(clip.speed) || 1);
         const usesSource = clip.mediaName && clip.mediaKind !== 'image' && !clip.freeze;
         let delta = to - clip.start;
-        delta = Math.min(delta, clip.duration - 0.1);
+        delta = Math.min(delta, clip.duration - 1 / timeline.settings.fps);
         delta = Math.max(delta, -clip.start);
         if (usesSource) delta = Math.max(delta, -clip.inPoint / speed);
+        const oldDuration = clip.duration;
+        const sourceDelta = clip.speedRamp ? compositor.sourceOffset(clip, delta) : delta * speed;
+        if (clip.speedRamp) clip.speedRamp = sliceRamp(clip, delta / oldDuration, 1);
         clip.start = round(clip.start + delta);
-        if (usesSource) clip.inPoint = round(clip.inPoint + delta * speed);
+        if (usesSource) clip.inPoint = round(clip.inPoint + sourceDelta);
         clip.duration = round(oldEnd - clip.start);
         if (clip.keyframes) {
           for (const [k, list] of Object.entries(clip.keyframes)) {
@@ -621,12 +714,11 @@ function executeExtendedOperation(engine, timeline, op) {
             if (!clip.keyframes[k].length) delete clip.keyframes[k];
           }
         }
-        if (clip.speedRamp && delta > 0) clip.speedRamp = sliceRamp({ ...clip, duration: oldEnd - (clip.start - delta) }, delta / (oldEnd - (clip.start - delta)), 1);
       } else {
         const before = clip.duration;
-        let dur = Math.max(0.1, to - clip.start);
+        let dur = Math.max(1 / timeline.settings.fps, to - clip.start);
         dur = Math.min(dur, maxDurationFor(clip));
-        if (clip.speedRamp && dur < before) clip.speedRamp = sliceRamp(clip, 0, dur / before);
+        if (clip.speedRamp) clip.speedRamp = sliceRamp(clip, 0, dur / before);
         clip.duration = round(dur);
         if (op.ripple) {
           const diff = clip.duration - before;
@@ -941,33 +1033,43 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'jlCut': {
       const B = findClip(timeline, op.clipId, 'J/L-cut');
       assertUnlocked(timeline, B);
+      if (B.speedRamp) throw new Error('Aplique J/L-cut antes da rampa ou edite o áudio separado.');
       const A = adjacentPrev(timeline, B);
       if (!A) throw new Error(`"${B.id}" não tem clipe imediatamente anterior na mesma faixa`);
+      assertUnlocked(timeline, A);
+      if (A.speedRamp) throw new Error('Aplique J/L-cut antes da rampa ou edite o áudio separado.');
       const mode = String(op.mode || op.kind || 'J').toUpperCase();
       if (!['J', 'L', 'NONE'].includes(mode)) throw new Error('mode deve ser "J" (o som do próximo plano entra antes) ou "L" (o som do plano anterior continua)');
       const off = clamp(fin(op.offset ?? op.seconds, 0.4), 0.04, 3);
       for (const c of [A, B]) if (!c.mediaName || c.mediaKind === 'image' || c.type === 'audio') throw new Error(`"${c.id}" não é um clipe de vídeo com áudio`);
       const aA = detachLinked(timeline, A);
       const aB = detachLinked(timeline, B);
-      // restaura o alinhamento antes de aplicar o novo deslocamento (a operação é idempotente)
-      for (const [v, au] of [[A, aA], [B, aB]]) { au.start = v.start; au.duration = v.duration; au.inPoint = v.inPoint; }
+      // Handles belong to independent edges. Applying an L-cut at the next
+      // edit must preserve this clip's existing J pre-roll.
+      aA.jlHandles ||= { pre: 0, post: 0 };
+      aB.jlHandles ||= { pre: 0, post: 0 };
+      aA.jlHandles.post = 0; aB.jlHandles.pre = 0;
+      let applied = 0;
       if (mode === 'J') {
-        const can = Math.min(off, (fin(B.inPoint) / (B.speed || 1)), aA.duration - 0.1);
-        if (can < 0.04) throw new Error(`Sem material antes do ponto de entrada de "${B.id}" para antecipar o áudio`);
-        aA.duration = round(aA.duration - can);
-        aB.start = round(aB.start - can); aB.inPoint = round(aB.inPoint - can * (B.speed || 1)); aB.duration = round(aB.duration + can);
+        applied = Math.min(off, fin(B.inPoint) / (B.speed || 1), B.start);
+        if (applied < 0.04) throw new Error(`Sem material antes do ponto de entrada de "${B.id}" para antecipar o áudio`);
+        aB.jlHandles.pre = applied;
       } else if (mode === 'L') {
-        const avail = fin(A.mediaDuration, Infinity) - (fin(A.inPoint) + A.duration * (A.speed || 1));
-        const can = Math.min(off, avail / (A.speed || 1), aB.duration - 0.1);
-        if (can < 0.04) throw new Error(`Sem material depois do ponto de saída de "${A.id}" para estender o áudio`);
-        aA.duration = round(aA.duration + can);
-        aB.start = round(aB.start + can); aB.inPoint = round(aB.inPoint + can * (B.speed || 1)); aB.duration = round(aB.duration - can);
+        const avail = fin(A.mediaDuration, 0) - (fin(A.inPoint) + A.duration * (A.speed || 1));
+        applied = Math.min(off, avail / (A.speed || 1));
+        if (applied < 0.04) throw new Error(`Sem material depois do ponto de saída de "${A.id}" para estender o áudio`);
+        aA.jlHandles.post = applied;
       }
-      const fade = 0.04;
+      for (const [v, au] of [[A, aA], [B, aB]]) {
+        au.start = round(v.start - au.jlHandles.pre);
+        au.duration = round(v.duration + au.jlHandles.pre + au.jlHandles.post);
+        au.inPoint = round(v.inPoint - au.jlHandles.pre * (v.speed || 1));
+      }
+      const fade = clamp(fin(op.fade, 0.02), 0, 1);
       aA.audio = { ...aA.audio, fadeOut: Math.max(fin(aA.audio?.fadeOut), fade) };
       aB.audio = { ...aB.audio, fadeIn: Math.max(fin(aB.audio?.fadeIn), fade) };
-      B.jlCut = mode === 'NONE' ? undefined : { mode, offset: off };
-      return mode === 'NONE' ? `Áudio de "${A.id}"/"${B.id}" realinhado ao vídeo` : `${mode}-cut de ${off}s entre "${A.id}" e "${B.id}"`;
+      B.jlCut = mode === 'NONE' ? undefined : { mode, offset: applied, requestedOffset: off };
+      return mode === 'NONE' ? `Áudio de "${A.id}"/"${B.id}" realinhado ao vídeo` : `${mode}-cut de ${applied}s entre "${A.id}" e "${B.id}"`;
     }
 
     case 'styleAllCaptions': {
@@ -1009,5 +1111,6 @@ module.exports = {
   normAnimation,
   ensureTrack,
   maxDurationFor,
+  sliceRamp,
   trackClips
 };

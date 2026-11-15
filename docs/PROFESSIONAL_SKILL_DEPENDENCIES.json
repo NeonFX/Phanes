@@ -1,0 +1,203 @@
+{
+  "date": "2026-11-15",
+  "scope": "Professional integration additions; not a new blanket legal clearance for the whole application",
+  "newNpmDependencies": [],
+  "incorporated": {
+    "version": 1,
+    "updated": "2026-11-15",
+    "sources": [
+      {
+        "repository": "https://github.com/nateherkai/herk-edit-kit",
+        "version": "2.0.0 local snapshot",
+        "license": "MIT + retained pipeline permission"
+      },
+      {
+        "repository": "https://github.com/heygen-com/hyperframes",
+        "commit": "e426ce4eb44517db3f65105f1e05cb7b762cd950",
+        "license": "Apache-2.0"
+      }
+    ],
+    "files": [
+      {
+        "upstreamFile": "packages/core/src/runtime/adapters/waapi.ts",
+        "sha256": "dd17e45c194c2bff150d1e637b98b02a33a14ef4cfadaa7615b1efb1d05aad0f"
+      },
+      {
+        "upstreamFile": "packages/core/src/runtime/adapters/_holdAnimationAt.ts",
+        "sha256": "d22059a881d1a815d96258ff8ce103f49be5ae87864592ab154a9166a1c9225d"
+      },
+      {
+        "upstreamFile": "registry/components/offset-path-traveler/offset-path-traveler.html",
+        "sha256": "32b5f69340d66e5ec69f2eddf7f5dd4d2fe3fc7cb780e1c956831f8ab4df5e45"
+      },
+      {
+        "upstreamFile": ".agents/skills/cut-silences/scripts/cut-silences.mjs",
+        "sha256": "3166c987f715c460d91825dbda4a355a9a9c04a098de5a7fff0496c4fcdffbfd"
+      }
+    ],
+    "outputs": [
+      {
+        "file": "herk-cut-silences.mjs",
+        "sha256": "3166c987f715c460d91825dbda4a355a9a9c04a098de5a7fff0496c4fcdffbfd"
+      },
+      {
+        "file": "hyperframes-waapi.js",
+        "sha256": "a077c668d08cf4b546ee95e5f62b102c0005c5c6f1fcd0dd5104d4b9bab33bec"
+      },
+      {
+        "file": "hyperframes-path-traveler.js",
+        "sha256": "8e79fb1beb60884f087050ac2c17c25239378fc6a8fdef9c0bf2b199a8050b36"
+      }
+    ],
+    "excluded": [
+      "GSAP",
+      "brand assets",
+      "example footage",
+      "Motion Graphics MAX",
+      "motion3js"
+    ]
+  },
+  "licenseFiles": [
+    {
+      "file": "src/vendor/professional/LICENSE-HERK.txt",
+      "sha256": "263623d3ac61f5b09eeceec5af2395bb15e566d0507558f5b6c405f2ba132bd1"
+    },
+    {
+      "file": "src/vendor/professional/HERK-PIPELINE-PERMISSION.txt",
+      "sha256": "4adb8af27d57e1aab9cfc372283cfbd583d5fe58911e8eab0caec8f7288e0680"
+    },
+    {
+      "file": "src/vendor/professional/LICENSE-HYPERFRAMES.txt",
+      "sha256": "4259155fb06f127687ee7b0a8a3682d45132db0f2da26cbc0b7a2d1e796436b8"
+    }
+  ],
+  "existingRuntime": [
+    {
+      "name": "@napi-rs/canvas",
+      "version": "1.1.1",
+      "license": "MIT",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": true
+    },
+    {
+      "name": "@modelcontextprotocol/sdk",
+      "version": "1.32.2",
+      "license": "MIT",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": true
+    },
+    {
+      "name": "puppeteer-core",
+      "version": "25.17.0",
+      "license": "Apache-2.0",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": true
+    },
+    {
+      "name": "parse5",
+      "version": "8.1.1",
+      "license": "MIT",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": true
+    },
+    {
+      "name": "ajv",
+      "version": "8.20.0",
+      "license": "MIT",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": true
+    },
+    {
+      "name": "zod",
+      "version": "4.6.7",
+      "license": "MIT",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": true
+    },
+    {
+      "name": "three",
+      "version": "0.187.0",
+      "license": "MIT",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": false
+    },
+    {
+      "name": "gsap",
+      "version": "3.15.1",
+      "license": "Standard 'no charge' license: https://gsap.com/standard-license.",
+      "role": "pre-existing dependency; no new package installed for this integration",
+      "usedByIntegration": false
+    }
+  ],
+  "fonts": [
+    {
+      "file": "src/assets/fonts/EBGaramond-400.woff2",
+      "sha256": "b63448e2680a0dbde70ebb2f3de78f6c515122835491f938e8a8595b46f29210",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/EBGaramond-700.woff2",
+      "sha256": "5d0f8a497a48fd2a3611d07acc844f65c9fbb35419eafa4e1295f5f0f95f86e4",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/Inter-400.woff2",
+      "sha256": "8909904ab6c872eb994093482a88a28eca2cd95912d7b6fecd72103b0dc07edc",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/Inter-700.woff2",
+      "sha256": "6f56409fd3d64bb85f7d070bce20749db2d66b6d63cec586cc22d1c761be2491",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/JetBrainsMono-400.woff2",
+      "sha256": "14425ba9c695763c1547f48a206b7aa60350a33ae23de09f0407877f3fcd89eb",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/JetBrainsMono-700.woff2",
+      "sha256": "d0d4e818808f2a0ba39b2b09d1989366f63494e295f003c7ef436697378507e8",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/OFL-eb-garamond.txt",
+      "sha256": "f03c8eda63076cd52317dcd40aa04db8472d4cb592dfaafa385129dfdafc7f9c",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/OFL-inter.txt",
+      "sha256": "3b0a5fca3d17942cde889069889dedbbbd075e9b599968c82a95f4d944e9b345",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    },
+    {
+      "file": "src/assets/fonts/OFL-jetbrains-mono.txt",
+      "sha256": "403581b69dac5cff4079205e01c6b467e56af449ecbd7247693ddb1baafa005b",
+      "license": "SIL Open Font License 1.1; see the corresponding OFL file"
+    }
+  ],
+  "excluded": [
+    {
+      "name": "Motion Canvas 3.17.2",
+      "status": "evaluated, not bundled; no demonstrated advantage for chosen scene against added build/replay cost"
+    },
+    {
+      "name": "motion3js local snapshot",
+      "status": "reference only; no license found, no copied source or assets"
+    },
+    {
+      "name": "Motion Graphics MAX 1.0.3",
+      "status": "proprietary, reference only; no scripts, media, documentation or audio redistributed"
+    }
+  ],
+  "gsap": {
+    "status": "existing dependency; visual-builder commercial authorization unresolved; new professional scenes and native narrative eases do not use it",
+    "terms": "https://gsap.com/community/standard-license/"
+  },
+  "media": {
+    "a": "54s derivative of existing authorized Creative Studio software capture, local Windows TTS, including previously authorized Pexels footage visible in the recorded interface. No new stock download.",
+    "b": "Original Portuguese text, local Microsoft Maria Desktop speech synthesis, plain color source; original synthetic SFX.",
+    "benchmark": "Provided reference used only for local comparison, excluded from outputs",
+    "rightsNote": "Code licenses grant no rights to unrelated media, faces, trademarks or generated service content."
+  }
+}

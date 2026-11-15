@@ -738,12 +738,13 @@ function bindDrop() {
       lanesEl.querySelectorAll('.droptarget').forEach(l => l.classList.remove('droptarget'));
       return;
     }
-    const dur = dragItem.kind === 'media' ? A.defaultDuration(dragItem.media) : 4;
+    const dur = dragItem.kind === 'media' ? A.defaultDuration(dragItem.media) : dragItem.duration || 4;
     const s = snapTime(timeAt(ev.clientX), snapPoints());
     const start = snapFrame(s.t);
     showSnap(s.hit);
     const tr = lane && trackById(lane.dataset.track);
-    const ok = tr && (dragItem.kind === 'media' ? A.compatibleTrack(dragItem.media, tr) : tr.type !== 'audio' && !tr.locked);
+    // Itens do catálogo (sons, componentes) declaram as faixas que aceitam e se inserem pela mesma operação dos botões.
+    const ok = tr && (dragItem.kind === 'media' ? A.compatibleTrack(dragItem.media, tr) : dragItem.accepts ? dragItem.accepts(tr) && !tr.locked : tr.type !== 'audio' && !tr.locked);
     if (!ok) { ghost?.remove(); ghost = null; return; }
     if (!ghost) ghost = h('div', { class: 'ghost' });
     if (ghost.parentElement !== lane) lane.append(ghost);
@@ -771,6 +772,7 @@ function bindDrop() {
       }
       return;
     }
+    if (item.place) { const tr = lane && trackById(lane.dataset.track); return item.place({ start, trackId: tr && item.accepts?.(tr) ? tr.id : null }); }
     if (item.kind === 'media') return A.addMedia(item.media, { trackId: lane?.dataset.track, start });
     if (item.kind === 'text') {
       const tr = lane && trackById(lane.dataset.track);

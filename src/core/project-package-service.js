@@ -19,8 +19,10 @@ const { mediaService, computeQuickFingerprintSync } = require('./media-service')
 const { migrationService } = require('./migration-service');
 const { FONT_DIR, BUNDLED_FONTS } = require('./fonts');
 
+const { portableMetadata, verifyReview } = require('./portable-evidence');
+
 const PACKAGE_FORMAT = 'creative-studio-project-package';
-const PACKAGE_SCHEMA_VERSION = 1;
+const PACKAGE_SCHEMA_VERSION = 2;
 const APP_VERSION = '1.0.0';
 
 const MAX_ZIP_ENTRIES = 2500;
@@ -30,7 +32,7 @@ const MAX_COMPRESSION_RATIO_METADATA = 200; // Guard against zip bombs on deflat
 
 const ALREADY_COMPRESSED_RE = /\.(mp4|mov|m4v|mkv|webm|avi|mp3|m4a|aac|ogg|flac|png|jpg|jpeg|webp|gif|woff2|woff|zip)$/i;
 const FORBIDDEN_EXT_RE = /\.(exe|dll|sys|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|com|cpl|hta|jar|sh|bash|zsh|py|rb|php|pl|lnk|reg|inf)$/i;
-const ALLOWED_ARCHIVE_TOP_LEVEL = new Set(['timeline', 'analysis', 'compositions', 'raw', 'media', 'fonts']);
+const ALLOWED_ARCHIVE_TOP_LEVEL = new Set(['timeline', 'analysis', 'compositions', 'raw', 'media', 'fonts', 'plans', 'production']);
 const ALLOWED_ARCHIVE_ROOT_FILES = new Set(['manifest.json', 'project.json']);
 
 function toDosTimeDate(date = new Date()) {
@@ -617,7 +619,7 @@ class ProjectPackageService {
     this.migrationService = deps.migrationService || migrationService;
   }
 
-  _collectProjectExportPlan(projectId, mode = 'full') {
+  _collectProjectExportPlan(projectId, mode = 'full', planOptions = {}) {
     const id = safeId(projectId);
     const project = this.storage.getProject(id);
     if (!project) {
@@ -663,6 +665,10 @@ class ProjectPackageService {
     const missingMediaItems = [];
     const mediaEntries = [];
     let mediaBytes = 0;
+    // Direitos de efeitos sonoros de bibliotecas locais (sound design): uso nas próprias produções não
+    // implica redistribuição. Pacote marca esses arquivos; excludeRestricted=true os deixa de fora.
+    const soundRights = readJsonSafe(path.join(paths.analysis, 'sound-provenance.json'), {}) || {};
+    const rightsNotices = [];
 
     for (const name of allMediaNames) {
       const cleanName = path.basename(String(name));
@@ -705,7 +711,7 @@ class ProjectPackageService {
         duration: Number(idxMeta.duration) || 0,
         width: idxMeta.width || null,
         height: idxMeta.height || null,
-        fps: idxMeta.fps || null,
+        fps: idxMeta.fps || null, fpsRate: idxMeta.fpsRate || null, sourceTimebase: idxMeta.sourceTimebase || null,
         bitRate: idxMeta.bitRate || null,
         video: Boolean(idxMeta.video),
         audio: Boolean(idxMeta.audio),
@@ -717,10 +723,17 @@ class ProjectPackageService {
         originalFileName: stripAbsolutePath(idxMeta.originalPath || idxMeta.displayName || cleanName),
         includedInPackage: Boolean(cleanMode === 'full' && disk)
       };
+      const rights = soundRights[cleanName]?.rights;
+      const restricted = rights && rights.redistribution === false;
+      if (restricted) {
+        portableEntry.rights = { license: rights.license, redistribution: false, source: soundRights[cleanName].source };
+        if (planOptions.excludeRestricted) portableEntry.includedInPackage = false;
+        rightsNotices.push({ mediaName: cleanName, license: rights.license, included: portableEntry.includedInPackage, message: portableEntry.includedInPackage ? 'Som de biblioteca licenciada sem direito de redistribuição: o pacote serve para mover SEU projeto; não compartilhe com terceiros.' : 'Excluído do pacote (sem direito de redistribuição); reassocie a biblioteca local ao importar.' });
+      }
       portableMediaIndex[cleanName] = portableEntry;
       mediaReferences.push(portableEntry);
 
-      if (cleanMode === 'full' && disk) {
+      if (cleanMode === 'full' && disk && portableEntry.includedInPackage) {
         mediaBytes += disk.bytes;
         mediaEntries.push({
           archivePath: `raw/${cleanName}`,
@@ -766,7 +779,7 @@ class ProjectPackageService {
       type: project.type,
       format: project.format,
       resolution: project.resolution,
-      fps: project.fps,
+      fps: timeline.settings.fps || project.fps, fpsRate: timeline.settings.fpsRate || project.fpsRate,
       topic: project.topic || '',
       hook: project.hook || '',
       stage: project.stage || 'edicao',
@@ -788,23 +801,22 @@ class ProjectPackageService {
     // Collect analysis JSONs (*.transcript.json, *.scenes.json, *.silences.json, *.storyboard.json)
     const analysisEntries = [];
     let analysisBytes = 0;
-    if (fs.existsSync(paths.analysis)) {
-      for (const name of fs.readdirSync(paths.analysis)) {
-        if (name === 'media-index.json' || !name.endsWith('.json')) continue;
-        const full = path.join(paths.analysis, name);
-        try {
-          const st = fs.statSync(full);
-          if (st.isFile() && st.size <= MAX_SINGLE_METADATA_BYTES) {
-            analysisBytes += st.size;
-            analysisEntries.push({
-              archivePath: `analysis/${name}`,
-              category: 'analysis',
-              filePath: full
-            });
-          }
-        } catch {}
+    const collectMetadata = (dir, prefix) => {
+      if (!fs.existsSync(dir)) return;
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name), rel = `${prefix}/${ent.name}`;
+          if (ent.isDirectory() && ['intelligence', 'depth', 'direction', 'professional-workflows', 'professional-speech'].includes(ent.name)) collectMetadata(full, rel);
+        if (!ent.isFile() || !ent.name.endsWith('.json') || ent.name === 'media-index.json' || /jobs|lease|request/i.test(ent.name)) continue;
+        const data = readJsonSafe(full);
+        if (!data || fs.statSync(full).size > MAX_SINGLE_METADATA_BYTES) continue;
+        const buffer = Buffer.from(JSON.stringify(portableMetadata(data)));
+        analysisBytes += buffer.length;
+        analysisEntries.push({ archivePath: rel, category: 'analysis', buffer });
       }
-    }
+    };
+    collectMetadata(paths.analysis, 'analysis');
+    collectMetadata(path.join(paths.base, 'plans'), 'plans');
+    collectMetadata(path.join(paths.base, 'production'), 'production');
 
     // Collect compositions & sanitize spec/index
     const compEntries = [];
@@ -815,7 +827,7 @@ class ProjectPackageService {
       const rawCompIdx = readJsonSafe(compIndexPath, []);
       const sanitizeCompMeta = item => {
         if (!item || typeof item !== 'object') return item;
-        const copy = { ...item };
+        const copy = portableMetadata(item);
         if (copy.renderedVideoPath) delete copy.renderedVideoPath;
         if (copy.htmlPath) delete copy.htmlPath;
         return copy;
@@ -838,6 +850,25 @@ class ProjectPackageService {
         if (!compId) continue;
         const compDir = path.join(paths.compositions, compId);
         if (!fs.existsSync(compDir)) continue;
+        const spec = readJsonSafe(path.join(compDir, 'spec.json'), {});
+        const evidenceId = spec.review?.evidenceId;
+        if (/^[a-f0-9]{64}$/.test(evidenceId || '')) {
+          const cacheDir = path.join(compDir, 'cache', evidenceId);
+          const result = readJsonSafe(path.join(cacheDir, 'result.json'));
+          if (result) {
+            const portable = portableMetadata(result);
+            if (portable.diagnostics?.frames) portable.diagnostics.frames = portable.diagnostics.frames.map(f => ({ ...f, file: path.basename(f.file || '') }));
+            const buffer = Buffer.from(JSON.stringify(portable));
+            compEntries.push({ archivePath: `compositions/${compId}/cache/${evidenceId}/result.json`, category: 'evidence', buffer });
+            compositionsBytes += buffer.length;
+            for (const sample of fs.readdirSync(cacheDir).filter(f => /^sample-\d+\.png$/.test(f))) {
+              const full = path.join(cacheDir, sample);
+              if (fs.statSync(full).size > MAX_SINGLE_METADATA_BYTES) continue;
+              compEntries.push({ archivePath: `compositions/${compId}/cache/${evidenceId}/${sample}`, category: 'evidence', filePath: full });
+              compositionsBytes += fs.statSync(full).size;
+            }
+          }
+        }
         for (const fName of fs.readdirSync(compDir)) {
           if (FORBIDDEN_EXT_RE.test(fName)) continue;
           const full = path.join(compDir, fName);
@@ -907,8 +938,8 @@ class ProjectPackageService {
       }
     }
 
-    const projectJsonBuf = Buffer.from(JSON.stringify(sanitizedProject, null, 2), 'utf8');
-    const timelineJsonBuf = Buffer.from(JSON.stringify(timeline, null, 2), 'utf8');
+    const projectJsonBuf = Buffer.from(JSON.stringify(portableMetadata(sanitizedProject), null, 2), 'utf8');
+    const timelineJsonBuf = Buffer.from(JSON.stringify(portableMetadata(timeline), null, 2), 'utf8');
     const mediaIndexBuf = Buffer.from(JSON.stringify(portableMediaIndex, null, 2), 'utf8');
 
     const metadataBytes = projectJsonBuf.length + timelineJsonBuf.length + mediaIndexBuf.length;
@@ -930,6 +961,7 @@ class ProjectPackageService {
       mode: cleanMode,
       mediaReferences,
       missingMediaItems,
+      rightsNotices,
       customFonts: customFontsMeta,
       dataEntries,
       counts: {
@@ -1087,7 +1119,7 @@ class ProjectPackageService {
   exportProjectPackage(projectId, options = {}) {
     const cleanMode = options.mode === 'lightweight' ? 'lightweight' : 'full';
     const overwrite = Boolean(options.overwrite);
-    const plan = this._collectProjectExportPlan(projectId, cleanMode);
+    const plan = this._collectProjectExportPlan(projectId, cleanMode, { excludeRestricted: Boolean(options.excludeRestricted) });
 
     let outPath = String(options.outputPath || '').trim();
     if (!outPath) {
@@ -1149,6 +1181,7 @@ class ProjectPackageService {
       },
       customFonts: plan.customFonts,
       mediaReferences: plan.mediaReferences,
+      rightsNotices: plan.rightsNotices.length ? plan.rightsNotices : undefined,
       files: fileManifestEntries
     };
 
@@ -1178,6 +1211,7 @@ class ProjectPackageService {
       fileCount: allZipEntries.length,
       missingMediaCount: plan.counts.missingMedia,
       missingMediaItems: plan.missingMediaItems,
+      rightsNotices: plan.rightsNotices.length ? plan.rightsNotices : undefined,
       manifest
     };
   }
@@ -1479,6 +1513,7 @@ class ProjectPackageService {
       moveFolderContents(path.join(stagingDir, 'analysis'), dstPaths.analysis);
       moveFolderContents(path.join(stagingDir, 'compositions'), dstPaths.compositions);
       moveFolderContents(path.join(stagingDir, 'fonts'), path.join(dstPaths.base, 'fonts'));
+      for (const dir of ['plans', 'production']) moveFolderContents(path.join(stagingDir, dir), path.join(dstPaths.base, dir));
 
       // Reconstruct internal references in timeline.json
       const nowIso = new Date().toISOString();
@@ -1565,6 +1600,51 @@ class ProjectPackageService {
         } catch {}
       }
 
+      const evidenceValidation = { preserved: [], invalidated: [] };
+      const { creativeEngine } = require('./creative-engine');
+      if (fs.existsSync(dstPaths.compositions)) for (const entry of fs.readdirSync(dstPaths.compositions, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const specFile = path.join(dstPaths.compositions, entry.name, 'spec.json');
+        const spec = readJsonSafe(specFile);
+        if (!spec || spec.engine !== 'open-creative/1') continue;
+        spec.projectId = createdProject.id;
+        const evidenceId = spec.review?.evidenceId;
+        const dir = /^[a-f0-9]{64}$/.test(evidenceId || '') ? path.join(dstPaths.compositions, entry.name, 'cache', evidenceId) : null;
+        const result = dir && readJsonSafe(path.join(dir, 'result.json'));
+        let framesValid = Boolean(result?.diagnostics?.frames?.length);
+        if (result?.diagnostics?.frames) for (const f of result.diagnostics.frames) {
+          f.file = path.join(dir, path.basename(f.file || ''));
+          if (!fs.existsSync(f.file) || hashDiskFileStats(f.file).sha256 !== f.hash) framesValid = false;
+        }
+        const approved = framesValid && verifyReview(createdProject.id, spec, result, creativeEngine);
+        if (spec.review?.approved) {
+          if (approved) evidenceValidation.preserved.push(spec.id);
+          else { spec.review = { ...spec.review, approved: false, invalidatedReason: 'Portable source, assets, runtime or rendered evidence do not match', invalidatedAt: new Date().toISOString() }; evidenceValidation.invalidated.push(spec.id); }
+        }
+        if (approved) {
+          fs.copyFileSync(path.join(dstPaths.raw, path.basename(spec.renderedMediaName)), path.join(dir, 'composition.webm'));
+          result.videoPath = path.join(dir, 'composition.webm');
+        }
+        if (result) atomicWriteJsonSync(path.join(dir, 'result.json'), result);
+        atomicWriteJsonSync(specFile, spec);
+      }
+      if (Array.isArray(readJsonSafe(compIdxPath))) {
+        const idx = readJsonSafe(compIdxPath).map(c => readJsonSafe(path.join(dstPaths.compositions, safeId(c.id), 'spec.json'), c));
+        atomicWriteJsonSync(compIdxPath, idx);
+      }
+      const rebindMetadata = dir => {
+        if (!fs.existsSync(dir)) return;
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const file = path.join(dir, e.name);
+          if (e.isDirectory()) rebindMetadata(file);
+          else if (e.isFile() && e.name.endsWith('.json')) {
+            const data = readJsonSafe(file); if (!data) continue;
+            const visit = o => { if (!o || typeof o !== 'object') return; if (o.projectId) o.projectId = createdProject.id; for (const v of Object.values(o)) visit(v); };
+            visit(data); atomicWriteJsonSync(file, data);
+          }
+        }
+      };
+      for (const dir of [dstPaths.analysis, path.join(dstPaths.base, 'plans'), path.join(dstPaths.base, 'production')]) rebindMetadata(dir);
       const integrityReport = this.migrationService.getProjectIntegrityReport(this.storage, createdProject.id);
       this.storage.updateProject(createdProject.id, {
         missingMedia: integrityReport.missingCount > 0,
@@ -1588,6 +1668,7 @@ class ProjectPackageService {
         project: this.storage.getProject(createdProject.id),
         importedMode: inspected.manifest.mode,
         integrityReport,
+        evidenceValidation,
         relinkResult
       };
     } catch (err) {

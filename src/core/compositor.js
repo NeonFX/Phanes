@@ -22,7 +22,7 @@
   const TRANSITION_TYPES = ['none', 'dissolve', 'fade', ...OVERLAP_TRANSITIONS.slice(1), 'flash'];
   const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down'];
   const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'lighter'];
-  const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather'];
+  const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather', 'depth', 'tiltX', 'tiltY'];
   const EFFECT_TYPES = ['blur', 'grayscale', 'sepia', 'invert', 'hue', 'vignette'];
 
   const TEXT_PRESETS = {
@@ -114,6 +114,9 @@
       case 'rotation': return num(tr.rotation);
       case 'opacity': return num(tr.opacity, 1);
       case 'volume': return num(clip.audio?.volume, 1);
+      case 'depth': return num(clip.depth);
+      case 'tiltX': return num(tr.tiltX);
+      case 'tiltY': return num(tr.tiltY);
       default:
         if (prop.startsWith('mask.')) {
           const k = prop.slice(5);
@@ -137,76 +140,108 @@
     return pts && pts.length >= 2 ? pts : null;
   }
 
+  // One curve and its exact integral drive video, audio, captions and browser playback.
+  const easePrimitive = p => p <= 0.5 ? 2 * p ** 3 / 3 : -p + 2 * p * p - 2 * p ** 3 / 3 + 1 / 6;
+  function curveIntegral(clip, u) {
+    const pts = rampPoints(clip);
+    if (!pts) return u * (num(clip.speed, 1) || 1);
+    let sum = 0;
+    if (u < 0) return u * pts[0].speed;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], span = b.t - a.t;
+      if (span <= 0 || u <= a.t) continue;
+      const p = clamp((u - a.t) / span);
+      const area = a.e === 'hold' ? 0 : a.e === 'linear' ? p * p / 2 : easePrimitive(p);
+      sum += span * (a.speed * p + (b.speed - a.speed) * area);
+    }
+    if (u > pts[pts.length - 1].t) sum += (u - pts[pts.length - 1].t) * pts[pts.length - 1].speed;
+    return sum;
+  }
+  function rampWindow(clip) { return clip.speedRamp?.window || { from: 0, to: 1 }; }
   function speedAt(clip, u) {
     const pts = rampPoints(clip);
     if (!pts) return num(clip.speed, 1) || 1;
+    const w = rampWindow(clip);
+    u = w.from + u * (w.to - w.from);
     if (u <= pts[0].t) return pts[0].speed;
     for (let i = 0; i < pts.length - 1; i++) {
-      const a = pts[i];
-      const b = pts[i + 1];
-      if (u <= b.t) {
-        const p = b.t > a.t ? (u - a.t) / (b.t - a.t) : 1;
-        return a.speed + (b.speed - a.speed) * easeInOutQuad(p);
+      const a = pts[i], b = pts[i + 1];
+      if (u < b.t) {
+        const p = clamp((u - a.t) / Math.max(1e-12, b.t - a.t));
+        const e = a.e === 'hold' ? 0 : a.e === 'linear' ? p : p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
+        return a.speed + (b.speed - a.speed) * e;
       }
     }
     return pts[pts.length - 1].speed;
   }
-  function easeInOutQuad(p) { return p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2; }
-
-  function instantSpeed(clip, localTime) {
-    if (!clip) return 1;
-    if (clip.freeze) return clip.audio?.playDuringFreeze ? clamp(Number(clip.speed) || 1, 0.1, 16) : 0;
-    const pts = rampPoints(clip);
-    if (pts) {
-      const ptT = p => (Array.isArray(p) ? num(p[0]) : num(p?.t));
-      const ptS = p => {
-        const v = Array.isArray(p) ? Number(p[1]) : Number(p?.speed);
-        return Number.isFinite(v) ? v : 1;
-      };
-      const sorted = [...pts].sort((a, b) => ptT(a) - ptT(b));
-      const u = clamp((Number(localTime) || 0) / Math.max(0.01, Number(clip.duration) || 1), 0, 1);
-      if (u <= ptT(sorted[0])) return clamp(ptS(sorted[0]), 0.1, 16);
-      for (let i = 0; i < sorted.length - 1; i++) {
-        const t0 = ptT(sorted[i]);
-        const t1 = ptT(sorted[i + 1]);
-        if (u <= t1) {
-          const s0 = ptS(sorted[i]);
-          const s1 = ptS(sorted[i + 1]);
-          const p = t1 > t0 ? (u - t0) / (t1 - t0) : 1;
-          return clamp(s0 + (s1 - s0) * p, 0.1, 16);
-        }
-      }
-      return clamp(ptS(sorted[sorted.length - 1]), 0.1, 16);
-    }
-    return clamp(Number(clip.speed) || 1, 0.1, 16);
+  function instantSpeed(clip, localT) {
+    if (clip.freeze) return clip.audio?.playDuringFreeze ? num(clip.speed, 1) : 0;
+    return speedAt(clip, localT / Math.max(1e-9, num(clip.duration, 1)));
   }
-
-  // Integral numérica da velocidade (precisa o bastante com 64 passos por clipe).
   function sourceOffset(clip, localT) {
     if (clip.freeze) return 0;
-    const pts = rampPoints(clip);
-    const d = Math.max(0.001, num(clip.duration, 1));
-    if (!pts) return localT * (num(clip.speed, 1) || 1);
-    const u = localT / d;
-    const steps = Math.max(1, Math.ceil(64 * Math.min(Math.max(u, 0), 1.5)));
-    let acc = 0;
-    const du = u / steps;
-    for (let i = 0; i < steps; i++) acc += speedAt(clip, (i + 0.5) * du) * du;
-    return acc * d;
+    if (!rampPoints(clip)) return localT * (num(clip.speed, 1) || 1);
+    const d = Math.max(1e-9, num(clip.duration, 1)), w = rampWindow(clip), span = w.to - w.from;
+    return d * (curveIntegral(clip, w.from + localT / d * span) - curveIntegral(clip, w.from)) / span;
   }
-
   function sourceTime(clip, localT) {
-    return Math.max(0, num(clip.inPoint) + sourceOffset(clip, Math.max(0, localT)));
+    let offset = sourceOffset(clip, Math.max(0, localT));
+    if (clip.audio?.loop && clip.mediaDuration > clip.inPoint) offset %= clip.mediaDuration - clip.inPoint;
+    return Math.max(0, num(clip.inPoint) + offset);
   }
-
-  function sourceSpan(clip) {
-    return sourceOffset(clip, num(clip.duration));
+  function sourceSpan(clip) { return sourceOffset(clip, num(clip.duration)); }
+  function localTimeForSource(clip, source) {
+    let lo = 0, hi = clip.duration;
+    for (let i = 0; i < 48; i++) { const mid = (lo + hi) / 2; if (num(clip.inPoint) + sourceOffset(clip, mid) < source) lo = mid; else hi = mid; }
+    return (lo + hi) / 2;
+  }
+  // Audio can opt out of extending the production. Hidden visuals do not extend it.
+  // finalDuration is an explicit override; transitions live inside clip intervals.
+  function productionDuration(timeline) {
+    const tracks = new Map((timeline.tracks || []).map(t => [t.id, t]));
+    const clips = timeline.clips || [];
+    const end = list => Math.max(0, ...list.map(c => num(c.start) + num(c.duration)));
+    const visualEnd = end(clips.filter(c => c.type !== 'audio' && c.extendsProduction !== false && !tracks.get(c.trackId)?.hidden));
+    const contentEnd = end(clips.filter(c => c.extendsProduction !== false && !c.audio?.fitToVideo && (c.type === 'audio' ? !tracks.get(c.trackId)?.muted : !tracks.get(c.trackId)?.hidden)));
+    return { visualEnd, contentEnd, duration: num(timeline.settings?.finalDuration) > 0 ? num(timeline.settings.finalDuration) : contentEnd };
+  }
+  function audioBus(track, duck) {
+    if (!track) return 'other';
+    if (duck?.musicTrackId === track.id) return 'music';
+    if (duck?.voiceTrackId === track.id) return 'voice';
+    return track.role === 'music' ? 'music' : ['voice', 'dialogue', 'narration'].includes(track.role) || track.type !== 'audio' ? 'voice' : 'other';
   }
 
   /* ---------- Camadas ativas ---------- */
 
   function isVisual(clip) {
-    return clip.type !== 'audio';
+    return clip.type !== 'audio' && !clip.disabled;
+  }
+
+  /** Clipe participa da ordenação por profundidade (atrás/na frente do apresentador recortado)? */
+  function hasDepth(clip) {
+    return !clip.subject && (Number.isFinite(+clip.depth) || Boolean(clip.keyframes?.depth?.length));
+  }
+
+  /**
+   * Profundidade: quando há um recorte do apresentador (clip.subject) ativo, camadas com
+   * "depth" < 0 são desenhadas logo ATRÁS dele e depth >= 0 logo À FRENTE, em ordem crescente.
+   * O valor é animável (keyframes "depth"), então um cartão pode passar de trás para a frente
+   * num instante exato e reprodutível. Sem recorte ativo, vale a ordem normal das faixas.
+   */
+  function orderByDepth(layers) {
+    const subj = layers.filter(l => l.clip.subject && !l.tail);
+    if (!subj.length) return layers;
+    const deep = [], rest = [];
+    for (const l of layers) {
+      if (hasDepth(l.clip)) deep.push({ l, d: prop(l.clip, 'depth', l.localT) });
+      else rest.push(l);
+    }
+    if (!deep.length) return layers;
+    deep.sort((a, b) => a.d - b.d);
+    const behind = deep.filter(x => x.d < 0).map(x => x.l), front = deep.filter(x => x.d >= 0).map(x => x.l);
+    const first = rest.indexOf(subj[0]), last = rest.indexOf(subj[subj.length - 1]);
+    return [...rest.slice(0, first), ...behind, ...rest.slice(first, last + 1), ...front, ...rest.slice(last + 1)];
   }
 
   function collectLayers(timeline, t) {
@@ -233,7 +268,7 @@
         layers.push({ clip, track, localT: lt, tail: false, transition });
       }
     }
-    return layers;
+    return orderByDepth(layers);
   }
 
   /** Clipes cujo áudio deve tocar em t (inclui vídeos com áudio). */
@@ -241,7 +276,7 @@
     const trackMap = new Map((timeline.tracks || []).map(tr => [tr.id, tr]));
     const out = [];
     for (const clip of timeline.clips || []) {
-      if (clip.type === 'text' || clip.type === 'caption' || !clip.mediaName) continue;
+      if (clip.type === 'text' || clip.type === 'caption' || !clip.mediaName || clip.disabled || clip.subject) continue;
       const lt = t - clip.start;
       if (lt < 0 || lt >= clip.duration) continue;
       const track = trackMap.get(clip.trackId);
@@ -728,8 +763,112 @@
     return { bw: mw * k, bh: mh * k };
   }
 
+  /**
+   * Desenha uma imagem com perspectiva (giro em torno do eixo vertical "tiltY" ou horizontal
+   * "tiltX", em graus) fatiando-a em tiras afins. É uma projeção real por tira, idêntica no
+   * preview e na exportação (Canvas 2D não tem transformação projetiva nativa).
+   */
+  function drawTilted(c2, img, sx, sy, sw, sh, dx, dy, dw, dh, tiltX, tiltY) {
+    const ty = (clamp(num(tiltY), -85, 85) * Math.PI) / 180, tx = (clamp(num(tiltX), -85, 85) * Math.PI) / 180;
+    const vertical = Math.abs(ty) >= Math.abs(tx);
+    const th = vertical ? ty : tx;
+    const N = 28;
+    const f = 2.4 * Math.max(dw, dh);
+    const cx0 = dx + dw / 2, cy0 = dy + dh / 2;
+    for (let i = 0; i < N; i++) {
+      const u0 = i / N, u1 = (i + 1) / N;
+      if (vertical) {
+        const proj = u => { const x = (u - 0.5) * dw; const z = x * Math.sin(th); const k = f / (f + z); return { x: cx0 + x * Math.cos(th) * k, k }; };
+        const a = proj(u0), b = proj(u1), k = (a.k + b.k) / 2;
+        const w = b.x - a.x;
+        if (Math.abs(w) < 0.01) continue;
+        c2.drawImage(img, sx + u0 * sw, sy, sw / N, sh, Math.min(a.x, b.x) - 0.3, cy0 - (dh * k) / 2, Math.abs(w) + 0.6, dh * k);
+      } else {
+        const proj = u => { const y = (u - 0.5) * dh; const z = -y * Math.sin(th); const k = f / (f + z); return { y: cy0 + y * Math.cos(th) * k, k }; };
+        const a = proj(u0), b = proj(u1), k = (a.k + b.k) / 2;
+        const hgt = b.y - a.y;
+        if (Math.abs(hgt) < 0.01) continue;
+        c2.drawImage(img, sx, sy + u0 * sh, sw, sh / N, cx0 - (dw * k) / 2, Math.min(a.y, b.y) - 0.3, dw * k, Math.abs(hgt) + 0.6);
+      }
+    }
+  }
+
+  /** Contorno de silhueta (adesivo) a partir do alpha já recortado em `src` (canvas do tamanho do env). */
+  function stampOutline(env, ctx, src, width, color, alpha) {
+    if (!(width > 0.3)) return;
+    const oc = env.scratch ? env.scratch('outline') : env.createCanvas(env.width, env.height);
+    const o = oc.getContext('2d');
+    o.setTransform(1, 0, 0, 1, 0, 0); o.globalAlpha = 1; o.filter = 'none';
+    o.globalCompositeOperation = 'source-over';
+    o.clearRect(0, 0, env.width, env.height);
+    const steps = width > 6 ? 24 : 16;
+    for (let i = 0; i < steps; i++) { const a = (i / steps) * Math.PI * 2; o.drawImage(src, Math.cos(a) * width, Math.sin(a) * width); }
+    o.globalCompositeOperation = 'source-in';
+    o.fillStyle = color || '#ffffff';
+    o.fillRect(0, 0, env.width, env.height);
+    o.globalCompositeOperation = 'source-over';
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = alpha; ctx.drawImage(oc, 0, 0); ctx.restore();
+  }
+
+  /**
+   * Recorte do apresentador: desenha o quadro ATUAL do clipe de origem (mesma transformação,
+   * recorte e cor do clipe-base, então os pixels coincidem por construção) e aplica o matte
+   * (WebM VP9 com alpha deste clipe) com destination-in. Sem matte disponível, não desenha nada.
+   */
+  function drawSubject(ctx, timeline, layer, env, vp) {
+    const clip = layer.clip;
+    const { W, H, S, ox, oy } = vp;
+    const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2, cy: H / 2, w: W, h: H, rotation: 0, tail: layer.tail, isText: false, isGraphic: false };
+    const t = clip.start + layer.localT;
+    let src = (timeline.clips || []).find(c => c.id === clip.subject.sourceClipId);
+    // clipe-base dividido depois do efeito: usa o pedaço da mesma mídia/faixa que cobre o instante
+    if (src && !src.freeze && (t < src.start || t >= src.start + src.duration)) src = (timeline.clips || []).find(c => c.mediaName === src.mediaName && c.trackId === src.trackId && !c.disabled && t >= c.start && t < c.start + c.duration) || src;
+    if (!src || !env.createCanvas || !env.getFrame) return box;
+    const srcLt = t - src.start;
+    if (!src.freeze && (srcLt < -1e-6 || srcLt >= src.duration)) return box;
+    const own = evalState(timeline, layer);
+    if (own.alpha <= 0.001) return box;
+    const sLayer = { clip: src, track: null, localT: clamp(srcLt, 0, src.duration), tail: false, transition: null };
+    const frame = env.getFrame(src, sourceTime(src, sLayer.localT), sLayer);
+    const matte = env.getFrame(clip, sourceTime(clip, layer.localT), layer);
+    if (!frame || !matte) return box;
+    const sst = evalState(timeline, sLayer);
+    const { bw, bh } = mediaBox(src, frame, W, H);
+    const sc = Math.max(0.001, sst.scale * sst.sm);
+    const iso = env.scratch ? env.scratch('subject') : env.createCanvas(env.width, env.height);
+    const c2 = iso.getContext('2d');
+    c2.setTransform(1, 0, 0, 1, 0, 0); c2.globalAlpha = 1; c2.filter = 'none'; c2.globalCompositeOperation = 'source-over';
+    c2.clearRect(0, 0, env.width, env.height);
+    const tr = src.transform || {};
+    const cl = clamp(num(tr.cropLeft), 0, 0.95), cr = clamp(num(tr.cropRight), 0, 0.95 - cl), ct = clamp(num(tr.cropTop), 0, 0.95), cb = clamp(num(tr.cropBottom), 0, 0.95 - ct);
+    c2.save();
+    c2.setTransform(S, 0, 0, S, ox, oy);
+    c2.translate(W / 2 + sst.x + sst.dx, H / 2 + sst.y + sst.dy);
+    c2.rotate((sst.rotation * Math.PI) / 180);
+    c2.scale(sc, sc);
+    c2.imageSmoothingEnabled = true; c2.imageSmoothingQuality = env.smoothing || 'high';
+    c2.filter = filterString(src, S, 0);
+    c2.drawImage(frame.image, cl * frame.width, ct * frame.height, Math.max(1, frame.width * (1 - cl - cr)), Math.max(1, frame.height * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb));
+    c2.filter = 'none';
+    c2.globalCompositeOperation = 'destination-in';
+    c2.drawImage(matte.image, cl * matte.width, ct * matte.height, Math.max(1, matte.width * (1 - cl - cr)), Math.max(1, matte.height * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb));
+    c2.restore();
+    c2.globalCompositeOperation = 'source-over';
+    const ol = clip.video?.outline;
+    if (ol && num(ol.width) > 0) stampOutline(env, ctx, iso, num(ol.width) * S, ol.color, own.alpha);
+    const sh = num(clip.video?.shadow);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = own.alpha;
+    if (sh > 0) { ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = sh * S; ctx.shadowOffsetY = sh * 0.25 * S; }
+    ctx.drawImage(iso, 0, 0);
+    ctx.restore();
+    return box;
+  }
+
   function drawLayer(ctx, timeline, layer, env, vp) {
     const clip = layer.clip;
+    if (clip.subject) return drawSubject(ctx, timeline, layer, env, vp);
     const lt = layer.localT;
     const { W, H, S, ox, oy } = vp;
     const st = evalState(timeline, layer);
@@ -825,11 +964,24 @@
       const fh = frame.height;
       tc.imageSmoothingEnabled = true;
       tc.imageSmoothingQuality = env.smoothing || 'high';
-      tc.drawImage(
+      const rx = -bw / 2 + cl * bw, ry = -bh / 2 + ct * bh, rw = bw * (1-cl-cr), rh = bh * (1-ct-cb);
+      const deco = clip.video || {};
+      const outline = () => { tc.beginPath(); tc.roundRect(rx, ry, rw, rh, Math.min(num(deco.radius) / sc, rw / 2, rh / 2)); };
+      if (deco.shadow > 0) {
+        tc.save(); tc.shadowColor = '#000000aa'; tc.shadowBlur = deco.shadow * S; tc.shadowOffsetY = 4 * S;
+        outline(); tc.fillStyle = '#000000'; tc.fill(); tc.restore();
+      }
+      tc.save(); outline(); tc.clip();
+      const tiltX = prop(clip, 'tiltX', lt), tiltY = prop(clip, 'tiltY', lt);
+      if (Math.abs(tiltX) > 0.05 || Math.abs(tiltY) > 0.05) {
+        drawTilted(tc, frame.image, cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb), tiltX, tiltY);
+      } else tc.drawImage(
         frame.image,
         cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)),
         -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb)
       );
+      tc.restore();
+      if (deco.borderWidth > 0) { outline(); tc.strokeStyle = deco.borderColor || "#ffffff"; tc.lineWidth = deco.borderWidth / sc; tc.stroke(); }
     }
     tc.filter = 'none';
     tc.restore();
@@ -929,6 +1081,6 @@
   return {
     VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
     clamp, interpolateKeyframes, baseValue, prop, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
-    collectLayers, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame
+    productionDuration, audioBus, localTimeForSource, collectLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame
   };
 });

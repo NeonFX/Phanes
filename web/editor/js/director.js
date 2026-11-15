@@ -3,12 +3,13 @@
 // operações e tools usadas pelos agentes MCP — a interface não tem chat nem modelo próprio.
 import { state, h, toast, api, commit, snapFrame, select } from './store.js';
 import { requestRender } from './player.js';
+import { setDragItem } from './timeline.js';
 
 const G = () => window.CSGraphics;
 const CAT_LABEL = { titles: 'Títulos', annotation: 'Anotação', data: 'Dados', explainer: 'Explicação' };
 const SND_LABEL = { music: 'Trilhas', whoosh: 'Whoosh', tap: 'Toques', click: 'Cliques', pop: 'Pop', impact: 'Impactos', riser: 'Risers', chime: 'Chimes', paper: 'Papel', ui: 'Interface', ambience: 'Ambiente' };
 
-const ui = { gfxCat: 'all', sndCat: 'all', sounds: null, styles: null, evidence: null, evidenceRev: null, busy: false };
+const ui = { gfxQuery: '', gfxCat: 'all', sndCat: 'all', sndQuery: '', sndVolume: 0.8, sndShow: 120, sndEl: null, sounds: null, styles: null, evidence: null, evidenceRev: null, busy: false };
 let fontsReady = false;
 
 /** Garante as fontes do pacote (Inter, EB Garamond, JetBrains Mono) antes de desenhar componentes. */
@@ -42,15 +43,20 @@ export function graphicsTab() {
   ensureFonts().then(() => { for (const c of document.querySelectorAll('.gfx-card canvas[data-comp]')) drawPreview(c, c.dataset.comp); });
   const cats = ['all', ...new Set(Object.values(lib.COMPONENTS).map(c => c.category))];
   const list = Object.values(lib.COMPONENTS).filter(c => ui.gfxCat === 'all' || c.category === ui.gfxCat);
-  const insert = comp => {
-    const start = snapFrame(state.playhead);
+  const insert = (comp, at = {}) => {
+    const start = at.start ?? snapFrame(state.playhead);
     const clipId = `gfx-${comp.id}-${Date.now().toString(36)}`;
-    commit({ type: 'addGraphic', clipId, component: comp.id, start, duration: comp.defaultDuration }, `Componente "${comp.label}" inserido`);
+    commit({ type: 'addGraphic', clipId, component: comp.id, start, duration: comp.defaultDuration, ...(at.trackId ? { trackId: at.trackId } : {}) }, `Componente "${comp.label}" inserido`);
     setTimeout(() => select(clipId), 250);
   };
   return [
     h('div', { class: 'lib-head' }, h('b', {}, 'Componentes gráficos')),
-    h('div', { class: 'note', style: { marginBottom: '8px' } }, 'Desenhados pelo mesmo compositor do preview e da exportação. Continuam editáveis: selecione o clipe para mudar textos, números e cores.'),
+    h('div', { class: 'note', style: { marginBottom: '8px' } }, 'Desenhados pelo mesmo compositor do preview e da exportação. Continuam editáveis: selecione o clipe para mudar textos, números e cores. Composições programáveis (Herk, HyperFrames, código) ficam na aba Creative.'),
+    h('input', { class: 'field', type: 'search', placeholder: 'Buscar componente…', 'aria-label': 'Buscar componente', value: ui.gfxQuery, style: { width: '100%', marginBottom: '6px' }, oninput: e => {
+      ui.gfxQuery = e.target.value;
+      const t = e.target.value.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      for (const card of document.querySelectorAll('.gfx-card[data-search]')) card.hidden = Boolean(t) && !card.dataset.search.includes(t);
+    } }),
     h('div', { class: 'gfx-cats' }, cats.map(c => h('button', { class: `btn sm${ui.gfxCat === c ? ' primary' : ' ghost'}`, onclick: () => { ui.gfxCat = c; document.dispatchEvent(new CustomEvent('cs-director-render')); } }, c === 'all' ? 'Todos' : CAT_LABEL[c] || c))),
     h('div', { class: 'gfx-grid' }, list.map(comp => {
       const cv = h('canvas', { dataset: { comp: comp.id } });
@@ -63,7 +69,12 @@ export function graphicsTab() {
       };
       cv.addEventListener('pointerenter', anim);
       cv.addEventListener('pointerleave', () => { cancelAnimationFrame(raf); drawPreview(cv, comp.id); });
-      return h('div', { class: 'gfx-card', title: comp.description },
+      const hay = `${comp.id} ${comp.label} ${comp.description} ${CAT_LABEL[comp.category] || comp.category}`.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      const q = (ui.gfxQuery || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      // arrastar para uma faixa visual também insere (mesma operação do botão)
+      return h('div', { class: 'gfx-card', title: comp.description, draggable: 'true', hidden: Boolean(q) && !hay.includes(q), dataset: { search: hay },
+        ondragstart: ev => { setDragItem({ kind: 'graphic', duration: comp.defaultDuration, accepts: tr => tr.type !== 'audio' && tr.type !== 'caption', place: at => insert(comp, at) }); ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'graphic'); },
+        ondragend: () => setDragItem(null) },
         cv,
         h('div', { class: 'nm' }, comp.label),
         h('div', { class: 'ds' }, comp.description),
@@ -75,36 +86,136 @@ export function graphicsTab() {
 /* ------------------------------------------------------------------ biblioteca sonora */
 
 export function soundsTab() {
-  if (!ui.sounds) {
-    api('/sound-library').then(r => { ui.sounds = r.sounds || []; document.dispatchEvent(new CustomEvent('cs-director-render')); }).catch(err => toast(err.message, true));
-    return h('div', { class: 'note' }, 'Carregando biblioteca sonora…');
-  }
-  const cats = ['all', ...new Set(ui.sounds.map(s => s.category))];
-  const list = ui.sounds.filter(s => ui.sndCat === 'all' || s.category === ui.sndCat);
-  const place = async snd => {
-    if (ui.busy) return;
-    ui.busy = true;
-    document.dispatchEvent(new CustomEvent('cs-director-render'));
-    try {
-      const item = { soundId: snd.id, start: snd.category === 'music' || snd.category === 'ambience' ? 0 : snapFrame(state.playhead) };
-      const r = await api(`/projects/${state.projectId}/director/sound_library_place`, { method: 'POST', json: { items: [item] } });
-      const p = r.placed?.[0];
-      toast(p ? `${snd.id} em ${p.trackId} (${p.start.toFixed(2)}s, volume ${p.volume})` : 'Som inserido');
-      const { reloadTimeline, refreshMedias } = await import('./store.js');
-      await refreshMedias().catch(() => {});
-      await reloadTimeline(true);
-    } catch (err) { toast(err.message, true); }
-    ui.busy = false;
-    document.dispatchEvent(new CustomEvent('cs-director-render'));
-  };
-  return [
+  // Lista vem do catálogo unificado (mesma operação do MCP: creative_catalog action=resources kind=sound).
+  // O elemento é persistente: buscar/filtrar só redesenha a lista, sem perder o foco do campo.
+  if (!ui.sndEl) ui.sndEl = buildSoundPanel();
+  if (!ui.sounds && !ui.sndLoading && !ui.sndError) loadSounds();
+  else drawSoundList();
+  return ui.sndEl;
+}
+
+const SND_GROUPS = [
+  ['impact', 'Impactos'], ['whoosh', 'Whoosh'], ['riser', 'Risers'], ['click', 'Cliques'], ['tap', 'Toques'], ['tick', 'Ticks'], ['pop', 'Pops'],
+  ['ui', 'Interface'], ['glitch', 'Glitch'], ['chime', 'Chimes'], ['paper', 'Papel'], ['jingle', 'Jingles (vinhetas curtas)'], ['music', 'Trilhas de fundo'], ['ambience', 'Ambiente']
+];
+const sndLabel = c => (SND_GROUPS.find(g => g[0] === c) || [c, SND_LABEL[c] || c])[1];
+
+async function loadSounds() {
+  ui.sndLoading = true; ui.sndError = null; drawSoundList();
+  try {
+    const r = await api('/creative/creative_catalog', { json: { action: 'resources', kind: 'sound', limit: 1000 } });
+    ui.sounds = r.items; ui.sndHealth = r.health?.sound || null;
+  } catch (err) { ui.sndError = err.message; }
+  ui.sndLoading = false; drawSoundList();
+}
+
+function buildSoundPanel() {
+  const volOut = h('span', { class: 'muted' }, `${Math.round(ui.sndVolume * 100)}%`);
+  const search = h('input', { class: 'field', type: 'search', placeholder: 'Buscar som (nome, uso, pacote)…', 'aria-label': 'Buscar som', oninput: e => { ui.sndQuery = e.target.value; ui.sndShow = 120; clearTimeout(ui.sndT); ui.sndT = setTimeout(drawSoundList, 120); } });
+  const vol = h('input', { type: 'range', min: 0, max: 1.5, step: 0.05, value: ui.sndVolume, 'aria-label': 'Volume ao inserir', oninput: e => { ui.sndVolume = +e.target.value; volOut.textContent = `${Math.round(ui.sndVolume * 100)}%`; } });
+  ui.sndCats = h('div', { class: 'gfx-cats' });
+  ui.sndInfo = h('div', { class: 'note', style: { margin: '6px 0' } });
+  ui.sndList = h('div', { class: 'snd-list' });
+  return h('div', { class: 'snd-panel' },
     h('div', { class: 'lib-head' }, h('b', {}, 'Biblioteca sonora')),
-    h('div', { class: 'note', style: { marginBottom: '8px' } }, 'Sons originais gerados neste computador (sem licença de terceiros). Trilhas entram na faixa de música com ducking e volume calculado a partir da voz; efeitos entram no playhead.'),
-    h('div', { class: 'gfx-cats' }, cats.map(c => h('button', { class: `btn sm${ui.sndCat === c ? ' primary' : ' ghost'}`, onclick: () => { ui.sndCat = c; document.dispatchEvent(new CustomEvent('cs-director-render')); } }, c === 'all' ? 'Todos' : SND_LABEL[c] || c))),
-    list.map(s => h('div', { class: 'snd-row' },
-      h('div', {}, h('b', {}, s.id), h('span', {}, `${SND_LABEL[s.category] || s.category}${s.bpm ? ` · ${s.bpm} BPM` : ''}${s.mood ? ` · ${s.mood}` : ''} · ${s.variableDuration ? 'duração ajustável' : `${s.duration}s`}`), h('span', {}, s.use)),
-      h('button', { class: 'btn sm', disabled: ui.busy, onclick: () => place(s) }, s.category === 'music' || s.category === 'ambience' ? '+ Fundo' : '+ Playhead')))
-  ];
+    search,
+    h('div', { class: 'snd-vol' }, h('label', {}, 'Volume ao inserir'), vol, volOut),
+    ui.sndCats, ui.sndInfo, ui.sndList);
+}
+
+function drawSoundList() {
+  if (!ui.sndEl) return;
+  if (ui.sndLoading) { ui.sndList.replaceChildren(h('div', { class: 'note' }, 'Carregando biblioteca sonora…')); return; }
+  if (ui.sndError) { ui.sndList.replaceChildren(h('div', { class: 'note err' }, `Falha ao carregar a biblioteca: ${ui.sndError}`), h('button', { class: 'btn sm', onclick: loadSounds }, 'Tentar de novo')); return; }
+  const all = ui.sounds || [];
+  const counts = {};
+  for (const s of all) counts[s.category] = (counts[s.category] || 0) + 1;
+  const cats = SND_GROUPS.map(g => g[0]).filter(c => counts[c]).concat(Object.keys(counts).filter(c => !SND_GROUPS.some(g => g[0] === c)));
+  ui.sndCats.replaceChildren(...['all', ...cats].map(c => h('button', { class: `btn sm${ui.sndCat === c ? ' primary' : ' ghost'}`, onclick: () => { ui.sndCat = c; ui.sndShow = 120; drawSoundList(); } }, c === 'all' ? `Todos ${all.length}` : `${sndLabel(c)} ${counts[c]}`)));
+  const norm = v => String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const terms = norm(ui.sndQuery).split(/\s+/).filter(Boolean);
+  const list = all.filter(s => (ui.sndCat === 'all' || s.category === ui.sndCat) && terms.every(t => norm(`${s.id} ${s.description} ${s.origin} ${s.category} ${sndLabel(s.category)}`).includes(t)));
+  const packs = all.filter(s => s.source === 'pack').length;
+  const health = ui.sndHealth?.errors?.length ? ` · Atenção: ${ui.sndHealth.errors.join('; ')}` : '';
+  ui.sndInfo.textContent = `${list.length} de ${all.length} sons · ${packs} gravações CC0 (Kenney) + ${all.length - packs} sintetizados localmente${health}. Efeitos entram no playhead (ou na faixa de áudio selecionada); trilhas entram na faixa de música com ducking. Arraste para a timeline para escolher o ponto.`;
+  if (!all.length) { ui.sndList.replaceChildren(h('div', { class: 'note' }, 'Biblioteca vazia nesta instalação.')); return; }
+  if (!list.length) { ui.sndList.replaceChildren(h('div', { class: 'note' }, 'Nenhum som corresponde à busca.')); return; }
+  const shown = list.slice(0, ui.sndShow);
+  ui.sndList.replaceChildren(...shown.map(soundRow), ...(list.length > shown.length ? [h('button', { class: 'btn sm ghost', style: { width: '100%' }, onclick: () => { ui.sndShow += 120; drawSoundList(); } }, `Mostrar mais (${list.length - shown.length})`)] : []));
+}
+
+const isAudioTrack = tr => Boolean(tr && tr.type === 'audio');
+/** Faixa de áudio do clipe selecionado (efeitos vão para ela); trilhas sempre usam a faixa de música. */
+function targetTrack() {
+  const c = [...state.selection].map(id => state.timeline?.clips?.find(x => x.id === id)).filter(Boolean).pop();
+  const tr = c && state.timeline.tracks.find(t => t.id === c.trackId);
+  return isAudioTrack(tr) && tr.role !== 'music' ? tr.id : undefined;
+}
+
+async function placeSound(snd, at = {}) {
+  if (ui.busy) return;
+  ui.busy = true; drawSoundList();
+  try {
+    const bg = snd.placement === 'background';
+    const trackId = bg ? undefined : at.trackId || targetTrack();
+    const item = { soundId: snd.id, start: at.start ?? (bg ? 0 : snapFrame(state.playhead)), ...(bg ? {} : { volume: ui.sndVolume }), ...(trackId ? { trackId } : {}) };
+    const r = await api(`/projects/${state.projectId}/director/sound_library_place`, { method: 'POST', json: { items: [item] } });
+    const p = r.placed?.[0];
+    toast(p ? `${snd.id} em ${p.trackId} · ${p.start.toFixed(2)} s · volume ${Math.round(p.volume * 100)}% (Ctrl+Z desfaz)` : 'Som inserido');
+    const { reloadTimeline, refreshMedias } = await import('./store.js');
+    await refreshMedias().catch(() => {});
+    await reloadTimeline(true);
+    if (p?.clipId) select(p.clipId);
+  } catch (err) { toast(err.message, true); }
+  ui.busy = false; drawSoundList();
+}
+
+let previewAudio = null, previewId = null;
+const waveCache = new Map();
+async function drawWave(canvas, snd) {
+  try {
+    let peaks = waveCache.get(snd.id);
+    if (!peaks) {
+      const buf = await (await fetch(snd.preview.audio)).arrayBuffer();
+      const audio = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(buf);
+      const d = audio.getChannelData(0), n = 120, step = Math.max(1, Math.floor(d.length / n));
+      peaks = Array.from({ length: n }, (_, i) => { let m = 0; for (let k = i * step; k < Math.min(d.length, (i + 1) * step); k++) m = Math.max(m, Math.abs(d[k])); return m; });
+      waveCache.set(snd.id, peaks);
+    }
+    const W = canvas.width = 240, H = canvas.height = 28, ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, W, H); ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#6cf';
+    peaks.forEach((p, i) => { const hh = Math.max(1, p * H); ctx.fillRect(i * W / peaks.length, (H - hh) / 2, Math.max(1, W / peaks.length - 0.5), hh); });
+  } catch { canvas.remove(); }
+}
+
+function togglePreview(snd) {
+  if (previewAudio && previewId === snd.id) { previewAudio.pause(); previewAudio = null; previewId = null; drawSoundList(); return; }
+  previewAudio?.pause();
+  const audio = new Audio(snd.preview.audio);
+  previewAudio = audio; previewId = snd.id;
+  audio.volume = Math.min(1, ui.sndVolume);
+  audio.onended = () => { if (previewAudio === audio) { previewId = null; previewAudio = null; drawSoundList(); } };
+  audio.play().catch(err => { toast(`Prévia indisponível: ${err.message}`, true); previewId = null; drawSoundList(); });
+  waveCache.has(snd.id) || drawWave(document.createElement('canvas'), snd).then(drawSoundList);
+  drawSoundList();
+}
+
+function soundRow(s) {
+  const bg = s.placement === 'background';
+  const playing = previewId === s.id;
+  const row = h('div', { class: `snd-row${playing ? ' playing' : ''}`, draggable: 'true', dataset: { sound: s.id }, title: `${s.license}${s.sourceUrl ? `\n${s.sourceUrl}` : ''}` },
+    h('button', { class: `btn sm${playing ? ' primary' : ' ghost'}`, 'aria-label': playing ? 'Parar prévia' : 'Ouvir prévia', onclick: () => togglePreview(s) }, playing ? '■' : '▶'),
+    h('div', { class: 'snd-meta' },
+      h('b', {}, s.id),
+      h('span', {}, `${sndLabel(s.category)} · ${s.variableDuration ? 'duração ajustável' : `${(+s.duration).toFixed(2)} s`}${s.bpm ? ` · ${s.bpm} BPM` : ''}${s.mood ? ` · ${s.mood}` : ''}`),
+      h('span', { class: 'muted' }, s.description),
+      h('span', { class: 'muted snd-lic' }, s.source === 'pack' ? `${s.origin} · CC0` : 'Sintetizado localmente · original'),
+      waveCache.has(s.id) ? (() => { const cv = h('canvas', { class: 'snd-wave' }); drawWave(cv, s); return cv; })() : null),
+    h('button', { class: 'btn sm', disabled: ui.busy, onclick: () => placeSound(s) }, bg ? '+ Fundo' : '+ Playhead'));
+  // arrastar: a timeline aceita faixas de áudio e chama a mesma operação de inserção dos botões
+  row.addEventListener('dragstart', ev => { setDragItem({ kind: 'sound', duration: s.variableDuration ? 8 : Math.max(0.2, +s.duration), accepts: isAudioTrack, place: at => placeSound(s, at) }); ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'sound'); });
+  row.addEventListener('dragend', () => setDragItem(null));
+  return row;
 }
 
 /* ------------------------------------------------------------------ inspetor de componente */

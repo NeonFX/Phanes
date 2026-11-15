@@ -96,7 +96,7 @@ function routeEntry(entry, busName) {
   entry.busName = busName;
 }
 
-const busOf = track => (track?.role === 'music' ? 'music' : track?.role === 'voice' || (track && track.type !== 'audio') ? 'voice' : 'other');
+const busOf = track => C.audioBus(track, state.timeline?.settings?.audioDucking);
 
 /** Ducking no preview: mede o nível da voz e aplica na música a mesma redução configurada para a exportação. */
 function updateDucking() {
@@ -113,7 +113,8 @@ function updateDucking() {
     const maxRed = Math.abs(Number(duck.reductionDb) || 15);
     const ratio = Math.max(2, Math.min(20, maxRed / 1.5));
     const reduction = Math.max(0, (db - threshold) * (1 - 1 / ratio)); // mesma curva do sidechaincompress usado na exportação
-    target = Math.pow(10, -reduction / 20);
+    const floor = Math.pow(10, Number(duck.minGainDb ?? duck.reductionDb ?? -15) / 20);
+    target = floor + (1 - floor) * Math.pow(10, -reduction / 20);
     tau = (target < buses.duck.gain.value ? Number(duck.attackMs) || 80 : Number(duck.releaseMs) || 350) / 1000 / 3;
   }
   buses.duck.gain.setTargetAtTime(target, audioCtx.currentTime, Math.max(0.01, tau));
@@ -194,6 +195,7 @@ function syncMedia(t) {
   for (const [id, n] of needed) {
     const entry = ensureElement(n.clip);
     const el = entry.el;
+    el.preservesPitch = n.clip.audio?.preservePitch !== false;
     // nunca busca além do último quadro (a cauda de uma transição segura o quadro final)
     const maxT = (n.clip.mediaDuration || mediaByName(n.clip.mediaName)?.duration || Infinity) - 0.05;
     const desired = Math.max(0, Math.min(C.sourceTime(n.clip, n.lt), maxT));
@@ -222,7 +224,8 @@ function syncMedia(t) {
         if (el.playbackRate !== rate) el.playbackRate = rate;
         if (el.paused) {
           if (Math.abs(el.currentTime - audioDesired) > 0.06) { try { el.currentTime = audioDesired; } catch {} }
-          if (!el.ended) el.play().catch(() => {});
+          if (el.ended && n.clip.audio?.loop) el.currentTime = desired;
+        if (!el.ended) el.play().catch(() => {});
         } else if (Math.abs(el.currentTime - audioDesired) > 0.28 * Math.max(1, rate)) {
           try { el.currentTime = audioDesired; } catch {}
         }
@@ -234,6 +237,7 @@ function syncMedia(t) {
       if (el.playbackRate !== rate) el.playbackRate = rate;
       if (el.paused) {
         if (Math.abs(el.currentTime - desired) > 0.06) { try { el.currentTime = desired; } catch {} }
+        if (el.ended && n.clip.audio?.loop) el.currentTime = desired;
         if (!el.ended) el.play().catch(() => {});
       } else if (Math.abs(el.currentTime - desired) > 0.28 * Math.max(1, rate)) {
         try { el.currentTime = desired; } catch {}

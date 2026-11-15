@@ -133,7 +133,10 @@ class SpeechEditingService {
   /** Instante (s da mídia) em que uma palavra/expressão é dita dentro de um intervalo. */
   wordTime(projectId, mediaName, text, start = 0, end = 1e9) {
     const q = this.findQuote(projectId, mediaName, text, null, { after: start, before: end });
-    return q ? { time: q.firstWord.start, end: q.lastWord.end, text: q.text } : null;
+    if (q) return { time: q.firstWord.start, end: q.lastWord.end, text: q.text };
+    const rec = mi.loadRecord(projectId, mediaName), tx = rec && mi.loadTranscript(projectId, rec);
+    const aliases = (tx?.corrections || []).filter(c => fold(c.from).replace(/[^a-z0-9 ]/g, '') === fold(text).replace(/[^a-z0-9 ]/g, '') && c.start >= start && c.end <= end);
+    return aliases.length === 1 ? { time: aliases[0].start, end: aliases[0].end, text: aliases[0].to, correctedAnchor: true } : null;
   }
 
   /* ------------------------------------------------------------------ candidatos a corte */

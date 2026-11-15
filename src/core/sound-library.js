@@ -375,11 +375,25 @@ const CATALOG = [
   { id: 'bed-cinematic', category: 'music', mood: 'cinematic', bpm: 60, intensity: 2, duration: 120, variableDuration: true, use: 'Pads largos com drone grave para documentário e aberturas.', build: d => musicBed({ dur: d || 120, bpm: 60, chords: [[50, 57, 62, 65], [46, 53, 58, 62], [53, 57, 60, 65], [48, 55, 60, 64]], drone: true, seed: 53, brightness: 0.35 }) }
 ];
 
+/* Pacotes CC0 vendorizados (gravações reais, Kenney): src/assets/sound-packs/catalog.json.
+   Ficam no mesmo catálogo — o agente escolhe pelo uso, não pela origem — com licença e fonte por item. */
+const PACK_DIR = path.join(__dirname, '..', 'assets', 'sound-packs');
+// Estado do carregamento: a interface e o MCP distinguem "sem pacotes" de "pacotes quebrados na instalação".
+const PACK_STATUS = { dir: PACK_DIR, loaded: 0, missingFiles: 0, error: null };
+try {
+  const packs = JSON.parse(fs.readFileSync(path.join(PACK_DIR, 'catalog.json'), 'utf8')).items || [];
+  for (const it of packs) if (it && typeof it.id === 'string' && typeof it.file === 'string' && !it.file.includes('..')) {
+    const packFile = path.join(PACK_DIR, it.file);
+    if (!fs.existsSync(packFile)) { PACK_STATUS.missingFiles++; continue; }
+    CATALOG.push({ ...it, packFile }); PACK_STATUS.loaded++;
+  }
+} catch (e) { PACK_STATUS.error = e.code === 'ENOENT' ? 'Catálogo de pacotes CC0 ausente nesta instalação' : `Catálogo de pacotes CC0 ilegível: ${e.message}`; }
 const BY_ID = new Map(CATALOG.map(s => [s.id, s]));
 const LIB_DIR = path.join(STORAGE_ROOT, 'library', 'sounds');
 
 function publicEntry(s) {
-  const { build, ...rest } = s;
+  const { build, packFile, file, ...rest } = s;
+  if (packFile) return { ...rest, source: 'pack', origin: s.source, sourceUrl: s.sourceUrl, license: s.license, recorded: true };
   return { ...rest, source: 'generated', license: 'Original — sintetizado localmente pelo Creative Studio (sem restrições de terceiros)' };
 }
 
@@ -391,6 +405,13 @@ function list(filter = {}) {
   }
   if (filter.mood) items = items.filter(s => s.mood === filter.mood);
   if (Number.isFinite(+filter.maxIntensity)) items = items.filter(s => s.intensity <= +filter.maxIntensity);
+  if (filter.source) items = items.filter(s => s.source === filter.source);
+  if (filter.query) {
+    const norm = v => String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const terms = norm(filter.query).split(/\s+/).filter(Boolean);
+    items = items.filter(s => { const hay = norm(`${s.id} ${s.category} ${s.use} ${s.mood || ''} ${s.origin || ''}`); return terms.every(t => hay.includes(t)); });
+  }
+  if (Number.isFinite(+filter.limit) && +filter.limit > 0) items = items.slice(0, Math.min(400, +filter.limit));
   return items;
 }
 
@@ -410,6 +431,18 @@ function materialize(soundId, opts = {}) {
     throw err;
   }
   fs.mkdirSync(LIB_DIR, { recursive: true });
+  if (s.packFile) { // gravação CC0: converte uma vez para WAV 48 kHz estéreo (mesmo formato dos sons sintetizados)
+    const wav = path.join(LIB_DIR, `${s.id}.wav`);
+    if (fs.existsSync(wav)) return { file: wav, fileName: path.basename(wav), duration: s.duration, cached: true, loudness: measure(wav), license: s.license };
+    const ff = ffmpegPath();
+    if (!ff) { const err = new Error('FFmpeg indisponível para converter o som do pacote'); err.code = 'FFMPEG_UNAVAILABLE'; throw err; }
+    // temporário único: prévia e inserção simultâneas do mesmo som não disputam o mesmo arquivo
+    const tmp = `${wav}.${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.tmp.wav`;
+    const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', s.packFile, '-ar', String(SR), '-ac', '2', '-c:a', 'pcm_s16le', tmp], { windowsHide: true });
+    if (r.status !== 0 || !fs.existsSync(tmp)) { try { fs.rmSync(tmp, { force: true }); } catch {} const err = new Error(`Falha ao converter ${s.id}`); err.code = 'SOUND_CONVERT_FAILED'; throw err; }
+    try { fs.renameSync(tmp, wav); } catch (e) { fs.rmSync(tmp, { force: true }); if (!fs.existsSync(wav)) throw e; }
+    return { file: wav, fileName: path.basename(wav), duration: s.duration, cached: false, loudness: measure(wav), license: s.license };
+  }
   const dur = s.variableDuration ? clamp(Math.round(Number(opts.duration) || s.duration), 5, 1200) : s.duration;
   const stem = s.variableDuration ? `${s.id}-${dur}s` : s.id;
   const wav = path.join(LIB_DIR, `${stem}.wav`);
@@ -451,7 +484,15 @@ function peakTime(soundId) {
   const s = BY_ID.get(soundId);
   if (!s || s.variableDuration) return null;
   if (PEAK_CACHE.has(soundId)) return PEAK_CACHE.get(soundId);
-  const buf = s.build(s.duration);
+  let buf;
+  if (s.packFile) { // decodifica a gravação (PCM float) para achar o pico real
+    const ff = ffmpegPath(); if (!ff) return null;
+    const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-i', s.packFile, '-ar', String(SR), '-ac', '2', '-f', 'f32le', '-'], { windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 || !r.stdout?.length) return null;
+    const f = new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 4));
+    buf = { n: f.length >> 1, L: new Float32Array(f.length >> 1), R: new Float32Array(f.length >> 1) };
+    for (let i = 0; i < buf.n; i++) { buf.L[i] = f[2 * i]; buf.R[i] = f[2 * i + 1]; }
+  } else buf = s.build(s.duration);
   const win = Math.max(1, Math.round(SR * 0.01));
   let best = 0, at = 0;
   for (let i = 0; i + win <= buf.n; i += win) {
@@ -471,4 +512,4 @@ function projectMediaName(soundId, duration) {
   return `lib-${safeId(stem)}${s?.variableDuration && (Number(duration) || s.duration) > 20 ? '.m4a' : '.wav'}`;
 }
 
-module.exports = { SOUND_CATALOG: CATALOG, listSounds: list, materializeSound: materialize, measureSound: measure, projectMediaName, peakTime, LIB_DIR, publicEntry, getSound: id => BY_ID.get(id) };
+module.exports = { PACK_STATUS, SOUND_CATALOG: CATALOG, listSounds: list, materializeSound: materialize, measureSound: measure, projectMediaName, peakTime, LIB_DIR, publicEntry, getSound: id => BY_ID.get(id) };

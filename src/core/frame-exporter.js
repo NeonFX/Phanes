@@ -1,4 +1,5 @@
 'use strict';
+const timebase = require('./timebase');
 
 /**
  * Exportação por quadros: decodifica as mídias com FFmpeg, compõe cada quadro com o
@@ -48,10 +49,10 @@ class RawVideoDecoder {
     this.hasFrame = false;
     const ffmpeg = getToolCapabilities().ffmpeg.path;
     this.proc = spawn(ffmpeg, [
-      '-hide_banner', '-loglevel', 'error', '-ss', this.startSource.toFixed(3),
+      '-hide_banner', '-loglevel', 'error', '-ss', this.startSource.toFixed(9),
       // FFmpeg's native VP9 decoder discards alpha. Browser and export must both
       // preserve the transparent frames produced by Open Creative Engine.
-      ...(/^creative_.*\.webm$/i.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
+      ...(/^(creative|matte)_.*\.webm$/i.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
       '-i', file, '-an', '-sn',
       '-vf', `fps=${fps},scale=${width}:${height}:flags=bilinear,setsar=1`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
     ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -227,7 +228,8 @@ function makeEnv(source, width, height) {
 
 /* ---------- Áudio ---------- */
 
-function atempoChain(speed) {
+function atempoChain(speed, preservePitch = true, sampleRate = 48000) {
+  if (!preservePitch) return [`asetrate=${sampleRate * speed}`, `aresample=${sampleRate}`];
   const parts = [];
   let s = speed;
   while (s > 2.0001) { parts.push('atempo=2.0'); s /= 2; }
@@ -257,7 +259,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
   const buses = { voice: [], music: [], other: [] };
   const trackMap = new Map(timeline.tracks.map(t => [t.id, t]));
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  let n = 0;
+  let n = 0, inputCount = 0;
   for (const clip of timeline.clips) {
     if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption' || IMAGE_RE.test(clip.mediaName)) continue;
     const track = trackMap.get(clip.trackId);
@@ -282,7 +284,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     const mediaDur = Number(info?.duration) || Number(clip.mediaDuration) || 0;
     if (mediaDur > 0 && inP >= mediaDur - 0.005) continue;
 
-    const idx = firstInputIndex + inputs.length / 2;
+    const idx = firstInputIndex + inputCount++;
     const clipNum = n;
     let preLabel = null;
     const chain = [];
@@ -299,7 +301,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
         chain.push(
           `atrim=start=${srcStart.toFixed(4)}:end=${srcEnd.toFixed(4)}`,
           'asetpts=PTS-STARTPTS',
-          ...atempoChain(avgSpeed),
+          ...atempoChain(avgSpeed, clip.audio?.preservePitch !== false, sampleRate),
           `apad=whole_dur=${dur.toFixed(4)}`,
           `atrim=0:${dur.toFixed(4)}`,
           'asetpts=PTS-STARTPTS',
@@ -307,7 +309,7 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
         );
       } else {
         const safeDur = Math.max(0.05, dur);
-        const K = Math.max(4, Math.min(16, Math.ceil(safeDur / 0.35)));
+        const K = Math.max(4, Math.min(512, Math.ceil(safeDur / 0.25)));
         const segLabels = [];
         const segFilters = [];
         for (let sIdx = 0; sIdx < K; sIdx++) {
@@ -326,7 +328,8 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
           const segChain = [
             `atrim=start=${src0.toFixed(4)}:end=${src1.toFixed(4)}`,
             'asetpts=PTS-STARTPTS',
-            ...atempoChain(segSpeed),
+            ...atempoChain(segSpeed, clip.audio?.preservePitch !== false, sampleRate),
+            `apad=whole_dur=${segDur.toFixed(9)}`, `atrim=duration=${segDur.toFixed(9)}`,
             `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`
           ];
           segFilters.push(`[${idx}:a:0]${segChain.join(',')}${segLabel}`);
@@ -352,14 +355,15 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     } else {
       const speed = clamp(Number(clip.speed) || 1, 0.1, 16);
       let endSrc = inP + dur * speed;
-      if (mediaDur > 0) endSrc = Math.min(mediaDur, endSrc);
+      if (mediaDur > 0 && !clip.audio?.loop) endSrc = Math.min(mediaDur, endSrc);
       if (endSrc <= inP + 0.005) continue;
       inputs.push('-i', file);
       preLabel = `[${idx}:a:0]`;
       chain.push(
-        `atrim=start=${inP.toFixed(3)}:end=${endSrc.toFixed(3)}`,
+        `aresample=${sampleRate}`,
+        ...(clip.audio?.loop && mediaDur > inP ? [`atrim=start=${inP.toFixed(9)}:end=${mediaDur.toFixed(9)}`, 'asetpts=PTS-STARTPTS', `aloop=loop=-1:size=${Math.round((mediaDur - inP) * sampleRate)}`, `atrim=duration=${(dur * speed).toFixed(9)}`] : [`atrim=start=${inP.toFixed(9)}:end=${endSrc.toFixed(9)}`]),
         'asetpts=PTS-STARTPTS',
-        ...atempoChain(speed),
+        ...atempoChain(speed, clip.audio?.preservePitch !== false, sampleRate),
         ...(clip.freeze ? [`apad=whole_dur=${dur.toFixed(4)}`, `atrim=0:${dur.toFixed(4)}`, 'asetpts=PTS-STARTPTS'] : []),
         `aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`
       );
@@ -374,17 +378,17 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     if (fo > 0.005) chain.push(`afade=t=out:st=${Math.max(0, dur - fo).toFixed(3)}:d=${fo.toFixed(3)}`);
     const pan = Math.max(-1, Math.min(1, Number(clip.audio?.pan) || 0));
     if (Math.abs(pan) > 0.01) chain.push(`pan=stereo|c0=${(pan > 0 ? 1 - pan : 1).toFixed(3)}*c0|c1=${(pan < 0 ? 1 + pan : 1).toFixed(3)}*c1`);
-    const delay = Math.round(start * 1000);
-    if (delay > 0) chain.push(`adelay=${delay}:all=1`);
+    const delay = Math.round(start * sampleRate);
+    if (delay > 0) chain.push(`adelay=${delay}S:all=1`);
     const label = `[au${clipNum}]`;
     filters.push(`${preLabel}${chain.join(',')}${label}`);
-    const bus = track.role === 'music' ? 'music' : track.role === 'voice' || track.type !== 'audio' ? 'voice' : 'other';
+    const bus = compositor.audioBus(track, timeline.settings.audioDucking);
     buses[bus].push(label);
   }
 
   const mix = (labels, out) => {
-    if (labels.length === 1) filters.push(`${labels[0]}anull${out}`);
-    else filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0${out}`);
+    if (labels.length === 1) filters.push(`${labels[0]}apad=whole_dur=${total},atrim=duration=${total}${out}`);
+    else filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=${total},atrim=duration=${total}${out}`);
   };
   const finals = [];
   const duck = timeline.settings.audioDucking;
@@ -394,7 +398,10 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     filters.push('[voicebus]asplit=2[voiceout][voicesc]');
     const threshold = Math.pow(10, (Number(duck.thresholdDb) || -24) / 20).toFixed(4);
     const ratio = Math.max(2, Math.min(20, Math.abs(Number(duck.reductionDb) || 15) / 1.5)).toFixed(1);
-    filters.push(`[musicbus][voicesc]sidechaincompress=threshold=${threshold}:ratio=${ratio}:attack=${Number(duck.attackMs) || 80}:release=${Number(duck.releaseMs) || 350}[musicduck]`);
+    const floor = Math.pow(10, Number(duck.minGainDb ?? duck.reductionDb ?? -15) / 20);
+    filters.push('[musicbus]asplit=2[musicdry][musicwet]');
+    filters.push(`[musicwet][voicesc]sidechaincompress=threshold=${threshold}:ratio=${ratio}:attack=${Number(duck.attackMs) || 80}:release=${Number(duck.releaseMs) || 350}:knee=1:detection=rms[compressed]`);
+    filters.push(`[musicdry][compressed]amix=inputs=2:weights='${floor} ${1-floor}':normalize=0:duration=longest[musicduck]`);
     finals.push('[voiceout]', '[musicduck]', ...buses.other);
   } else {
     finals.push(...buses.voice, ...buses.music, ...buses.other);
@@ -479,11 +486,13 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   if (!caps.ffmpeg.available) throw new Error('FFmpeg não encontrado no sistema local');
   const width = even(opts.width);
   const height = even(opts.height);
-  const fps = Number(opts.fps) || timeline.settings.fps || 30;
+  const fpsRate = timebase.rate(opts.fpsRate ?? opts.fps ?? timeline.settings.fpsRate ?? timeline.settings.fps ?? 30);
+  const fps = timebase.value(fpsRate);
+  const fpsArg = timebase.ffmpeg(fpsRate);
   const t0 = Math.max(0, Number(opts.range?.start) || 0);
   const t1 = Math.min(timeline.duration, Number(opts.range?.end) > t0 ? Number(opts.range.end) : timeline.duration);
   const total = Math.max(1 / fps, t1 - t0);
-  const totalFrames = Math.max(1, Math.round(total * fps));
+  const totalFrames = Math.max(1, Math.ceil(total * fps - 1e-7));
   const signal = opts.signal;
 
   const quality = normalizeQuality(opts.quality);
@@ -520,7 +529,7 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
 
   const args = [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', String(fps), '-i', 'pipe:0'
+    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0'
   ];
 
   if (includeAudio) {
@@ -543,14 +552,14 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
       ...audio.inputs,
       '-filter_complex', filterParts.join(';'),
       '-map', '0:v', '-map', '[aout]',
-      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', String(fps),
+      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg,
       '-c:a', 'aac', '-b:a', audioBitrate, '-ar', String(audioSampleRate),
       '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
     );
   } else {
     args.push(
       '-map', '0:v', '-an',
-      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', String(fps),
+      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg,
       '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
     );
   }

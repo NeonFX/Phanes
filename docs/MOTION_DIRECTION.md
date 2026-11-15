@@ -250,3 +250,8 @@ O app desktop (Tauri) não foi reaberto nesta entrega. As mudanças estão no n�
 7. **Tempo de render:** composições 3D em 1080×1920 com determinismo levam cerca de 1 min por segundo de vídeo nesta máquina (7 composições somando 17,5 s levaram 8 min). A exportação final leva cerca de 30 s.
 8. **Correção de transcrição:** não existe ferramenta MCP para corrigir uma palavra mal reconhecida ("acessa" no lugar de "acesa"). A correção foi feita na legenda via `setClip`, e a âncora de SFX usou o token reconhecido.
 9. **Auditoria de direção heurística:** ela mede ritmo e repetição, mas não "entende" se a metáfora é boa. A qualidade criativa continua dependendo da inspeção dos quadros renderizados.
+
+
+## Atualização dos fundamentos (14/11/2026)
+
+As limitações históricas acima sobre correção de transcrição e desktop foram superadas nos fluxos descritos em [PROFESSIONAL_EDITING_FUNDAMENTALS.md](PROFESSIONAL_EDITING_FUNDAMENTALS.md): correção atômica pelo MCP/UI, âncoras de origem em legendas, taxas racionais, layouts PiP/split no compositor compartilhado, música até o fim efetivo da produção e novo build com cliques nativos. A demo original não foi refeita nem seus benchmarks 3D foram medidos novamente.

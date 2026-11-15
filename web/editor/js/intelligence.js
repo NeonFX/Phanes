@@ -15,6 +15,7 @@ import {
   commit,
   select,
   setPlayhead,
+  reloadTimeline,
   mediaByName,
   snapFrame,
   openDesktopSettings,
@@ -1056,6 +1057,15 @@ function renderIntelDynamic() {
                   ),
                   intel.selectedMedia === 'all' ? h('span', { class: 'intel-tx-media' }, e.media) : null,
                   lineText,
+                  h('button', {class:'btn sm', title:'Corrigir palavras preservando os tempos', onclick: async () => {
+                    const find = prompt('Palavra ou expressão a corrigir:', e.text); if (!find) return;
+                    const replace = prompt('Texto correto:', find); if (!replace || replace === find) return;
+                    try {
+                      const result = await api(`/projects/${state.projectId}/intelligence/correct-transcript`, {json:{mediaName:e.media,corrections:[{find,replace,near:e.start}],expectedRevision:state.timeline.revision}});
+                      if (!result.ok) throw new Error((result.errors || []).map(e=>e.message).join('; ') || 'Correção não aplicada');
+                      await reloadTimeline(true); await loadIntel(true); toast(`Transcrição corrigida; ${result.captions?.updated || 0} legenda(s) atualizada(s)`);
+                    } catch (err) { toast(err.message, true); }
+                  }}, 'Corrigir'),
                 );
               })
             : [h('div', { class: 'intel-empty' }, allEntries.length ? 'Nenhuma fala corresponde à busca.' : 'Nenhuma transcrição disponível ainda.')]),

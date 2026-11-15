@@ -4,6 +4,8 @@ import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
 import { graphicSections } from './director.js';
+import { compositionSection } from './creative.js';
+import { depthSourceSection, depthLayerSection, directionSection } from './depth.js';
 
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)' };
@@ -149,11 +151,15 @@ function transformSection(clip, kind) {
   const W = state.timeline.settings.width, H = state.timeline.settings.height;
   const isMedia = kind === 'video' || kind === 'image';
   return section('transform', 'Transformação', [
+    isMedia ? row2('Layout', selectEl([['', 'Escolher…'], ['full', 'Tela cheia'], ['pip-bottom-right', 'PiP inferior direito'], ['pip-bottom-left', 'PiP inferior esquerdo'], ['pip-top-right', 'PiP superior direito'], ['pip-top-left', 'PiP superior esquerdo'], ['split-left', 'Metade esquerda'], ['split-right', 'Metade direita'], ['split-top', 'Metade superior'], ['split-bottom', 'Metade inferior']], '', v => v && commit({ type: 'applyLayout', clipId: clip.id, layout: v }, 'Enquadramento'))) : null,
     anim(clip, 'Posição X', 'x', { min: -W, max: W, step: 1, reset: 0 }),
     anim(clip, 'Posição Y', 'y', { min: -H, max: H, step: 1, reset: 0 }),
     anim(clip, 'Escala %', 'scale', { min: 0.05, max: 4, step: 0.01, scale: 100, digits: 0, reset: 1, hardMin: 0.01, hardMax: 20 }),
     anim(clip, 'Rotação °', 'rotation', { min: -180, max: 180, step: 0.5, digits: 1, reset: 0 }),
     anim(clip, 'Opacidade %', 'opacity', { min: 0, max: 1, step: 0.01, scale: 100, digits: 0, reset: 1, hardMin: 0, hardMax: 1 }),
+    isMedia ? plain(clip, 'Cantos px', 'video', 'radius', {min:0,max:200,step:1,reset:0}) : null,
+    isMedia ? plain(clip, 'Borda px', 'video', 'borderWidth', {min:0,max:40,step:1,reset:0}) : null,
+    isMedia ? plain(clip, 'Sombra px', 'video', 'shadow', {min:0,max:100,step:1,reset:0}) : null,
     isMedia ? row2('Ajuste', seg([['contain', 'Conter'], ['cover', 'Preencher'], ['fill', 'Esticar']], clip.transform?.fit || 'contain', v => setClip(clip, { transform: { fit: v } }, 'Ajuste de quadro'))) : null,
     h('div', { class: 'row' },
       h('button', { class: 'btn sm', onclick: () => commit([{ type: 'clearKeyframes', clipId: clip.id, properties: ['x', 'y', 'scale', 'rotation'] }, { type: 'setClip', clipId: clip.id, transform: { x: 0, y: 0, scale: 1, rotation: 0 } }], 'Redefinir transformação'), html: `${icon('reset', 13)} Redefinir` }),
@@ -345,6 +351,10 @@ function rampCurve(clip, pts, onPointLive) {
 function audioSection(clip, kind) {
   const muted = Boolean(clip.audio?.muted);
   return section('audio', kind === 'video' ? 'Áudio do clipe' : 'Áudio', [
+    kind === 'video' ? row2('Corte de áudio', selectEl([['','Escolher…'], ['J','J-cut · entrada antecipada'], ['L','L-cut · saída prolongada'], ['NONE','Realinhar']], '', v => v && commit({type:'jlCut',clipId:clip.id,mode:v,offset:0.4}, `${v}-cut 0,4s`))) : null,
+    kind === 'video' && clip.jlCut ? ctl('Sobreposição s', {min:0.04,max:3,step:0.01,digits:2,get:()=>clip.jlCut.offset,set:v=>commitSoon(`${clip.id}:jl`,{type:'jlCut',clipId:clip.id,mode:clip.jlCut.mode,offset:v},'Sobreposição de áudio')}) : null,
+    h('label', {class:'row'}, h('input',{type:'checkbox',checked:clip.audio?.preservePitch !== false,onchange:e=>commit({type:'setAudio',clipId:clip.id,preservePitch:e.target.checked},'Preservar pitch')}),'Preservar pitch'),
+    kind === 'audio' ? h('label',{class:'row'},h('input',{type:'checkbox',checked:Boolean(clip.audio?.fitToVideo),onchange:e=>commit({type:'setAudio',clipId:clip.id,fitToVideo:e.target.checked,loop:e.target.checked},'Trilha até o fim')}),'Repetir até o fim da produção') : null,
     anim(clip, 'Volume %', 'volume', { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, hardMin: 0, hardMax: 4 }),
     plain(clip, 'Fade in (s)', 'audio', 'fadeIn', { min: 0, max: Math.min(10, clip.duration), step: 0.05, digits: 2, reset: 0 }),
     plain(clip, 'Fade out (s)', 'audio', 'fadeOut', { min: 0, max: Math.min(10, clip.duration), step: 0.05, digits: 2, reset: 0 }),
@@ -652,12 +662,14 @@ function projectPanel() {
     section('project', 'Projeto', [
       row2('Proporção', seg([['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1']], st.aspectRatio, v => commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`))),
       row2('Resolução', selectEl([['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']], st.resolution || '1080p', v => commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`))),
-      row2('Quadros/s', seg([[24, '24'], [30, '30'], [60, '60']], st.fps, v => commit({ type: 'setSettings', fps: v }, `${v} fps`))),
+      row2('Quadros/s', selectEl(window.CSTimebase.PRESETS.map(v => [v, `${(window.CSTimebase.value(v)).toFixed(v.endsWith('/1001') ? 3 : 0)}`]), window.CSTimebase.ffmpeg(st.fpsRate || st.fps), v => commit({ type: 'setSettings', fps: v }, `${v} fps`))),
       h('div', { class: 'note', style: { margin: 0 } }, `${st.width}×${st.height} · duração ${fmtTime(tl.duration, fps())} · ${tl.clips.length} clipes`)
     ]),
+    directionSection(section, render),
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (aplicado na exportação)'),
+      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (preview e exportação)'),
+      ...[['thresholdDb', 'Limiar dB', -60, -1], ['reductionDb', 'Redução dB', -40, 0], ['minGainDb', 'Ganho mínimo dB', -60, 0], ['attackMs', 'Attack ms', 1, 2000], ['releaseMs', 'Release ms', 20, 9000]].map(([key, label, min, max]) => row2(label, h('input', { class: 'field', type: 'number', min, max, value: duck[key] ?? ({thresholdDb:-24,reductionDb:-15,minGainDb:-15,attackMs:80,releaseMs:500})[key], onchange: e => commit({type:'configureDucking', [key]: Number(e.target.value)}, label) }))),
       h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(st.audioNormalize), onchange: e => commit({ type: 'setSettings', audioNormalize: e.target.checked }, 'Normalizar loudness') }), `Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`),
       h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: st.clippingProtection !== false, onchange: e => commit({ type: 'setSettings', clippingProtection: e.target.checked }, 'Proteção contra clipping') }), 'Proteção contra clipping (limiter)')
     ]),
@@ -712,12 +724,14 @@ function render() {
   headEl.replaceChildren(h('b', { title: clip.label }, count > 1 ? `${count} clipes selecionados` : (clip.label || clip.mediaName || 'Clipe')), h('span', { class: 'chip', style: { background: KIND_COLOR[kind], color: '#111' } }, KIND_LABEL[kind]));
   const secs = [];
   if (trackById(clip.trackId)?.locked) secs.push(h('div', { class: 'note', style: { padding: '0 12px' } }, 'A faixa deste clipe está bloqueada.'));
+  if (clip.fx?.group) secs.push(depthLayerSection(clip, section, ctl));
   if (kind === 'graphic') secs.push(...graphicSections(clip, section), transformSection(clip, kind), compositeSection(clip), kfSection(clip), trackingSection(clip));
   else if (kind === 'audio' || kind === 'music') secs.push(audioSection(clip, kind), speedSection(clip, kind), kfSection(clip));
   else if (kind === 'text' || kind === 'caption') secs.push(...textSection(clip, kind), transformSection(clip, kind), animationSection(clip), compositeSection(clip), kind === 'text' ? maskSection(clip) : null, kfSection(clip), trackingSection(clip));
   else {
+    if (clip.compositionId) secs.push(compositionSection(clip, section));
     secs.push(transformSection(clip, kind), cropSection(clip));
-    if (kind === 'video') secs.push(speedSection(clip, kind));
+    if (kind === 'video') secs.push(speedSection(clip, kind), depthSourceSection(clip, section, render));
     if (kind === 'video' && media?.audio !== false) secs.push(audioSection(clip, kind));
     secs.push(colorSection(clip), fadeSection(clip), transitionSection(clip), animationSection(clip), compositeSection(clip), maskSection(clip), chromaSection(clip), kfSection(clip), trackingSection(clip));
   }

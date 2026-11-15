@@ -20,3 +20,5 @@ dist/
 .qa/
 src-tauri/target/
 src-tauri/gen/
+references/
+reposreferences/

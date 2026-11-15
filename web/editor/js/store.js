@@ -189,8 +189,8 @@ export const fmtDur = sec => {
 };
 export const fps = () => state.timeline?.settings?.fps || 30;
 export const frameDur = () => 1 / fps();
-export const snapFrame = t => Math.max(0, Math.round(t * fps()) / fps());
-export const mediaUrl = (name, proxy = true) => apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy && !/^creative_.*\.webm$/i.test(name) ? '&proxy=1' : ''}`);
+export const snapFrame = t => Math.max(0, window.CSTimebase.snap(t, state.timeline?.settings?.fpsRate || fps()));
+export const mediaUrl = (name, proxy = true) => apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy && !/^(creative|matte)_.*\.webm$/i.test(name) ? '&proxy=1' : ''}`);
 export const thumbUrl = name => apiUrl(`/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`);
 
 export const clipById = id => state.timeline?.clips.find(c => c.id === id) || null;

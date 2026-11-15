@@ -1,4 +1,5 @@
 'use strict';
+const timebase = require('./timebase');
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -277,10 +278,7 @@ class RenderService {
     const reqRes = String(options.resolution || '').toLowerCase().replace('2160p', '4k');
     const resolution = ['720p', '1080p', '4k'].includes(reqRes) ? reqRes : (mode === 'preview' ? '720p' : (timeline.settings.resolution || '1080p'));
     const [width, height] = resolveDimensions(aspectRatio, resolution);
-    const rawFps = Number(options.fps);
-    const fps = Number.isFinite(rawFps) && rawFps > 0
-      ? Math.max(1, Math.min(120, Math.round(rawFps * 1000) / 1000))
-      : (Number(timeline.settings.fps) || 30);
+    const fps = timebase.value(options.fpsRate ?? options.fps ?? timeline.settings.fpsRate ?? timeline.settings.fps ?? 30);
     // "canvas" = compositor compartilhado com o preview (padrão). "ffmpeg-legacy" = grafo de filtros antigo.
     const engine = options.engine === 'ffmpeg-legacy' ? 'ffmpeg-legacy' : 'canvas';
 

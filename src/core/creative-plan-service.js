@@ -1,4 +1,5 @@
 'use strict';
+const timebase = require('./timebase');
 
 /**
  * Planos criativos: a ponte entre a decisão editorial do agente MCP externo e a timeline real.
@@ -240,7 +241,7 @@ class CreativePlanService {
       const f = { ...(prev.format || {}) };
       if (['16:9', '9:16', '1:1'].includes(input.format.aspectRatio)) f.aspectRatio = input.format.aspectRatio;
       if (['720p', '1080p', '4k'].includes(input.format.resolution)) f.resolution = input.format.resolution;
-      if ([24, 30, 60].includes(+input.format.fps)) f.fps = +input.format.fps;
+      if (input.format.fps !== undefined || input.format.fpsRate !== undefined) { f.fpsRate = timebase.rate(input.format.fpsRate ?? input.format.fps); f.fps = timebase.value(f.fpsRate); }
       const td = input.format.targetDuration ?? input.format.targetDurationSeconds;
       if (fin(td)) f.targetDuration = +td;
       if (input.format.platform) f.platform = str(input.format.platform, 60);
@@ -474,7 +475,7 @@ class CreativePlanService {
     const [aw, ah] = aspect.split(':').map(Number);
     const medias = await this.mediaMap(projectId);
     const speechWarned = new Set();
-    const T = f => r3(f / fps);
+    const T = f => f / fps;
     const F = s => Math.round(s * fps);
     const pid = plan.id;
 
@@ -790,7 +791,7 @@ class CreativePlanService {
       if (volume === null) volume = a.role === 'sfx' && src.library ? 0.5 : a.role === 'ambience' ? (profile?.audio?.ambience?.level ?? 0.12) : 1;
       const prof = profile?.audio?.music || {};
       audioClips.push({
-        clipId: `${pid}.${a.id}`, role: a.role, trackId: AUDIO_TRACK[a.role], mediaName: src.mediaName, startF: f, durF, srcIn, speed, library: src.library, libraryDuration: src.libraryDuration, category: src.category,
+        clipId: `${pid}.${a.id}`, role: a.role, fitToVideo: a.role === 'music' && a.fitToVideo !== false, trackId: AUDIO_TRACK[a.role], mediaName: src.mediaName, startF: f, durF, srcIn, speed, library: src.library, libraryDuration: src.libraryDuration, category: src.category,
         volume: r3(volume), mixNote,
         fadeIn: fin(a.fadeIn) ? +a.fadeIn : a.role === 'music' ? (prof.fadeIn ?? 0.5) : a.role === 'ambience' ? 1 : 0,
         fadeOut: fin(a.fadeOut) ? +a.fadeOut : a.role === 'music' ? (prof.fadeOut ?? 1.5) : a.role === 'ambience' ? 1 : 0,
@@ -1069,7 +1070,9 @@ class CreativePlanService {
       }
     }
 
-    const duration = T(totalF) - (r3(+startAt || 0));
+    totalF = Math.max(totalF, ...[...broll, ...titleClips, ...compClips, ...gfxClips].map(c => c.startF + c.durF));
+    for (const a of audioClips) if (a.fitToVideo) a.durF = Math.max(1, totalF - a.startF);
+    const duration = T(totalF) - (+startAt || 0);
     const target = plan.format?.targetDuration;
     if (fin(target) && +target > 0 && totalF > 0) {
       const diff = (duration - target) / target;
@@ -1199,7 +1202,7 @@ class CreativePlanService {
     }
 
     const { T } = c;
-    const span = cl => ({ start: T(cl.startF), duration: r3(T(cl.startF + cl.durF) - T(cl.startF)) });
+    const span = cl => ({ start: T(cl.startF), duration: T(cl.durF) });
     const transform = fr => {
       if (!fr) return undefined;
       const t = {};
@@ -1257,7 +1260,7 @@ class CreativePlanService {
       const needTracks = [...new Set(c.audioClips.map(a => a.trackId))].filter(t => !trackIds.has(t));
       for (const t of needTracks) ops.push({ type: 'addTrack', trackId: t, kind: 'audio', name: t === 'amb1' ? 'Ambiente' : `SFX ${t.slice(2).toUpperCase()}` });
       for (const a of c.audioClips) {
-        ops.push({ type: 'addMedia', clipId: a.clipId, mediaName: a.mediaName, trackId: a.trackId, ...span(a), inPoint: r3(a.srcIn), speed: a.speed, audio: { volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut }, label: a.label, notes: [a.notes, a.mixNote].filter(Boolean).join(' · ').slice(0, 300), pass: 'audio' });
+        ops.push({ type: 'addMedia', clipId: a.clipId, mediaName: a.mediaName, trackId: a.trackId, ...span(a), inPoint: r3(a.srcIn), speed: a.speed, audio: { volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut, fitToVideo: a.fitToVideo, loop: a.fitToVideo }, label: a.label, notes: [a.notes, a.mixNote].filter(Boolean).join(' · ').slice(0, 300), pass: 'audio' });
         if (a.library && !imports.some(x => x.mediaName === a.mediaName)) imports.push({ soundId: a.library, duration: a.libraryDuration, mediaName: a.mediaName });
       }
       const duck = plan.ducking;

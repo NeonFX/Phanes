@@ -1,4 +1,5 @@
 'use strict';
+const timebase = require('./timebase');
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -101,6 +102,57 @@ class MediaService {
     atomicWriteJsonSync(file, indexObj);
   }
 
+  /**
+   * Impressão digital do conteúdo de uma mídia do projeto.
+   * Barata por padrão (reaproveita o índice quando tamanho e data não mudaram); strong=true relê o arquivo
+   * sempre — para operações que exigem integridade (attach/refresh/resync), já que copiar um arquivo por cima
+   * pode preservar tamanho e data. Detectar conteúdo novo dispara a invalidação seletiva dessa mídia.
+   */
+  fingerprintOf(projectId, mediaName, { strong = false } = {}) {
+    const file = this.resolveMediaFile(projectId, mediaName);
+    const st = fs.statSync(file);
+    const index = this.loadIndex(projectId);
+    const e = index[mediaName];
+    if (!strong && e?.fingerprint && e.bytes === st.size && e.mtimeMs === st.mtimeMs) return e.fingerprint;
+    const fp = computeQuickFingerprintSync(file);
+    if (e?.fingerprint && e.fingerprint !== fp.fingerprint) {
+      this.noteContentChange(projectId, mediaName, e.fingerprint, fp.fingerprint);
+      Object.assign(e, { bytes: -1, fingerprint: fp.fingerprint, sha256: fp.sha256 }); // força nova sondagem (duração, codec) na próxima listagem
+      this.saveIndex(projectId, index);
+    }
+    return fp.fingerprint;
+  }
+
+  /**
+   * Conteúdo novo sob o mesmo nome: invalida só o que deriva dessa mídia (proxy, miniaturas, forma de onda,
+   * silêncios/cenas) e marca análise/transcrição como desatualizadas. Transcrições corrigidas à mão não são
+   * apagadas — ficam marcadas até nova análise. Projeto, outras mídias e composições independentes ficam intactos.
+   */
+  noteContentChange(projectId, mediaName, from, to) {
+    const paths = storage.projectPaths(projectId), base = path.basename(mediaName);
+    const derived = [this.proxyPath(projectId, mediaName), path.join(paths.proxies, `${mediaName}.waveform.json`), path.join(paths.analysis, `${mediaName}.silences.json`), path.join(paths.analysis, `${mediaName}.scenes.json`)];
+    try { const td = path.join(paths.proxies, 'thumbs'); for (const f of fs.readdirSync(td)) if (f === `${base}.jpg` || f.startsWith(`${base}.strip.`)) derived.push(path.join(td, f)); } catch {}
+    const removed = [];
+    for (const f of derived) { try { if (fs.existsSync(f)) { fs.rmSync(f, { force: true }); removed.push(path.basename(f)); } } catch {} }
+    const flagged = [];
+    try { // análise de mídia: força a conferência do hash na próxima consulta (o MI decide se está desatualizada)
+      const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
+      const rec = mi.loadRecord(projectId, mediaName);
+      if (rec?.fingerprint) { rec.fingerprint.mtimeMs = -1; rec.fingerprint.hash = `changed-${to}`; mi.saveRecord(projectId, rec); flagged.push('analysis'); }
+    } catch {}
+    if (fs.existsSync(path.join(paths.analysis, `${mediaName}.transcript.json`))) flagged.push('transcript');
+    const logFile = path.join(paths.analysis, 'media-changes.json');
+    let log = []; try { log = JSON.parse(fs.readFileSync(logFile, 'utf8')); } catch {}
+    log.unshift({ mediaName, from, to, at: new Date().toISOString(), removed, flagged });
+    atomicWriteJsonSync(logFile, log.slice(0, 200));
+    return { removed, flagged };
+  }
+
+  /** Últimas trocas de conteúdo detectadas (para a interface e o MCP). */
+  mediaChanges(projectId) {
+    try { return JSON.parse(fs.readFileSync(path.join(storage.projectPaths(projectId).analysis, 'media-changes.json'), 'utf8')); } catch { return []; }
+  }
+
   async probeFile(filePath) {
     const caps = getToolCapabilities();
     if (!caps.ffprobe.available) {
@@ -109,7 +161,7 @@ class MediaService {
     try {
       const { stdout } = await runExecutable(
         'ffprobe',
-        ['-v', 'error', '-show_entries', 'format=duration,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,sample_rate,channels', '-of', 'json', filePath],
+        ['-v', 'error', '-show_entries', 'format=duration,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels', '-of', 'json', filePath],
         { timeout: 25000 }
       );
       const parsed = JSON.parse(stdout);
@@ -117,11 +169,9 @@ class MediaService {
       const vStream = streams.find(s => s.codec_type === 'video');
       const aStream = streams.find(s => s.codec_type === 'audio');
 
-      let fps = 30;
-      if (vStream?.r_frame_rate) {
-        const [num, den] = String(vStream.r_frame_rate).split('/').map(Number);
-        if (num && den) fps = Math.round((num / den) * 100) / 100;
-      }
+      let fpsRate = timebase.rate(30);
+      try { fpsRate = timebase.rate(vStream?.avg_frame_rate !== '0/0' && vStream?.avg_frame_rate || vStream?.r_frame_rate || 30); } catch {}
+      const fps = timebase.value(fpsRate);
 
       return {
         duration: Math.round((+parsed.format?.duration || 0) * 1000) / 1000,
@@ -132,7 +182,7 @@ class MediaService {
         audioCodec: aStream?.codec_name || null,
         width: vStream?.width || null,
         height: vStream?.height || null,
-        fps,
+        fps, fpsRate, sourceTimebase: vStream?.time_base || null, nominalFrameRate: vStream?.r_frame_rate || null,
         sampleRate: aStream?.sample_rate ? +aStream.sample_rate : null,
         channels: aStream?.channels ? +aStream.channels : null
       };
@@ -205,13 +255,18 @@ class MediaService {
         seen.add(name);
 
         let cached = index[name];
-        if (!cached || cached.bytes !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+        if (!cached || cached.bytes !== stat.size || cached.mtimeMs !== stat.mtimeMs || (cached.video && !cached.fpsRate)) {
           const probed = await this.probeFile(fullPath);
           const isImage = IMAGE_EXT_RE.test(name);
           let fp = { sha256: null, fingerprint: null };
           try {
             fp = computeQuickFingerprintSync(fullPath);
           } catch {}
+          // mesmo nome, conteúdo diferente (arquivo substituído no lugar): invalidação seletiva
+          if (cached?.fingerprint && fp.fingerprint && cached.fingerprint !== fp.fingerprint) {
+            try { this.noteContentChange(id, name, cached.fingerprint, fp.fingerprint); } catch {}
+            cached = { ...cached, contentChangedAt: new Date().toISOString(), contentVersion: (cached.contentVersion || 1) + 1 };
+          }
           cached = {
             ...(cached || {}),
             name,
@@ -257,6 +312,9 @@ class MediaService {
     }
 
     if (dirtyIndex) this.saveIndex(id, index);
+    // nome diferente, conteúdo idêntico (só impressões completas sha256: são exatas)
+    const byFp = new Map();
+    for (const it of items) if (it.sha256) { if (byFp.has(it.sha256)) it.duplicateOf = byFp.get(it.sha256); else byFp.set(it.sha256, it.name); }
     return items;
   }
 
@@ -654,7 +712,7 @@ class MediaService {
         duration: item.duration,
         width: item.width,
         height: item.height,
-        fps: item.fps,
+        fps: item.fps, fpsRate: item.fpsRate, sourceTimebase: item.sourceTimebase,
         video: item.video,
         audio: item.audio,
         waveformSummary: waveform?.summary || null,
@@ -824,7 +882,7 @@ class MediaService {
 
   needsProxy(info) {
     if (!info || !info.video || info.isImage) return false;
-    if (/^creative_.*\.webm$/i.test(info.name || '')) return false;
+    if (/^(creative|matte)_.*\.webm$/i.test(info.name || '')) return false;
     if ((info.height || 0) > 1080 || (info.width || 0) > 1920) return true;
     if ((info.bitRate || 0) > 16_000_000) return true;
     if (info.videoCodec && !BROWSER_VIDEO_CODECS.includes(info.videoCodec)) return true;
@@ -833,7 +891,7 @@ class MediaService {
 
   proxyState(projectId, info) {
     if (!info || !info.video || info.isImage) return 'none';
-    if (/^creative_.*\.webm$/i.test(info.name || '')) return 'none';
+    if (/^(creative|matte)_.*\.webm$/i.test(info.name || '')) return 'none';
     const key = `${projectId}/${info.name}`;
     const job = this._proxyJobs?.get(key);
     if (job) return job.status === 'running' ? `running:${job.progress}` : job.status;
@@ -843,7 +901,7 @@ class MediaService {
 
   /** Dispara (sem bloquear) a geração do proxy 720p. Retorna o estado atual. */
   ensureProxy(projectId, mediaName, { force = false } = {}) {
-    if (/^creative_.*\.webm$/i.test(mediaName)) return { status: 'none', reason: 'Alpha-preserving composition; use the original WebM' };
+    if (/^(creative|matte)_.*\.webm$/i.test(mediaName)) return { status: 'none', reason: 'Alpha-preserving composition; use the original WebM' };
     const info = this.lookupMediaSync(projectId, mediaName);
     if (!info) throw new Error(`Mídia não indexada: ${mediaName}`);
     const out = this.proxyPath(projectId, mediaName);
@@ -879,7 +937,7 @@ class MediaService {
 
   /** Arquivo a ser reproduzido no preview: proxy quando pronto, senão o original. */
   resolvePreviewFile(projectId, mediaName) {
-    if (/^creative_.*\.webm$/i.test(mediaName)) return this.resolveMediaFile(projectId, mediaName);
+    if (/^(creative|matte)_.*\.webm$/i.test(mediaName)) return this.resolveMediaFile(projectId, mediaName);
     const proxy = this.proxyPath(projectId, mediaName);
     return fs.existsSync(proxy) ? proxy : this.resolveMediaFile(projectId, mediaName);
   }

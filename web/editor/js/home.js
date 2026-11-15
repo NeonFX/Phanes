@@ -2969,7 +2969,7 @@ export async function renderHome(root, openEditor) {
           h('div', { class: 'pm-field' },
             h('label', {}, 'FPS'),
             h('div', { class: 'pm-seg' },
-              [24, 30, 60].map(v => segBtn(Number(fps) === v, `${v}`, () => { fps = v; renderModal(); }))
+              window.CSTimebase.PRESETS.map(r => { const v = window.CSTimebase.value(r); return segBtn(Number(fps) === v, v.toFixed(r.endsWith('/1001') ? 3 : 0), () => { fps = v; renderModal(); }); })
             )
           )
         ),

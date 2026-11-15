@@ -60,9 +60,13 @@ const DIRECTOR_TOOL_DEFINITIONS = [
     expectedRevision: { type: 'string' }
   }, ['items']),
 
-  def('sound_library_list', 'Biblioteca sonora local (gerada no próprio computador, sem licença de terceiros): trilhas de fundo (com BPM e clima, duração ajustável), whooshes, taps, cliques, pops, impactos, risers, chimes, papel e ambientes. Cada som traz categoria, intensidade, duração, uso recomendado e loudness medido. Nunca invente arquivos: use os ids daqui.', {
-    category: { type: 'string', description: 'music, whoosh, tap, click, pop, impact, riser, chime, paper, ui, ambience' },
-    mood: { type: 'string' }
+  def('sound_library_list', 'Biblioteca sonora local: (1) sons sintetizados no próprio computador (originais) — trilhas de fundo com BPM/clima e duração ajustável, whooshes, risers, ambientes; (2) gravações reais CC0 vendorizadas (Kenney: cliques, switches, ticks, pops, confirmações, erros, glitches, ~130 impactos de materiais e 85 vinhetas curtas). Cada som traz categoria, intensidade, duração, uso recomendado, origem e licença. Filtre por category, source (generated|pack) ou query (texto). Nunca invente arquivos: use os ids daqui.', {
+    category: { type: 'string', description: 'Uma ou mais (vírgula): music, jingle, whoosh, tap, click, tick, pop, impact, riser, chime, paper, ui, glitch, ambience' },
+    mood: { type: 'string' },
+    source: { type: 'string', enum: ['generated', 'pack'] },
+    query: { type: 'string', description: 'Busca textual no id/uso (ex.: "metal", "erro", "8-bit", "contador")' },
+    maxIntensity: { type: 'number', minimum: 1, maximum: 4 },
+    limit: { type: 'number', minimum: 1, maximum: 400 }
   }, [], false),
   def('sound_library_place', 'Coloca sons da biblioteca na timeline em lote (uma transação): gera o arquivo localmente, importa como mídia do projeto e cria os clipes. Item: { soundId, start | atClip (+ align: start|end, offset), duration (trilhas/ambientes), volume (música: automático a partir da voz), syncPeak (alinha o pico do efeito ao instante), fadeIn, fadeOut, trackId, clipId }. Efeitos simultâneos vão para faixas separadas; música entra na faixa de música com ducking.', {
     items: { type: 'array', items: { type: 'object' } },

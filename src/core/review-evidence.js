@@ -9,6 +9,7 @@
  * estilo. A decisão editorial continua com o agente.
  */
 
+const compositor = require('./compositor');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
 const { speechEditingService: speech, fold } = require('./speech-editing');
@@ -49,10 +50,10 @@ function editedWords(timeline) {
     if (!rec?.transcript?.file) continue;
     const sp = c.speed || 1;
     const srcIn = c.inPoint || 0;
-    const srcOut = srcIn + c.duration * sp;
+    const srcOut = srcIn + compositor.sourceSpan(c);
     for (const w of mi.wordsInRange(timeline.projectId, c.mediaName, srcIn, srcOut)) {
-      const ts = c.start + (w.start - srcIn) / sp;
-      const te = c.start + (w.end - srcIn) / sp;
+      const ts = c.start + compositor.localTimeForSource(c, w.start);
+      const te = c.start + compositor.localTimeForSource(c, w.end);
       if (te - ts < 0.02) continue;
       out.push({ text: String(w.word).trim(), token: fold(w.word).replace(/[^a-z0-9%$]/g, ''), start: r3(ts), end: r3(te), clipId: c.id, mediaName: c.mediaName, srcStart: w.start, p: w.probability });
     }

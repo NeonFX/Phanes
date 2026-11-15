@@ -5,55 +5,7 @@ const path = require('node:path');
 const { storage, renderService, qaService, mediaIntelligenceService: mi, creativePlanService, productionService, timelineEngine } = require('../../core');
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const foldWord = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^[^\p{L}\p{N}$%]+|[^\p{L}\p{N}$%]+$/gu, '');
-
-/**
- * Leva correções da transcrição (tempos da mídia) às legendas já colocadas na timeline: mapeia o
- * tempo da palavra para cada uso da mídia na timeline e troca a palavra na legenda que a exibe.
- * Só altera a palavra que confere com o texto antigo; edições manuais diferentes ficam intactas.
- */
-function captionCorrectionOps(timeline, mediaName, changed) {
-  const r3 = v => Math.round(v * 1000) / 1000;
-  const sources = (timeline.clips || []).filter(c => c.type === 'media' && c.mediaName === mediaName);
-  const capTracks = new Set((timeline.tracks || []).filter(t => t.type === 'caption').map(t => t.id));
-  const caps = (timeline.clips || []).filter(c => c.type === 'caption' || capTracks.has(c.trackId));
-  const work = new Map();
-  const toTimeline = t => sources.flatMap(c => {
-    const sp = c.speed || 1;
-    return t >= c.inPoint - 0.01 && t <= c.inPoint + c.duration * sp + 0.01 ? [c.start + (t - c.inPoint) / sp] : [];
-  });
-  for (const ch of changed) {
-    const mid = (ch.oldWords[0].start + ch.oldWords[ch.oldWords.length - 1].end) / 2;
-    for (const T of toTimeline(mid)) {
-      const cap = caps.find(c => T >= c.start - 0.05 && T <= c.start + c.duration + 0.05);
-      if (!cap) continue;
-      const cur = work.get(cap.id) || { text: String(cap.text || ''), words: Array.isArray(cap.words) ? cap.words.map(w => ({ ...w })) : null };
-      if (cur.words?.length) {
-        // primeira palavra antiga: a entrada da legenda mais próxima do seu tempo com o mesmo texto
-        const t0 = toTimeline((ch.oldWords[0].start + ch.oldWords[0].end) / 2).sort((a, b) => Math.abs(a - T) - Math.abs(b - T))[0];
-        let k = -1, best = 0.3;
-        cur.words.forEach((w, i) => { const d = Math.abs(cap.start + w.t + (w.d || 0) / 2 - t0); if (d < best && foldWord(w.w) === foldWord(ch.oldWords[0].word)) { best = d; k = i; } });
-        if (k < 0) continue;
-        const n = ch.oldWords.length;
-        if (!ch.oldWords.every((o, j) => cur.words[k + j] && foldWord(cur.words[k + j].w) === foldWord(o.word))) continue;
-        const span = cur.words.slice(k, k + n);
-        const a = span[0].t, b = span[n - 1].t + (span[n - 1].d || 0.05);
-        const repl = ch.words.length === n
-          ? span.map((w, j) => ({ ...w, w: ch.words[j].word }))
-          : ch.words.map((w, j) => ({ ...span[0], w: w.word, t: r3(a + (b - a) * j / ch.words.length), d: r3((b - a) / ch.words.length) }));
-        cur.words.splice(k, n, ...repl);
-        cur.text = cur.words.map(w => w.w).join(' ');
-      } else {
-        const esc = ch.oldWords.map(o => o.word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
-        const re = new RegExp(`(^|[^\\p{L}\\p{N}])${esc}(?=$|[^\\p{L}\\p{N}])`, 'iu');
-        if (!re.test(cur.text)) continue;
-        cur.text = cur.text.replace(re, (m, pre) => `${pre}${ch.to}`);
-      }
-      work.set(cap.id, cur);
-    }
-  }
-  return [...work.entries()].map(([clipId, v]) => ({ type: 'setClip', clipId, props: v.words ? { text: v.text, words: v.words } : { text: v.text } }));
-}
+const { correctWithCaptions } = require('../../core/transcript-correction-service');
 const image = (buffer, mimeType = 'image/jpeg') => ({ data: Buffer.isBuffer(buffer) ? buffer.toString('base64') : buffer, mimeType });
 const SEV = { error: 0, warning: 1, info: 2 };
 
@@ -190,21 +142,7 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
 
     case 'media_correct_transcript': {
       const name = await mediaNameOf(pid, args.mediaName);
-      const res = mi.correctTranscript(pid, name, args.corrections, { client: clientName, dryRun: Boolean(args.dryRun) });
-      const out = { ...res, changed: undefined, captions: { updated: 0 } };
-      if (!res.dryRun && res.changed.length && args.updateCaptions !== false) {
-        const ops = captionCorrectionOps(timelineEngine.getTimeline(pid), name, res.changed);
-        out.captions.updated = ops.length;
-        if (ops.length) {
-          const applied = timelineEngine.applyOperations(pid, ops, { expectedRevision: args.expectedRevision, client: clientName, transport, tool: toolName });
-          out.revision = applied.revision;
-          out.captions.clipIds = ops.map(o => o.clipId);
-        }
-      }
-      if (res.changed.length) storage.recordAudit({ client: clientName, transport, tool: toolName, projectId: pid, summary: `Transcrição corrigida em ${name}: ${res.changes.map(c => `"${c.from}"→"${c.to}"`).join(', ').slice(0, 200)}` });
-      out.note = res.changed.length
-        ? 'Transcrição salva com as correções (original preservado). Legendas já existentes foram atualizadas; planos reaplicados usam o texto corrigido.'
-        : undefined;
+      const out = correctWithCaptions(pid, name, args.corrections, { ...args, client: clientName, transport });
       return out;
     }
 

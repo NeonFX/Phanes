@@ -389,3 +389,22 @@ Reabrir a timeline no editor mostrou os mesmos clipes, todos editáveis. Uma mud
 - limitador do FFmpeg com ganho automático (`alimiter` com `level` ligado), que deixava o export ~1,3 dB mais alto e com pico em 0 dBFS.
 
 **O que esta validação não prova.** As decisões editoriais foram tomadas por um único agente, sobre material sintético curto, feito para ter defeitos conhecidos. Isso mostra que as ferramentas sustentam um fluxo completo e que as regras fazem o que prometem. **Não mostra a qualidade editorial com gravações reais e longas, nem com outros modelos ou clientes**: isso continua não comprovado até um teste com gravações reais.
+
+
+## Fundamentos de edição — contratos de 14/11/2026
+
+`project_create.fps` e as opções de render aceitam número ou razão, por exemplo `"30000/1001"`. Consulte `timeline_get.settings.fpsRate` e `durationInfo`; FPS da mídia e FPS do projeto são independentes. Tempos antigos continuam em segundos. Em `timeline_apply_operations`, `startFrame`, `durationFrames`, `atFrame` e `inPointFrame` são conversões explícitas, sem reinterpretação de `start`, `at` ou `inPoint`.
+
+Use as operações existentes em lote:
+
+```json
+{ "operations": [
+  { "type": "jlCut", "clipId": "plano-que-entra", "mode": "J", "offset": 0.4, "fade": 0.02 },
+  { "type": "applyLayout", "clipId": "video-secundario", "layout": "pip-bottom-right", "size": 0.28, "radius": 20, "borderWidth": 3 },
+  { "type": "setSpeedRamp", "clipId": "processo-sem-fala", "points": [{"t":0,"speed":1,"e":"linear"},{"t":0.5,"speed":3,"e":"ease"},{"t":1,"speed":0.5}], "ripple": true },
+  { "type": "setAudio", "clipId": "trilha", "fitToVideo": true, "loop": true },
+  { "type": "configureDucking", "enabled": true, "voiceTrackId": "a1", "musicTrackId": "a2", "thresholdDb": -24, "reductionDb": -15, "minGainDb": -15, "attackMs": 80, "releaseMs": 500 }
+] }
+```
+
+Os IDs são exemplos; consulte a timeline e envie `projectId`/`expectedRevision` reais. J/L requer handles de origem e retorna o offset aplicado. Não acelere fala sem decisão editorial. O fim da produção exclui `audio.fitToVideo` e `extendsProduction:false`; `setSettings.finalDuration` pode fixá-lo explicitamente. Correção de transcrição conflitante retorna erro sem escrita parcial; veja `CAPTION_CORRECTION_AMBIGUOUS`. Valide sempre o MP4 codificado. Contratos, provas e limites: [PROFESSIONAL_EDITING_FUNDAMENTALS.md](PROFESSIONAL_EDITING_FUNDAMENTALS.md).

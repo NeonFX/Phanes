@@ -568,11 +568,7 @@ export function openExport() {
         ['1080p', '1080p', `Full HD · ${dims1080[0]}×${dims1080[1]}`],
         ['4k', '4K', `UHD · ${dims4k[0]}×${dims4k[1]}`]
       ], v => onVideoSettingChange('resolution', v))),
-      field('Quadros por segundo', seg(opts.fps, [
-        [24, '24', 'Cinema'],
-        [30, '30', 'Padrão'],
-        [60, '60', 'Fluido']
-      ], v => onVideoSettingChange('fps', Number(v)))),
+      field('Quadros por segundo', h('select', { class: 'field', onchange: e => onVideoSettingChange('fps', window.CSTimebase.value(e.target.value)) }, window.CSTimebase.PRESETS.map(r => h('option', { value: r, selected: Math.abs(window.CSTimebase.value(r) - opts.fps) < 0.0001 }, window.CSTimebase.value(r).toFixed(r.endsWith('/1001') ? 3 : 0))))),
       field('Qualidade', seg(opts.quality, [
         ['draft', 'Rascunho', 'Arquivo menor'],
         ['standard', 'Padrão'],

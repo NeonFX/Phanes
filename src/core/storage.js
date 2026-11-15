@@ -1,4 +1,5 @@
 'use strict';
+const timebase = require('./timebase');
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -1698,7 +1699,8 @@ class StorageManager {
       type,
       format,
       resolution,
-      fps: [24, 30, 60].includes(Number(input.fps)) ? Number(input.fps) : 30,
+      fps: timebase.value(input.fpsRate ?? input.fps ?? 30),
+      fpsRate: timebase.rate(input.fpsRate ?? input.fps ?? 30),
       topic: String(input.topic || '').slice(0, 120),
       hook: String(input.hook || '').slice(0, 500),
       stage: ['ideia', 'pesquisa', 'roteiro', 'gravacao', 'edicao', 'revisao', 'publicado'].includes(input.stage)
@@ -1768,6 +1770,10 @@ class StorageManager {
     if (patch.resolution !== undefined) {
       const r = String(patch.resolution).toLowerCase();
       project.resolution = ['720p', '1080p', '4k'].includes(r) ? r : '1080p';
+    }
+    if (patch.fps !== undefined || patch.fpsRate !== undefined) {
+      project.fpsRate = timebase.rate(patch.fpsRate ?? patch.fps);
+      project.fps = timebase.value(project.fpsRate);
     }
     if (patch.pinned !== undefined) project.pinned = Boolean(patch.pinned);
     if (patch.archived !== undefined) project.archived = Boolean(patch.archived);

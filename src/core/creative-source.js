@@ -56,12 +56,12 @@ async function prepareDocument(source, spec, { nonce, host }) {
   let fonts = '';
   for (const [family, file, weight] of [['Inter', 'Inter-400', 400], ['Inter', 'Inter-700', 700], ['EB Garamond', 'EBGaramond-400', 400], ['EB Garamond', 'EBGaramond-700', 700], ['JetBrains Mono', 'JetBrainsMono-400', 400]]) fonts += `@font-face{font-family:'${family}';src:url('${host}/assets/${file}.woff2');font-weight:${weight}}`;
   appendMarkup(head, `<style>${fonts}${TOKENS}body{width:${spec.width}px;height:${spec.height}px}</style>`, true);
-  const boot = `window.__creativeParams=${json(spec.parameters || {})};window.__creativeTime=0;window.__timelines={};
+  const boot = `window.__creativeParams=${json(spec.parameters || {})};window.__creativeContext=${json({ duration: spec.duration, fps: spec.fps, width: spec.width, height: spec.height, timeOffset: 0, words: [], markers: [], ...(spec.context || {}) })};window.__creativeTime=0;window.__timelines={};
     // Seeded random at initialization; render determinism is verified by shuffled-time captures.
     let seed=${Number(spec.seed) || 12345}; Math.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)|0;return(seed>>>0)/4294967296};
     const NativeDate=Date;Date=class extends NativeDate{constructor(...a){super(...(a.length?a:[0]))}static now(){return window.__creativeTime*1000}};
     performance.now=()=>window.__creativeTime*1000;`;
-  appendMarkup(head, `<script nonce="${nonce}">${boot}</script><script type="importmap" nonce="${nonce}">${json({ imports: { three: `${host}/runtime/three.module.js`, 'creative/stage': `${host}/runtime/stage-kit.js` } })}</script>`, true);
+  appendMarkup(head, `<script nonce="${nonce}">${boot}</script><script nonce="${nonce}" src="${host}/runtime/hyperframes-waapi.js"></script><script nonce="${nonce}" src="${host}/runtime/hyperframes-path-traveler.js"></script><script type="importmap" nonce="${nonce}">${json({ imports: { three: `${host}/runtime/three.module.js`, 'creative/stage': `${host}/runtime/stage-kit.js`, 'creative/kit': `${host}/runtime/creative-kit.js` } })}</script>`, true);
   // Registry snippets sometimes assume the parent provides GSAP.
   if (!gsapSeen && /\bgsap\b/.test(source)) appendMarkup(head, `<script nonce="${nonce}" src="${host}/runtime/gsap.js"></script>`);
   const colors = Object.entries(spec.parameters?.tokens || {}).filter(([k, v]) => /^--[a-z][a-z0-9-]*$/i.test(k) && typeof v === 'string' && /^#[0-9a-f]{3,8}$/i.test(v)).map(([k, v]) => `${k}:${v}`).join(';');

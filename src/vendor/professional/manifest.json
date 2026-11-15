@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "updated": "2026-11-15",
+  "sources": [
+    {
+      "repository": "https://github.com/nateherkai/herk-edit-kit",
+      "version": "2.0.0 local snapshot",
+      "license": "MIT + retained pipeline permission"
+    },
+    {
+      "repository": "https://github.com/heygen-com/hyperframes",
+      "commit": "e426ce4eb44517db3f65105f1e05cb7b762cd950",
+      "license": "Apache-2.0"
+    }
+  ],
+  "files": [
+    {
+      "upstreamFile": "packages/core/src/runtime/adapters/waapi.ts",
+      "sha256": "dd17e45c194c2bff150d1e637b98b02a33a14ef4cfadaa7615b1efb1d05aad0f"
+    },
+    {
+      "upstreamFile": "packages/core/src/runtime/adapters/_holdAnimationAt.ts",
+      "sha256": "d22059a881d1a815d96258ff8ce103f49be5ae87864592ab154a9166a1c9225d"
+    },
+    {
+      "upstreamFile": "registry/components/offset-path-traveler/offset-path-traveler.html",
+      "sha256": "32b5f69340d66e5ec69f2eddf7f5dd4d2fe3fc7cb780e1c956831f8ab4df5e45"
+    },
+    {
+      "upstreamFile": ".agents/skills/cut-silences/scripts/cut-silences.mjs",
+      "sha256": "3166c987f715c460d91825dbda4a355a9a9c04a098de5a7fff0496c4fcdffbfd"
+    }
+  ],
+  "outputs": [
+    {
+      "file": "herk-cut-silences.mjs",
+      "sha256": "3166c987f715c460d91825dbda4a355a9a9c04a098de5a7fff0496c4fcdffbfd"
+    },
+    {
+      "file": "hyperframes-waapi.js",
+      "sha256": "a077c668d08cf4b546ee95e5f62b102c0005c5c6f1fcd0dd5104d4b9bab33bec"
+    },
+    {
+      "file": "hyperframes-path-traveler.js",
+      "sha256": "8e79fb1beb60884f087050ac2c17c25239378fc6a8fdef9c0bf2b199a8050b36"
+    }
+  ],
+  "excluded": [
+    "GSAP",
+    "brand assets",
+    "example footage",
+    "Motion Graphics MAX",
+    "motion3js"
+  ]
+}

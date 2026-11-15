@@ -265,4 +265,47 @@ function graphicsTheme(profile) {
   return { ...p, fontDisplay: t.display || 'Inter', fontSerif: t.serif || 'EB Garamond', fontMono: t.mono || 'JetBrains Mono' };
 }
 
-module.exports = { BUILTIN_PROFILES: BUILTIN, BASE_PROFILE: BASE, listProfiles, resolveProfile, saveProfile, deleteProfile, captionStyle, graphicsTheme, workspaceOf, deepMerge };
+/* ------------------------------------------------------------------ looks (identidade visual) */
+
+/**
+ * Looks: identidade visual independente do perfil editorial (ritmo/cortes). Definições
+ * ORIGINAIS do Creative Studio — direções genéricas de design (minimal, kinetic, cinematic,
+ * paper, sketch, cartoon, diorama), sem receitas de terceiros. Cada look define tipografia,
+ * paleta, formas, transições, intensidade de movimento, tratamento de profundidade e som.
+ * O projeto pode sobrescrever qualquer campo (analysis/direction/look.json).
+ */
+const LOOKS = {
+  minimal: { name: 'Minimal', display: 'Inter', body: 'Inter', ink: '#F5F5F2', accent: '#E8E8E3', accent2: '#9AA0A6', bg: '#0E0F10', panel: '#16181A', radius: 10, border: 0, motion: 0.35, transitions: ['cut', 'dissolve'], depth: { shadow: 14, outline: 0, cardStyle: 'flat' }, sound: { styles: ['minimal'], categories: ['tap', 'click', 'whoosh'], perMinute: 3 }, captions: { kinetic: 'none', box: false } },
+  kinetic: { name: 'Kinetic', display: 'Inter', body: 'Inter', ink: '#FFFFFF', accent: '#FFD23F', accent2: '#3BCEAC', bg: '#101010', panel: '#1B1B1B', radius: 16, border: 0, motion: 0.85, transitions: ['cut', 'whipleft', 'whipright', 'zoom'], depth: { shadow: 26, outline: 8, cardStyle: 'tilted' }, sound: { styles: ['kinetic'], categories: ['whoosh', 'pop', 'impact', 'click'], perMinute: 9 }, captions: { kinetic: 'pop', box: false } },
+  cinematic: { name: 'Cinematic', display: 'EB Garamond', body: 'Inter', ink: '#F3EEE4', accent: '#D9B26F', accent2: '#8FA9A0', bg: '#07080A', panel: '#121212', radius: 4, border: 0, motion: 0.45, transitions: ['cut', 'dissolve', 'blurdissolve', 'fade'], color: { contrast: 8, saturation: -10, temperature: 4 }, depth: { shadow: 34, outline: 0, cardStyle: 'framed' }, sound: { styles: ['cinematic'], categories: ['whoosh', 'impact', 'riser'], perMinute: 4 }, captions: { kinetic: 'none', box: false } },
+  paper: { name: 'Paper', display: 'EB Garamond', body: 'Inter', ink: '#2A2622', accent: '#C8553D', accent2: '#588B8B', bg: '#F2E9DC', panel: '#FBF6EE', radius: 2, border: 6, borderColor: '#FFFFFF', motion: 0.55, transitions: ['cut', 'slideleft', 'slideright'], depth: { shadow: 18, outline: 10, cardStyle: 'photo-print' }, sound: { styles: ['paper'], categories: ['paper', 'tap', 'whoosh'], perMinute: 6 }, captions: { kinetic: 'highlight', box: true } },
+  sketch: { name: 'Sketch', display: 'JetBrains Mono', body: 'Inter', ink: '#1E1E1E', accent: '#2F6FED', accent2: '#E4572E', bg: '#FAFAF7', panel: '#FFFFFF', radius: 6, border: 3, borderColor: '#1E1E1E', motion: 0.5, transitions: ['cut', 'wipeleft'], depth: { shadow: 0, outline: 6, cardStyle: 'outlined' }, sound: { styles: ['sketch'], categories: ['paper', 'tap', 'click'], perMinute: 5 }, captions: { kinetic: 'reveal', box: false } },
+  cartoon: { name: 'Cartoon', display: 'Inter', body: 'Inter', ink: '#1B1B1B', accent: '#FF5D73', accent2: '#4CC9F0', bg: '#FFF4D6', panel: '#FFFFFF', radius: 28, border: 6, borderColor: '#1B1B1B', motion: 0.9, transitions: ['cut', 'zoom', 'whipleft'], depth: { shadow: 0, outline: 12, cardStyle: 'bouncy' }, sound: { styles: ['cartoon'], categories: ['pop', 'tap', 'whoosh', 'chime'], perMinute: 10 }, captions: { kinetic: 'pop', box: true } },
+  diorama: { name: 'Diorama', display: 'Inter', body: 'Inter', ink: '#F7F4EF', accent: '#7BD389', accent2: '#F2C14E', bg: '#1D2A33', panel: '#24343F', radius: 18, border: 0, motion: 0.6, transitions: ['cut', 'dissolve', 'zoom'], depth: { shadow: 40, outline: 0, cardStyle: 'layered', layers: 3 }, sound: { styles: ['diorama'], categories: ['whoosh', 'tap', 'chime'], perMinute: 5 }, captions: { kinetic: 'highlight', box: true } }
+};
+
+function lookFile(projectId) { return path.join(storage.projectPaths(projectId).analysis, 'direction', 'look.json'); }
+
+/** Look efetivo: built-in + sobrescritas do projeto (o usuário/agente personaliza sem duplicar catálogo). */
+function resolveLook(lookId, projectId) {
+  let saved = null;
+  if (projectId) { try { saved = JSON.parse(fs.readFileSync(lookFile(projectId), 'utf8')); } catch {} }
+  const id = lookId || saved?.id || null;
+  if (!id && !saved) return null;
+  const base = LOOKS[id] || LOOKS.minimal;
+  return { id: LOOKS[id] ? id : 'custom', ...deepMerge(base, saved && (saved.id === id || !lookId) ? saved.overrides || {} : {}) };
+}
+
+function saveLook(projectId, id, overrides = {}) {
+  if (!LOOKS[id]) throw Object.assign(new Error(`Look desconhecido: ${id}. Opções: ${Object.keys(LOOKS).join(', ')}`), { code: 'UNKNOWN_LOOK' });
+  const allowed = ['display', 'body', 'ink', 'accent', 'accent2', 'bg', 'panel', 'radius', 'border', 'borderColor', 'motion', 'transitions', 'depth', 'sound', 'captions', 'color'];
+  const clean = {};
+  for (const k of allowed) if (overrides[k] !== undefined) clean[k] = overrides[k];
+  for (const k of ['ink', 'accent', 'accent2', 'bg', 'panel', 'borderColor']) if (clean[k] !== undefined && !/^#[0-9a-f]{6}$/i.test(clean[k])) throw Object.assign(new Error(`Cor inválida em ${k}`), { code: 'INVALID_LOOK' });
+  const file = lookFile(projectId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  require('./storage').atomicWriteJsonSync(file, { id, overrides: clean, updatedAt: new Date().toISOString() });
+  return resolveLook(id, projectId);
+}
+
+module.exports = { LOOKS, resolveLook, saveLook, BUILTIN_PROFILES: BUILTIN, BASE_PROFILE: BASE, listProfiles, resolveProfile, saveProfile, deleteProfile, captionStyle, graphicsTheme, workspaceOf, deepMerge };

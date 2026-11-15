@@ -534,6 +534,19 @@ async function buildManifest(runtimeDir, pkg, versions) {
     'backend/studio-ui.js',
     'backend/package.json',
     'backend/src/mcp/stdio.js',
+    'backend/src/vendor/professional/manifest.json',
+    'backend/src/vendor/professional/herk-cut-silences.mjs',
+    'backend/src/vendor/professional/hyperframes-waapi.js',
+    'backend/src/vendor/professional/hyperframes-path-traveler.js',
+    'backend/src/vendor/professional/LICENSE-HERK.txt',
+    'backend/src/vendor/professional/LICENSE-HYPERFRAMES.txt',
+    'backend/src/assets/creative-runtime/signal-to-story.html',
+    'backend/src/assets/creative-runtime/creative-kit.js',
+    'backend/src/core/resource-catalog.js',
+    'backend/src/assets/creative-catalog/catalog.json',
+    'backend/src/assets/fonts/Inter-400.woff2',
+    'backend/src/assets/sound-packs/catalog.json',
+    'backend/src/assets/sound-packs/kenney-impact-sounds/License.txt',
     'backend/node_modules/@napi-rs/canvas/index.js',
     'backend/node_modules/@modelcontextprotocol/sdk/package.json',
     'python/Lib/site-packages/faster_whisper/__init__.py',
@@ -562,8 +575,36 @@ async function buildManifest(runtimeDir, pkg, versions) {
     };
   }
 
+  // Recursos padrão distribuídos: todo item dos catálogos precisa existir no runtime (senão a aba some na instalação).
+  const backendDir = path.join(runtimeDir, 'backend');
+  const packCatalog = JSON.parse(await fsp.readFile(path.join(backendDir, 'src/assets/sound-packs/catalog.json'), 'utf8'));
+  const missingPacks = (packCatalog.items || []).filter(it => !fs.existsSync(path.join(backendDir, 'src/assets/sound-packs', it.file)));
+  if (missingPacks.length) fail(`Sound pack files missing from runtime: ${missingPacks.slice(0, 5).map(i => i.file).join(', ')} (+${Math.max(0, missingPacks.length - 5)})`);
+  const creativeCatalog = JSON.parse(await fsp.readFile(path.join(backendDir, 'src/assets/creative-catalog/catalog.json'), 'utf8'));
+  const missingSources = (creativeCatalog.items || []).filter(it => it.sourceFile && !fs.existsSync(path.join(backendDir, 'src/assets/creative-catalog', it.sourceFile)));
+  if (missingSources.length) fail(`Creative catalog sources missing from runtime: ${missingSources.slice(0, 5).map(i => i.sourceFile).join(', ')}`);
+  const fontsDir = path.join(backendDir, 'src/assets/fonts');
+  const resources = {
+    soundPackItems: (packCatalog.items || []).length,
+    soundPackBytes: (packCatalog.items || []).reduce((a, it) => a + fs.statSync(path.join(backendDir, 'src/assets/sound-packs', it.file)).size, 0),
+    soundPackCatalogSha256: await sha256File(path.join(backendDir, 'src/assets/sound-packs/catalog.json')),
+    creativeCatalogItems: (creativeCatalog.items || []).length,
+    creativeCatalogSha256: await sha256File(path.join(backendDir, 'src/assets/creative-catalog/catalog.json')),
+    fonts: fs.existsSync(fontsDir) ? fs.readdirSync(fontsDir).filter(f => f.endsWith('.woff2')).length : 0
+  };
+  // O próprio Node empacotado carrega o catálogo unificado (o mesmo que a interface e o MCP consultam).
+  const tmpStore = path.join(require('node:os').tmpdir(), `cs-stage-probe-${process.pid}`);
+  const probe = spawnSync(path.join(runtimeDir, 'node/node.exe'), ['-e', "const r=require('./src/core/resource-catalog').searchResources({kind:'sound,graphic,creative-component,font,look',limit:1});process.stdout.write(JSON.stringify({kinds:r.facets.kind,availability:r.facets.availability,errors:Object.fromEntries(Object.entries(r.health).map(([k,v])=>[k,v.errors]))}))"], { cwd: backendDir, encoding: 'utf8', windowsHide: true, env: { ...process.env, CREATIVE_STUDIO_STORAGE: tmpStore, CREATIVE_STUDIO_DISABLE_SESSION_LOCK: '1' } });
+  fs.rmSync(tmpStore, { recursive: true, force: true });
+  if (probe.status !== 0) fail(`Staged runtime cannot load the resource catalog: ${probe.stderr}`);
+  resources.runtimeCatalog = JSON.parse(probe.stdout);
+  if ((resources.runtimeCatalog.kinds.sound || 0) < resources.soundPackItems) fail(`Staged runtime lists ${resources.runtimeCatalog.kinds.sound} sounds, expected at least ${resources.soundPackItems}`);
+  if (Object.values(resources.runtimeCatalog.errors).some(e => e.length)) fail(`Staged runtime catalog errors: ${JSON.stringify(resources.runtimeCatalog.errors)}`);
+  log(`Resources: ${resources.soundPackItems} CC0 sounds, ${resources.creativeCatalogItems} creative components, ${resources.fonts} fonts`);
+
   const stats = await walkStats(runtimeDir);
   const manifest = {
+    resources,
     name: 'Creative Studio',
     version: pkg.version || '1.0.0',
     architecture: 'x64',
@@ -580,6 +621,20 @@ async function buildManifest(runtimeDir, pkg, versions) {
 
 async function main() {
   const pkg = JSON.parse(await fsp.readFile(path.join(ROOT, 'package.json'), 'utf8'));
+  // Source/vendor-only update with unchanged native dependencies. Preserve the
+  // staged Python/FFmpeg/Node and avoid an unnecessary installer rebuild.
+  if (process.argv.includes('--backend-only')) {
+    const oldFile = path.join(RUNTIME_DIR, 'manifest.json');
+    if (!fs.existsSync(oldFile)) fail('Stage the full runtime before a backend-only update');
+    const old = JSON.parse(await fsp.readFile(oldFile, 'utf8'));
+    // limpa antes de copiar: arquivos removidos do código-fonte não podem sobreviver no runtime distribuído
+    await fsp.rm(path.join(RUNTIME_DIR, 'backend'), { recursive: true, force: true });
+    await stageBackend(path.join(RUNTIME_DIR, 'backend'));
+    const probe = verifyStagedNodeIsolated(path.join(RUNTIME_DIR, 'node/node.exe'), path.join(RUNTIME_DIR, 'backend'));
+    const manifest = await buildManifest(RUNTIME_DIR, pkg, { ...old.versions, mcpSdk: probe.mcpSdk });
+    log(`Backend-only update verified: ${manifest.totalFiles} files; no native runtime or installer rebuilt`);
+    return;
+  }
   const nodeInfo = discoverNodeExe();
   const ffmpegInfo = discoverFfmpegDir();
   const pythonBase = discoverPythonBaseDir();

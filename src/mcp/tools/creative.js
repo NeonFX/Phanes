@@ -22,7 +22,7 @@ async function preview(file, max = 720) {
 function creativeActionScope(name, action) {
   if (!toolNames.has(name)) return null;
   if (['render', 'cancel'].includes(action) && ['creative_composition', 'creative_review'].includes(name)) return 'render';
-  return { creative_composition: ['create', 'update', 'review', 'attach', 'refresh'], creative_assets: ['register', 'select', 'generation-request'], creative_preferences: ['propose', 'activate', 'reject', 'retire', 'undo'], creative_reference: ['analyze', 'save'], creative_review: ['begin', 'correct', 'close'], creative_interchange: ['export'] }[name]?.includes(action) ? 'edit' : 'read';
+  return { creative_catalog: ['qualify'], creative_composition: ['create', 'update', 'review', 'attach', 'refresh', 'revert', 'resync'], creative_assets: ['register', 'select', 'generation-request'], creative_preferences: ['propose', 'activate', 'reject', 'retire', 'undo'], creative_reference: ['analyze', 'save'], creative_review: ['begin', 'correct', 'close'], creative_interchange: ['export'] }[name]?.includes(action) ? 'edit' : 'read';
 }
 async function executeCreativeTool(name, args, context) {
   if (!toolNames.has(name)) return undefined;
@@ -32,31 +32,52 @@ async function executeCreativeTool(name, args, context) {
   if (!definition.inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', `Unknown ${name} action`);
   const edit = () => authorizeToolCall('timeline_apply_operations', context.scopes);
   const render = () => authorizeToolCall('render_preview', context.scopes);
-  if (name === 'creative_catalog') return action === 'capabilities' ? engine.capabilities() : action === 'workflows' ? engine.workflows(args.workflowId) : engine.search(args);
+  if (name === 'creative_catalog') {
+    if (action === 'resources') return require('../../core/resource-catalog').searchResources(args);
+    if (action === 'qualifications') return require('../../core/professional-components').qualifications(pid);
+    if (action === 'qualify') { edit(); return require('../../core/professional-components').qualify(pid, { ...args, reviewer: args.reviewer || context.clientName }); }
+    return action === 'capabilities' ? engine.capabilities() : action === 'workflows' ? { ...engine.workflows(args.workflowId), executable: require('../../core/skill-execution').skillExecution.contracts, executionTool: 'creative_workflow' } : engine.search(args);
+  }
   if (name === 'creative_composition') {
-    if (action === 'list') return { compositions: engine.list(pid) };
-    if (action === 'get') return { composition: engine.get(pid, args.compositionId), html: engine.source(pid, args.compositionId) };
+    if (action === 'list') return { compositions: await Promise.all(engine.list(pid).map(async c => { const job = engine.lastJob(pid, c.id); const assetsChanged = engine.assetsChanged(pid, c); return { ...c, ...(c.context?.sync ? { syncState: await engine.syncState(pid, c) } : {}), ...(job ? { lastJob: job } : {}), ...(assetsChanged.length ? { assetsChanged } : {}) }; })) };
+    if (action === 'get') { const c = engine.get(pid, args.compositionId), job = engine.lastJob(pid, c.id); return { composition: c, html: engine.source(pid, args.compositionId), ...(c.context?.sync ? { syncState: await engine.syncState(pid, c) } : {}), ...(job ? { lastJob: job } : {}), ...(engine.assetsChanged(pid, c).length ? { assetsChanged: engine.assetsChanged(pid, c) } : {}) }; }
     if (['create', 'update'].includes(action)) {
       edit();
-      if (action === 'update') { const spec = engine.get(pid, args.compositionId); return engine.create(pid, { ...spec, html: engine.source(pid, spec.id), ...args, client: context.clientName }); }
+      if (action === 'update') {
+        const spec = engine.get(pid, args.compositionId), html = engine.source(pid, spec.id);
+        const { parametersPatch, sourceEdits, ...rest } = args;
+        const edited = engine.applyEdits(spec, html, args); // parâmetros mesclados e trocas exatas no código
+        return engine.create(pid, { ...spec, html, ...rest, parameters: edited.parameters, html: edited.html, client: context.clientName });
+      }
       return engine.create(pid, { ...args, client: context.clientName });
     }
     if (action === 'render') {
       render();
-      const promise = engine.render(pid, args.compositionId, args);
+      let gotJob; const jobReady = new Promise(r => { gotJob = r; });
+      const promise = engine.render(pid, args.compositionId, { ...args, onJob: gotJob });
+      let result;
       if (args.wait === false) {
-        const job = [...engine.jobs.values()].reverse().find(j => j.projectId === pid && j.compositionId === args.compositionId && ['queued', 'running'].includes(j.status));
-        if (job) { promise.catch(() => {}); return { job, note: 'Poll status by jobId, then retrieve render evidence with render again (cached).' }; }
-      }
-      const result = await promise;
-      return { ...result, _images: await Promise.all(result.diagnostics.frames.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(f => preview(f.file))) };
+        // devolve o job assim que existe; resultado em cache volta direto
+        const first = await Promise.race([promise.then(r => ({ r })), jobReady.then(job => ({ job }))]);
+        if (first.job) { promise.catch(() => {}); return { job: engine.jobStatus(pid, first.job.id), note: 'Poll status by jobId (live: phase, chunks done/cached/running/pending, frames, observed ETA), then retrieve render evidence with render again (cached).' }; }
+        result = first.r;
+      } else result = await promise;
+      return { ...result, ...(result.draft ? { note: 'Draft render: inspect motion with action=sheet (evidenceId); approve only a final-quality render.' } : {}), _images: await Promise.all(result.diagnostics.frames.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(f => preview(f.file))) };
     }
     if (action === 'status') return { job: engine.jobStatus(pid, args.jobId) };
+    if (action === 'history') return engine.history(pid, args.compositionId);
+    if (action === 'sheet') { const r = engine.sheet(pid, args.compositionId, { evidenceId: args.evidenceId, start: args.start, end: args.end, fps: args.sheetFps, cols: args.cols }); return { ...r, _images: [await preview(r.file, 1600)] }; }
+    if (action === 'resync') { edit(); return engine.resync(pid, args.compositionId, { expectedHash: args.expectedHash, force: args.force === true, client: context.clientName }); }
+    if (action === 'revert') { edit(); return engine.revert(pid, args.compositionId, { toHash: args.toHash, expectedHash: args.expectedHash, client: context.clientName }); }
     if (action === 'cancel') { render(); const job = engine.jobs.get(args.jobId); if (!job || job.projectId !== pid) fail('JOB_NOT_FOUND', 'Unknown composition job'); return engine.cancel(args.jobId); }
     edit();
-    if (action === 'review') return engine.review(pid, args.compositionId, { ...args, reviewer: args.reviewer || context.clientName });
-    if (action === 'attach') return engine.attach(pid, args.compositionId, { ...args, client: context.clientName });
-    if (action === 'refresh') return engine.refresh(pid, args.compositionId, { ...args, client: context.clientName });
+    // Sincronia gravada x timeline atual: animação ancorada em palavras que mudaram de lugar não deve entrar calada.
+    const sync = ['review', 'attach', 'refresh'].includes(action) ? await engine.syncState(pid, engine.get(pid, args.compositionId), { strong: action !== 'review' }) : null;
+    if (sync?.stale && action !== 'review' && args.allowStaleSync !== true) fail('SYNC_STALE', `The timeline changed under this synced composition (${sync.changed.join(', ')}). Run action=resync, render, review, then ${action}; or pass allowStaleSync=true to keep the old timing.`, 409);
+    const warn = r => sync?.stale ? { ...r, syncWarning: { ...sync, note: action === 'review' ? 'Approved timing no longer matches the edited timeline; resync before attach/refresh.' : 'Kept stale timing (allowStaleSync).' } } : r;
+    if (action === 'review') return warn(engine.review(pid, args.compositionId, { ...args, reviewer: args.reviewer || context.clientName }));
+    if (action === 'attach') return warn(engine.attach(pid, args.compositionId, { ...args, client: context.clientName }));
+    if (action === 'refresh') return warn(engine.refresh(pid, args.compositionId, { ...args, client: context.clientName }));
   }
   if (name === 'creative_assets') {
     if (action === 'providers') return assets.providers();
@@ -68,7 +89,7 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'select') return assets.decision(pid, args);
     if (action === 'generation-request') return assets.generation(pid, args);
   }
-  if (name === 'creative_preferences') { if (action === 'get') return prefs.get(pid); edit(); return prefs.apply(pid, args); }
+  if (name === 'creative_preferences') { if (action === 'get') return { ...prefs.get(pid), applicable: prefs.applicable(pid, { profileId: args.profileId, materialType: args.materialType }) }; edit(); return prefs.apply(pid, args); }
   if (name === 'creative_interchange') { const otio = require('../../integrations/otio-adapter'); if (action === 'status') return otio.status(); edit(); return otio.exportTimeline(pid); }
   if (name === 'creative_reference') {
     if (action === 'list') return refs.list(pid);

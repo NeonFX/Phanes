@@ -112,13 +112,13 @@ class CaptionService {
     for (const seg of segments) {
       const words = Array.isArray(seg.words) ? seg.words : [];
       if (!words.length || seg.text.length <= maxChars) {
-        out.push({ start: seg.start, end: seg.end, text: seg.text });
+        out.push({ start: seg.start, end: seg.end, text: seg.text, words });
         continue;
       }
       let cur = [];
       const flush = () => {
         if (!cur.length) return;
-        out.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map(w => w.word).join(' ').replace(/\s+([,.!?;:])/g, '$1').replace(/ -(?=\p{L})/gu, '-') });
+        out.push({ start: cur[0].start, end: cur[cur.length - 1].end, text: cur.map(w => w.word).join(' ').replace(/\s+([,.!?;:])/g, '$1').replace(/ -(?=\p{L})/gu, '-'), words: [...cur] });
         cur = [];
       };
       for (const w of words) {
@@ -136,7 +136,7 @@ class CaptionService {
   /** Clipes da timeline cujo áudio deve ser transcrito. */
   resolveTargets(timeline, options = {}) {
     const trackMap = new Map(timeline.tracks.map(t => [t.id, t]));
-    let clips = timeline.clips.filter(c => c.mediaName && c.mediaKind !== 'image' && c.type !== 'text' && c.type !== 'caption' && !c.freeze && !c.speedRamp);
+    let clips = timeline.clips.filter(c => c.mediaName && c.mediaKind !== 'image' && c.type !== 'text' && c.type !== 'caption' && !c.freeze);
     if (options.clipId) clips = clips.filter(c => c.id === options.clipId);
     else if (Array.isArray(options.clipIds) && options.clipIds.length) clips = clips.filter(c => options.clipIds.includes(c.id));
     else if (options.trackId) clips = clips.filter(c => c.trackId === options.trackId);
@@ -179,9 +179,10 @@ class CaptionService {
         if (seg.end <= srcIn + 0.05 || seg.start >= srcOut - 0.05) continue;
         const s = Math.max(seg.start, srcIn);
         const e = Math.min(seg.end, srcOut);
-        const start = clip.start + (s - srcIn) / speed;
-        const duration = Math.max(0.25, (e - s) / speed);
-        captions.push({ text: seg.text, start: round(start), duration: round(duration) });
+        const start = clip.start + compositor.localTimeForSource(clip, s);
+        const duration = Math.max(1/240, compositor.localTimeForSource(clip, e) - compositor.localTimeForSource(clip, s));
+        const words = (seg.words || []).filter(w => (w.start+w.end)/2 >= srcIn && (w.start+w.end)/2 <= srcOut).map(w => ({ w: w.word.trim(), t: Math.max(0, clip.start + compositor.localTimeForSource(clip, w.start) - start), d: Math.max(0.001, compositor.localTimeForSource(clip, w.end) - compositor.localTimeForSource(clip, w.start)) }));
+        captions.push({ text: words.length ? words.map(w=>w.w).join(' ') : seg.text, start, duration, words });
       }
     }
     captions.sort((a, b) => a.start - b.start);

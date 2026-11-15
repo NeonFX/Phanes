@@ -16,7 +16,13 @@ async function main(requestFile) {
   const req = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
   let browser, encoder, server;
   const diagnostics = { errors: [], deniedRequests: [], frames: [], deterministic: false };
-  const fail = e => { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: false, error: String(e.message || e), diagnostics })); };
+  // medição por fase: o agente vê onde o tempo foi (carga, composição/seek, captura, redimensionamento, encoder)
+  const timing = { launchMs: 0, loadMs: 0, seekMs: 0, captureMs: 0, resizeMs: 0, encodeWaitMs: 0, frames: 0, t0: Date.now() };
+  const finishTiming = () => { const total = Date.now() - timing.t0; const { t0, ...rest } = timing; return { ...rest, totalMs: total, msPerFrame: timing.frames ? Math.round((timing.seekMs + timing.captureMs + timing.resizeMs + timing.encodeWaitMs) / timing.frames) : null }; };
+  // Progresso observável: fase e quadro atual num arquivo ao lado do resultado (lido pelo motor, ≤ 4 escritas/s).
+  const progressFile = path.join(req.framesDir, 'progress.json'); let lastProgress = 0;
+  const progress = (phase, frame = 0, count = 0, force = false) => { const now = Date.now(); if (!force && now - lastProgress < 250) return; lastProgress = now; try { fs.writeFileSync(progressFile, JSON.stringify({ phase, frame, count, at: now, pid: process.pid })); } catch {} };
+  const fail = e => { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: false, error: String(e.message || e), diagnostics, timing: finishTiming() })); };
   try {
     const token = crypto.randomBytes(24).toString('hex');
     const nonce = crypto.randomBytes(24).toString('hex');
@@ -25,7 +31,11 @@ async function main(requestFile) {
       ['runtime/three.module.js', { path: path.join(path.dirname(require.resolve('three')), 'three.module.js'), mime: 'text/javascript' }],
       ['runtime/three.core.js', { path: path.join(path.dirname(require.resolve('three')), 'three.core.js'), mime: 'text/javascript' }],
       // Original Creative Studio stage kit (lit set, clay primitives, camera rig, seek-safe motion).
-      ['runtime/stage-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), mime: 'text/javascript' }]
+      ['runtime/stage-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), mime: 'text/javascript' }],
+      // Creative Kit: tempo/sincronia/câmera/tipografia reutilizáveis (extraídos da produção "A linha")
+      ['runtime/creative-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/creative-kit.js'), mime: 'text/javascript' }],
+      ['runtime/hyperframes-waapi.js', { path: path.join(__dirname, '../vendor/professional/hyperframes-waapi.js'), mime: 'text/javascript' }],
+      ['runtime/hyperframes-path-traveler.js', { path: path.join(__dirname, '../vendor/professional/hyperframes-path-traveler.js'), mime: 'text/javascript' }]
     ]);
     for (const f of req.assets) files.set(`assets/${f.id}`, { path: f.path, mime: f.mime });
     for (const name of ['Inter-400', 'Inter-700', 'EBGaramond-400', 'EBGaramond-700', 'JetBrainsMono-400']) files.set(`assets/${name}.woff2`, { path: path.join(__dirname, '../assets/fonts', `${name}.woff2`), mime: 'font/woff2' });
@@ -35,9 +45,9 @@ async function main(requestFile) {
       s.setHeader('Access-Control-Allow-Origin', '*');
       s.setHeader('Cache-Control', 'no-store');
       s.setHeader('X-Content-Type-Options', 'nosniff');
-      if (relative === 'host') { s.setHeader('Content-Type', 'text/html'); s.end(`<style>html,body{margin:0;background:transparent;overflow:hidden}iframe{border:0;width:100vw;height:100vh}</style><iframe sandbox="allow-scripts" src="${host}/composition"></iframe>`); return; }
+      if (relative === 'host') { s.setHeader('Content-Type', 'text/html; charset=utf-8'); s.end(`<style>html,body{margin:0;background:transparent;overflow:hidden}iframe{border:0;width:100vw;height:100vh}</style><iframe sandbox="allow-scripts" src="${host}/composition"></iframe>`); return; }
       if (relative === 'composition') {
-        s.setHeader('Content-Type', 'text/html');
+        s.setHeader('Content-Type', 'text/html; charset=utf-8');
         s.setHeader('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}' ${host}/runtime/; style-src 'unsafe-inline'; img-src data: ${host}/assets/; font-src ${host}/assets/; media-src ${host}/assets/; connect-src 'none'; worker-src 'none'; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'`);
         s.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), clipboard-read=(), clipboard-write=()');
         s.end(html); return;
@@ -64,12 +74,15 @@ async function main(requestFile) {
     html = await prepareDocument(req.html, req.spec, { nonce, host });
     // No --no-sandbox, --disable-web-security, file access, extensions, inherited
     // profile, CDP TCP listener, Node bindings or native host APIs.
+    const tLaunch = Date.now(); progress('launch', 0, 0, true);
     browser = await puppeteer.launch({ executablePath: req.browserPath, headless: true, pipe: true, protocolTimeout: 15000,
       env: Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'LOCALAPPDATA', 'USERPROFILE'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
       args: ['--enable-sandbox', '--deterministic-mode', '--disable-lcd-text', '--font-render-hinting=none', '--disable-threaded-animation', '--disable-threaded-scrolling', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=128', '--force-color-profile=srgb', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-shader-disk-cache'] });
     const page = await browser.newPage();
+    timing.launchMs = Date.now() - tLaunch; const tLoad = Date.now(); progress('load', 0, 0, true);
     page.setDefaultTimeout(10000);
-    await page.setViewport({ width: req.spec.width, height: req.spec.height, deviceScaleFactor: 1 });
+    // rascunho: a página é rasterizada direto na largura reduzida (captura/PNG ~4x mais baratos); o final continua 1:1
+    await page.setViewport({ width: req.spec.width, height: req.spec.height, deviceScaleFactor: req.draft ? Math.max(.25, Math.min(1, req.width / req.spec.width)) : 1 });
     await page.setRequestInterception(true);
     page.on('request', r => {
       const url = r.url();
@@ -104,12 +117,15 @@ async function main(requestFile) {
       }
     }
     const contract = await frame.evaluate(async () => {
+      window.__creativeWaapi.discover();
+      window.__creativeWaapi.pause();
       await document.fonts.ready;
       await Promise.all(['400 32px Inter', '700 32px Inter', '400 32px "EB Garamond"', '700 32px "EB Garamond"', '400 32px "JetBrains Mono"'].map(f => document.fonts.load(f)));
       await Promise.all([...document.images].map(i => i.decode()));
-      return { custom: typeof window.__creativeRender === 'function', timelines: Object.keys(window.__timelines || {}), native: Boolean(window.__TAURI__ || window.require || window.process) };
+      return { custom: typeof window.__creativeRender === 'function', timelines: Object.keys(window.__timelines || {}), waapi: document.getAnimations().length, native: Boolean(window.__TAURI__ || window.require || window.process) };
     });
-    if (contract.native || (!contract.custom && !contract.timelines.length)) throw new Error('Composition must implement __creativeRender(t, params) or register a paused HyperFrames timeline');
+    timing.loadMs = Date.now() - tLoad;
+    if (contract.native || (!contract.custom && !contract.timelines.length && !contract.waapi)) throw new Error('Composition must implement __creativeRender(t, params), WAAPI animations or a paused HyperFrames timeline');
     const seekFrame = async (target, time) => {
       await target.evaluate(async t => {
         window.__creativeTime = t;
@@ -121,20 +137,28 @@ async function main(requestFile) {
           const start = Number(el.dataset.start), duration = Number(el.dataset.duration);
           el.style.visibility = t >= start && t < start + duration ? 'visible' : 'hidden';
         }
-        // CSS/WAAPI animations are also sought, never allowed to free-run.
-        for (const anim of document.getAnimations()) { anim.pause(); anim.currentTime = t * 1000; }
+        // Original HyperFrames adapter preserves authored offsets and animations
+        // created on a later seek; setting every currentTime=t loses both.
+        window.__creativeWaapi.seek({ time: t });
         if (window.__creativeRender) await window.__creativeRender(t, window.__creativeParams);
         await Promise.all(pending);
+        window.__creativeWaapi.seek({ time: t });
         for (const v of document.querySelectorAll('video, audio')) {
           if (v.tagName === 'AUDIO' || !v.muted) throw new Error('Composition audio must be placed on the canonical audio timeline');
           v.pause();
           const target = Math.max(0, t - Number(v.dataset.start || 0) + Number(v.dataset.mediaStart || 0));
-          if (Math.abs(v.currentTime - target) > 0.001) {
+          if (Math.abs(v.currentTime - target) > 0.001 || v.__presentedFor !== target) {
             // 'seeked' does not guarantee the new frame is composited yet; also wait for the
             // presented frame (requestVideoFrameCallback) so captures never show the previous frame.
-            const presented = v.requestVideoFrameCallback ? new Promise(resolve => { const id = v.requestVideoFrameCallback(() => resolve()); setTimeout(() => { v.cancelVideoFrameCallback?.(id); resolve(); }, 1500); }) : Promise.resolve();
-            await new Promise((resolve, reject) => { v.addEventListener('seeked', resolve, { once: true }); v.addEventListener('error', reject, { once: true }); v.currentTime = target; });
-            await presented;
+            // The first seek after load can present a stale decoded frame (observed ~1 s early in
+            // Chromium): verify the presented mediaTime and re-seek until it matches the target.
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const presented = v.requestVideoFrameCallback ? new Promise(resolve => { const id = v.requestVideoFrameCallback((now, meta) => resolve(meta?.mediaTime)); setTimeout(() => { v.cancelVideoFrameCallback?.(id); resolve(null); }, 1500); }) : Promise.resolve(null);
+              await new Promise((resolve, reject) => { v.addEventListener('seeked', resolve, { once: true }); v.addEventListener('error', reject, { once: true }); v.currentTime = attempt % 2 ? target + 1e-4 : target; });
+              const mediaTime = await presented;
+              if (mediaTime == null || Math.abs(mediaTime - target) <= 0.1) break;
+            }
+            v.__presentedFor = target;
           }
         }
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -155,6 +179,7 @@ async function main(requestFile) {
       } catch { return null; }
     };
     const renderAt = async time => {
+      const tSeek = Date.now();
       await seekFrame(frame, time);
       for (const { frame: child, layer } of layerFrames) {
         await frame.evaluate(({ l, t }) => {
@@ -174,15 +199,19 @@ async function main(requestFile) {
         }, { l: layer, t: time });
         await seekFrame(child, Math.max(0, Math.min(layer.duration - 0.00001, time - layer.start)));
       }
+      const tCap = Date.now(); timing.seekMs += tCap - tSeek; timing.frames++;
       const png = Buffer.from(await page.screenshot({ type: 'png', omitBackground: true, optimizeForSpeed: true }));
-      if (req.width === req.spec.width) return png;
+      const tRes = Date.now(); timing.captureMs += tRes - tCap;
+      if (req.width === req.spec.width || req.draft) return png;
       // Avoid fractional browser device scale and adaptive text raster caches.
       // Decode at design resolution, then use a fixed raster resampler for output.
       const { createCanvas, loadImage } = require('@napi-rs/canvas');
       const output = createCanvas(req.width, Math.round(req.spec.height * req.width / req.spec.width / 2) * 2);
       output.getContext('2d').drawImage(await loadImage(png), 0, 0, output.width, output.height);
-      return output.toBuffer('image/png');
+      const out = output.toBuffer('image/png'); timing.resizeMs += Date.now() - tRes;
+      return out;
     };
+    progress('determinism', 0, 0, true);
     const samples = [...new Set([req.start, (req.start + req.end) / 2, Math.max(req.start, req.end - 1 / req.spec.fps)])];
     const baseline = [];
     for (let i = 0; i < samples.length; i++) {
@@ -205,21 +234,26 @@ async function main(requestFile) {
     diagnostics.deterministic = true;
     if (diagnostics.errors.length) throw new Error(`Composition script errors: ${diagnostics.errors.join('; ')}`);
     if (diagnostics.deniedRequests.length) throw new Error('Undeclared dependencies/assets were blocked; localize them before rendering');
-    if (req.stillsOnly) { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract })); return; }
-    encoder = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', String(req.spec.fps), '-i', 'pipe:0', '-an', '-c:v', 'libvpx-vp9', '-lossless', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-row-mt', '1', '-threads', '2', '-f', 'webm', req.outputFile], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+    if (req.stillsOnly) { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, timing: finishTiming() })); return; }
+    encoder = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', `${req.spec.fpsRate?.num || req.spec.fps}/${req.spec.fpsRate?.den || 1}`, '-i', 'pipe:0', '-an', '-c:v', 'libvpx-vp9', '-lossless', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-row-mt', '1', '-threads', '2', '-f', 'webm', req.outputFile], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
     let err = ''; encoder.stderr.on('data', b => { err = (err + b).slice(-3000); });
     const done = once(encoder, 'close');
+    let encoderClosed = false; encoder.on('close', () => { encoderClosed = true; });
     encoder.stdin.on('error', () => {});
     const count = Math.max(1, Math.ceil((req.end - req.start) * req.spec.fps - 1e-7));
+    progress('frames', 0, count, true);
     for (let n = 0; n < count; n++) {
+      progress('frames', n, count);
       const png = await renderAt(req.start + n / req.spec.fps);
-      if (!encoder.stdin.write(png)) await once(encoder.stdin, 'drain');
+      if (encoderClosed) throw new Error(`Composition encoder exited early at frame ${n}/${count}: ${err.trim() || 'no stderr (likely memory limit of the sandbox job)'}`);
+      if (!encoder.stdin.write(png)) { const tw = Date.now(); await once(encoder.stdin, 'drain'); timing.encodeWaitMs += Date.now() - tw; }
     }
+    progress('encode', count, count, true);
     encoder.stdin.end();
     const [code] = await done;
     if (code !== 0) throw new Error(`Composition encoder failed: ${err}`);
     if (diagnostics.errors.length || diagnostics.deniedRequests.length) throw new Error('Composition failed during render; see diagnostics');
-    fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, frameCount: count, bytes: fs.statSync(req.outputFile).size, outputHash: sha(fs.readFileSync(req.outputFile)) }));
+    fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, frameCount: count, bytes: fs.statSync(req.outputFile).size, outputHash: sha(fs.readFileSync(req.outputFile)), timing: finishTiming() }));
   } catch (e) { fail(e); process.exitCode = 1; }
   finally { encoder?.kill(); await browser?.close().catch(() => {}); server?.closeAllConnections(); server?.close(); }
 }
