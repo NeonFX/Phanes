@@ -36,14 +36,14 @@ const SOURCES = [
   {
     id: 'sonniss-gdc-2026', name: 'Sonniss GDC 2026 — Game Audio Bundle', publisher: 'Sonniss (17 estúdios profissionais)',
     pageUrl: 'https://gdc.sonniss.com/', sizeLabel: '7,47 GB · 347 WAV · 5 zips', parts: 5,
-    archive: /^Sonniss\.com-GDC2026-GameAudioBundle(\d+)of5\.zip$/i,
+    archive: /^Sonniss\.com-GDC2026-GameAudioBundle(\d+)of5(?: \(\d+\))?\.zip$/i,
     highlights: ['Ultra Transitions & Impacts', 'Bass Drops & Downers 1–3', 'Interface & Infographics', 'UI Interaction / System Feedback', 'Rich Glitch', 'Effective Trailer Booms', 'Cinematic Horn Braams', 'Colossal / Cartoon Impacts', 'Elemental Whooshes and Impacts', 'Paper Foley', 'Antique Typewriter'],
     goodFor: 'Shorts e vídeos de alta retenção: transições, sub-drops, impactos, interface, glitch.', license: SONNISS_LICENSE, recommended: true
   },
   {
     id: 'sonniss-gdc-2024', name: 'Sonniss GDC 2024 — Game Audio Bundle', publisher: 'Sonniss',
     pageUrl: 'https://sonniss.com/gameaudiogdc', sizeLabel: '23,5 GB · 9 zips', parts: 9,
-    archive: /^Sonniss\.com-GDC2024-GameAudioBundle(\d+)of9\.zip$/i,
+    archive: /^Sonniss\.com-GDC2024-GameAudioBundle(\d+)of9(?: \(\d+\))?\.zip$/i,
     highlights: ['Grande variedade de whooshes, impactos, UI, foley e ambientes'],
     goodFor: 'Variedade: evita repetir os mesmos sons em uma série de vídeos.', license: SONNISS_LICENSE
   }
@@ -52,8 +52,26 @@ const SOURCES = [
 const LIB_ROOT = path.join(STORAGE_ROOT, 'sound-libraries');
 const jobs = new Map(); // sourceId → progresso
 
+// No Windows, Downloads/Área de Trabalho podem estar em outro disco ou no OneDrive (Propriedades → Local):
+// o caminho real está em "User Shell Folders" (valor REG_EXPAND_SZ, ex.: %USERPROFILE%\Downloads ou D:\Downloads).
+let shellDirs = null;
+function windowsShellDirs() {
+  if (process.platform !== 'win32') return [];
+  if (shellDirs) return shellDirs;
+  shellDirs = [];
+  try {
+    const out = require('node:child_process').execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    for (const line of out.split(/\r?\n/)) {
+      const m = /^\s*(\{374DE290-123F-4565-9164-39C4925E467B\}|Desktop)\s+REG_(?:EXPAND_)?SZ\s+(.+?)\s*$/i.exec(line);
+      if (m) shellDirs.push(m[2].replace(/%([^%]+)%/g, (all, v) => process.env[v] ?? all));
+    }
+  } catch {}
+  return shellDirs;
+}
+
 function downloadDirs(extra) {
-  const dirs = [extra, path.join(os.homedir(), 'Downloads'), path.join(os.homedir(), 'Desktop')].filter(Boolean);
+  const home = os.homedir();
+  const dirs = [extra, ...windowsShellDirs(), path.join(home, 'Downloads'), path.join(home, 'Desktop'), path.join(home, 'OneDrive', 'Desktop')].filter(Boolean);
   return [...new Set(dirs.map(d => path.resolve(d)))].filter(d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } });
 }
 
