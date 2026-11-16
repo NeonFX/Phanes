@@ -1,0 +1,215 @@
+// Contratos tipados dos módulos legados do editor (web/editor/js/*.js).
+// Eles não são empacotados: `legacy:<nome>` resolve para `/editor/js/<nome>.js` em tempo de execução,
+// compartilhando a mesma instância de estado. Mantenha estes tipos alinhados ao JS ao alterar APIs.
+
+declare module 'legacy:store' {
+  export type StoreEvent =
+    | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate'
+    | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
+    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs'
+    | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text';
+
+  export interface MediaItem {
+    id?: string;
+    name: string;
+    displayName?: string;
+    kind: 'video' | 'audio' | 'image' | string;
+    duration: number;
+    width?: number | null;
+    height?: number | null;
+    audio?: boolean;
+    sampleRate?: number | null;
+    sizeBytes?: number;
+    createdAt?: string;
+    proxy?: { status?: string; progress?: number } | null;
+    missing?: boolean;
+    missingMedia?: boolean;
+    status?: string;
+    resolvedPath?: string;
+    path?: string;
+    contentChangedAt?: string | null;
+    duplicateOf?: string | null;
+  }
+
+  export type Keyframe = { t: number; v: number; e?: string };
+  export interface Clip {
+    id: string; trackId: string; type?: string; mediaName?: string; start: number; duration: number;
+    label?: string; text?: string; compositionId?: string; component?: string; groupId?: string;
+    freeze?: boolean; speed?: number; speedRamp?: { points: Array<{ t: number; speed: number }>; preset?: string } | null;
+    transform: { x: number; y: number; scale: number; rotation: number; opacity: number; fit?: string; [k: string]: any };
+    audio: { volume: number; muted?: boolean; fadeIn?: number; fadeOut?: number; pan?: number; preservePitch?: boolean; fitToVideo?: boolean; loop?: boolean; [k: string]: any };
+    video?: { fadeIn?: number; fadeOut?: number; radius?: number; borderWidth?: number; shadow?: number; [k: string]: any };
+    color?: Record<string, number>;
+    style?: Record<string, any>;
+    animation?: Record<string, { type: string; duration: number }>;
+    transitionIn?: { type: string; duration: number } | null;
+    effects?: Array<{ type: string; amount: number; enabled?: boolean }>;
+    blendMode?: string;
+    mask?: { type: string; x: number; y: number; w: number; h: number; feather?: number; rotation?: number; invert?: boolean; enabled?: boolean; points?: number[][] } | null;
+    chromaKey?: { enabled: boolean; color: string; tolerance: number; softness: number; spill: number } | null;
+    keyframes?: Record<string, Keyframe[]>;
+    jlCut?: { mode: string; offset: number } | null;
+    fx?: { group?: string; [k: string]: unknown };
+    [k: string]: unknown;
+  }
+  export interface Track { id: string; type: string; name: string; index: number; locked?: boolean; volume?: number; [k: string]: unknown }
+  export interface Timeline {
+    revision: string;
+    revisionNumber?: number;
+    updatedBy?: string;
+    lastSummary?: string;
+    duration: number;
+    clips: Clip[];
+    tracks: Track[];
+    settings: { aspectRatio: string; fps: number; width: number; height: number; resolution?: string; fpsRate?: string; audioDucking?: Record<string, any>; audioNormalize?: boolean; loudnessTarget?: number; clippingProtection?: boolean; [k: string]: unknown };
+    history?: { undo?: unknown[]; redo?: unknown[] };
+  }
+  export interface Project { id: string; title: string; [k: string]: unknown }
+
+  export interface EditorState {
+    projectId: string | null;
+    project: Project | null;
+    timeline: Timeline | null;
+    medias: MediaItem[];
+    playhead: number;
+    playing: boolean;
+    selection: Set<string>;
+    saveState: 'saved' | 'saving' | 'error';
+    libraryTab: string;
+    busy: boolean;
+    fonts: string[];
+    kfClipboard: { prop: string; v: number; e: string } | null;
+    activeKf: { clipId: string; prop: string; t: number } | null;
+    lastCopyKind: string;
+    desktop: { isTauri: boolean; [k: string]: unknown };
+  }
+  export const sync: { status: 'live' | 'connecting' | 'degraded' | 'offline' };
+  export const C: {
+    BLEND_MODES: string[]; EFFECT_TYPES: string[];
+    TEXT_PRESETS: Record<string, { label: string; style: Record<string, unknown>; animation?: unknown }>;
+    prop(clip: Clip, prop: string, t: number): number;
+  };
+  export type Op = { type: string; [k: string]: unknown };
+  export function commit(ops: Op | Op[], summary?: string): Promise<Timeline | null>;
+  export function commitSoon(key: string, ops: Op | Op[], summary?: string, delay?: number): void;
+  export function hasPending(): boolean;
+  export function primaryClip(): Clip | null;
+  export function clipById(id: string): Clip | null;
+  export function trackById(id: string): Track | null;
+  export function mediaByName(name: string): MediaItem | null;
+  export function sortedTracks(): Track[];
+  export function select(ids: string | string[] | null, opts?: { additive?: boolean; toggle?: boolean }): void;
+  export function setPlayhead(t: number, opts?: { scrub?: boolean }): void;
+  export function localTime(clip: Clip): number;
+  export function hasKeyframes(clip: Clip, prop: string): boolean;
+  export function keyframeAt(clip: Clip, prop: string, t?: number): number;
+  export function valueNow(clip: Clip, prop: string): number;
+  export function setLocal(clip: Clip, prop: string, value: number): void;
+  export function animatableOps(clip: Clip, props: string[]): Op[];
+  export function toggleKeyframe(clip: Clip, prop: string): Promise<unknown>;
+  export function fmtTime(sec: number, fps?: number): string;
+  export function fps(): number;
+
+  export interface ApiOptions extends Omit<RequestInit, 'body'> { json?: unknown; body?: BodyInit | null }
+  export interface ApiError extends Error { status?: number; data?: { code?: string; error?: string; [k: string]: unknown } }
+
+  export const state: EditorState;
+  export function subscribe(name: StoreEvent, fn: (detail: unknown) => void): () => void;
+  export function emit(name: StoreEvent, detail?: unknown): void;
+  export function api<T = any>(path: string, options?: ApiOptions): Promise<T>;
+  export function apiUrl(path: string): string;
+  export function toast(msg: unknown, isError?: boolean): void;
+  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error' }) => void) | null): void;
+  export function undo(): Promise<void>;
+  export function redo(): Promise<void>;
+  export function canUndo(): boolean;
+  export function canRedo(): boolean;
+  export function flushDebounced(): void;
+  export function whenIdle(): Promise<unknown>;
+  export function loadProject(id: string, opts?: { resetView?: boolean }): Promise<void>;
+  export function refreshMedias(): Promise<MediaItem[]>;
+  export function reloadTimeline(force?: boolean): Promise<void>;
+  export function uploadFiles(files: FileList | File[], onProgress?: (msg: string | null) => void): Promise<unknown[]>;
+  export function thumbUrl(name: string): string;
+  export function fmtDur(sec: number): string;
+  export function desktopIcon(name: string, size?: number): string;
+  export function desktopOpenPath(opts: { projectId?: string | null; mediaName?: string; targetPath?: string; reveal?: boolean }): Promise<unknown>;
+  export function desktopPickPath(opts: { mode: 'file' | 'folder'; title?: string }): Promise<string | null>;
+  export function navigateToStudio(): Promise<void>;
+  export function openDesktopSettings(tab?: string): unknown;
+  export function selectedClips(): Clip[];
+  export function clipKind(clip: Clip): string;
+}
+
+declare module 'legacy:icons' {
+  export function icon(name: string, size?: number): string;
+}
+
+declare module 'legacy:islands' {
+  export interface IslandHandle { update?(props: any): void; unmount?(): void }
+  export function registerIsland(name: string, mount: (el: HTMLElement, props: any) => IslandHandle): void;
+  export function hasIsland(name: string): boolean;
+}
+
+declare module 'legacy:actions' {
+  import type { MediaItem } from 'legacy:store';
+  export function addMedia(media: MediaItem, opts?: { trackId?: string | null; start?: number | null }): Promise<unknown>;
+  export function detachAudio(): unknown;
+}
+
+declare module 'legacy:timeline' {
+  export function pasteKeyframeAtPlayhead(): void;
+  export function setDragItem(item: { kind: 'media'; media: import('legacy:store').MediaItem } | null): void;
+}
+
+declare module 'legacy:player' {
+  export function requestRender(): void;
+  export function startPick(mode: 'color' | 'region', hint: string, done: (v: any) => void): void;
+}
+
+declare module 'legacy:inspector' {
+  import type { Clip } from 'legacy:store';
+  export type SlotName = 'speed' | 'tracking' | 'graphic' | 'depth-source' | 'depth-layer' | 'direction';
+  export function legacySlot(name: SlotName, clip: Clip | null, rerender: () => void): Node | Node[] | null;
+  export function refreshLegacySlots(): void;
+}
+
+declare module 'legacy:creative' {
+  export interface ParamSchema {
+    type?: string; title?: string; description?: string; enum?: unknown[]; minimum?: number; maximum?: number;
+    maxLength?: number; default?: unknown; format?: string; multipleOf?: number; [k: string]: unknown;
+  }
+  export interface Composition {
+    id: string; name: string; mode: string; duration: number; sourceHash: string; width: number;
+    parameters?: Record<string, unknown>; parameterSchema?: { properties?: Record<string, ParamSchema>; required?: string[] } | null;
+    review?: { approved?: boolean; sourceHash?: string } | null; renderedMediaName?: string | null;
+    createdBy?: string; updatedBy?: string; updatedAt?: string; [k: string]: unknown;
+  }
+  export interface SyncState { stale: boolean; changed?: string[]; needsAnalysis?: string[] }
+  export interface CompositionJob {
+    id: string; status: string; quality?: string; error?: string; cached?: boolean;
+    live?: { phase?: string; percent?: number | null; elapsedMs?: number; etaMs?: number | null; frames?: { done: number; total: number } };
+  }
+  export const compositionApi: {
+    get(id: string): Promise<{ composition: Composition; syncState?: SyncState | null; assetsChanged?: string[]; lastJob?: CompositionJob | null }>;
+    saveParameters(c: Composition, patch: Record<string, unknown>): Promise<unknown>;
+    draft(c: Composition): Promise<void>;
+    render(c: Composition): Promise<void>;
+    review(c: Composition): Promise<void>;
+    versions(c: Composition): Promise<void>;
+    resync(c: Composition): Promise<void>;
+    refreshClips(c: Composition): Promise<void>;
+    cancel(jobId: string): Promise<unknown>;
+    openInEngine(c: Composition): Promise<void>;
+    canResync(s: SyncState | null | undefined): boolean;
+    job(compositionId: string): { quality: string; active: boolean; job: CompositionJob } | null;
+    track(c: Composition, job: CompositionJob | null | undefined): void;
+    dismissJob(compositionId: string): void;
+    PHASE: Record<string, string>;
+  };
+}
+
+declare module 'legacy:realtime' {
+  export const syncStats: Record<string, number>;
+  export function simulateDrop(ms?: number): void;
+}

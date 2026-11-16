@@ -9,6 +9,13 @@ import { openExport } from './exporter.js';
 import { initShortcuts, openShortcuts } from './shortcuts.js';
 import { renderHome, openProjectHistoryModal, openExportPackageModal } from './home.js';
 import { ensureFonts } from './director.js';
+import { hasIsland, islandHost } from './islands.js';
+import { startRealtime, connectProject } from './realtime.js';
+
+// Camada React (frontend/ → web/editor/app). Carregada antes da montagem; se faltar ou falhar,
+// os painéis legados equivalentes são usados — o editor nunca depende do bundle para funcionar.
+try { await import('/editor/app/editor-app.js'); }
+catch (err) { console.warn('[editor] camada React indisponível; usando interface legada', err); }
 
 const app = document.getElementById('app');
 let editorEl = null;
@@ -18,25 +25,105 @@ const SIZES_KEY = 'cs-editor-panels';
 function loadSizes() { try { return JSON.parse(localStorage.getItem(SIZES_KEY) || '{}') || {}; } catch { return {}; } }
 function saveSizes(s) { try { localStorage.setItem(SIZES_KEY, JSON.stringify(s)); } catch {} }
 
-function splitter(cls, varName, compute) {
-  const el = h('div', { class: cls });
+const LAYOUT_KEY = 'cs-editor-layout'; // preferências de layout (fora do projeto): painéis recolhidos
+function loadLayout() { try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') || {}; } catch { return {}; } }
+function saveLayout(patch) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ ...loadLayout(), ...patch })); } catch {} }
+
+/**
+ * Divisor redimensionável: arrastar, setas do teclado (Shift = passo maior), duplo clique restaura o padrão.
+ * `compute(e)` converte o ponteiro em tamanho; `bounds()` dá {min,max,def,dir} para teclado/clamp.
+ */
+function splitter(cls, varName, compute, bounds, label) {
+  const vertical = cls === 'split-v';
+  const el = h('div', { class: cls, role: 'separator', tabindex: 0, 'aria-label': label, 'aria-orientation': vertical ? 'vertical' : 'horizontal', title: `${label} — arraste, use as setas ou clique duplo para restaurar` });
+  const current = () => parseFloat(editorEl.style.getPropertyValue(varName)) || bounds().def;
+  const setSize = (v, persist) => {
+    const b = bounds();
+    const clamped = Math.round(Math.max(b.min, Math.min(b.max, v)));
+    const changed = editorEl.style.getPropertyValue(varName) !== `${clamped}px`;
+    editorEl.style.setProperty(varName, `${clamped}px`);
+    el.setAttribute('aria-valuenow', String(clamped)); el.setAttribute('aria-valuemin', String(b.min)); el.setAttribute('aria-valuemax', String(b.max));
+    if (changed) window.dispatchEvent(new Event('resize'));
+    if (persist) { const s = loadSizes(); s[varName] = `${clamped}px`; saveSizes(s); }
+  };
   el.addEventListener('pointerdown', ev => {
     ev.preventDefault();
-    el.setPointerCapture(ev.pointerId);
+    try { el.setPointerCapture(ev.pointerId); } catch {}
     el.classList.add('drag');
-    const move = e => { const v = compute(e); editorEl.style.setProperty(varName, `${v}px`); window.dispatchEvent(new Event('resize')); };
+    const move = e => setSize(compute(e), false);
     const up = () => {
       el.classList.remove('drag');
       el.removeEventListener('pointermove', move);
-      const s = loadSizes(); s[varName] = editorEl.style.getPropertyValue(varName); saveSizes(s);
+      setSize(current(), true);
     };
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up, { once: true });
   });
+  el.addEventListener('keydown', ev => {
+    const step = ev.shiftKey ? 48 : 12;
+    const dir = bounds().dir; // +1: seta direita/baixo aumenta; -1: diminui
+    const keys = vertical ? { ArrowLeft: -1, ArrowRight: 1 } : { ArrowUp: -1, ArrowDown: 1 };
+    if (keys[ev.key]) { ev.preventDefault(); ev.stopPropagation(); setSize(current() + keys[ev.key] * dir * step, true); }
+    else if (ev.key === 'Home' || ev.key === 'Enter') { ev.preventDefault(); setSize(bounds().def, true); }
+  });
+  el.addEventListener('dblclick', () => setSize(bounds().def, true));
+  el._clamp = () => { if (editorEl.style.getPropertyValue(varName)) setSize(current(), false); };
   return el;
 }
 
-function buildEditor() {
+/** Recolhe/expande um painel lateral (preferência persistida; o painel continua montado). */
+export function togglePanel(which, force) {
+  if (!editorEl) return;
+  const cls = which === 'library' ? 'lib-collapsed' : 'insp-collapsed';
+  const on = force ?? !editorEl.classList.contains(cls);
+  editorEl.classList.toggle(cls, on);
+  saveLayout({ [which]: on });
+  window.dispatchEvent(new Event('resize'));
+  emitLayout();
+}
+function emitLayout() {
+  window.dispatchEvent(new CustomEvent('cs-layout', { detail: { library: editorEl.classList.contains('lib-collapsed'), inspector: editorEl.classList.contains('insp-collapsed') } }));
+}
+window.csLayout = { toggle: togglePanel, state: () => ({ library: editorEl?.classList.contains('lib-collapsed') || false, inspector: editorEl?.classList.contains('insp-collapsed') || false }) };
+
+async function renameProject(title) {
+  try {
+    await api(`/projects/${state.projectId}`, { method: 'PATCH', json: { title } });
+    state.project.title = title;
+    document.title = `${title} — Editor de Vídeo`;
+  } catch (err) { toast(err.message, true); throw err; }
+}
+async function backToProjects() {
+  try { flushDebounced(); } catch {}
+  await whenIdle().catch(() => {});
+  location.hash = '';
+}
+function openHistory() {
+  return openProjectHistoryModal(state.projectId, state.project?.title || state.projectId, {
+    onRestored: async () => {
+      await loadProject(state.projectId, { resetView: false });
+      if (els.title && state.project?.title) els.title.value = state.project.title;
+      if (state.project?.title) document.title = `${state.project.title} — Editor de Vídeo`;
+    }
+  });
+}
+function openPackage() {
+  return openExportPackageModal({ ...(state.project || {}), id: state.projectId, title: els.title?.value?.trim() || state.project?.title || state.projectId });
+}
+
+/** Barra superior React (dona exclusiva do seu hospedeiro). */
+function reactTopbar() {
+  const host = islandHost('topbar', {
+    onBack: backToProjects, onStudio: () => navigateToStudio(), onRename: renameProject,
+    onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport
+  });
+  host.style.display = 'block';
+  host.style.flex = 'none';
+  return host;
+}
+
+/** Barra superior legada (fallback quando a camada React não carregou). */
+function legacyTopbar() {
   els.title = h('input', { class: 'title', spellcheck: false, title: 'Renomear projeto', onchange: async e => {
     const title = e.target.value.trim() || 'Sem título';
     try { await api(`/projects/${state.projectId}`, { method: 'PATCH', json: { title } }); state.project.title = title; document.title = `${title} — Editor de Vídeo`; } catch (err) { toast(err.message, true); }
@@ -45,7 +132,17 @@ function buildEditor() {
   els.undo = h('button', { class: 'ib', title: 'Desfazer (Ctrl+Z)', onclick: undo, html: icon('undo') });
   els.redo = h('button', { class: 'ib', title: 'Refazer (Ctrl+Shift+Z)', onclick: redo, html: icon('redo') });
   els.fmt = h('span', { class: 'pill' });
-  const topbar = h('div', { class: 'topbar' },
+  on('save', () => {
+    els.save.className = `save-state ${state.saveState === 'saved' ? '' : state.saveState}`;
+    els.save.lastChild.textContent = { saved: 'Salvo', saving: 'Salvando…', error: 'Erro ao salvar' }[state.saveState];
+  });
+  on('timeline', () => {
+    els.undo.disabled = !canUndo();
+    els.redo.disabled = !canRedo();
+    const s = state.timeline.settings;
+    els.fmt.textContent = `${s.aspectRatio} · ${s.fps} fps`;
+  });
+  return h('div', { class: 'topbar' },
     h('button', {
       type: 'button',
       class: 'btn sm nav-back-btn',
@@ -91,40 +188,39 @@ function buildEditor() {
       html: `${desktopIcon('package', 13)}<span>Pacote (.zip)</span>`
     }),
     h('button', { class: 'btn primary', onclick: openExport, html: `${icon('export', 14)} Exportar` }));
+}
 
+function buildEditor() {
+  const topbar = hasIsland('topbar') ? reactTopbar() : legacyTopbar();
   const library = h('div', { class: 'library' });
   const center = h('div', { class: 'center' });
   const inspector = h('div', { class: 'inspector' });
   const lower = h('div', { class: 'lower' });
-  const upper = h('div', { class: 'upper' },
-    library,
-    splitter('split-v', '--lib-w', e => Math.max(220, Math.min(520, e.clientX))),
-    center,
-    splitter('split-v', '--insp-w', e => Math.max(240, Math.min(520, window.innerWidth - e.clientX))),
-    inspector);
-  const workspace = h('div', { class: 'workspace' }, upper,
-    splitter('split-h', '--tl-h', e => Math.max(150, Math.min(window.innerHeight - 220, window.innerHeight - e.clientY))), lower);
-  editorEl = h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%' } }, topbar, workspace);
+  const libSplit = splitter('split-v', '--lib-w', e => e.clientX, () => ({ min: 220, max: Math.min(560, Math.round(window.innerWidth * 0.4)), def: 300, dir: 1 }), 'Largura da biblioteca');
+  const inspSplit = splitter('split-v', '--insp-w', e => window.innerWidth - e.clientX, () => ({ min: 260, max: Math.min(560, Math.round(window.innerWidth * 0.4)), def: 312, dir: -1 }), 'Largura do inspetor');
+  const tlSplit = splitter('split-h', '--tl-h', e => window.innerHeight - e.clientY, () => ({ min: 150, max: Math.max(160, window.innerHeight - 260), def: Math.round(Math.max(210, Math.min(380, window.innerHeight * 0.38))), dir: -1 }), 'Altura da timeline');
+  const upper = h('div', { class: 'upper' }, library, libSplit, center, inspSplit, inspector);
+  const workspace = h('div', { class: 'workspace' }, upper, tlSplit, lower);
+  editorEl = h('div', { class: 'editor-root', style: { display: 'flex', flexDirection: 'column', height: '100%' } }, topbar, workspace);
   for (const [k, v] of Object.entries(loadSizes())) if (v) editorEl.style.setProperty(k, v);
   if (!loadSizes()['--tl-h']) editorEl.style.setProperty('--tl-h', `${Math.round(Math.max(210, Math.min(380, window.innerHeight * 0.38)))}px`);
+  const layout = loadLayout();
+  editorEl.classList.toggle('lib-collapsed', Boolean(layout.library));
+  editorEl.classList.toggle('insp-collapsed', Boolean(layout.inspector));
+  // tamanhos salvos em um monitor maior não podem esconder a preview num menor
+  let clampTimer = null;
+  window.addEventListener('resize', () => { clearTimeout(clampTimer); clampTimer = setTimeout(() => { for (const s of [libSplit, inspSplit, tlSplit]) s._clamp(); }, 150); });
+  requestAnimationFrame(() => { for (const s of [libSplit, inspSplit, tlSplit]) s._clamp(); emitLayout(); });
 
   mountLibrary(library);
   mountPlayer(center);
   ensureFonts(); // fontes do pacote (Inter, EB Garamond, JetBrains Mono) usadas por legendas e componentes
-  mountInspector(inspector);
+  // Inspetor: ilha React quando disponível (dona exclusiva do hospedeiro); senão o inspetor legado.
+  if (hasIsland('inspector')) { const host = islandHost('inspector', {}); host.style.cssText = 'display:flex;flex-direction:column;flex:1;min-height:0'; inspector.append(host); }
+  else mountInspector(inspector);
   mountTimeline(lower);
   initShortcuts();
 
-  on('save', () => {
-    els.save.className = `save-state ${state.saveState === 'saved' ? '' : state.saveState}`;
-    els.save.lastChild.textContent = { saved: 'Salvo', saving: 'Salvando…', error: 'Erro ao salvar' }[state.saveState];
-  });
-  on('timeline', () => {
-    els.undo.disabled = !canUndo();
-    els.redo.disabled = !canRedo();
-    const s = state.timeline.settings;
-    els.fmt.textContent = `${s.aspectRatio} · ${s.fps} fps`;
-  });
   on('toggle-full', () => { workspace.classList.toggle('fullpreview'); window.dispatchEvent(new Event('resize')); });
 }
 
@@ -136,6 +232,7 @@ async function route() {
   if (!id) {
     state.projectId = null;
     state.timeline = null;
+    connectProject(null);
     document.title = 'Editor de Vídeo — Creative Studio';
     app.replaceChildren();
     // renderHome monta de forma assíncrona; se outra rota começou nesse meio-tempo
@@ -151,7 +248,7 @@ async function route() {
     editorEl.inert = true; editorEl.setAttribute('aria-busy', 'true');
     try { await openProject(id); } finally { if (seq === routeSeq) { editorEl.inert = false; editorEl.removeAttribute('aria-busy'); } }
     if (seq !== routeSeq) return; // outra navegação assumiu
-    els.title.value = state.project.title;
+    if (els.title) els.title.value = state.project.title;
     document.title = `${state.project.title} — Editor de Vídeo`;
     window.dispatchEvent(new Event('resize'));
   } catch (err) {
@@ -161,6 +258,7 @@ async function route() {
   }
 }
 
+startRealtime();
 window.addEventListener('hashchange', route);
 window.addEventListener('beforeunload', ev => { if (hasPending()) { flushDebounced(); ev.preventDefault(); ev.returnValue = ''; } });
 window.addEventListener('dragover', ev => ev.preventDefault());

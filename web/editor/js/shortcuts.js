@@ -66,7 +66,10 @@ export function initShortcuts() {
     const t = ev.target;
     const typing = t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && !['range', 'checkbox', 'color'].includes(t.type)) || t.isContentEditable;
     if (typing) { if (ev.key === 'Escape') t.blur(); return; }
-    if (document.querySelector('.shade')) return;
+    // controles que usam as setas/Home/End (slider, separador de painéis, abas, campo de scrub) ficam com a tecla
+    if (/^(Arrow|Home$|End$|Page)/.test(ev.key) && t.closest?.('input[type=range], [role=slider], [role=separator], [role=tab], [role=menuitem]')) return;
+    // Modais legados (.shade) e React ([data-cs-modal]) suspendem os atalhos globais.
+    if (document.querySelector('.shade, [data-cs-modal]')) return;
     const c = combo(ev);
     if (!c) return;
     if (ev.repeat && c === 'Space') { ev.preventDefault(); return; }
@@ -81,13 +84,13 @@ export function initShortcuts() {
 
 export function openShortcuts() {
   const grid = h('div', { class: 'keys' });
-  const draw = () => {
+  const draw = (focusId = null) => {
     grid.replaceChildren(...Object.entries(ACTIONS).flatMap(([id, [label]]) => {
-      const btn = h('button', { title: 'Clique e pressione a nova combinação', onclick: () => {
+      const btn = h('button', { 'data-action': id, 'aria-label': `${label}: ${binding(id) || 'sem atalho'} — pressione Enter para redefinir`, title: 'Clique e pressione a nova combinação', onclick: () => {
         btn.classList.add('rec'); btn.textContent = 'Pressione…';
         recording = ev => {
           ev.preventDefault(); ev.stopPropagation();
-          if (ev.key === 'Escape') { recording = null; window.removeEventListener('keydown', onKey, true); return draw(); }
+          if (ev.key === 'Escape') { recording = null; window.removeEventListener('keydown', onKey, true); return draw(id); }
           const c = combo(ev);
           if (!c) return;
           for (const other of Object.keys(ACTIONS)) if (other !== id && binding(other) === c) custom[other] = '';
@@ -95,13 +98,15 @@ export function openShortcuts() {
           try { localStorage.setItem(KEY, JSON.stringify(custom)); } catch {}
           recording = null;
           window.removeEventListener('keydown', onKey, true);
-          draw();
+          draw(id);
         };
         const onKey = ev => recording?.(ev);
         window.addEventListener('keydown', onKey, true);
       } }, binding(id) || '—');
       return [h('span', {}, label), btn];
     }));
+    // o redesenho recria os botões: devolve o foco ao atalho editado (senão ele cai fora do modal)
+    if (focusId) grid.querySelector(`[data-action="${focusId}"]`)?.focus();
   };
   draw();
   const m = openModal({

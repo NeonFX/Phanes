@@ -372,6 +372,8 @@ class TimelineEngine {
       atomicWriteJsonSync(revFile, snapshot, { backup: false });
     }
 
+    // canal de eventos do editor (SSE): só revisão/autor/resumo, nunca o conteúdo nem o playhead
+    try { require('./change-feed').publishTimeline(id, timeline); } catch { /* feed é opcional */ }
     return timeline;
   }
 

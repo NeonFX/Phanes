@@ -245,6 +245,14 @@ function main() {
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version || '1.0.0';
+  // Compila a camada React/TypeScript (frontend/ → web/editor/app) antes de verificar e empacotar.
+  const viteBin = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (fs.existsSync(viteBin)) {
+    runStep(process.execPath, [path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', path.join(ROOT, 'frontend', 'tsconfig.json')], { env });
+    runStep(process.execPath, [viteBin, 'build', '--config', path.join(ROOT, 'frontend', 'vite.config.mts')], { env });
+  } else {
+    log('Vite not installed (npm install); using the committed web/editor/app bundle.');
+  }
   verifyEditorModules(ROOT);
 
   const manifestPath = path.join(BUILD_RUNTIME_DIR, 'runtime', 'manifest.json');

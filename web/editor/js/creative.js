@@ -50,7 +50,7 @@ async function poll() {
   }));
   notifyJobs();
 }
-function notifyJobs() { for (const v of jobViews) { if (!v.el.isConnected) { jobViews.delete(v); continue; } v.el.replaceChildren(...jobCard(v.compId)); } }
+function notifyJobs() { emit('creative-jobs', {}); for (const v of jobViews) { if (!v.el.isConnected) { jobViews.delete(v); continue; } v.el.replaceChildren(...jobCard(v.compId)); } }
 function jobView(compId) { const el = h('div', { class: 'cr-job-view' }); jobViews.add({ el, compId }); el.replaceChildren(...jobCard(compId)); return el; }
 async function startRender(comp, quality = 'final') {
   if (jobs.get(comp.id)?.active) return toast('Este render já está em andamento.');
@@ -317,3 +317,29 @@ export function creativeTab() {
   else load().catch(() => {}); // reabrir a aba sempre relê o estado (o agente pode ter mudado algo)
   render(); return [mount];
 }
+
+/* ------------------------------------------------------------------ API para o inspetor React */
+// O inspetor React mostra parâmetros/estado da composição e chama exatamente estes fluxos (os mesmos do
+// painel Creative e do MCP creative_composition): nenhum caminho paralelo de render, revisão ou versão.
+export const compositionApi = {
+  get: compositionId => call('creative_composition', { action: 'get', compositionId }),
+  saveParameters: async (c, parametersPatch) => {
+    const r = await call('creative_composition', { action: 'update', compositionId: c.id, expectedHash: c.sourceHash, parametersPatch });
+    emit('creative-changed', { compositionId: c.id });
+    return r;
+  },
+  draft: c => startRender(c, 'draft'),
+  render: c => startRender(c, 'final'),
+  review: c => showResult(c, 'final', jobs.get(c.id)?.result || null),
+  versions: c => versionsOf(c),
+  resync: c => resync(c),
+  refreshClips: c => refreshClips(c),
+  cancel: jobId => call('creative_composition', { action: 'cancel', jobId }),
+  openInEngine: async c => { state.libraryTab = 'creative'; emit('library-tab', 'creative'); await openEditor(c); },
+  canResync,
+  /** Job de render acompanhado pelo editor (mesmo estado de action=status). */
+  job: compositionId => { const j = jobs.get(compositionId); return j ? { quality: j.quality, active: j.active, job: j.job } : null; },
+  track: (c, job) => { if (job && ['running', 'queued'].includes(job.status) && !jobs.has(c.id)) { track(c, job); notifyJobs(); } },
+  dismissJob: compositionId => { jobs.delete(compositionId); notifyJobs(); },
+  PHASE
+};

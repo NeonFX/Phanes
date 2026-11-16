@@ -40,6 +40,12 @@ export const state = {
 const bus = new EventTarget();
 export const on = (name, fn) => bus.addEventListener(name, e => fn(e.detail));
 export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { detail }));
+/** Como `on`, mas devolve a função de cancelamento (usado pelos componentes React). */
+export function subscribe(name, fn) {
+  const handler = e => fn(e.detail);
+  bus.addEventListener(name, handler);
+  return () => bus.removeEventListener(name, handler);
+}
 
 export function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -109,8 +115,12 @@ export function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir
   return text;
 }
 
+// Destino dos toasts: a interface React registra seu Toaster; sem ela, usa o contêiner legado #toasts.
+let toastSink = null;
+export function setToastSink(fn) { toastSink = typeof fn === 'function' ? fn : null; }
 export function toast(msg, isError = false) {
   const displayMsg = isError ? cleanUiErrorMessage(msg, 'Erro inesperado na operação.') : cleanUiErrorMessage(msg, String(msg || ''));
+  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info' }); return; } catch { /* cai no legado */ } }
   const el = h('div', { class: 'toast' + (isError ? ' err' : '') }, displayMsg);
   document.getElementById('toasts')?.append(el);
   setTimeout(() => el.remove(), isError ? 5200 : 2600);
@@ -131,7 +141,7 @@ export async function tauriInvoke(cmd, args = {}) {
   return inv(cmd, args);
 }
 
-async function resolveApiOrigin() {
+export async function resolveApiOrigin() {
   if (typeof window === 'undefined') return '';
   const proto = window.location?.protocol || '';
   if (proto === 'http:' || proto === 'https:') return '';
@@ -264,7 +274,7 @@ async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
       json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision }
     });
     if (!isContinuous || (pendingCount <= 1 && !debounced.size)) applyTimeline(res.timeline);
-    else { state.timeline.revision = res.timeline.revision; state.timeline.history = res.timeline.history; }
+    else { state.timeline.revision = res.timeline.revision; state.timeline.revisionNumber = res.timeline.revisionNumber; state.timeline.history = res.timeline.history; }
     return res.timeline;
   } catch (err) {
     if (err.status === 409 || err.data?.code === 'REVISION_CONFLICT') {
@@ -374,7 +384,11 @@ export async function loadProject(id, { resetView = true } = {}) {
 export const openProject = id => loadProject(id, { resetView: true });
 
 // Sincronização com alterações externas (ex.: agente MCP editando o mesmo projeto).
+// Caminho principal: canal de eventos (realtime.js, SSE com reconciliação por revisão). Esta consulta é
+// apenas o fallback seguro: só roda enquanto o canal NÃO está saudável, para nunca ficar desatualizado.
+export const sync = { status: 'offline' }; // live | connecting | degraded | offline — mantido por realtime.js
 setInterval(() => {
+  if (sync.status === 'live') return;
   if (!state.projectId || state.busy || hasPending() || document.hidden) return;
   reloadTimeline().catch(() => {});
 }, 2500);
@@ -697,7 +711,8 @@ export function openOnboardingWizard(force = true) { return desktopUiHandlers?.o
 function ensureEditorTopbarSettingsButton() {
   if (typeof document === 'undefined') return;
   const topbar = document.querySelector('#app .topbar');
-  if (!topbar || topbar.querySelector('[data-desktop-settings-btn]')) return;
+  // A barra React já renderiza o botão de Configurações; nunca injetar DOM em árvore gerida pelo React.
+  if (!topbar || topbar.closest('[data-react-owned]') || topbar.querySelector('[data-desktop-settings-btn]')) return;
   const exportBtn = [...topbar.querySelectorAll('button')].find(b => b.textContent.includes('Exportar'));
   const btn = h('button', {
     class: 'ib',

@@ -202,6 +202,16 @@ async function copyFilteredDir(srcDir, destDir, shouldInclude) {
   }
 }
 
+function devOnlyPackageDirs() {
+  const lockPath = path.join(ROOT, 'package-lock.json');
+  const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  const dirs = new Set();
+  for (const [key, meta] of Object.entries(lock.packages || {})) {
+    if (key && meta && meta.dev === true && key.startsWith('node_modules/')) dirs.add(key);
+  }
+  return dirs;
+}
+
 async function copyFileSafe(src, dest) {
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   await fsp.copyFile(src, dest);
@@ -398,12 +408,25 @@ async function stageBackend(destBackendDir) {
     return true;
   };
 
+  // Pacotes somente de desenvolvimento (Vite, TypeScript, React — já empacotado em web/editor/app)
+  // não vão para o runtime. A fonte da verdade é o package-lock (`"dev": true`).
+  const devOnly = devOnlyPackageDirs();
+  log(`Excluding ${devOnly.size} dev-only packages from node_modules`);
+  const includeRuntime = (ent, srcPath) => {
+    if (!shouldIncludeBackend(ent)) return false;
+    if (ent.isDirectory() && devOnly.has(path.relative(ROOT, srcPath).split(path.sep).join('/'))) return false;
+    return true;
+  };
+
+  const appBundle = path.join(ROOT, 'web', 'editor', 'app', 'editor-app.js');
+  if (!fs.existsSync(appBundle)) fail(`React UI bundle missing: ${appBundle}. Run "npm run ui:build".`);
+
   for (const dirName of ['src', 'web', 'node_modules']) {
     const srcDir = path.join(ROOT, dirName);
     if (!fs.existsSync(srcDir)) {
       fail(`Required backend directory missing: ${srcDir}`);
     }
-    await copyFilteredDir(srcDir, path.join(destBackendDir, dirName), shouldIncludeBackend);
+    await copyFilteredDir(srcDir, path.join(destBackendDir, dirName), dirName === 'node_modules' ? includeRuntime : shouldIncludeBackend);
   }
 }
 

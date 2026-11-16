@@ -697,7 +697,7 @@ class DependencyManager {
     };
   }
 
-  async verifyAll({ quick = false } = {}) {
+  async verifyAll({ quick = false, inline = false, caps: capsOverride = null } = {}) {
     if (quick) {
       // Refresh quickly if no cached manifest or older than 20s
       if (this.lastManifest && this.lastCheckedAt && Date.now() - Date.parse(this.lastCheckedAt) < 20000) {
@@ -713,11 +713,14 @@ class DependencyManager {
           lastCheckedAt: this.lastCheckedAt
         };
       }
+      // A verificação rápida faz ~2,6 s de spawnSync (versões de node/ffprobe/python/blender…): roda numa
+      // worker thread para não congelar o event loop (boot, SSE, edição). `inline` = já estamos na worker.
+      if (!inline && !process.env.CREATIVE_STUDIO_DEPS_INLINE) return this._verifyQuickInWorker();
     } else {
       invalidateToolCache();
     }
 
-    const caps = getToolCapabilities(!quick);
+    const caps = capsOverride || getToolCapabilities(!quick);
     const ids = [
       'node_runtime',
       'canvas_compositor',
@@ -748,6 +751,28 @@ class DependencyManager {
       summary: this._buildSummary(manifest),
       lastCheckedAt: this.lastCheckedAt
     };
+  }
+
+  _verifyQuickInWorker() {
+    if (this._quickWorker) return this._quickWorker;
+    const { Worker } = require('node:worker_threads');
+    let caps = null;
+    try { caps = getToolCapabilities(false); } catch {}
+    this._quickWorker = new Promise((resolve, reject) => {
+      const worker = new Worker(path.join(__dirname, 'dependency-check-worker.js'), { workerData: { caps, sha: [...this.shaCache] } });
+      let settled = false;
+      const timer = setTimeout(() => { worker.terminate(); reject(new Error('Verificação de dependências excedeu 60 s')); }, 60000);
+      worker.once('message', msg => {
+        settled = true; clearTimeout(timer);
+        if (!msg?.ok) return reject(new Error(msg?.error || 'Falha na verificação de dependências'));
+        this.lastManifest = msg.manifest;
+        this.lastCheckedAt = msg.lastCheckedAt;
+        resolve({ ok: true, manifest: msg.manifest, summary: this._buildSummary(msg.manifest), lastCheckedAt: msg.lastCheckedAt });
+      });
+      worker.once('error', err => { settled = true; clearTimeout(timer); reject(err); });
+      worker.once('exit', code => { if (!settled) { clearTimeout(timer); reject(new Error(`Verificação de dependências terminou (${code})`)); } });
+    }).finally(() => { this._quickWorker = null; });
+    return this._quickWorker;
   }
 
   async verifyComponent(id) {

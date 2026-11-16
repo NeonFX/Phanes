@@ -29,6 +29,7 @@ const POLYGONS = {
 };
 
 let headEl, bodyEl;
+const section = (...a) => sectionDetails(...a);
 let refreshers = [];
 let interacting = false;
 let pendingRender = false;
@@ -38,7 +39,7 @@ const openState = {};
 const live = clip => { requestRender(); emit('livechange', { clipId: clip.id }); };
 const num = (v, d = 2) => { const p = 10 ** d; return Math.round(v * p) / p; };
 
-function section(id, title, children, { open = true, extra = null } = {}) {
+function sectionDetails(id, title, children, { open = true, extra = null } = {}) {
   const isOpen = openState[id] ?? open;
   const el = h('details', { class: 'sec', open: isOpen }, h('summary', {}, title, h('span', { class: 'sp' }), extra), h('div', { class: 'in' }, children));
   el.addEventListener('toggle', () => { openState[id] = el.open; });
@@ -104,8 +105,9 @@ function ctl(label, o) {
     }
   };
   sync();
-  refreshers.push(sync);
-  return h('div', { class: `ctl${o.kf ? '' : ' nokf'}` }, h('label', { title: label }, label), range, field, kfNav);
+  const row = h('div', { class: `ctl${o.kf ? '' : ' nokf'}` }, h('label', { title: label }, label), range, field, kfNav);
+  refreshers.push(() => { if (row.isConnected) sync(); });
+  return row;
 }
 
 /** Propriedade animável (transform/volume/mask.*) com auto-keyframe. */
@@ -172,7 +174,7 @@ function cropSection(clip) {
   return section('crop', 'Recorte', [c('Topo %', 'cropTop'), c('Base %', 'cropBottom'), c('Esquerda %', 'cropLeft'), c('Direita %', 'cropRight')], { open: false });
 }
 
-function speedSection(clip, kind) {
+function speedSection(clip, kind, section = sectionDetails) {
   const isVideo = kind === 'video';
   const ramp = clip.speedRamp;
   const children = [];
@@ -549,7 +551,7 @@ function kfSection(clip) {
   return section('keyframes', 'Keyframes', children, { open: false, extra: badge });
 }
 
-function trackingSection(clip) {
+function trackingSection(clip, section = sectionDetails) {
   const t = state.playhead;
   const source = state.timeline.clips.filter(c => c.id !== clip.id && clipKind(c) === 'video' && !c.freeze && !c.speedRamp && t >= c.start && t < c.start + c.duration)
     .sort((a, b) => (trackById(b.trackId)?.index || 0) - (trackById(a.trackId)?.index || 0))[0];
@@ -760,3 +762,39 @@ export function mountInspector(root) {
     setTimeout(() => { const ta = document.getElementById('insp-text'); if (ta) { ta.focus(); ta.select(); } }, 30);
   });
 }
+
+/* ---------- Ponte para o Inspetor React ----------
+ * O inspetor React (frontend/editor/panels/inspector) é dono do painel. Seções ainda legadas são montadas
+ * por ele em "slots": um <div> folha que o React cria e nunca altera por dentro; o conteúdo é deste módulo.
+ * `slotSection` desenha o mesmo cabeçalho recolhível do design system (cs-section), para não haver troca
+ * de identidade visual entre seções React e legadas.
+ */
+export function slotSection(id, title, children, { open = true, extra = null } = {}) {
+  const key = `cs-section:legacy-${id}`;
+  let isOpen = open;
+  try { const v = localStorage.getItem(key); if (v !== null) isOpen = v === '1'; } catch {}
+  const body = h('div', { class: 'cs-section__body' }, children);
+  const btn = h('button', { type: 'button', 'aria-expanded': String(isOpen) }, h('span', { class: 'cs-icon cs-section__chevron', html: '<svg class="ic" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>' }), h('span', {}, title));
+  const el = h('section', { class: `cs-section${isOpen ? ' is-open' : ''}` }, h('header', {}, btn, extra ? h('span', { class: 'cs-section__actions' }, extra) : null), body);
+  body.hidden = !isOpen;
+  btn.addEventListener('click', () => {
+    isOpen = !isOpen; body.hidden = !isOpen; el.classList.toggle('is-open', isOpen); btn.setAttribute('aria-expanded', String(isOpen));
+    try { localStorage.setItem(key, isOpen ? '1' : '0'); } catch {}
+  });
+  return el;
+}
+/** Constrói uma seção legada para um slot do inspetor React. `rerender` reconstrói o slot. */
+export function legacySlot(name, clip, rerender) {
+  const kind = clip ? clipKind(clip) : null;
+  switch (name) {
+    case 'speed': return speedSection(clip, kind, slotSection);
+    case 'tracking': return trackingSection(clip, slotSection);
+    case 'graphic': return graphicSections(clip, slotSection);
+    case 'depth-source': return depthSourceSection(clip, slotSection, rerender);
+    case 'depth-layer': return depthLayerSection(clip, slotSection, ctl);
+    case 'direction': return directionSection(slotSection, rerender);
+    default: return null;
+  }
+}
+/** Atualiza os controles legados montados em slots (valores no playhead), sem reconstruir. */
+export function refreshLegacySlots() { refreshers = refreshers.filter(fn => fn() !== false); }

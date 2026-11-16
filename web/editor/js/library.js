@@ -11,6 +11,7 @@ import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
 import { creativeTab } from './creative.js';
 import { directionTab } from './direction.js';
 import { voicesTab } from './voices.js';
+import { hasIsland, islandHost } from './islands.js';
 
 const TABS = [
   ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['voices', 'audio', 'Vozes IA'], ['text', 'text', 'Texto'],
@@ -177,7 +178,20 @@ function openMediaMenu(ev, m) {
 function head(title, ...actions) { return h('div', { class: 'lib-head' }, h('b', {}, title), actions); }
 function importNote() { return importMsg ? h('div', { class: 'note' }, importMsg) : null; }
 
+// Ilhas React das abas Mídia/Áudio: o React é dono do hospedeiro; aqui só passamos props (contrato).
+function libraryIsland(variant) {
+  return islandHost(variant === 'audio' ? 'audio-library' : 'media-library', {
+    variant,
+    importMessage: importMsg,
+    onImport: accept => pickFiles(accept),
+    onRelinkAll: () => openRelinkModal(state.projectId, state.project?.title, {
+      onRelinked: async () => { await Promise.all([refreshMedias(), reloadTimeline(true)]); }
+    })
+  });
+}
+
 function mediaTab() {
+  if (hasIsland('media-library')) return libraryIsland('visual');
   // máscaras de profundidade e fundos gerados são mídia derivada (geridas pelo efeito, não pelo usuário)
   const items = state.medias.filter(m => m.kind !== 'audio' && !/^(matte|bgplate|evidence)_/i.test(m.name));
   const tabMissing = items.filter(isMissingMedia).length;
@@ -217,6 +231,7 @@ function mediaTab() {
 }
 
 function audioTab() {
+  if (hasIsland('audio-library')) return libraryIsland('audio');
   const items = state.medias.filter(m => m.kind === 'audio');
   const tabMissing = items.filter(isMissingMedia).length;
   const withAudio = selectedClips().filter(c => clipKind(c) === 'video');
@@ -540,6 +555,8 @@ function render() {
   let nodes;
   try { nodes = [fn()].flat(Infinity).filter(Boolean); }
   catch (err) { console.error('[library] falha ao renderizar aba', state.libraryTab, err); nodes = [h('div', { class: 'note' }, 'Não foi possível abrir este painel. Tente novamente.')]; }
+  // Ilha React já montada neste corpo: não re-anexar (preserva foco, rolagem e estado do React).
+  if (nodes.length === 1 && bodyEl.childNodes.length === 1 && bodyEl.firstChild === nodes[0]) return;
   bodyEl.replaceChildren(...nodes);
   bodyEl.scrollTop = top;
 }

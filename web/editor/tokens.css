@@ -1,0 +1,114 @@
+/* Creative Studio — design tokens (fonte única para a interface legada e para os componentes React).
+   Carregado antes de editor.css; os componentes React usam somente estas variáveis. */
+:root {
+  color-scheme: dark;
+
+  /* Escala neutra (grafite levemente frio, sem tons de azul saturado) */
+  --cs-gray-0: #08090b;
+  --cs-gray-1: #0c0d10;
+  --cs-gray-2: #111216;
+  --cs-gray-3: #15161b;
+  --cs-gray-4: #1a1b21;
+  --cs-gray-5: #202128;
+  --cs-gray-6: #272830;
+  --cs-gray-7: #31333c;
+  --cs-gray-8: #41434e;
+  --cs-gray-9: #6a6d79;
+  --cs-gray-10: #969aa5;
+  --cs-gray-11: #c3c6ce;
+  --cs-gray-12: #eceef1;
+
+  /* Superfícies por elevação */
+  --cs-bg: var(--cs-gray-1);            /* fundo da aplicação / área do preview */
+  --cs-surface-1: var(--cs-gray-3);     /* painéis */
+  --cs-surface-2: var(--cs-gray-4);     /* cabeçalhos, faixas, grupos */
+  --cs-surface-3: var(--cs-gray-6);     /* hover, controles elevados */
+  --cs-surface-input: var(--cs-gray-2); /* campos */
+  --cs-overlay: #1c1d23;                /* menus, popovers, modais */
+  --cs-scrim: rgba(4, 4, 6, .62);
+
+  /* Bordas */
+  --cs-border: #24252c;
+  --cs-border-strong: #353741;
+  --cs-border-focus: #d9a161;
+
+  /* Texto */
+  --cs-text: var(--cs-gray-12);
+  --cs-text-2: var(--cs-gray-10);
+  --cs-text-3: var(--cs-gray-9);
+  --cs-text-on-accent: #1b1206;
+
+  /* Marca: um único acento (ouro), usado com parcimônia para ação primária, seleção e foco */
+  --cs-accent: #eeb879;
+  --cs-accent-hover: #f5c892;
+  --cs-accent-press: #d9a161;
+  --cs-accent-strong: #d18b50;
+  --cs-accent-subtle: rgba(238, 184, 121, .12);
+  --cs-accent-border: rgba(238, 184, 121, .38);
+
+  /* Semânticas */
+  --cs-info: #74a8f7;
+  --cs-ok: #62c48b;
+  --cs-warn: #efb653;
+  --cs-danger: #ec6b5f;
+  --cs-info-subtle: rgba(116, 168, 247, .12);
+  --cs-ok-subtle: rgba(98, 196, 139, .12);
+  --cs-warn-subtle: rgba(239, 182, 83, .12);
+  --cs-danger-subtle: rgba(236, 107, 95, .13);
+
+  /* Tipos de clipe (timeline) */
+  --cs-clip-video: #3f7fd6;
+  --cs-clip-image: #8a63d2;
+  --cs-clip-text: #d9833f;
+  --cs-clip-caption: #c7a93a;
+  --cs-clip-audio: #3fa57a;
+  --cs-clip-music: #2f9a9a;
+  --cs-clip-graphic: #b8925a;
+
+  /* Tipografia */
+  --cs-font: Inter, "Segoe UI", system-ui, sans-serif;
+  --cs-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --cs-fs-2xs: 10px;
+  --cs-fs-xs: 10.5px;
+  --cs-fs-sm: 11.5px;
+  --cs-fs-md: 12px;
+  --cs-fs-lg: 13.5px;
+  --cs-fs-xl: 16px;
+  --cs-fs-2xl: 20px;
+  --cs-fw-regular: 400;
+  --cs-fw-strong: 600;
+
+  /* Espaçamento (base 4, com meio-passo para controles densos) */
+  --cs-space-1: 2px;
+  --cs-space-2: 4px;
+  --cs-space-3: 6px;
+  --cs-space-4: 8px;
+  --cs-space-5: 12px;
+  --cs-space-6: 16px;
+  --cs-space-7: 24px;
+  --cs-space-8: 32px;
+
+  /* Controles */
+  --cs-control-sm: 24px;
+  --cs-control-md: 28px;
+  --cs-control-lg: 32px;
+  --cs-radius-sm: 4px;
+  --cs-radius: 6px;
+  --cs-radius-lg: 10px;
+  --cs-radius-pill: 999px;
+
+  /* Profundidade e foco */
+  --cs-shadow-pop: 0 14px 36px rgba(0, 0, 0, .52), 0 2px 6px rgba(0, 0, 0, .35);
+  --cs-shadow-modal: 0 28px 80px rgba(0, 0, 0, .6), 0 0 0 1px rgba(255, 255, 255, .04);
+  --cs-focus-ring: 0 0 0 2px var(--cs-gray-1), 0 0 0 4px rgba(238, 184, 121, .62);
+
+  /* Movimento (discreto; respeita prefers-reduced-motion) */
+  --cs-ease: cubic-bezier(.2, .7, .2, 1);
+  --cs-dur-fast: 110ms;
+  --cs-dur: 170ms;
+  --cs-dur-slow: 260ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --cs-dur-fast: 0ms; --cs-dur: 0ms; --cs-dur-slow: 0ms; }
+}
