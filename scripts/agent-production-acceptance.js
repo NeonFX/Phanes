@@ -195,7 +195,7 @@ async function main() {
     structure,
     audio: music ? [{ id: 'trilha', role: 'music', segmentId: music.id, start: 0, volume: 0.25, fadeOut: 1.5 }] : [],
     titles: [{ id: 'final', text: 'Obrigado por assistir', preset: 'minimal', atBeat: 'fecho', offset: 0.3, duration: 2 }],
-    captions: { mode: speech.length ? 'transcript' : 'none', stylePreset: 'caption', maxChars: 38 },
+    captions: { mode: speech.length ? 'transcript' : 'none', stylePreset: 'caption', maxChars: 38, reason: 'Aceitação de produção: legendas fazem parte do pedido' },
     rationale: 'Fala como fio condutor, imagens de apoio sobre a fala e música discreta com ducking.',
     review: { maxCycles: 2 }
   };

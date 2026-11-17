@@ -88,6 +88,30 @@ function analyzeMotion(frames, fps) {
   return { cuts, flashes, spikes, still, blackRuns, motionMean: +(m.reduce((a, b) => a + b, 0) / Math.max(1, m.length)).toFixed(3), motionP90: +pct(m, .9).toFixed(3) };
 }
 
+/**
+ * Movimentos contínuos (fora de cortes): início, pico, fim e perfil de velocidade. Serve para olhar o
+ * COMEÇO e o FIM de cada movimento (onde mora a qualidade do easing), não só quadros soltos.
+ */
+function movementSegments(frames, fps, cuts) {
+  const cutSet = new Set(cuts.map(c => c.t));
+  const raw = frames.map(f => cutSet.has(f.t) ? 0 : f.motion), sm = raw.map((_, i) => (raw[Math.max(0, i - 1)] + raw[i] + raw[Math.min(raw.length - 1, i + 1)]) / 3);
+  const thr = .45, out = []; let s = null, gap = 0;
+  for (let i = 0; i <= sm.length; i++) {
+    const on = i < sm.length && sm[i] >= thr;
+    if (on) { if (s === null) s = i; gap = 0; continue; }
+    if (s !== null && i < sm.length && ++gap <= Math.round(fps * .15)) continue;
+    if (s !== null) { const e = i - gap - (i < sm.length ? 0 : 1); if ((e - s + 1) / fps >= .25) out.push([s, Math.max(s, e)]); s = null; gap = 0; }
+  }
+  return out.slice(0, 24).map(([a, b]) => {
+    const seg = sm.slice(a, b + 1), peak = Math.max(...seg), pi = a + seg.indexOf(peak);
+    // razões de início/fim no movimento BRUTO dos quadros realmente ativos: a suavização acrescenta um quadro
+    // de cauda depois de uma parada brusca e mascararia a parada (fim ≈ 1/3 do pico mesmo parando seco)
+    let ra = a, rb = b; while (ra < rb && raw[ra] < thr) ra++; while (rb > ra && raw[rb] < thr) rb--;
+    const rawPeak = Math.max(1e-9, ...raw.slice(ra, rb + 1));
+    return { start: frames[a].t, end: frames[b].t, seconds: r3((b - a + 1) / fps), peak: +peak.toFixed(2), peakAt: frames[pi].t, startRatio: +(raw[ra] / rawPeak).toFixed(2), endRatio: +(raw[rb] / rawPeak).toFixed(2), peakPosition: +((pi - a) / Math.max(1, b - a)).toFixed(2) };
+  });
+}
+
 /** Bordas de clipes com fala vs palavras (técnico: a palavra cruza a borda do próprio clipe). */
 function speechChecks(pid, start, end) {
   const tl = timelineEngine.getTimeline(pid); tl.projectId = pid;
@@ -199,6 +223,19 @@ class PerceptualReview {
         for (const i of rd?.items || []) if (i.end > start && i.start < end) flags.push({ code: 'TEXT_TOO_FAST', kind: 'technical', severity: i.visible < i.required * 0.6 ? 'warning' : 'info', t: i.start, detail: `"${i.text.slice(0, 50)}" legível por ${i.visible} s; leitura pede ~${i.required} s${i.spoken ? ' (repete a fala)' : ''}. Use hold()/readTime() do kit.` });
       }
     }
+    const movements = movementSegments(frames, fps, motion.cuts);
+    for (const mv of movements) if (mv.seconds >= .4 && mv.endRatio > .7) flags.push({ code: 'MOTION_HARD_STOP', kind: 'heuristic', severity: 'info', t: mv.end, detail: `Movimento ${mv.start}–${mv.end} s termina a ${Math.round(mv.endRatio * 100)}% da velocidade de pico (sem desaceleração visível na amostra). Intencional (corte no movimento) ou falta ease-out? Veja a folha de movimentos.` });
+    let movementSheet = null;
+    if (movements.length && input.movementSheet !== false) {
+      const tmp = path.join(dir, `${id}-mv`), cells = [];
+      try {
+        for (const mv of movements.slice(0, 6)) for (const [lab, tt] of [['início', mv.start - .1], ['25%', mv.start + (mv.end - mv.start) * .25], ['meio', (mv.start + mv.end) / 2], ['75%', mv.start + (mv.end - mv.start) * .75], ['fim', mv.end + .1]]) {
+          const rel = Math.max(0, tt - (input.file ? 0 : start)), [f] = extract(keep, tmp, `m${cells.length}`, { ss: rel.toFixed(3), width: 320 });
+          if (f) cells.push({ file: f, label: `${lab} ${tt.toFixed(2)} s` });
+        }
+        if (cells.length) movementSheet = await sheet(cells, 5, path.join(dir, `${id}-movements.jpg`));
+      } catch {} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    }
     for (const g of speech?.gaps || []) flags.push({ code: 'LONG_SPEECH_GAP', kind: 'heuristic', severity: 'info', t: g.start, detail: `${g.seconds} s sem fala entre ${g.start} e ${g.end}.` });
     const record = {
       id, at: new Date().toISOString(), start: input.file ? 0 : start, end: input.file ? (probeDuration(keep) || 0) : end,
@@ -206,7 +243,7 @@ class PerceptualReview {
       video: keep, jobId: job?.id || null, analysisFps: fps,
       measurements: { frames: frames.length, cuts: motion.cuts, motionMean: motion.motionMean, motionP90: motion.motionP90, flashes: motion.flashes, stillStretches: motion.still, blackRuns: motion.blackRuns, cutsPerMinute: +(motion.cuts.length / Math.max(1e-6, (end - start) / 60)).toFixed(2), words: speech?.words.length ?? null, speechGaps: speech?.gaps || null },
       motionCurve: frames.map(f => [f.t, f.motion]),
-      flags, strips: sheets.map(s => ({ ...s, file: s.file })),
+      flags, strips: sheets.map(s => ({ ...s, file: s.file })), movements, movementSheet,
       cost: { renderAndCopyMs: renderMs, analysisMs: Date.now() - t0 - renderMs },
       notJudged: NOT_JUDGED,
       howToJudge: 'Leia as tiras em ordem (quadro a quadro, com o tempo no canto). Compare com a intenção do beat e com os critérios de revisão do plano. Registre a observação com creative_direction action=observe; não invente nota.'
@@ -243,4 +280,4 @@ class PerceptualReview {
     };
   }
 }
-module.exports = { perceptualReview: new PerceptualReview(), NOT_JUDGED };
+module.exports = { perceptualReview: new PerceptualReview(), NOT_JUDGED, movementSegments };

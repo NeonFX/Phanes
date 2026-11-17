@@ -36,7 +36,7 @@ const PLAN_PROPS = {
   },
   audio: { type: 'array', description: 'Trilhas extras: [{ id?, role: music|sfx|voice|ambience, library (id de sound_library_list: trilha/efeito gerado localmente) | mediaName|segmentId, atWord + atItem (efeito no instante da palavra), start (s na timeline) OU atItem/atBeat (+ align: "end", offset em s, pode ser negativo), sourceIn, sourceOut|duration, volume, fadeIn, fadeOut, syncPeak (SFX: alinha o pico do som ao ponto de corte), fitToVideo (música: corta no fim do vídeo; padrão true) }]', items: { type: 'object' } },
   titles: { type: 'array', description: 'Títulos/textos: [{ id?, text, preset: minimal|cinematic|highlight|lower-third|caption, start OU atItem/atBeat (+offset), duration, style, transform, animation }]', items: { type: 'object' } },
-  captions: { type: 'object', description: '{ mode: none|transcript|custom, stylePreset: caption|highlight|minimal, maxChars, maxWords, kinetic: none|highlight|reveal|pop|karaoke (palavra a palavra, sincronizado com a fala), emphasis [palavras em destaque], useProfileStyle (padrão true com perfil), style, transform, items [{text,start,duration}] (custom) }. "transcript" gera legendas a partir da transcrição já analisada, reposicionadas conforme os cortes.' },
+  captions: { type: 'object', description: 'Texto da fala na tela é DECISÃO editorial (transcrição ≠ legenda; padrão none). Respeita editorial_preferences: none bloqueia, selective só aceita phrases/custom, free exige reason para transcript. { mode: none|transcript|custom|phrases, reason (por que este vídeo pede legenda), phrases ["citação" | {quote, nth, kinetic, emphasis}] (só essas frases, nos tempos reais da fala editada), stylePreset: caption|highlight|minimal, maxChars, maxWords, kinetic: none|highlight|reveal|pop|karaoke (palavra a palavra, sincronizado com a fala), emphasis [palavras em destaque], useProfileStyle (padrão true com perfil), style, transform, items [{text,start,duration}] (custom) }. "transcript" gera legendas a partir da transcrição já analisada, reposicionadas conforme os cortes.' },
   compositions: { type: 'array', description: 'Composições de motion já criadas e revisadas: [{ compositionId, start OU atItem/atBeat (+offset) OU atItem+atWord (+lead: entra N s antes da palavra), duration, trackId, mode (explainer-3d|explainer-2d|diagram|card|screen-demo|combo), layout (split-top quando a composição ocupa só a parte de cima e o apresentador continua embaixo), hold (plano-herói deliberado), callback (retorno intencional de uma metáfora), rationale }]', items: { type: 'object' } },
   markers: { type: 'array', description: 'Marcadores extras: [{ label, category, start OU atItem/atBeat (+offset) }]. Cada beat já gera um marcador de capítulo.', items: { type: 'object' } },
   rhythmMarkers: { type: 'object', description: '{ every: N } cria marcadores de ritmo a cada N batidas da música do plano (requer música analisada)' },
@@ -78,7 +78,17 @@ const PRODUCTION_TOOL_DEFINITIONS = [
     minDuration: { type: 'number' }, maxDuration: { type: 'number' },
     ...RANGE, ...PAGE,
     detail: { type: 'string', enum: ['compact', 'full'] },
-    textLimit: { type: 'number', description: 'Máximo de caracteres de fala por segmento (padrão 160)' }
+    textLimit: { type: 'number', description: 'Máximo de caracteres de fala por segmento (padrão 160)' },
+    match: { type: 'string', enum: ['all', 'any'], description: 'query: "all" (padrão) exige todos os termos; "any" aceita qualquer um e ordena por relevância (anotações > fala > dicas medidas)' },
+    rank: { type: 'boolean', description: 'Ordenar por relevância também com match="all"' },
+    hints: { type: 'array', items: { type: 'string' }, description: 'Todas estas dicas medidas (ex.: screen-content, camera-footage, person-on-screen, close-up-shot, medium-shot, wide-shot, no-people, on-screen-text, ui-changes, a-roll, b-roll-candidate)' },
+    anyHints: { type: 'array', items: { type: 'string' }, description: 'Qualquer uma destas dicas' },
+    excludeIssues: { type: 'array', items: { type: 'string' }, description: 'Excluir segmentos com estes problemas (soft_focus, underexposed, overexposed, audio_clipping, black_frames…)' },
+    content: { type: 'string', description: 'Tipo de imagem medido: screen | camera | mixed (lista por vírgula)' },
+    framing: { type: 'string', description: 'Plano pelo maior rosto: close-up | medium | wide' },
+    people: { type: 'boolean', description: 'true = pessoa em quadro (rosto em ≥60% das amostras); false = sem rostos' },
+    minTechnicalScore: { type: 'number', description: '0–1: qualidade técnica mínima (foco, exposição, clipping, confiança da transcrição)' },
+    evidence: { type: 'boolean', description: 'Anexa uma folha de contato com o quadro representativo de cada segmento devolvido (#n = ordem da lista), para conferir visualmente' }
   }),
   def('media_get_segment', 'Detalhes completos de um segmento: fala, características visuais e de áudio, qualidade técnica, pausas internas (com sugestão de corte), cortes de cena, picos, batidas e quadros representativos. words=true inclui os tempos por palavra; includeFrames=true devolve os quadros como imagem.', {
     segmentId: { type: 'string' }, words: { type: 'boolean' }, includeFrames: { type: 'boolean' }

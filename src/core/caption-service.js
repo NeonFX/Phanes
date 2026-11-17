@@ -39,18 +39,30 @@ class CaptionService {
   }
 
   /** Exporta as legendas atuais da timeline em formato SRT. */
-  exportSrt(projectId) {
+  exportSrt(projectId, { source = "auto" } = {}) {
     const tl = timelineEngine.getTimeline(projectId);
     const fmt = s => {
       const ms = Math.round(s * 1000);
       const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000), sec = Math.floor((ms % 60000) / 1000);
       return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`;
     };
-    return tl.clips
-      .filter(c => c.type === 'caption')
-      .sort((a, b) => a.start - b.start)
-      .map((c, i) => `${i + 1}\n${fmt(c.start)} --> ${fmt(c.start + c.duration)}\n${c.text}\n`)
-      .join('\n');
+    // SRT é um arquivo de acessibilidade/plataforma: sai das legendas visíveis quando existem e, sem
+    // legendas na tela, da transcrição da fala editada (a transcrição não precisa estar visível)
+    let items = tl.clips.filter(c => c.type === 'caption').sort((a, b) => a.start - b.start).map(c => ({ start: c.start, end: c.start + c.duration, text: c.text }));
+    if (source === 'transcript' || (source !== 'captions' && !items.length)) {
+      tl.projectId = projectId;
+      const ws = require('./review-evidence').reviewEvidence.editedWords(tl).sort((a, b) => a.start - b.start);
+      const segs = []; let cur = null;
+      for (const w of ws) {
+        if (cur && (w.start - cur.end > 0.6 || cur.words.length >= 12)) { segs.push(cur); cur = null; }
+        if (!cur) cur = { start: w.start, end: w.end, words: [] };
+        cur.words.push({ word: w.text, start: w.start, end: w.end }); cur.end = w.end;
+      }
+      if (cur) segs.push(cur);
+      items = [];
+      for (const s of segs) for (const c of this.chunkSegments([{ start: s.start, end: s.end, text: s.words.map(w => w.word).join(' '), words: s.words }], 42)) items.push({ start: c.start, end: c.end, text: c.text });
+    }
+    return items.map((c, i) => `${i + 1}\n${fmt(c.start)} --> ${fmt(c.end)}\n${c.text}\n`).join('\n');
   }
 
   whisperStatus() {

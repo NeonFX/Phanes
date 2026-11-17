@@ -64,7 +64,7 @@ async function build() {
   ev.cut = cut;
   check('Corte remove pausas/retomadas', cut.removedSeconds > 1.5, { removed: cut.removedSeconds, takes: cut.removedTakes.map(t => `${t.type}:${t.removes}`) });
   check('Duração editada 60–90 s', cut.editedSeconds >= 60 && cut.editedSeconds <= 90, cut.editedSeconds);
-  await step('Legendas', () => call('captions_generate', { projectId: pid, language: 'pt' }).catch(e => ({ fallback: e.message })));
+  await step('Legendas', () => call('captions_generate', { projectId: pid, language: 'pt', reason: 'Piloto testa legendas: pedidas explicitamente' }).catch(e => ({ fallback: e.message })));
   const an = await step('Análise editorial (analyze)', () => call('editorial_director', { projectId: pid, action: 'analyze' }));
   ev.analysis = { subject: an.subject, objective: an.objective, structure: an.structure, blocks: an.blocks, sentences: an.sentences.map(s => `${s.start}s [${s.role}] ${s.text}`) };
   const plan = await step('Plano editorial (plan, modo motion — explainer de produto)', () => call('editorial_director', { projectId: pid, action: 'plan', mode: 'motion', assets: { baseIsScreen: true, regions: REGIONS } }));

@@ -636,6 +636,9 @@ class RenderService {
         job.elapsedSeconds = job.renderSeconds;
         job.etaSeconds = 0;
         job.outputDuration = info.duration;
+        // onde o tempo foi (decodificar, compor, ler a GPU, esperar o encoder): diagnóstico de velocidade
+        if (info.phaseMs) job.phaseMs = info.phaseMs;
+        if (info.decoders) job.decoders = info.decoders;
       }
 
       if (signal?.aborted || job.status === 'cancelled') {

@@ -1,0 +1,562 @@
+{
+  "version": "techniques/1",
+  "note": "Técnicas de autoria, não cenas. Cada uma é um mecanismo combinável de creative/kit (ou creative/stage, WAAPI, SVG). Escolha pela intenção do trecho; combine várias; varie a superfície. Exemplos são mínimos de propósito: a aparência é decisão sua.",
+  "categories": {
+    "camera": "Onde o olho está e como chega lá",
+    "space": "Profundidade, planos e continuidade espacial",
+    "typography": "Texto como objeto que se move, organiza e enfatiza",
+    "transform": "Objetos que mudam de forma, papel ou hierarquia",
+    "reveal": "Como a informação aparece (máscaras, varreduras, íris)",
+    "continuity": "O mesmo objeto/ideia atravessando planos e ideias",
+    "transition": "Passagem entre ideias sem corte gratuito",
+    "composition": "Hierarquia, escala, ocupação e direção de atenção",
+    "real-media": "Gravação real (UI, rosto) dentro da composição",
+    "av-sync": "Imagem presa à fala, aos marcadores e ao áudio",
+    "motion": "Qualidade do movimento (easing, mola, overlap)",
+    "look": "Luz, sombra, textura com moderação"
+  },
+  "techniques": [
+    {
+      "id": "camera.follow-object",
+      "category": "camera",
+      "name": "Câmera que segue um objeto com inércia",
+      "what": "A câmera acompanha um ponto que se move (ponta de uma linha, objeto em trajetória, nó da árvore) com atraso exponencial: o objeto conduz, a câmera responde.",
+      "when": "Processo ou percurso contínuo em que o espectador deve sentir avanço; evita cortes num gesto que é um só.",
+      "limits": "Atraso grande deixa o objeto sair do quadro em movimentos rápidos: limite a velocidade do alvo ou use lead. Custo cresce com lag (≈ 4·lag·60 avaliações do alvo por quadro).",
+      "cost": "baixo (CPU, sem render extra)",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "lag": "s de inércia (0,2–0,6)",
+        "lead": "s de antecipação do alvo",
+        "zoom": "número ou função de t"
+      },
+      "example": "const cam = followCamera(u => locate(root, 'head', u), t, { lag: .35, zoom: u => track([[0,1.6],[cue('etapas'),1]], u) });\nctx.save(); applyCamera(ctx, cam, W, H); drawTree(ctx, root, t); ctx.restore();",
+      "combines": [
+        "transform.node-tree",
+        "av-sync.anchor-states",
+        "space.parallax-layers"
+      ],
+      "provenance": "original; conceito estudado em Motion Canvas Camera.centerOn/followCurve (MIT)"
+    },
+    {
+      "id": "camera.frame-region",
+      "category": "camera",
+      "name": "Enquadrar uma região (push-in / reframe)",
+      "what": "Câmera 2D que enquadra um retângulo com margem e interpola zoom em escala logarítmica (zoom percebido uniforme).",
+      "when": "Levar o olho de um todo para um detalhe e voltar; reenquadrar quando algo novo entra.",
+      "limits": "Zoom sobre bitmap amplia pixels: acima de ~2× numa gravação 1080p a UI perde nitidez; prefira desenhar texto nítido por cima (rectToScreen).",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "margin": "fração de folga",
+        "e": "easing do trecho"
+      },
+      "example": "const cam = cameraTrack([{ t: 0, cam: focusRect([0,0,W,H], W, H, 0) }, { t: cue('timeline'), cam: focusRect([120,620,900,260], W, H), e: [.65,0,.35,1] }], t);",
+      "combines": [
+        "real-media.face-safe-framing",
+        "motion.spring-retarget"
+      ],
+      "provenance": "creative-kit/1 (original)"
+    },
+    {
+      "id": "camera.dolly-orbit-3d",
+      "category": "camera",
+      "name": "Dolly, pan e órbita 3D",
+      "what": "Câmera Three.js com keyframes de posição/alvo/FOV (cameraRig de creative/stage) ou pinhole em Canvas (camera3d/project).",
+      "when": "Quando a ideia é espacial de verdade (camadas de um sistema, objetos em mesa); revelar escala ao recuar.",
+      "limits": "3D só quando acrescenta sentido. Sob SwiftShader custa 40–1500 ms/quadro; sombras 2048² dominam. Use quality:'draft' para testar.",
+      "cost": "alto (Three.js) / baixo (pinhole em Canvas)",
+      "requires": [
+        "three",
+        "creative/stage"
+      ],
+      "params": {
+        "keys": "[{t,pos,look,fov}]",
+        "drift": "deriva determinística"
+      },
+      "example": "const rig = cameraRig(stage.camera, [{ t: 0, pos: [0,7,12], look: [0,.6,0] }, { t: 4, pos: [3,4,7], look: [1,.8,0], fov: 24 }]);\nwindow.__creativeRender = t => { rig(t); stage.render(); };",
+      "combines": [
+        "space.parallax-layers"
+      ],
+      "provenance": "stage-kit/1 (original, APIs públicas Three.js)"
+    },
+    {
+      "id": "space.parallax-layers",
+      "category": "space",
+      "name": "Camadas em profundidade (parallax)",
+      "what": "Cada camada recebe a câmera reduzida pela sua profundidade: fundo move menos, primeiro plano mais; com depthBlur o foco fica onde importa.",
+      "when": "Dar volume a cenas 2D sem 3D; separar texto (plano 1) da evidência (plano 1,6) e de textura (plano 4).",
+      "limits": "Blur por camada exige canvas em CPU (canvas2d) e custa por pixel; use poucos planos borrados.",
+      "cost": "médio com blur, baixo sem",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "depth": ">1 longe, <1 perto",
+        "anchor": "ponto onde todas as camadas coincidem"
+      },
+      "example": "for (const L of layers) { ctx.save(); applyCamera(ctx, parallax(cam, L.depth, home), W, H); ctx.filter = `blur(${depthBlur(L.depth, focus)}px)`; L.draw(ctx, t); ctx.restore(); }",
+      "combines": [
+        "camera.follow-object",
+        "look.light-and-shadow"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "transform.node-tree",
+      "category": "transform",
+      "name": "Hierarquia de objetos (árvore de nós)",
+      "what": "Objetos compostos (cartão + ícone + rótulo) como nós com x/y/rotação/escala/opacidade/recorte herdados; qualquer propriedade pode ser função de t; locate() dá a posição de qualquer nó no mundo.",
+      "when": "Sempre que um conjunto se move junto, ou quando outro elemento (câmera, seta, rótulo) precisa seguir um objeto.",
+      "limits": "Canvas 2D apenas. Muitos nós com clip/filter custam; desenhe texto longo com layoutText em vez de um nó por letra.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "x,y,rotation,scale,origin,opacity,clip,draw,visible,blend": "valores ou funções (t, node)"
+      },
+      "example": "const card = node({ id: 'card', x: u => lerp(200, 900, win(u, 1, .8)), scale: u => overshoot(win(u, 1, .6)), draw: c => { c.fillStyle = '#fff'; c.beginPath(); roundRectPath(c, [-160,-90,320,180,18]); c.fill(); } }, [node({ id: 'tag', y: -130, draw: c => c.fillText('corta', 0, 0) })]);\ndrawTree(ctx, card, t); const p = locate(card, 'tag', t);",
+      "combines": [
+        "camera.follow-object",
+        "transform.morph-shape",
+        "continuity.persistent-object"
+      ],
+      "provenance": "original; conceito de Node/transformações herdadas estudado em Motion Canvas (MIT)"
+    },
+    {
+      "id": "transform.morph-shape",
+      "category": "transform",
+      "name": "Morph de forma e de moldura",
+      "what": "morph() interpola polígonos reamostrados e alinhados; boxMix() interpola caixas arredondadas [x,y,w,h,r] — um ponto vira cartão, um cartão vira a tela da evidência.",
+      "when": "Uma ideia vira outra (uma etapa se torna o produto; um marcador se torna a janela da gravação). Mostra causalidade sem corte.",
+      "limits": "Formas muito diferentes (glifos, SVG com buracos) torcem: use cross-fade ou boxMix. Reamostragem n=96 é barata, mas não para centenas de formas por quadro.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "n": "pontos de reamostragem",
+        "k": "progresso 0..1"
+      },
+      "example": "ctx.beginPath(); polyPath(ctx, morph(circlePoints(cx, cy, 14), rectPoints(card), k)); ctx.fill();\nconst frame = boxMix([cx-14, cy-14, 28, 28, 14], [80, 60, 1120, 630, 24], k); clipBox(ctx, frame);",
+      "combines": [
+        "reveal.mask-wipe-iris",
+        "real-media.ui-inside-composition",
+        "continuity.persistent-object"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "typography.kinetic-layout",
+      "category": "typography",
+      "name": "Tipografia cinética medida",
+      "what": "layoutText mede e quebra o texto (tracking, alinhamento); fitText escolhe o maior tamanho que cabe; drawText anima por palavra, linha ou caractere (subir por trás da linha com mask, escala, rotação, tracking que fecha, blur), com instantes da fala e estilo por palavra.",
+      "when": "Frases que precisam de hierarquia (uma palavra pesa mais), entradas sincronizadas à fala, títulos que ocupam o quadro com propósito.",
+      "limits": "Canvas só; blur por palavra custa — use em poucas palavras. Não transcreva a fala inteira: parafraseie e respeite readTime/hold.",
+      "cost": "baixo a médio",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "unit": "word|line|char",
+        "from": "{x,y,opacity,scale,rotate,blur,tracking}",
+        "mask": "revelação por recorte",
+        "times": "speechTimes(texto)",
+        "style": "(palavra,k,t)→{color,scale,opacity,y}"
+      },
+      "example": "const L = fitText(ctx, 'menos efeito, mais motivo', [W*.7, H*.4], { weight: 800, tracking: -.02 });\nconst boxes = drawText(ctx, L, t, { x: W*.15, y: H*.3, times: speechTimes('menos efeito mais motivo'), mask: true, from: { y: 1, tracking: .15 }, style: w => w.text === 'motivo' ? { color: '#f2a541' } : null });",
+      "combines": [
+        "av-sync.anchor-states",
+        "composition.scale-hierarchy",
+        "typography.text-on-path"
+      ],
+      "provenance": "original; gramática 'palavra entra quando é dita / portadora + cauda' estudada em Herk MOTION_PHILOSOPHY (MIT)"
+    },
+    {
+      "id": "typography.text-on-path",
+      "category": "typography",
+      "name": "Texto acompanhando um caminho",
+      "what": "Caracteres posicionados e orientados ao longo de uma polilinha, revelados progressivamente.",
+      "when": "Rótulo que corre junto de uma linha/fluxo, nome que segue um percurso.",
+      "limits": "Curvas fechadas demais sobrepõem letras; leitura cai com rotação > 30°.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "k": "fração revelada",
+        "offset": "px desde o início"
+      },
+      "example": "textOnPath(ctx, 'palavra por palavra', cubicPoints(a, b, c, d), win(t, 2, 1.2), { size: 34 });",
+      "combines": [
+        "transform.morph-shape",
+        "reveal.progressive-stroke"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "reveal.mask-wipe-iris",
+      "category": "reveal",
+      "name": "Revelação por máscara (varredura, íris, caixa)",
+      "what": "wipe() varre um retângulo em qualquer ângulo; iris() abre um círculo; clipBox() recorta numa moldura que pode estar se transformando.",
+      "when": "Mostrar evidência real a partir de um ponto da explicação; trocar de ideia mantendo o olhar no mesmo lugar.",
+      "limits": "Chame dentro de save()/restore(). Bordas duras: para suavizar, desenhe um traço/brilho na borda da máscara.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "angle": "graus",
+        "k": "0..1"
+      },
+      "example": "ctx.save(); iris(ctx, nodeX, nodeY, win(t, cue('timeline'), .7, 'inOutCubic'), Math.hypot(W, H)); drawMedia(ctx, video, src, [0,0,W,H]); ctx.restore();",
+      "combines": [
+        "transform.morph-shape",
+        "real-media.ui-inside-composition"
+      ],
+      "provenance": "original; revelações de UI estudadas em blocos HyperFrames (Apache-2.0), sem código copiado"
+    },
+    {
+      "id": "reveal.progressive-stroke",
+      "category": "reveal",
+      "name": "Traço progressivo",
+      "what": "strokePartial (Canvas) e drawSvgPath (SVG) desenham a fração k de um caminho; pathAt dá a ponta para prender câmera, brilho ou rótulo.",
+      "when": "Conexões, linhas de tempo, setas e sublinhados que crescem com a fala.",
+      "limits": "Uma linha que cresce sozinha num fundo vazio é a solução 'funcional' — dê consequência ao que ela conecta.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "k": "fração"
+      },
+      "example": "const tip = strokePartial(ctx, pts, win(t, 0, 3, 'inOutSine')); if (tip) glow(ctx, c => { c.beginPath(); c.arc(...tip, 6, 0, 7); c.fill(); });",
+      "combines": [
+        "camera.follow-object",
+        "typography.text-on-path"
+      ],
+      "provenance": "creative-kit/1 (original)"
+    },
+    {
+      "id": "continuity.persistent-object",
+      "category": "continuity",
+      "name": "Objeto persistente que muda de papel",
+      "what": "O mesmo objeto atravessa planos (creative_world: objetos com roles e state ancorados na fala; stateAt/roleOf no kit) e muda de significado em vez de ser substituído.",
+      "when": "Explicações em etapas, callbacks e fechamentos: o espectador reconhece o objeto e acompanha a evolução.",
+      "limits": "Mudar a fonte compartilhada re-renderiza todos os planos; corrija por statePatch quando possível.",
+      "cost": "baixo por quadro; custo de render por plano",
+      "requires": [
+        "creative/kit",
+        "creative_world"
+      ],
+      "params": {
+        "state": "[{at:{quote}, ...props}]",
+        "roles": "[{at, meaning}]"
+      },
+      "example": "const s = stateAt(world().state.process, worldTime(t)); // { step: 2.4, highlight: 'corta' }",
+      "combines": [
+        "transform.morph-shape",
+        "transform.node-tree",
+        "av-sync.anchor-states"
+      ],
+      "provenance": "creative-world (original)"
+    },
+    {
+      "id": "transition.spatial-move",
+      "category": "transition",
+      "name": "Transição espacial (a ideia seguinte está ao lado)",
+      "what": "Em vez de cortar, a câmera viaja para a próxima região do mesmo mundo (cameraTrack/springTrack de câmera); o motion blur proporcional à velocidade esconde o deslocamento.",
+      "when": "Ideias ligadas (causa → efeito, etapa → resultado). Para mudança de assunto, prefira corte seco.",
+      "limits": "Viagens longas cansam: 0,5–0,9 s; mantenha um elemento de referência visível durante a viagem.",
+      "cost": "baixo (blur: médio)",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "e": "curva (ex. [.7,0,.2,1])",
+        "motionBlur": "limiar/intensidade"
+      },
+      "example": "const camAt = u => cameraTrack(keys, u); const cam = camAt(t); const blur = motionBlur(speed(u => [camAt(u).x, camAt(u).y], t) * cam.zoom);",
+      "combines": [
+        "camera.follow-object",
+        "motion.overlap-follow-through"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "transition.match-shape",
+      "category": "transition",
+      "name": "Match de forma entre ideias",
+      "what": "Um elemento da cena A vira o elemento-moldura da cena B (boxMix/morph + iris/clipBox): o olhar não precisa procurar.",
+      "when": "Da explicação abstrata para a evidência real (nó → janela da gravação) e de volta.",
+      "limits": "Exige que os dois estados compartilhem posição/forma plausível; caso contrário parece truque.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {},
+      "example": "const k = win(t, cue('timeline'), .8, [.7,0,.2,1]); const f = boxMix(nodeBox, screenBox, k); ctx.save(); clipBox(ctx, f); drawMedia(ctx, video, src, f); ctx.restore();",
+      "combines": [
+        "transform.morph-shape",
+        "real-media.ui-inside-composition"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "composition.scale-hierarchy",
+      "category": "composition",
+      "name": "Hierarquia por escala e ocupação",
+      "what": "Um elemento dominante (40–70% da largura) e os demais subordinados; contraste de escala ≥ 3× entre herói e apoio; vazio usado como respiro deliberado, não como sobra.",
+      "when": "Sempre. A revisão (creative_review observe/framing) mede ocupação e acusa EMPTY_FRAME/SMALL_SUBJECT: confirme nos quadros.",
+      "limits": "Aumentar fonte não é hierarquia; contraste de tamanho, peso, cor e posição juntos.",
+      "cost": "nenhum",
+      "requires": [],
+      "params": {},
+      "example": "// herói: fitText(ctx, 'corta', [W*.55, H*.35]); apoio: size ≈ herói/3, muted; um único acento de cor",
+      "combines": [
+        "typography.kinetic-layout",
+        "space.parallax-layers"
+      ],
+      "provenance": "princípio de design; leitura do benchmark (docs/CREATIVE_STUDIO_BENCHMARK_EDITING.md)"
+    },
+    {
+      "id": "composition.attention-path",
+      "category": "composition",
+      "name": "Caminho do olhar",
+      "what": "Uma novidade por vez, sempre perto de onde o olho já está (o próximo item nasce do anterior); o que já foi dito recua (opacidade/escala/profundidade).",
+      "when": "Listas, processos e comparações.",
+      "limits": "Recuar demais apaga contexto; mantenha os itens antigos legíveis se forem retomados.",
+      "cost": "nenhum",
+      "requires": [],
+      "params": {},
+      "example": "style: (w, k, t) => t > nextCue ? { opacity: .35 } : null",
+      "combines": [
+        "typography.kinetic-layout",
+        "camera.follow-object"
+      ],
+      "provenance": "princípio de design"
+    },
+    {
+      "id": "real-media.ui-inside-composition",
+      "category": "real-media",
+      "name": "Gravação real dentro da composição",
+      "what": "A gravação (asset MP4 declarado) é desenhada como objeto da cena: recortada no trecho certo (drawMedia src), numa moldura que pode se transformar, inclinar (perspectiva CSS/3D) ou receber camadas nítidas por cima.",
+      "when": "Mostrar evidência real com legibilidade: em vez de zoom cego na tela inteira, recortar a região medida e apresentá-la grande, com contexto mínimo.",
+      "limits": "Um <video> por gravação basta para vários recortes (uma decodificação por quadro). Mantenha o <video> visível atrás do canvas (display:none impede o quadro apresentado). Seek por quadro custa conforme o GOP da gravação. Ampliação > 2× perde nitidez: anote com tipografia própria em vez de ampliar mais. Não recrie a interface: mostre a real.",
+      "cost": "médio (decodificação por quadro)",
+      "requires": [
+        "assets: MP4/WebM do projeto",
+        "creative/kit"
+      ],
+      "params": {
+        "src": "[sx,sy,sw,sh] px da fonte",
+        "dst": "[x,y,w,h,r]"
+      },
+      "example": "<video id=\"rec\" src=\"asset:rec\" muted data-media-start=\"35.47\" style=\"position:absolute;inset:0;width:100%;height:100%;z-index:0\"></video>\n<canvas id=\"c\" width=\"1920\" height=\"1080\" style=\"position:absolute;inset:0;z-index:1\"></canvas>\n// o worker posiciona o <video> em t ANTES de __creativeRender: drawMedia desenha o quadro certo\nwindow.__creativeRender = t => { const x = ctx.frame(); drawMedia(x, rec, [52, 300, 265, 160], [120, 240, 620, 374, 18]); drawMedia(x, rec, [440, 57, 1040, 585], [800, 120, 1000, 562, 18]); };",
+      "combines": [
+        "real-media.face-safe-framing",
+        "transition.match-shape",
+        "reveal.mask-wipe-iris"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "real-media.face-safe-framing",
+      "category": "real-media",
+      "name": "Enquadramento que não corta rostos",
+      "what": "Regiões medidas (rostos MediaPipe, blocos de texto/UI, área de conteúdo) chegam por sync.regions (context().regions) ou creative_review action=regions; frameRegions escolhe o recorte que contém o que importa e deixa cada rosto inteiro dentro ou inteiro fora.",
+      "when": "Punch-ins e reframes em gravações com apresentador ou UI.",
+      "limits": "Detector de rosto amostra a 1–2 fps e pode falhar em perfil/oclusão; detecção de texto é por contraste (sem OCR): mede onde há texto e a altura das linhas, não o que está escrito. Confirme nos quadros (creative_review framing).",
+      "cost": "análise ~1–3 s por dezena de amostras (cache por mídia)",
+      "requires": [
+        "modelo de rosto instalado (presenter_depth install-models)"
+      ],
+      "params": {
+        "keep": "regiões obrigatórias",
+        "avoid": "rostos",
+        "aspect": "proporção",
+        "maxZoom": "limite de ampliação"
+      },
+      "example": "const R = regionsAt('rec.mp4', srcT); const f = frameRegions(R, { keep: [R.text[0]], avoid: R.faces, maxZoom: 2 }); const cam = cameraForRect(f.rect, W, H);",
+      "combines": [
+        "camera.frame-region",
+        "real-media.ui-inside-composition"
+      ],
+      "provenance": "original; MediaPipe Tasks (Apache-2.0) já integrado"
+    },
+    {
+      "id": "av-sync.anchor-states",
+      "category": "av-sync",
+      "name": "Estados ancorados na fala",
+      "what": "cue/cueSpan/speechTimes dão instantes da fala editada (sync); sequence() organiza passos a partir desses instantes com overlap.",
+      "when": "Toda mudança de estado que explica algo dito. A imagem pode antecipar 0–0,2 s.",
+      "limits": "Âncoras não encontradas devolvem fallback: confira creative_world anchors / syncState antes de aprovar.",
+      "cost": "nenhum",
+      "requires": [
+        "sync na criação"
+      ],
+      "params": {
+        "nth": "ocorrência (base 0)",
+        "after": "procurar depois de"
+      },
+      "example": "const S = sequence([['line', .9, { at: cue('quatro etapas') - .15 }], ['n1', .6, { at: cue('transcreve') }], ['n2', .6, { at: cue('corta') }]]);",
+      "combines": [
+        "typography.kinetic-layout",
+        "continuity.persistent-object"
+      ],
+      "provenance": "creative-kit/1 + 2 (original)"
+    },
+    {
+      "id": "motion.spring-retarget",
+      "category": "motion",
+      "name": "Mola que muda de alvo sem tranco",
+      "what": "springTrack: o valor persegue alvos que mudam no tempo com velocidade contínua (superposição exata de degraus filtrados).",
+      "when": "Câmera, indicador ou objeto que é 'puxado' para cada novo item dito; listas em que o foco salta de item em item.",
+      "limits": "Amortecimento baixo vira desenho animado; damping 18–26 para movimentos sérios.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "stiffness": "rigidez",
+        "damping": "amortecimento",
+        "mass": "massa"
+      },
+      "example": "const y = springTrack([[0, 200], [cue('corta'), 420], [cue('planeja'), 640]], t, { stiffness: 120, damping: 20 });",
+      "combines": [
+        "camera.follow-object",
+        "composition.attention-path"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "motion.anticipation-overshoot",
+      "category": "motion",
+      "name": "Antecipação e overshoot",
+      "what": "anticipate() recua antes de avançar; overshoot(k, s) passa do ponto e assenta.",
+      "when": "Dar peso a um elemento-chave (o herói da frase), não a todos.",
+      "limits": "Em excesso parece desenho animado; nunca em texto longo.",
+      "cost": "nenhum",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "amount": "recuo",
+        "s": "força do overshoot"
+      },
+      "example": "const s = lerp(.6, 1, overshoot(win(t, at, .55, 'linear'), 1.2));",
+      "combines": [
+        "transform.node-tree"
+      ],
+      "provenance": "original"
+    },
+    {
+      "id": "motion.overlap-follow-through",
+      "category": "motion",
+      "name": "Sobreposição e follow-through",
+      "what": "sequence() com overlap e stagger(from: center|edges) fazem partes de um conjunto chegarem em tempos próximos mas diferentes; o 'resto' do objeto assenta depois do corpo.",
+      "when": "Grupos que entram, painéis que se montam, rótulos que chegam depois do objeto (follow com lag).",
+      "limits": "Offsets curtos (0,04–0,12 s) leem como um gesto; longos leem como lista.",
+      "cost": "nenhum",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "overlap": "s",
+        "each/span": "s",
+        "from": "ordem"
+      },
+      "example": "items.forEach((it, i) => it.k = win(t, stagger(i, items.length, { at: 2, span: .35, from: 'center' }), .5));",
+      "combines": [
+        "transform.node-tree",
+        "typography.kinetic-layout"
+      ],
+      "provenance": "original; cascatas curtas observadas nos blocos HyperFrames (Apache-2.0)"
+    },
+    {
+      "id": "motion.velocity-blur",
+      "category": "motion",
+      "name": "Motion blur proporcional à velocidade",
+      "what": "speed() mede a velocidade de qualquer trilha; motionBlur() converte em px de blur acima de um limiar.",
+      "when": "Viagens de câmera e entradas rápidas; quase nunca em texto que precisa ser lido.",
+      "limits": "ctx.filter blur exige canvas2d (CPU) para determinismo; custo por pixel.",
+      "cost": "médio",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "threshold": "px/s",
+        "k": "ganho",
+        "max": "px"
+      },
+      "example": "ctx.filter = `blur(${motionBlur(speed(u => [camAt(u).x, camAt(u).y], t))}px)`;",
+      "combines": [
+        "transition.spatial-move"
+      ],
+      "provenance": "creative-kit/1 (original)"
+    },
+    {
+      "id": "look.light-and-shadow",
+      "category": "look",
+      "name": "Luz, sombra e textura moderadas",
+      "what": "lightPool (luz suave direcionando o olhar), shadowed (elevação de cartões), glow (brilho controlado, passes), vignette, grain determinístico.",
+      "when": "Separar planos e dar acabamento. Uma fonte de luz coerente por cena.",
+      "limits": "Glow em tudo vira ruído; shadowBlur grande custa por pixel. Grain usa overlay: confira contraste do texto.",
+      "cost": "baixo a médio",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "strength/blur/passes": "intensidade"
+      },
+      "example": "lightPool(ctx, W, H, { x: focusX, y: focusY, strength: .07 }); shadowed(ctx, c => { c.beginPath(); roundRectPath(c, card); c.fill(); }); vignette(ctx, W, H, { strength: .4 }); grain(ctx, W, H, Math.round(t * 30));",
+      "combines": [
+        "space.parallax-layers",
+        "composition.scale-hierarchy"
+      ],
+      "provenance": "original; princípio 'luz conduz o olhar' estudado em Herk MOTION_PHILOSOPHY (MIT)"
+    },
+    {
+      "id": "look.waapi-dom",
+      "category": "look",
+      "name": "DOM/SVG com WAAPI ou transform calculado",
+      "what": "Para layouts com CSS (grid, fontes, SVG vetorial nítido), anime com Web Animations (adaptador HF no worker) ou escreva transform/opacity a partir de t em __creativeRender. cameraCSS aplica a câmera 2D a um contêiner.",
+      "when": "Diagramas vetoriais, UI recriada só como desenho explicativo (nunca como falsa evidência), texto com hifenização/fontes complexas.",
+      "limits": "filter/backdrop-filter CSS sob o compositor de software pode variar: prefira Canvas para blur. Evite GSAP em integrações novas (licença).",
+      "cost": "baixo a médio",
+      "requires": [
+        "WAAPI (nativo)"
+      ],
+      "params": {},
+      "example": "stage.style.transform = cameraCSS(cam, W, H); splitWords(h1); animateWords(spans, t, { times });",
+      "combines": [
+        "typography.kinetic-layout",
+        "camera.frame-region"
+      ],
+      "provenance": "adaptador WAAPI HyperFrames (Apache-2.0, já integrado) + kit original"
+    }
+  ],
+  "rejected": [
+    {
+      "what": "Runtime Motion Canvas (geradores, signals, Vite)",
+      "why": "Segundo toolchain/bundle e seek por replay de geradores; os conceitos úteis (nós, câmera, flow, mola) foram reimplementados como funções puras de t."
+    },
+    {
+      "what": "Código/cenas/assets de motion3js",
+      "why": "Snapshot sem licença: só lições técnicas (determinismo, captura) foram usadas, sem código."
+    },
+    {
+      "what": "Kit, referências, sons e documentação do Motion Graphics MAX",
+      "why": "Licença proprietária proíbe redistribuição de kit modificado, docs e sons e uso de sons para treino. Nada foi copiado; só o fluxo geral 'style frames antes do render' foi observado."
+    },
+    {
+      "what": "Shaders de transição HyperFrames como pacote",
+      "why": "Dependem do runtime HF/WebGL de página inteira; sob SwiftShader o custo por quadro é alto e o ganho narrativo é baixo. Revisitar com GPU no sandbox."
+    }
+  ]
+}

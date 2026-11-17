@@ -99,10 +99,10 @@ class CreativeEngine {
       security: { chromiumSandbox: true, opaqueOrigin: true, network: 'declared local assets and pinned runtime modules only; connect-src none', nativeIPC: false, memoryMiB: 1536, cpuPercent: 50, processes: 20, deadlineSeconds: 600, supportedPlatforms: ['win32'], missingIsolation: 'execution blocked' },
       contract: {
         version: 'creative-composition/1', render: '__creativeRender(t,params), WAAPI, paused __timelines; hf-seek waitUntil supported',
-        libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'))).slice(0, 12)}`, 'creative/kit': `creative-kit/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
+        libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'))).slice(0, 12)}`, 'creative/kit': `creative-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, 'creative/media-frames': `media-frames/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/media-frames.js')) + fs.readFileSync(path.join(__dirname, 'media-frame-source.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
         adapters: Object.values(adapters.ADAPTERS), embeddedAudio: 'Use canonical audio tracks', maxDurationSeconds: 120, maxFps: 240,
-        context: 'window.__creativeContext = { timelineStart, timeOffset, duration, fps, words:[{text,start,end}] (tempo local), envelope:{fps,data(base64 u8)}, markers:[{label,time}] } — preenchido por sync na criação/atualização',
-        kit: "import { ... } from 'creative/kit' — easing/bezier/spring, trilhas de keyframes, cue('palavra'), envelope, câmera 2D (foco em retângulo) e 3D (pinhole), revelação de palavras, traços progressivos",
+        context: 'window.__creativeContext = { timelineStart, timeOffset, duration, fps, words:[{text,start,end}] (tempo local), envelope:{fps,data(base64 u8)}, markers:[{label,time}], tracks:{id:{mediaName,samples:[[t,x,y,w,h,conf]]}} (sync.tracks) } — preenchido por sync na criação/atualização',
+        kit: "import { ... } from 'creative/kit' — easing/bezier/spring, trilhas de keyframes, cue('palavra'), envelope, câmera 2D (foco em retângulo) e 3D (pinhole), revelação de palavras, traços progressivos; kit 2: springTrack/follow/followCamera, sequence/stagger com overlap, árvore de nós (node/drawTree/locate), parallax/toScreen/depthBlur, wipe/iris/clipBox, morph/boxMix/pathAt, layoutText/fitText/drawText/textOnPath, glow/shadowed/lightPool/vignette/grain, drawMedia/frameRegions/regionsAt (sync.regions), cueSpan/speechTimes. Técnicas com exemplos: creative_catalog action=techniques",
         rendering: { chunkSeconds: `adaptativo: ${CHUNK_SECONDS}–8 s (≈ 2 blocos por faixa); chunkSeconds força`, parallelDefault: defaultParallel(), parallelMemoryCap: '1 faixa por 1,6 GiB livres', parallelHeavyCap: 'até 2 faixas quando o último render desta composição mediu ≥ 250 ms/quadro (CPU já saturada); parallel explícito ignora', draft: 'quality=draft: metade da largura e metade do FPS, só para revisão; nunca é anexado' }
       },
       limitations: ['Catalog drafts require actual rendered evidence and agent visual approval before insertion.', 'Source and parameters remain editable; rendered timeline assets do not expose individual objects.', 'GSAP license for visual authoring has not been cleared; professional integrations use WAAPI.', 'Motion Canvas and proprietary MAX are not bundled execution engines.']
@@ -284,6 +284,24 @@ class CreativeEngine {
     ctx.mediaFingerprints = {};
     for (const x of sources) if (x.name && !ctx.mediaFingerprints[x.name]) { try { ctx.mediaFingerprints[x.name] = mediaService.fingerprintOf(pid, x.name, { strong: Boolean(strong) }); } catch { ctx.mediaFingerprints[x.name] = null; } }
     if (sync.envelope && sources.length && !light) ctx.envelope = { fps: fpsEnv, data: this.envelope(sources, spec.duration, fpsEnv) };
+    // regiões medidas (rostos, linhas de texto, conteúdo) de mídias de origem: regionsAt()/frameRegions() no kit
+    if (Array.isArray(sync.regions) && sync.regions.length) {
+      ctx.sync.regions = sync.regions.slice(0, 4).map(r => Object.fromEntries(Object.entries({ mediaName: String(r.mediaName || ''), times: Array.isArray(r.times) ? r.times.slice(0, 60).map(Number).filter(Number.isFinite) : undefined, start: r.times ? undefined : Number(r.start ?? 0), end: r.times ? undefined : (r.end !== undefined ? Number(r.end) : undefined), every: r.times ? undefined : Number(r.every || 2) }).filter(([, v]) => v !== undefined)));
+      if (!light) {
+        const { visualFraming } = require('./visual-framing');
+        ctx.regions = {};
+        for (const r of ctx.sync.regions) { const out = await visualFraming.regions(pid, { ...r, sheet: false }); ctx.regions[r.mediaName] = { width: out.width, height: out.height, samples: out.samples.map(s => ({ t: s.t, faces: (s.faces || []).map(f => f.slice(0, 4)), facesMeasured: s.faces !== null, text: s.text.slice(0, 40), content: s.content })) }; }
+      }
+    }
+    // caminhos rastreados no material filmado (media_semantics track): trackAt(id, srcTime) no kit
+    if (Array.isArray(sync.tracks) && sync.tracks.length) {
+      ctx.sync.tracks = sync.tracks.slice(0, 8).map(t => String(typeof t === 'string' ? t : t?.id || '').replace(/[^\w-]/g, '').slice(0, 40)).filter(Boolean);
+      if (!light) {
+        const { motionTrack } = require('./motion-track');
+        ctx.tracks = {};
+        for (const id of ctx.sync.tracks) { const t = motionTrack.load(pid, id); if (!t) fail('TRACK_NOT_FOUND', `Rastreamento ${id} não existe (media_semantics action=track)`); ctx.tracks[id] = { mediaName: t.mediaName, label: t.label, validFrom: t.summary.validFrom, validTo: t.summary.validTo, samples: t.samples.filter(p => !p.weak).map(p => [p.t, p.x, p.y, p.w, p.h, p.conf]) }; }
+      }
+    }
     return ctx;
   }
   /** Data dos arquivos de transcrição das mídias ouvidas: correções de transcrição não mudam a revisão da timeline. */
@@ -491,7 +509,7 @@ class CreativeEngine {
     }
     const html = this.source(pid, id);
     if (compositionHash(spec, html) !== spec.sourceHash) fail('SOURCE_CHANGED', 'Composition source changed outside the editor. Save a new version and review it before rendering.', 409);
-    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(draft ? { draft: true } : {}), worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))), adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))), libraries: this.capabilities().contract.libraries }));
+    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(draft ? { draft: true } : {}), ...(opts.mediaFrames === true ? { mediaFrames: true } : {}), worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))), adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))), libraries: this.capabilities().contract.libraries }));
     const key = keyOf(start, end, opts.stillsOnly);
     const renderSpec = draft ? { ...spec, fps: spec.fps / 2, fpsRate: spec.fpsRate ? { num: spec.fpsRate.num, den: spec.fpsRate.den * 2 } : undefined } : spec;
     const dir = path.join(compDir(pid, id), 'cache', key); fs.mkdirSync(dir, { recursive: true });
@@ -511,7 +529,10 @@ class CreativeEngine {
     this.jobs.set(jobId, job);
     this.persistJob(job);
     const requestFile = path.join(dir, 'request.json');
-    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: getToolCapabilities().ffmpeg.path, width, draft };
+    // mediaFrames: vídeos das composições decodificados sequencialmente (FFmpeg) em vez de seek por quadro; a
+    // equivalência com o seek é conferida em cada bloco e, se falhar, o bloco volta ao seek. Experimental: só com mediaFrames=true (padrão desligado; instável sob o Job de memória, ganho medido insuficiente).
+    const tools = getToolCapabilities();
+    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('./storage').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft };
     // um worker isolado (Job do Windows) por intervalo; o resultado só vale se o processo terminar ok
     const runWorker = (reqFile, resFile) => new Promise((resolve, reject) => {
       const child = spawn(supervisorPath(), [process.execPath, path.join(__dirname, 'creative-render-worker.js'), reqFile], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });

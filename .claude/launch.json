@@ -17,6 +17,51 @@
         "server.js"
       ],
       "port": 4188
+    },
+    {
+      "name": "creative-studio-direction-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=C:/Users/cauam/AppData/Local/Temp/claude/4efdbd932211ba4f/a2a32854-c3bf-4195-8d63-4793922b8426/scratchpad/dir-qa.env",
+        "server.js"
+      ],
+      "port": 4189
+    },
+    {
+      "name": "creative-studio-modern",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/modernization/test.env",
+        "server.js"
+      ],
+      "port": 4190
+    },
+    {
+      "name": "creative-studio-autodirector-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/autodirector/proof/qa.env",
+        "server.js"
+      ],
+      "port": 4191
+    },
+    {
+      "name": "creative-studio-cinematic-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/cinematic/production/qa.env",
+        "server.js"
+      ],
+      "port": 4192
+    },
+    {
+      "name": "creative-studio-visual-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/visual-intelligence/qa.env",
+        "server.js"
+      ],
+      "port": 4193
     }
   ]
 }

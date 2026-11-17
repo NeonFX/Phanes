@@ -302,7 +302,7 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport 
     }
 
     case 'audio_balance': {
-      const r = await require('../../core/audio-balance').balance(pid, { preset: args.preset, voiceLufs: args.voiceLufs, music: args.music, effects: args.effects, master: args.master, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision, client: clientName, transport });
+      const r = await require('../../core/audio-balance').balance(pid, { preset: args.preset, treatVoice: args.treatVoice, voiceLufs: args.voiceLufs, music: args.music, effects: args.effects, master: args.master, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision, client: clientName, transport });
       return r;
     }
 

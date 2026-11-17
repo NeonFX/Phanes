@@ -29,6 +29,9 @@ function loadCanvas() {
 const IMAGE_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 const even = n => Math.max(2, Math.round(n / 2) * 2);
 
+// Quadros decodificados que cada processo FFmpeg pode adiantar antes da contrapressão.
+const READ_AHEAD = Math.max(2, Math.min(16, Number(process.env.CREATIVE_STUDIO_EXPORT_READAHEAD) || 3));
+
 /** Lê quadros RGBA crus de um processo FFmpeg com contrapressão. */
 class RawVideoDecoder {
   constructor({ file, startSource, fps, width, height }) {
@@ -59,7 +62,7 @@ class RawVideoDecoder {
     this.proc.stdout.on('data', chunk => {
       this.chunks.push(chunk);
       this.buffered += chunk.length;
-      if (this.buffered > this.frameSize * 3) this.proc.stdout.pause();
+      if (this.buffered > this.frameSize * READ_AHEAD) this.proc.stdout.pause();
       this.wake();
     });
     const finish = () => { this.ended = true; this.wake(); };
@@ -93,7 +96,7 @@ class RawVideoDecoder {
       }
     }
     this.buffered -= this.frameSize;
-    if (this.buffered < this.frameSize * 2 && this.proc.stdout.isPaused()) this.proc.stdout.resume();
+    if (this.buffered < this.frameSize * (READ_AHEAD - 1) && this.proc.stdout.isPaused()) this.proc.stdout.resume();
     return out;
   }
 
@@ -131,14 +134,40 @@ class RawVideoDecoder {
 
 /** Fornece os quadros de origem (vídeo/imagem) que o compositor pede. */
 class FrameSource {
-  constructor(projectId, timeline, { width, height, fps }) {
+  constructor(projectId, timeline, { width, height, fps, prefetch }) {
     this.projectId = projectId;
     this.timeline = timeline;
-    this.out = { width, height, fps };
+    this.out = { width, height, fps, prefetch };
     this.decoders = new Map();
     this.images = new Map();
     this.current = new Map();
     this.files = new Map();
+    this.started = 0;
+    this.prefetched = 0;
+    this.upcoming = new Set();
+    this.visualTracks = new Set((timeline.tracks || []).filter(tr => tr.type !== 'audio' && !tr.hidden).map(tr => tr.id));
+  }
+
+  /**
+   * Abre antes o decodificador dos clipes que entram em breve. Sem isso, cada corte espera o FFmpeg
+   * abrir o arquivo, buscar o ponto e decodificar o primeiro quadro (centenas de ms por corte),
+   * enquanto o quadro anterior já estava pronto. O decodificador adiantado preenche só o buffer
+   * limitado (3 quadros) e fica parado pela contrapressão até o clipe entrar.
+   */
+  prefetch(t, lookahead = 1.0) {
+    for (const clip of this.timeline.clips || []) {
+      const ahead = clip.start - t;
+      if (ahead <= 0 || ahead > lookahead) continue;
+      if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption' || clip.type === 'audio' || clip.disabled) continue;
+      if (!this.visualTracks.has(clip.trackId) || IMAGE_RE.test(clip.mediaName) || this.decoders.has(clip.id)) continue;
+      const file = this.resolve(clip.mediaName);
+      if (!file) continue;
+      const st = compositor.sourceTime(clip, 0);
+      this.decoders.set(clip.id, new RawVideoDecoder({ file, startSource: st, fps: this.out.fps, ...this.decodeSize(clip) }));
+      this.upcoming.add(clip.id);
+      this.started++;
+      this.prefetched++;
+    }
   }
 
   resolve(mediaName) {
@@ -164,8 +193,9 @@ class FrameSource {
     return { width: even(sw * f), height: even(sh * f) };
   }
 
-  async prepare(layers) {
+  async prepare(layers, t = null) {
     this.current.clear();
+    if (t !== null && this.out.prefetch !== false) this.prefetch(t);
     const needed = new Set();
     for (const layer of layers) {
       const clip = layer.clip;
@@ -191,12 +221,20 @@ class FrameSource {
         const size = this.decodeSize(clip);
         dec = new RawVideoDecoder({ file, startSource: st, fps: this.out.fps, ...size });
         this.decoders.set(clip.id, dec);
+        this.started++;
       }
+      this.upcoming.delete(clip.id);
       if (await dec.seekTo(st)) this.current.set(clip.id, { image: dec.canvas, width: dec.width, height: dec.height });
       else if (clip.compositionId) throw new Error(`Não foi possível decodificar a composição no clipe ${clip.id}`);
     }
     for (const [id, dec] of this.decoders) {
-      if (!needed.has(id)) { dec.close(); this.decoders.delete(id); }
+      if (needed.has(id)) continue;
+      // decodificador adiantado de um clipe que ainda não entrou: mantém (até o clipe começar)
+      if (this.upcoming.has(id) && t !== null) {
+        const c = (this.timeline.clips || []).find(x => x.id === id);
+        if (c && c.start > t) continue;
+      }
+      dec.close(); this.decoders.delete(id); this.upcoming.delete(id);
     }
   }
 
@@ -370,6 +408,8 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     }
 
     n++;
+    // tratamento de voz (clip.audio.voice): antes do ganho do clipe, para o limiar do compressor seguir a origem medida
+    if (clip.audio?.voice?.enabled) chain.push(...require('./voice-processing').filters(clip.audio.voice));
     if (kf?.length) chain.push(`volume='${volumeExpr(kf, trackVol)}':eval=frame`);
     else chain.push(`volume=${(baseVol * trackVol).toFixed(4)}`);
     const fi = Math.min(dur, Number(clip.audio?.fadeIn) || 0);
@@ -541,11 +581,10 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
       const lt = Number.isFinite(Number(timeline.settings?.loudnessTarget)) ? Number(timeline.settings.loudnessTarget) : -16;
       const tp = Number.isFinite(Number(timeline.settings?.truePeakMax)) ? Number(timeline.settings.truePeakMax) : -1.5;
       masterSuffix = `,loudnorm=I=${lt}:TP=${tp}:LRA=11`;
-      // limitador no teto de pico do perfil (com 0,3 dB de folga para o encoder AAC)
-      if (clippingProtection) masterSuffix += `,alimiter=limit=${Math.min(0.95, Math.pow(10, (tp - 0.3) / 20)).toFixed(3)}:attack=5:release=50:level=disabled`;
-    } else if (clippingProtection) {
-      masterSuffix = ',alimiter=limit=0.98:attack=5:release=50:level=disabled';
     }
+    // limitador no teto do perfil (0,3 dB de folga para o AAC); mesma especificação que o monitor do preview usa
+    const lim = clippingProtection ? compositor.masterLimiter({ ...timeline.settings, audioNormalize, clippingProtection }) : null;
+    if (lim) masterSuffix += `,alimiter=limit=${audioNormalize ? lim.ceiling.toFixed(3) : String(lim.ceiling)}:attack=${lim.attackMs}:release=${lim.releaseMs}:level=disabled`;
     filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
     args.push(
       '-f', 'lavfi', '-i', `anullsrc=r=${audioSampleRate}:cl=stereo:d=${Math.max(1, timeline.duration + 1).toFixed(3)}`,
@@ -579,7 +618,7 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   encoderDone.catch(() => {});
   encoder.stdin.on('error', () => {});
 
-  const source = new FrameSource(projectId, timeline, { width, height, fps });
+  const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch: opts.prefetch });
   const { createCanvas } = loadCanvas();
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
@@ -588,17 +627,26 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   if (signal) signal.addEventListener('abort', abort, { once: true });
 
   const started = Date.now();
+  // tempo por etapa (ms): espera de quadros de origem, composição, leitura de pixels e espera do codificador
+  const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 };
+  let mark = performance.now();
+  const lap = key => { const now = performance.now(); phases[key] += now - mark; mark = now; };
   try {
     for (let i = 0; i < totalFrames; i++) {
       if (signal?.aborted) throw new Error('Exportação cancelada');
       if (encoderClosed) break;
       const t = t0 + i / fps;
-      await source.prepare(compositor.collectLayers(timeline, t));
+      mark = performance.now();
+      await source.prepare(compositor.collectLayers(timeline, t), t);
+      lap('decode');
       if (signal?.aborted) throw new Error('Exportação cancelada');
       compositor.renderFrame(ctx, timeline, t, env);
+      lap('compose');
       const data = ctx.getImageData(0, 0, width, height).data;
       const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+      lap('readback');
       if (!encoder.stdin.write(buf)) await Promise.race([new Promise(res => encoder.stdin.once('drain', res)), encoderDone.catch(() => {})]);
+      lap('encodeWait');
       const rendered = i + 1;
       if (i === 0 || i % 3 === 0 || rendered === totalFrames) {
         const elapsedSeconds = Math.max(0.01, (Date.now() - started) / 1000);
@@ -631,7 +679,8 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
     source.close();
     if (signal) signal.removeEventListener('abort', abort);
   }
-  return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: resolvedEncoder, seconds: (Date.now() - started) / 1000 };
+  const phaseMs = Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, Math.round(v)]));
+  return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: resolvedEncoder, seconds: (Date.now() - started) / 1000, phaseMs, decoders: { started: source.started, prefetched: source.prefetched } };
 }
 
 /** Renderiza um único quadro da timeline (PNG/JPEG) — útil para QA, capas e agentes MCP. */

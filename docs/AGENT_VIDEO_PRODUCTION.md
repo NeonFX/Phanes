@@ -326,9 +326,9 @@ Recursos MCP: `studio://projects/{projectId}/production`, `/segments`, `/plans`,
 ## Limitações
 
 - **A qualidade editorial depende do agente.** O Creative Studio garante que o plano usa material real, que a timeline é válida e que o arquivo exporta. Escolher a melhor narrativa é trabalho do modelo conectado.
-- **A transcrição depende do Faster-Whisper local** (opcional). Sem ele não há citação por texto, candidatos de fala, legendas automáticas nem âncora por palavra.
+- **A transcrição depende do Faster-Whisper local** (opcional). Sem ele não há citação por texto, candidatos de fala, legendas nem âncora por palavra. Transcrever não cria legenda: o texto na tela é decisão editorial (`editorial_preferences`, `captions.mode`/`reason` no plano).
 - **A detecção de hesitações e retomadas é heurística** e foi calibrada para português e inglês. "é", "e" e "um" são ambíguos: só viram candidatos com pausa ao redor, e com confiança baixa. Revise o que vier como `review`.
-- **Não há descrição semântica das imagens.** Quem interpreta os quadros é o agente.
+- **A descrição semântica das imagens vem de um modelo de visão** (`media_semantics`: o agente conectado ou um provedor configurado). A busca sobre as leituras é lexical; ver `CREATIVE_STUDIO_VISUAL_INTELLIGENCE.md`.
 - **A biblioteca sonora é sintetizada.** É limpa e livre de licença, mas não substitui trilhas compostas. Para usar música própria, importe o arquivo com `media_import` e verifique a licença.
 - **Checagens de texto usam a geometria calculada**, não OCR do quadro renderizado.
 - **O ducking do preview usa ganho no navegador**; a exportação FFmpeg é a referência de loudness.

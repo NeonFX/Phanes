@@ -1078,9 +1078,50 @@
     return boxes;
   }
 
+  /**
+   * Cadeia de tratamento de voz (clip.audio.voice) como lista neutra de estágios. É a ÚNICA fonte
+   * dos parâmetros: a exportação traduz para filtros FFmpeg (voice-processing.filters) e o preview
+   * para nós WebAudio (player.js), então os dois ouvem a mesma cadeia. Os limites são os mesmos
+   * da normalização persistida.
+   */
+  function voiceChain(v) {
+    if (!v || typeof v !== 'object' || v.enabled === false) return [];
+    const fin = (x, d) => (Number.isFinite(+x) ? +x : d);
+    const r1 = x => Math.round(x * 10) / 10;
+    const p = {
+      hpf: Math.round(clamp(fin(v.hpf, 80), 60, 140)),
+      mudFreq: Math.round(clamp(fin(v.mudFreq, 300), 150, 600)), mudGain: r1(clamp(fin(v.mudGain, 0), -8, 0)),
+      deess: Math.round(clamp(fin(v.deess, 0.3), 0, 0.95) * 100) / 100, deessFreq: Math.round(clamp(fin(v.deessFreq, 0.4), 0, 1) * 100) / 100,
+      ratio: r1(clamp(fin(v.ratio, 2.5), 1, 6)), thresholdDb: r1(clamp(fin(v.thresholdDb, -24), -50, 0)),
+      attackMs: Math.round(clamp(fin(v.attackMs, 10), 1, 100)), releaseMs: Math.round(clamp(fin(v.releaseMs, 140), 20, 1000)),
+      presenceFreq: Math.round(clamp(fin(v.presenceFreq, 3500), 2000, 6000)), presenceGain: r1(clamp(fin(v.presenceGain, 0), -6, 6)),
+      airGain: r1(clamp(fin(v.airGain, 0), 0, 4)), makeupDb: r1(clamp(fin(v.makeupDb, 0), -12, 12))
+    };
+    const out = [{ type: 'highpass', freq: p.hpf, poles: 2 }, { type: 'highpass', freq: p.hpf, poles: 2 }];
+    if (p.mudGain < -0.05) out.push({ type: 'peaking', freq: p.mudFreq, q: 1.1, gainDb: p.mudGain });
+    if (p.ratio > 1.01) out.push({ type: 'compressor', thresholdDb: p.thresholdDb, ratio: p.ratio, attackMs: p.attackMs, releaseMs: p.releaseMs, knee: 4 });
+    // previewShelfDb: efeito médio do de-esser medido na análise da voz (o preview não tem de-esser dinâmico)
+    if (p.deess > 0.01) out.push({ type: 'deesser', intensity: p.deess, freq: p.deessFreq, previewShelfDb: Number.isFinite(+v.previewShelfDb) ? r1(clamp(+v.previewShelfDb, -12, 0)) : r1(-4 * p.deess) });
+    if (Math.abs(p.presenceGain) > 0.05) out.push({ type: 'peaking', freq: p.presenceFreq, q: 1.0, gainDb: p.presenceGain });
+    if (p.airGain > 0.05) out.push({ type: 'highshelf', freq: 10000, gainDb: p.airGain });
+    if (Math.abs(p.makeupDb) > 0.05) out.push({ type: 'gain', gainDb: p.makeupDb });
+    return out;
+  }
+
+  /** Proteção do master na exportação (alimiter), também usada pelo monitor do preview. */
+  function masterLimiter(settings = {}) {
+    if (settings.clippingProtection === false) return null;
+    if (settings.audioNormalize) {
+      const tp = Number.isFinite(Number(settings.truePeakMax)) ? Number(settings.truePeakMax) : -1.5;
+      return { ceiling: Math.min(0.95, Math.pow(10, (tp - 0.3) / 20)), attackMs: 5, releaseMs: 50 };
+    }
+    return { ceiling: 0.98, attackMs: 5, releaseMs: 50 };
+  }
+
   return {
     VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
     clamp, interpolateKeyframes, baseValue, prop, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
-    productionDuration, audioBus, localTimeForSource, collectLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame
+    productionDuration, audioBus, localTimeForSource, collectLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame,
+    voiceChain, masterLimiter
   };
 });

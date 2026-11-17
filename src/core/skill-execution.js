@@ -13,14 +13,30 @@ const GATES = new Set(['cut-review', 'story-review', 'visual-review', 'delivery-
 const RENDER = new Set(['build', 'review', 'export', 'verify']);
 const active = new Set();
 const provenance = { source: 'https://github.com/nateherkai/herk-edit-kit', version: '2.0.0 snapshot', license: 'MIT + pipeline use permission', references: ['edit-video', 'short-form-edit', 'video-storytelling', 'docs/WORKFLOW.md', 'docs/EDITING-PLAYBOOK.md'], changes: 'Existing Creative Studio operations, canonical EDL, scoped preferences, evidence checkpoints; house style is not a universal rule.' };
-const contracts = [
+const CONTRACT_ROWS = [
   ['professional-talking-head', 'Professional Talking Head Edit', ['talking-head', 'screen-with-narration'], 'Preserve speech intent, cut reviewed retakes, support the argument and deliver a measured mix.'],
   ['narrative-explainer', 'Narrative Explainer', ['narration', 'talking-head', 'screen-with-narration'], 'Show a concept transforming through persistent visual states synchronized to the actual words.'],
   ['software-demonstration', 'Software Demonstration', ['screen-with-narration'], 'Show real software evidence with an explicitly reviewed region, action and readable consequence.']
-].map(([id, name, compatibleMaterial, objective]) => ({
-  id, version: 1, name, objective, compatibleMaterial,
+];
+// Papéis LÓGICOS de um mesmo agente (não multi-agente): quem decide o quê em cada etapa e com quais
+// ferramentas. Qualquer modelo conectado pelo MCP pode assumir todos; a separação torna explícito
+// quando se está decidindo (diretor), executando (editor/autor) ou julgando (revisor).
+const ROLES = {
+  director: { stages: ['inspect', 'speech-plan', 'story'], decides: 'o que cada trecho precisa fazer (intents), onde respirar, o que é evidência real e o que falta (need-asset)', tools: ['creative_direction context|intents-suggest|plan-brief|beat|need-asset', 'editorial_director analyze'] },
+  editor: { stages: ['transcribe', 'cut-review', 'rough-cut', 'assemble', 'mix'], decides: 'cortes por palavra inteira, retomadas, duração de cada plano, punch-ins, J/L cuts, B-roll e legendas; mixagem com voz primeiro', tools: ['speech_find_edit_candidates', 'timeline_apply_operations', 'captions_generate', 'sound_library_place', 'audio_balance'] },
+  author: { stages: ['build'], decides: 'como mostrar: composição original no sandbox (HTML/CSS/Canvas/SVG/WAAPI/GSAP/Three.js/kit) ou mundo persistente; o catálogo é ponto de partida, não teto', tools: ['creative_composition', 'creative_world', 'creative_catalog'] },
+  reviewer: { stages: ['story-review', 'visual-review', 'review', 'verify', 'delivery-review'], decides: 'se o resultado cumpre a intenção, com evidência temporal (observe, sheet, sync-report, language) e ciclos com orçamento (loop-start/step/close); aprovação humana continua final', tools: ['creative_review observe|compare', 'creative_direction loop-*|sync-report|language|take-*', 'qa_analyze_export'] }
+};
+// Competência convencional por tipo de material: princípios verificáveis, não estilo da casa.
+const MATERIAL_GUIDANCE = {
+  'professional-talking-head': ['Ficar no apresentador é o padrão; inserir só quando a fala aponta para algo que a imagem explica melhor.', 'Cortar em palavra inteira e respiração; retomadas só com decisão explícita.', 'Punch-in alternado para esconder jump cuts e dar ênfase — não em todo corte.', 'J/L cut quando a próxima ideia começa antes da imagem (sync-report mede a antecipação).', 'B-roll e capturas reais antes de animação abstrata; nada de evidência simulada.'],
+  'narrative-explainer': ['Uma ideia por estado visual; o mesmo objeto evolui em vez de ser trocado (creative_world).', 'Revelar no instante em que a fala diz (âncoras de citação, não números fixos).', 'Retomar (callback) o que foi construído para fechar o argumento.', 'Variar a forma entre seções; repetir só como motivo declarado.'],
+  'software-demonstration': ['Mostrar o software real: região, ação e consequência legível (evidenceRegions).', 'Foco/zoom só na região citada; manter contexto suficiente para o espectador se localizar.', 'Pausas da fala viram tempo de leitura da interface, não cortes automáticos.', 'Nunca inventar números, telas ou resultados; faltando material, need-asset.']
+};
+const contracts = CONTRACT_ROWS.map(([id, name, compatibleMaterial, objective]) => ({
+  id, version: 1, name, objective, compatibleMaterial, roles: ROLES, materialGuidance: MATERIAL_GUIDANCE[id],
   preconditions: ['Imported authorized source', 'Empty unlocked canonical timeline', 'Local transcription available or verified source transcript', 'No downloads or paid services'],
-  inputs: ['mediaName OR narration? {text,modelId,language,speaker,instructions,voiceId,seed,device} OR narrationId?', 'materialType (narration for synthetic speech)', 'language?', 'mode?', 'profileId?', 'compositions? [{id,start|startQuote,duration,componentId,parameters,cueQuotes?}]', 'evidenceRegions? [{rect,sourceTextPx,minOutputTextPx,action,sourceInterval}]', 'audioProfile? {lufs,truePeak}', 'captions?'],
+  inputs: ['mediaName OR narration? {text,modelId,language,speaker,instructions,voiceId,seed,device} OR narrationId?', 'materialType (narration for synthetic speech)', 'language?', 'mode?', 'profileId?', 'captions? (true = legendas da fala inteira; padrão: nenhuma — transcrição não é legenda)', 'captionsReason?', 'compositions? [{id,start|startQuote,duration,componentId,parameters,cueQuotes?}]', 'evidenceRegions? [{rect,sourceTextPx,minOutputTextPx,action,sourceInterval}]', 'audioProfile? {lufs,truePeak}', 'captions?'],
   dependencies: ['Existing local media intelligence/Whisper', 'Canonical timeline and captions', 'CreativeEngine sandbox for compositions', 'Existing editorial/technical reviewers', 'FFmpeg'],
   operations: ['media_get_info', 'media_analyze_project', 'speech_find_edit_candidates', 'timeline_apply_operations', 'captions_generate', 'editorial_director', 'creative_composition', 'sound_design', 'render_export', 'qa_analyze_export'],
   outputs: ['Canonical clips with source map', 'Editable compositions + reviewed rendered assets', 'Retimed transcript', 'MP4', 'Source/license manifest', 'Editorial decisions, actual frames, review and delivery hash'],
@@ -163,7 +179,9 @@ async function step(run, ctx) {
   }
   if (name === 'story') {
     const preferences = require('./editorial-learning').editorialLearning.applicable(pid, { profileId: I.profileId, materialType: I.materialType });
-    if (I.captions !== false) await call('captions_generate', { language: I.language || 'pt' });
+    // legendas só quando pedidas (input captions=true com reason, ou preferência do usuário = full)
+    const capPref = require('./editorial-preferences').editorialPreferences.get(pid).captions;
+    if (I.captions === true || capPref === 'full') await call('captions_generate', { language: I.language || 'pt', reason: I.captionsReason || (capPref === 'full' ? 'Preferência do usuário: legendas completas' : undefined) });
     const analysis = await call('editorial_director', { action: 'analyze' });
     const plan = await call('editorial_director', { action: 'plan', mode: I.mode || 'natural', assets: { baseIsScreen: I.materialType === 'screen-with-narration' } });
     let direction = null; try { const d = require('./creative-direction').creativeDirection; direction = { plan: d.plan(pid), analysis: d.analyze(pid) }; } catch {}

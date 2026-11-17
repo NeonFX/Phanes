@@ -94,6 +94,28 @@ function balance(pid, opts = {}) {
 
   // 1) voz: cada clipe ao alvo (nivelamento entre segmentos), limitado a ±8 dB da correção mediana
   const voiceClips = tl.clips.filter(c => classify(pid, tl, c) === 'voice' && !c.audio?.muted);
+  // 0) tratamento da voz GRAVADA (opcional): mede cada mídia de voz uma vez e aplica a cadeia derivada da
+  // medida (a mesma do tratamento de narração sintética). O ganho de compensação mantém a loudness do
+  // arquivo, então o nivelamento abaixo continua medindo o arquivo de origem. Preview e export ouvem a mesma cadeia.
+  if (opts.treatVoice) {
+    const vp = require('./voice-processing');
+    const chains = new Map();
+    report.treatment = [];
+    for (const c of voiceClips) {
+      if (c.audio?.levelLocked) continue;
+      if (protectedClip(c)) { report.skipped.push({ clipId: c.id, reason: 'PROTECTED_RANGE' }); continue; }
+      if (c.audio?.voice?.enabled && opts.treatVoice !== 'replace') { report.skipped.push({ clipId: c.id, reason: 'VOICE_ALREADY_TREATED' }); continue; }
+      if (!chains.has(c.mediaName)) {
+        const file = fileOf(pid, c);
+        let r = null;
+        try { if (file) r = vp.analyze([file]); } catch (e) { report.skipped.push({ clipId: c.id, reason: 'VOICE_ANALYSIS_FAILED', detail: String(e.message).slice(0, 160) }); }
+        chains.set(c.mediaName, r);
+        if (r) report.treatment.push({ mediaName: c.mediaName, before: r.before, after: r.after, chain: r.chain });
+      }
+      const r = chains.get(c.mediaName);
+      if (r) ops.push({ type: 'setClipProps', clipId: c.id, props: { audio: { voice: { ...r.chain, enabled: true } } } });
+    }
+  }
   const needs = [];
   for (const c of voiceClips) {
     const a = levels.measureFile(fileOf(pid, c) || ''); const g = gains(tl, c);

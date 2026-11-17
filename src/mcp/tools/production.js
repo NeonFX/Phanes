@@ -96,6 +96,26 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
         const ov = await mi.overview(pid);
         if (ov.status !== 'ready') res.note = `Análise do projeto: ${ov.status} (${ov.analyzedCount}/${ov.mediaCount} mídias). Execute media_analyze_project para gerar os segmentos.`;
       }
+      // evidência visual dos resultados: um quadro por segmento (o do meio), numerado na ordem da lista
+      if (args.evidence && res.segments.length) {
+        const cells = [];
+        const { mediaService: ms } = require('../../core/media-service');
+        for (const [i, s] of res.segments.entries()) {
+          if (cells.length >= 24) break;
+          // só trechos com imagem: segmento de mídia só de áudio viraria um quadro vazio na folha
+          if (s.kind === 'audio' || s.kind === 'pause' || ms.lookupMediaSync(pid, s.media || s.mediaName)?.video === false) continue;
+          const t = Math.round(((s.start + s.end) / 2) * 1000) / 1000;
+          let file = null;
+          try { file = (await mi.extractFrame(pid, s.media || s.mediaName, t, 480)).file; } catch {}
+          const tc = `${Math.floor(s.start / 60)}:${(s.start % 60).toFixed(1).padStart(4, '0')}`;
+          cells.push({ file, label: `#${i + 1}  ${tc}  ${String(s.media || s.mediaName).replace(/^(m|seg)-[a-f0-9]{12}_/i, '').slice(0, 22)}` });
+        }
+        if (cells.length) try {
+          const sheet = await mi.sheetFromFiles(cells, 9 / 16);
+          res.evidence = { columns: sheet.columns, rows: sheet.rows, note: 'Imagem anexa: #n = n-ésimo segmento desta página (trechos só de áudio não entram na folha).' };
+          res._images = [image(sheet.buffer, sheet.mime)];
+        } catch (err) { res.evidenceError = String(err.message || err).slice(0, 200); }
+      }
       return res;
     }
 

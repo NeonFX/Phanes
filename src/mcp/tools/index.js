@@ -112,6 +112,15 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   const transport = context.transport || 'mcp';
   authorizeToolCall(toolName, context.scopes);
   validateToolArgs(toolName, args);
+  // transcrição ≠ legenda: texto da fala na tela só por decisão editorial (preferência do usuário)
+  if (args && typeof args.projectId === 'string' && transport !== 'web' && ['captions_generate', 'timeline_add_captions', 'timeline_apply_operations'].includes(toolName)) {
+    const capOps = toolName === 'timeline_apply_operations' ? (args.operations || []).filter(o => o && (o.type === 'addCaptions' || o.type === 'add_captions')) : [];
+    if (toolName !== 'timeline_apply_operations' || capOps.length) {
+      const kind = toolName === 'captions_generate' ? 'full' : 'selective';
+      const block = require('../../core/editorial-preferences').editorialPreferences.captionBlock(args.projectId, kind, { reason: args.reason });
+      if (block) throw Object.assign(new Error(block.message), { code: block.code, status: 409 });
+    }
+  }
   const voiceResult = await require('./voice').executeVoiceTool(toolName, args, context);
   if (voiceResult !== undefined) return voiceResult;
   const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });

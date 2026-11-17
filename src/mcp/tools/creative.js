@@ -34,6 +34,7 @@ async function executeCreativeTool(name, args, context) {
   const render = () => authorizeToolCall('render_preview', context.scopes);
   if (name === 'creative_catalog') {
     if (action === 'resources') return require('../../core/resource-catalog').searchResources(args);
+    if (action === 'techniques') return require('../../core/technique-catalog').techniques(args);
     if (action === 'qualifications') return require('../../core/professional-components').qualifications(pid);
     if (action === 'qualify') { edit(); return require('../../core/professional-components').qualify(pid, { ...args, reviewer: args.reviewer || context.clientName }); }
     return action === 'capabilities' ? engine.capabilities() : action === 'workflows' ? { ...engine.workflows(args.workflowId), executable: require('../../core/skill-execution').skillExecution.contracts, executionTool: 'creative_workflow' } : engine.search(args);
@@ -104,6 +105,15 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'list') return reviews.list(pid);
     if (action === 'inspect') { const result = await reviews.inspect(pid, args); return { ...result, frames: result.frames.map(({ time }) => ({ time })), _images: result.frames.map(f => image(f.buffer, 'image/jpeg')) }; }
     if (action === 'render') { render(); return reviews.render(pid, args); }
+    if (action === 'framing' || action === 'regions') {
+      const vf = require('../../core/visual-framing').visualFraming;
+      if (action === 'regions') { const r = await vf.regions(pid, args); return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] }; }
+      if (args.framingId) { const r = vf.get(pid, args.framingId); return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] }; }
+      if (!args.observationId && !args.file) render();
+      const { file, ...safe } = args; // arquivos arbitrários não: só timeline ou observação
+      const r = await vf.framing(pid, safe);
+      return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] };
+    }
     if (['observe', 'observation', 'observations', 'compare'].includes(action)) {
       const pr = require('../../core/perceptual-review').perceptualReview;
       if (action === 'observations') return { observations: pr.list(pid) };
@@ -111,7 +121,7 @@ async function executeCreativeTool(name, args, context) {
       if (action === 'compare') { const r = await pr.compare(pid, args); return { ...r, _images: [await preview(r.file, 1400)] }; }
       render();
       const o = await pr.observe(pid, args);
-      return { ...o, motionCurve: undefined, motionCurveSamples: o.motionCurve.length, _images: await Promise.all(o.strips.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(s => preview(s.file, 1600))) };
+      return { ...o, motionCurve: undefined, motionCurveSamples: o.motionCurve.length, _images: await Promise.all([...o.strips.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(s => s.file), ...(o.movementSheet ? [o.movementSheet] : [])].map(f => preview(f, 1600))) };
     }
     edit();
     if (action === 'begin') return reviews.begin(pid, { ...args, reviewer: args.reviewer || context.clientName });

@@ -111,7 +111,7 @@ const CFG = {
   check('Cortes removem pausas', ev.cuts.removedSeconds > 0.5, ev.cuts);
 
   await step('Legendas (captions_generate)', async () => {
-    try { await call('captions_generate', { projectId: pid, language: 'pt' }); }
+    try { await call('captions_generate', { projectId: pid, language: 'pt', reason: 'Teste de profundidade com legendas pedidas explicitamente' }); }
     catch (e) {
       // fallback: legendas a partir das palavras editadas (mesma transcrição)
       const tl = te.getTimeline(pid); tl.projectId = pid;

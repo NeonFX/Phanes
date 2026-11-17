@@ -281,7 +281,8 @@ function applyClipPatch(clip, p = {}) {
     };
     if (a.playDuringFreeze !== undefined) clip.audio.playDuringFreeze = Boolean(a.playDuringFreeze);
     if (a.muteOnSpeedRamp !== undefined) clip.audio.muteOnSpeedRamp = Boolean(a.muteOnSpeedRamp);
-    for (const k of ['preservePitch', 'loop', 'fitToVideo']) if (a[k] !== undefined) clip.audio[k] = Boolean(a[k]);
+    for (const k of ['preservePitch', 'loop', 'fitToVideo', 'levelLocked']) if (a[k] !== undefined) clip.audio[k] = Boolean(a[k]);
+    if (a.voice !== undefined) { const v = require('./voice-processing').normalize(a.voice); if (v) clip.audio.voice = v; }
     mark('audio');
   }
   if (p.video) {

@@ -38,7 +38,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline.', {
     clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, expectedRevision: REV
   }, ['clipId', 'edge', 'to']),
-  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan}, video {fadeIn,fadeOut}, color {brightness,contrast,saturation,temperature,exposure de -100 a 100}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
+  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {brightness,contrast,saturation,temperature,exposure de -100 a 100}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
     clipId: CLIP, properties: { type: 'object' }, expectedRevision: REV
   }, ['clipId', 'properties']),
   def('timeline_set_volume', 'Define volume, mudo, fades e balanço de áudio de um clipe.', {
@@ -86,8 +86,8 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('captions_import_srt', 'Importa legendas a partir do conteúdo de um arquivo SRT para a faixa de legendas.', {
     srt: { type: 'string', description: 'Conteúdo textual do arquivo .srt' }, replaceExisting: { type: 'boolean' }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal'] }
   }, ['srt']),
-  def('captions_export_srt', 'Exporta as legendas atuais da timeline no formato SRT.', {}),
-  def('captions_generate', 'Gera legendas sincronizadas com Faster-Whisper local a partir da fala usada na timeline (opcional; requer faster-whisper instalado).', {
+  def('captions_export_srt', 'Exporta SRT. source=auto (padrão): legendas visíveis quando existem; sem legendas na tela, a transcrição da fala editada (transcrição não precisa virar legenda visível para gerar SRT). captions | transcript forçam a origem.', { source: { type: 'string', enum: ['auto', 'captions', 'transcript'] } }),
+  def('captions_generate', 'Cria legendas VISÍVEIS da fala inteira (Faster-Whisper local). Transcrição não é legenda: só use quando o usuário pediu legendas (editorial_preferences captions=full) ou quando você decidiu que este vídeo pede legenda — nesse caso informe reason. Bloqueado com captions=none/selective.', { reason: { type: 'string', description: 'Justificativa editorial (obrigatória em direção livre)' },
     language: { type: 'string', description: 'auto, pt, en, es…' }, model: { type: 'string', enum: ['base', 'small', 'medium'] },
     clipIds: { type: 'array', items: { type: 'string' } }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal'] },
     maxChars: { type: 'number' }, replaceExisting: { type: 'boolean' }

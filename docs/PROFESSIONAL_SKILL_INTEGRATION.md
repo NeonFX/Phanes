@@ -236,3 +236,15 @@ O staging testado não substitui uma instalação nova: o instalador e o aplicat
 | Vertical, fala filmada, VFR, produção longa | Não homologados pelos dois pilotos desta rodada |
 
 Os próximos passos úteis são validar com fala humana bruta e escuta integral dos joins/mix; avaliar a peça com um editor humano; melhorar a classificação semântica e as retomadas com os casos concretos registrados; tornar a inspeção de falhas internas à captura de software menos dependente do agente; e testar a nova UI nativa/instalação quando houver entrega de um novo instalador. Um adapter Motion Canvas deve começar com uma cena que demonstre vantagem sobre o runtime atual. Não há evidência nesta rodada que justifique importar mais centenas de presets ou adicionar outro editor.
+
+## Papéis lógicos e orientação por material (16/11/2026)
+
+Os contratos `professional-talking-head`, `narrative-explainer` e `software-demonstration` (`src/core/skill-execution.js`) declaram:
+
+- **`roles`:** os papéis lógicos `director`, `editor`, `author` e `reviewer`, cada um com etapas, decisões e ferramentas. Um único modelo pode cumprir todos, ou cada papel pode ser outro modelo: o MCP é agnóstico.
+- **`materialGuidance`:** princípios por tipo de material, por exemplo:
+  - fala: ficar no apresentador é uma decisão;
+  - explicação: espacializar ordem e causa;
+  - demo de software: aproximar onde a ação acontece e nunca recriar a interface.
+
+A prova de 72,6 s seguiu a orientação de demo de software via `creative_direction`/`creative_world` ([CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md](CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md) §13), não via `creative_workflow start`.

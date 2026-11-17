@@ -206,3 +206,19 @@ Ver [AUDIO_MIX_AND_READABILITY.md](AUDIO_MIX_AND_READABILITY.md). No Short:
 - voz −30 → −16 LUFS e nenhum efeito acima da voz;
 - textos que sumiam em 0,4–0,8 s agora ficam 0,9–2,4 s;
 - o tempo da narração não mudou.
+
+## 12. Intenções verificáveis, loops com orçamento, sincronia e pedidos (16/11/2026)
+
+Relatório completo e prova real: [CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md](CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md).
+
+Novas ações de `creative_direction`:
+
+- **`beat.intents`:** vocabulário aberto. Os tipos conhecidos têm obrigações checáveis (`intentChecks`), e `INTENT_TREATMENT_LOCK` acusa mapeamento intenção→tratamento.
+- **`intents-suggest`:** intenções da estrutura da fala, por citação, sem tratamento; `save` grava como beats `idea`.
+- **`language`:** linguagem visual (famílias, duração de plano, entropia, ritmo de inserts). Declarar callback, motif ou `persists` separa repetição intencional de monotonia.
+- **`sync-report`:** imagem × início de frase, efeito sonoro × âncora, densidade e repetição de efeitos. Conta a saída de insert opaco e ignora cortes escondidos sob camada opaca.
+- **`loop-start` / `loop-step` / `loop-close` / `loops` / `loop-get`:** iteração com hipótese, mudança, crítica, veredito, custo e orçamento. Descartar restaura a melhor versão.
+- **Pedidos:**
+  - `request-create` salva uma versão "antes do pedido" e um contexto rico.
+  - O usuário pode `revise` (reabre com a instrução), `rejected` (restaura a versão de antes) ou `accepted` com `chosenTakeId` (aplica a versão escolhida).
+  - O agente não decide por ele (`USER_DECISION_REQUIRED`).

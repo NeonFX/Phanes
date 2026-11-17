@@ -57,6 +57,19 @@ async function executeVoiceTool(name, args, ctx = {}) {
     if (a === 'cancel') return voice.cancel(pid, args.narrationId);
     if (a === 'insert') return voice.insert(pid, args.narrationId, args);
     if (a === 'align') return voice.align(pid, args.narrationId, args);
+    if (a === 'treat') {
+      const n = voice.get(pid, args.narrationId), vp = require('../../core/voice-processing'), { mediaService } = require('../../core/media-service'), { timelineEngine } = require('../../core/timeline-engine');
+      if (n.status !== 'completed') throw Object.assign(new Error('Conclua a geração antes de tratar a voz'), { code: 'TTS_NOT_READY' });
+      const files = n.segments.filter(s => s.result).map(s => mediaService.resolveMediaFile(pid, s.result.mediaName));
+      const r = vp.analyze(files, args.voice || {});
+      const previews = vp.writePreviews(files, r.chain, require('node:path').join(require('../../core/storage').storage.projectPaths(pid).base, 'voice', n.id, 'treatment'));
+      if (args.dryRun) return { dryRun: true, ...r, previews };
+      const ids = new Set((n.placements || []).flatMap(p => p.clipIds)), tl = timelineEngine.getTimeline(pid);
+      const ops = tl.clips.filter(c => ids.has(c.id)).map(c => ({ type: 'setClipProps', clipId: c.id, props: { audio: { voice: r.chain } } }));
+      if (!ops.length) throw Object.assign(new Error('Insira a narração na timeline antes de tratar (insert)'), { code: 'TTS_NOT_PLACED' });
+      const applied = timelineEngine.applyOperations(pid, ops, { expectedRevision: args.expectedRevision || tl.revision, tool: 'voice_narration', summary: `Tratamento de voz em ${ops.length} clipe(s)` });
+      return { ...r, previews, revision: applied.revision, clipIds: ops.map(o => o.clipId) };
+    }
     if (a === 'analyze') {
       const n = voice.get(pid, args.narrationId), { audioService } = require('../../core/audio-service');
       return { segments: await Promise.all(n.segments.filter(s => s.result).map(s => audioService.analyzeAudio(pid, s.result.mediaName))) };

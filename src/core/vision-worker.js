@@ -366,14 +366,47 @@ async function detect(req) {
   const k = Math.min(1, 512 / Math.max(sw, sh));
   const w = even(sw * k), h = even(sh * k);
   const cache = new Map();
-  const grab = i => new Promise(resolve => {
-    const t = req.times[i];
-    const p = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-ss', t.toFixed(3), '-i', req.source, '-frames:v', '1', '-vf', `scale=${w}:${h}:flags=bilinear`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    const c = []; p.stdout.on('data', d => c.push(d)); p.on('close', () => { const b = Buffer.concat(c); resolve(b.length >= w * h * 4 ? b.subarray(0, w * h * 4) : null); });
+  // tiles: o detector de curta distância perde rostos pequenos (rosto dentro de uma UI gravada, plano aberto).
+  // Com tiles=true cada instante também é analisado em 9 recortes sobrepostos (metade do quadro), mapeados de volta.
+  const tiles = [[0, 0, 1, 1]];
+  if (req.tiles) for (const ty of [0, .25, .5]) for (const tx of [0, .25, .5]) tiles.push([tx, ty, .5, .5]);
+  const jobs = req.times.flatMap((t, ti) => tiles.map((tile, k) => ({ t, ti, tile, k })));
+  const decode = (t, W, H) => new Promise(resolve => {
+    const p = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-ss', t.toFixed(3), '-i', req.source, '-frames:v', '1', '-vf', `scale=${W}:${H}:flags=bilinear`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const c = []; p.stdout.on('data', d => c.push(d)); p.on('close', () => { const b = Buffer.concat(c); resolve(b.length >= W * H * 4 ? b.subarray(0, W * H * 4) : null); });
   });
+  // com tiles, cada instante é decodificado UMA vez em 2w×2h: um recorte de meio quadro tem exatamente w×h
+  // (cópia de linhas) e o quadro inteiro é a média 2×2. Antes: uma busca do FFmpeg por recorte (10× mais lento).
+  const big = new Map();
+  const grab = async i => {
+    const { t, ti, tile } = jobs[i];
+    if (!req.tiles) return decode(t, w, h);
+    if (!big.has(ti)) { for (const k of big.keys()) if (k < ti) big.delete(k); big.set(ti, await decode(t, 2 * w, 2 * h)); }
+    const B = big.get(ti); if (!B) return null;
+    const out = Buffer.alloc(w * h * 4), BW = 2 * w;
+    if (tile[2] >= 1) {
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) { const a = ((2 * y) * BW + 2 * x) * 4 + c; out[(y * w + x) * 4 + c] = (B[a] + B[a + 4] + B[a + BW * 4] + B[a + BW * 4 + 4] + 2) >> 2; }
+    } else {
+      const ox = Math.round(tile[0] * BW), oy = Math.round(tile[1] * 2 * h);
+      for (let y = 0; y < h; y++) B.copy(out, y * w * 4, ((oy + y) * BW + ox) * 4, ((oy + y) * BW + ox + w) * 4);
+    }
+    return out;
+  };
   const provider = async i => { if (!cache.has(i)) cache.set(i, await grab(i)); const b = cache.get(i); cache.delete(i); return b; };
-  const { result } = await runPage(req, { task: 'detect', w, h, count: req.times.length }, provider, () => {});
-  return { ok: true, times: req.times, faces: result, seconds: (Date.now() - t0) / 1000 };
+  const { result } = await runPage(req, { task: 'detect', w, h, count: jobs.length }, provider, () => {});
+  if (!req.tiles) return { ok: true, times: req.times, faces: result, seconds: (Date.now() - t0) / 1000 };
+  const iou = (a, b) => { const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y), x2 = Math.min(a.x + a.w, b.x + b.w), y2 = Math.min(a.y + a.h, b.y + b.h); const i = Math.max(0, x2 - x) * Math.max(0, y2 - y); return i / (a.w * a.h + b.w * b.h - i || 1); };
+  const faces = req.times.map(() => []);
+  jobs.forEach((j, i) => {
+    for (const f of result[i] || []) {
+      const [tx, ty, tw, th] = j.tile, e = .01;
+      // rosto cortado pela borda do recorte (que não é borda do quadro) é descartado: o recorte vizinho o vê inteiro
+      if (tw < 1 && ((f.x < e && tx > 0) || (f.y < e && ty > 0) || (f.x + f.w > 1 - e && tx + tw < 1) || (f.y + f.h > 1 - e && ty + th < 1))) continue;
+      faces[j.ti].push({ x: tx + f.x * tw, y: ty + f.y * th, w: f.w * tw, h: f.h * th, score: f.score, tile: j.k });
+    }
+  });
+  const merged = faces.map(list => { const out = []; for (const f of list.sort((a, b) => b.score - a.score)) if (!out.some(o => iou(o, f) > .3)) out.push(f); return out; });
+  return { ok: true, times: req.times, faces: merged, tiles: tiles.length, seconds: (Date.now() - t0) / 1000 };
 }
 
 async function main() {

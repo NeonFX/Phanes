@@ -411,4 +411,4 @@ class PresenterDepthService {
 }
 
 const presenterDepthService = new PresenterDepthService();
-module.exports = { presenterDepthService, PresenterDepthService, oneEuro, QUALITY };
+module.exports = { presenterDepthService, PresenterDepthService, oneEuro, QUALITY, browserPath };

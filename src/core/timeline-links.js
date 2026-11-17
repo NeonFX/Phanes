@@ -17,8 +17,11 @@ function syncLinks(before, timeline, op) {
   const old = new Map(before.clips.map(c => [c.id, c]));
   // Video moves, trims and ripple edits carry their detached audio. Direct audio
   // edits remain independent, and a batch that already moved both is not doubled.
+  // índice por id: projetos longos têm milhares de legendas ancoradas; buscas lineares por legenda
+  // tornavam cada operação O(legendas × clipes)
+  let byId = new Map(timeline.clips.map(c => [c.id, c]));
   for (const c of timeline.clips.filter(c => c.linkedAudioId)) {
-    const prev = old.get(c.id), audio = timeline.clips.find(a => a.id === c.linkedAudioId);
+    const prev = old.get(c.id), audio = byId.get(c.linkedAudioId);
     if (!prev || !audio || op.clipId === audio.id || op.type === 'jlCut') continue;
     const prevAudio = old.get(audio.id); if (!prevAudio) continue;
     if (audio.jlHandles && (c.start !== prev.start || c.duration !== prev.duration || c.inPoint !== prev.inPoint || c.speed !== prev.speed || JSON.stringify(c.speedRamp) !== JSON.stringify(prev.speedRamp))) {
@@ -41,19 +44,22 @@ function syncLinks(before, timeline, op) {
   }
   const ids = new Set(timeline.clips.map(c => c.id));
   timeline.clips = timeline.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
-  for (const cap of [...timeline.clips]) {
+  byId = new Map(timeline.clips.map(c => [c.id, c]));
+  const dropped = new Set();
+  for (const cap of timeline.clips) {
     const anchor = cap.sourceAnchor, prev = old.get(cap.id);
     if (!anchor || !prev || op.clipId === cap.id) continue;
-    const source = timeline.clips.find(c => c.id === anchor.clipId);
+    const source = byId.get(anchor.clipId);
     const prevSource = old.get(anchor.clipId);
-    if (!source || !prevSource) { timeline.clips = timeline.clips.filter(c => c.id !== cap.id); continue; }
+    if (!source || !prevSource) { dropped.add(cap.id); continue; }
     if (same(source.start, prevSource.start) && same(source.inPoint, prevSource.inPoint) && same(source.duration, prevSource.duration) && source.speed === prevSource.speed && JSON.stringify(source.speedRamp) === JSON.stringify(prevSource.speedRamp)) continue;
     const start = source.start + C.localTimeForSource(source, anchor.start);
     const end = source.start + C.localTimeForSource(source, anchor.end);
-    if (end <= start + 1e-8) { timeline.clips = timeline.clips.filter(c => c.id !== cap.id); continue; }
+    if (end <= start + 1e-8) { dropped.add(cap.id); continue; }
     cap.start = start; cap.duration = end - start;
     if (cap.words && anchor.words) cap.words = cap.words.map((w, i) => anchor.words[i] ? { ...w, t: Math.max(0, source.start + C.localTimeForSource(source, anchor.words[i].start) - start), d: Math.max(0.001, C.localTimeForSource(source, anchor.words[i].end) - C.localTimeForSource(source, anchor.words[i].start)) } : w).filter(w => w.t < cap.duration);
   }
+  if (dropped.size) timeline.clips = timeline.clips.filter(c => !dropped.has(c.id));
   bindCaptions(timeline);
   syncDepthGroups(old, timeline, op);
 }

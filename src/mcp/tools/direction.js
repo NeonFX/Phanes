@@ -51,8 +51,48 @@ async function executeDirectionTool(name, args, context = {}) {
       case 'take-get': { const t = d.getTake(pid, args.takeId); return { ...t, clips: t.clips.map(c => ({ id: c.id, trackId: c.trackId, start: c.start, duration: c.duration, mediaName: c.mediaName, compositionId: c.compositionId })) }; }
       case 'take-restore': authorizeToolCall('timeline_apply_operations', context.scopes); return d.restoreTake(pid, args, actor);
       case 'take-compare': { const r = await d.compareTakes(pid, args); return { ...r, _images: [await jpeg(r.file, 1400)] }; }
+      case 'intents-suggest': return d.suggestIntents(pid, args, by);
+      case 'language': return d.language(pid, args);
+      case 'sync-report': return d.syncReport(pid, args);
+      case 'loop-start': authorizeToolCall('render_preview', context.scopes); return d.loopStart(pid, args, actor);
+      case 'loop-step': {
+        authorizeToolCall('render_preview', context.scopes);
+        const r = await d.loopStep(pid, args, actor);
+        const obs = r.iteration.observationId ? require('../../core/perceptual-review').perceptualReview.get(pid, r.iteration.observationId) : null;
+        return { ...r, ...(obs ? { observation: { id: obs.id, measurements: obs.measurements, flags: obs.flags, notJudged: obs.notJudged }, _images: await Promise.all(obs.strips.slice(0, 2).map(s => jpeg(s.file))) } : {}) };
+      }
+      case 'loop-close': return d.closeLoop(pid, args, actor);
+      case 'loops': return d.loops(pid, args);
+      case 'loop-get': return d.getLoop(pid, args.loopId);
+      case 'assess': return d.assess(pid, args, actor);
+      case 'assessments': return d.assessments(pid, { beatId: args.beatId });
       case 'protections': return { protectedRanges: require('../../core/range-protection').active(require('../../core/timeline-engine').timelineEngine.getTimeline(pid)) };
     }
+  }
+  if (name === 'media_semantics') {
+    const sem = require('../../core/scene-semantics').sceneSemantics;
+    const img = sh => sh ? { sheet: { width: sh.width, height: sh.height, columns: sh.columns, rows: sh.rows }, _images: [{ data: sh.buffer.toString('base64'), mimeType: sh.mime }] } : {};
+    const withSheet = r => { const { sheet, ...rest } = r; return { ...rest, ...img(sheet) }; };
+    switch (action) {
+      case 'status': return sem.status(pid, { mediaNames: args.mediaNames });
+      case 'pending': return withSheet(await sem.pending(pid, { mediaNames: args.mediaNames, limit: args.limit, temporal: args.temporal, sceneIds: args.sceneIds, offset: args.offset }));
+      case 'record': return sem.record(pid, args.annotations, { client: by, provider: 'agent', model: actor.model || actor.clientName || by, temporal: args.temporal });
+      case 'run': return sem.run(pid, { mediaNames: args.mediaNames, maxScenes: Math.min(200, args.maxScenes || 24), perCall: Math.min(8, args.perCall || 4), temporal: args.temporal, client: by });
+      case 'get': return withSheet(await sem.get(pid, { mediaName: args.mediaName, start: args.start ?? 0, end: args.end ?? Infinity, sceneIds: args.sceneIds, sheet: args.sheet }));
+      case 'search': {
+        const r = sem.search(pid, { query: args.query, mediaNames: args.mediaNames, limit: args.limit || 8, content: args.content, excludeIssues: args.excludeIssues, minDuration: args.minDuration, includeUnannotated: args.includeUnannotated, excludeSceneIds: args.excludeSceneIds });
+        if (!args.sheet || !r.hits.length) return r;
+        const g = await sem.get(pid, { sceneIds: r.hits.slice(0, 8).map(h => h.sceneId), sheet: true });
+        return { ...r, ...img(g.sheet) };
+      }
+      case 'match': return sem.matchNarration(pid, { phrases: args.phrases, start: args.start ?? 0, end: args.end ?? Infinity, perPhrase: args.perPhrase || 3, minScore: args.minScore ?? 0.2, mediaNames: args.mediaNames, excludeMedia: args.excludeMedia, catalog: args.catalog !== false });
+      case 'track': return require('../../core/motion-track').motionTrack.track(pid, args, { client: by });
+    }
+  }
+  if (name === 'editorial_preferences') {
+    const prefs = require('../../core/editorial-preferences').editorialPreferences;
+    if (action === 'get') return { preferences: prefs.get(pid) };
+    if (action === 'set') return prefs.set(pid, args.preferences || {}, { source: context.transport === 'web' ? 'user' : 'agent', by, userInstruction: args.userInstruction, expectedRevision: args.expectedRevision });
   }
   if (name === 'creative_world') {
     const w = require('../../core/creative-world').creativeWorld;
@@ -66,6 +106,7 @@ async function executeDirectionTool(name, args, context = {}) {
       case 'status': return w.status(pid, args.worldId);
       case 'history': return w.history(pid, args.worldId);
       case 'revert': return w.revert(pid, args, by);
+      case 'anchors': return w.anchors(pid, args.worldId);
     }
   }
   fail('INVALID_ACTION', 'Operação desconhecida');

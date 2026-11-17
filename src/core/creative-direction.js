@@ -26,6 +26,27 @@ const { atomicWriteJsonSync, uid } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
 const { projectDir, readJson, fail, sha, stable } = require('./creative-engine');
 const protection = require('./range-protection');
+const intent = require('./editorial-intent');
+const LOOP_VERDICTS = ['better', 'worse', 'same', 'inconclusive'];
+const LOOP_CLOSE = ['criteria-met', 'budget', 'no-improvement', 'abandoned', 'superseded', 'user'];
+const VERDICTS = ['keep', 'adjust', 'rebuild'];
+// perguntas editoriais (respostas livres; o agente responde olhando o resultado)
+const CRITERIA = ['communicates-intent', 'clear-visual-idea', 'treatment-fits', 'uses-frame', 'organized', 'distraction', 'rhythm', 'transition-purpose', 'tiring-repetition', 'generic', 'better-different-approach', 'narration-relation', 'continuity', 'legibility', 'sound'];
+const CAUSES = ['semantic-understanding', 'treatment-choice', 'framing', 'timing', 'missing-material', 'composition-limit', 'typography', 'pacing', 'continuity', 'sound', 'review-evidence', 'other'];
+const CAUSE_FIX = {
+  'semantic-understanding': 'Leia o material antes de escolher (media_semantics pending/record; match para casar fala→imagem) em vez de escolher por tipo técnico.',
+  'treatment-choice': 'Reavalie a decisão de tratamento por beat (intenção antes do efeito): demonstração real, apresentador, composição, silêncio — e varie a linguagem.',
+  framing: 'Use regiões medidas/salient boxes (frameRegions, keepVisible) ao enquadrar e reenquadrar, inclusive em formato vertical.',
+  timing: 'Ancore eventos na fala (atWord/cue/startQuote) e confira com observação temporal (sync-report).',
+  'missing-material': 'Registre need-asset e escolha um tratamento que não finja evidência; peça o material ao usuário.',
+  'composition-limit': 'Falta primitiva de autoria: identifique qual (máscara, rastreio, profundidade, objeto persistente) antes de improvisar em cada cena.',
+  typography: 'Reveja a política de texto (editorial_preferences) e a hierarquia tipográfica da direção de arte.',
+  pacing: 'Meça o ritmo (language) e ajuste duração de planos e respiros na montagem, não em cada efeito.',
+  continuity: 'Use objetos persistentes/mundos (creative_world) ou reduza mudanças de linguagem entre beats vizinhos.',
+  sound: 'Revise mix e sound design por trecho (sync-report de sons, audio_balance).',
+  'review-evidence': 'A revisão precisa de evidência melhor: observação temporal (take-save observe=true), quadros densos, MP4 do trecho.',
+  other: 'Descreva a causa na nota e trate como hipótese.'
+};
 
 const r3 = v => Math.round(v * 1000) / 1000;
 const clone = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
@@ -82,9 +103,10 @@ class CreativeDirection {
       tracks: tl.tracks.map(t => ({ id: t.id, type: t.type, name: t.name, locked: t.locked || undefined, hidden: t.hidden || undefined })),
       clips: clips.slice(0, 400), clipCount: clips.length, media, intelligence, compositions, worlds,
       protectedRanges: protection.active(tl).filter(r => r.end > start && r.start < end),
-      plan: { brief: plan.brief, beats: plan.beats.filter(b => b.end > start && b.start < end).map(b => ({ id: b.id, start: b.start, end: b.end, intent: b.intent, treatment: b.treatment, status: b.status })), assetNeeds: plan.assetNeeds.filter(n => n.status === 'open') },
+      preferences: (() => { try { return require('./editorial-preferences').editorialPreferences.digest(pid); } catch { return null; } })(),
+      plan: { brief: plan.brief, beats: plan.beats.filter(b => b.end > start && b.start < end).map(b => ({ id: b.id, start: b.start, end: b.end, intent: b.intent, intents: b.intents, treatment: b.treatment, status: b.status })), assetNeeds: plan.assetNeeds.filter(n => n.status === 'open') },
       openRequests: this.requests(pid).requests.filter(r => !['accepted', 'rejected', 'cancelled'].includes(r.status) && r.end > start && r.start < end),
-      guidance: 'Comece pelo material: o que é dito, onde há demonstração/evidência real, onde a fala se sustenta sozinha. Escreva o brief e os beats (creative_direction plan-brief / beat) antes de construir; nada obriga a usar composição, 3D ou texto. Ficar no apresentador é uma decisão válida.'
+      guidance: 'Comece pelo material: o que é dito, onde há demonstração/evidência real, onde a fala se sustenta sozinha. Escreva o brief e os beats (creative_direction plan-brief / beat) antes de construir: intents = o que o trecho faz pelo espectador (intents-suggest propõe a partir da fala); treatment = como você escolheu mostrar, com rationale e alternativas rejeitadas. Nada obriga a usar composição, 3D ou texto. Ficar no apresentador é uma decisão válida. Para refinar: loop-start → loop-step(s) → loop-close; language e sync-report medem variedade e sincronia.'
     };
   }
 
@@ -124,6 +146,8 @@ class CreativeDirection {
       if (next.end > tl.duration + 2) fail('INVALID_BEAT', `Beat ${id} passa do fim da timeline (${tl.duration.toFixed(2)} s)`);
       if (next.status && !STATUSES.includes(next.status)) fail('INVALID_STATUS', `status: ${STATUSES.join(', ')}`);
       if (next.treatment && typeof next.treatment === 'string') next.treatment = { kind: next.treatment };
+      // intenções (vocabulário aberto) ≠ tratamento: o que o trecho faz pelo espectador vs como é mostrado
+      if (raw.intents !== undefined) next.intents = intent.normalizeIntents(raw.intents);
       next.updatedAt = new Date().toISOString(); next.updatedBy = by;
       if (Buffer.byteLength(stable(next)) > 24 * 1024) fail('BEAT_TOO_LARGE', `Beat ${id} excede 24 KiB`);
       const conflicts = protection.conflicts(tl, next.start, next.end);
@@ -133,7 +157,9 @@ class CreativeDirection {
     }
     plan.beats.sort((a, b) => a.start - b.start);
     const saved = this.savePlan(pid, plan, { by, change: `beats ${changed.map(c => c.id).join(',')}`.slice(0, 300), reason: str(input.reason, 500) });
-    return { plan: { revision: saved.revision }, changed, warnings: changed.filter(c => c.protectedRanges).map(c => `Beat ${c.id} cruza trecho protegido (${c.protectedRanges.join(', ')}): não altere a timeline ali sem liberação do usuário.`) };
+    let intentChecks = [];
+    try { const ctx = intent.intentContext(pid); for (const c of changed) { const b = saved.beats.find(x => x.id === c.id); if (b?.intents?.length) intentChecks.push(...intent.checkBeat(b, saved, ctx)); } } catch (e) { intentChecks = [{ code: 'INTENT_CHECK_FAILED', kind: 'technical', severity: 'info', detail: e.message }]; }
+    return { plan: { revision: saved.revision }, changed, intentChecks, warnings: changed.filter(c => c.protectedRanges).map(c => `Beat ${c.id} cruza trecho protegido (${c.protectedRanges.join(', ')}): não altere a timeline ali sem liberação do usuário.`) };
   }
   removeBeat(pid, input, by) {
     const plan = this.plan(pid); this.cas(plan, input.expectedPlanRevision);
@@ -148,6 +174,56 @@ class CreativeDirection {
     b.observations = [...(b.observations || []), { at: new Date().toISOString(), by, text: String(input.text).slice(0, 3000), evidence: clone(input.evidence) || null, verdict: str(input.verdict, 40) }].slice(-40);
     if (input.status) { if (!STATUSES.includes(input.status)) fail('INVALID_STATUS', STATUSES.join(', ')); b.status = input.status; }
     return { beat: b, plan: { revision: this.savePlan(pid, plan, { by, change: `observação ${b.id}` }).revision } };
+  }
+  /**
+   * Avaliação editorial de um beat/trecho: o agente responde aos critérios olhando a evidência real
+   * (observação temporal, take, quadros). Fonte separada: 'model' (agente), 'human' (usuário pela
+   * interface). Verificações técnicas ficam nos relatórios técnicos; nada aqui é nota estética.
+   * verdict: keep | adjust | rebuild (rebuild = descartar a abordagem e criar outra, com take para comparar).
+   * causes: por que está fraco — base para o diagnóstico sistêmico (assessments).
+   */
+  assess(pid, input, actor = {}) {
+    const plan = this.plan(pid);
+    const b = input.beatId ? plan.beats.find(x => x.id === input.beatId) : null;
+    if (input.beatId && !b) fail('BEAT_NOT_FOUND', 'Beat não encontrado');
+    const start = b ? b.start : Number(input.start), end = b ? b.end : Number(input.end);
+    if (!(end > start)) fail('RANGE_REQUIRED', 'beatId ou start/end');
+    if (!VERDICTS.includes(input.verdict)) fail('INVALID_VERDICT', 'verdict: ' + VERDICTS.join(' | '));
+    const answers = {};
+    for (const [k, v] of Object.entries(input.criteria || {})) if (CRITERIA.includes(k) && v !== undefined && v !== null) answers[k] = typeof v === 'object' ? { answer: str(v.answer ?? v.value, 20), note: str(v.note, 400) } : { answer: str(v, 400) };
+    const unknown = Object.keys(input.criteria || {}).filter(k => !CRITERIA.includes(k));
+    const causes = (Array.isArray(input.causes) ? input.causes : []).map(c => typeof c === 'string' ? { kind: c } : c).filter(c => c && CAUSES.includes(c.kind)).map(c => ({ kind: c.kind, note: str(c.note, 400) })).slice(0, 8);
+    if (input.verdict !== 'keep' && !causes.length) fail('CAUSE_REQUIRED', 'Diga por que está fraco: causes [{kind, note}] com kind em ' + CAUSES.join(', '));
+    const source = actor.agent === false ? 'human' : 'model';
+    const evidence = clone(input.evidence) || {};
+    if (source === 'model' && !evidence.observationId && !evidence.takeId && !evidence.frames && !evidence.sheet) fail('EVIDENCE_REQUIRED', 'Avalie olhando o resultado: evidence { observationId | takeId | frames | sheet } (take-save/observe gera a observação temporal)');
+    const file = path.join(dir(pid), 'assessments.json');
+    const db = readJson(file, { assessments: [] });
+    const a = { id: uid('asm'), at: new Date().toISOString(), by: actor.clientName || 'agent', source, beatId: b ? b.id : undefined, start: r3(start), end: r3(end), verdict: input.verdict, criteria: answers, causes, alternative: str(input.alternative, 800), summary: str(input.summary || input.text, 1200), evidence, planRevision: plan.revision };
+    db.assessments = [...db.assessments, a].slice(-500);
+    atomicWriteJsonSync(file, db);
+    if (b && input.verdict !== 'keep' && b.status !== 'approved') { b.status = 'needs-revision'; this.savePlan(pid, plan, { by: a.by, change: 'avaliação ' + b.id + ': ' + a.verdict }); }
+    const next = a.verdict === 'rebuild' ? 'take-save do estado atual → construa OUTRA abordagem (não só ajuste de coordenadas/cores) → take-compare → loop-step com o que você viu'
+      : a.verdict === 'adjust' ? 'ajuste dirigido + nova observação; se duas tentativas não melhorarem, considere rebuild' : undefined;
+    return { assessment: a, unknownCriteria: unknown.length ? unknown : undefined, next, systemic: this.assessments(pid).systemic };
+  }
+  /** Avaliações + diagnóstico: a mesma causa em vários trechos aponta para uma capacidade, não para a cena. */
+  assessments(pid, { beatId } = {}) {
+    const db = readJson(path.join(dir(pid), 'assessments.json'), { assessments: [] });
+    const key = a => (a.beatId || (a.start + '-' + a.end));
+    const latest = new Map();
+    for (const a of db.assessments) latest.set(key(a) + '|' + a.source, a);
+    const cur = [...latest.values()];
+    const counts = {};
+    for (const a of cur.filter(x => x.verdict !== 'keep')) for (const c of a.causes) (counts[c.kind] ||= []).push({ id: a.id, beatId: a.beatId, start: a.start, end: a.end, note: c.note });
+    const assessed = new Set(cur.map(key)).size;
+    const systemic = Object.entries(counts).filter(([, l]) => l.length >= 2 && l.length / Math.max(1, assessed) >= 0.3).map(([kind, l]) => ({ cause: kind, occurrences: l.length, of: assessed, where: l.slice(0, 12), fix: CAUSE_FIX[kind] }));
+    return {
+      assessments: (beatId ? db.assessments.filter(a => a.beatId === beatId) : db.assessments).slice(-100),
+      current: { assessed, keep: cur.filter(a => a.verdict === 'keep').length, adjust: cur.filter(a => a.verdict === 'adjust').length, rebuild: cur.filter(a => a.verdict === 'rebuild').length, bySource: { model: cur.filter(a => a.source === 'model').length, human: cur.filter(a => a.source === 'human').length } },
+      systemic,
+      note: 'Fontes separadas: model = julgamento do agente sobre evidência; human = usuário; verificações técnicas ficam em qa_analyze_*. Sem nota estética.'
+    };
   }
   upsertObjects(pid, input, by) {
     const plan = this.plan(pid);
@@ -188,12 +264,107 @@ class CreativeDirection {
       if (missingClips.length) flags.push({ code: 'ARTIFACT_MISSING', kind: 'technical', beatId: b.id, detail: `Clipes vinculados não existem mais: ${missingClips.slice(0, 5).join(', ')}` });
     }
     for (const n of plan.assetNeeds.filter(n => n.status === 'open')) flags.push({ code: 'ASSET_NEEDED', kind: 'structural', detail: `${n.description} (${n.why})`, beatId: n.beatId });
-    return { revision: plan.revision, beats: beats.length, coverage: r3(covered / total), secondsByTreatment: byKind, runs: runs.map(r => ({ ...r, start: r3(r.start), end: r3(r.end) })), overlaps, flags, note: 'Medições estruturais. Trechos sem beat são o material base (não é falha). Nenhuma nota estética é atribuída.' };
+    // intenções: obrigações verificáveis + intenção sempre mapeada ao mesmo tratamento
+    const byIntent = {};
+    try {
+      const ctx = intent.intentContext(pid);
+      for (const b of beats) { for (const i of b.intents || []) byIntent[i.kind] = r3((byIntent[i.kind] || 0) + (b.end - b.start)); flags.push(...intent.checkBeat(b, plan, ctx)); }
+      flags.push(...intent.mappingLocks(beats));
+    } catch (e) { flags.push({ code: 'INTENT_CHECK_FAILED', kind: 'technical', detail: e.message }); }
+    for (const b of beats) if (b.intent && !(b.intents || []).length && b.treatment?.kind) flags.push({ code: 'INTENT_UNSTRUCTURED', kind: 'structural', severity: 'info', beatId: b.id, detail: 'Intenção só em texto livre: declare intents [{kind, ...}] para que as obrigações (evidência real, callback, payoff, citações) sejam verificadas.' });
+    return { revision: plan.revision, beats: beats.length, coverage: r3(covered / total), secondsByTreatment: byKind, secondsByIntent: byIntent, runs: runs.map(r => ({ ...r, start: r3(r.start), end: r3(r.end) })), overlaps, flags, note: 'Medições estruturais. Trechos sem beat são o material base (não é falha). Nenhuma nota estética é atribuída.' };
+  }
+
+  /* ------------------------------------------------------------ intenção e linguagem */
+  /** Intenções sugeridas pela estrutura da fala (sem tratamento). save=true grava como beats "idea". */
+  suggestIntents(pid, input = {}, by) {
+    const r = intent.suggest(pid, input);
+    if (input.save) {
+      const plan = this.plan(pid), keep = r.suggestions.filter(s => !plan.beats.some(b => b.id === s.id));
+      if (keep.length) this.upsertBeats(pid, { beats: keep.map(({ id, start, end, intents, rationale, speech }) => ({ id, start, end, intents, rationale, speech, status: 'idea' })), reason: 'intenções sugeridas pela estrutura da fala' }, by);
+      r.saved = keep.map(s => s.id);
+    }
+    return r;
+  }
+  language(pid, input = {}) { return intent.language(pid, input, this.plan(pid)); }
+  syncReport(pid, input = {}) { return require('./sync-report').syncReport(pid, input); }
+
+  /* ------------------------------------------------------------ ciclo de refinamento com orçamento */
+  loopPath(pid, id) { return path.join(dir(pid, 'loops'), `${String(id).replace(/[^\w-]/g, '')}.json`); }
+  getLoop(pid, id) { const l = readJson(this.loopPath(pid, id), null); if (!l) fail('LOOP_NOT_FOUND', 'Ciclo não encontrado'); return l; }
+  loops(pid, input = {}) { const d = dir(pid, 'loops'); return { loops: fs.readdirSync(d).filter(f => f.endsWith('.json')).map(f => readJson(path.join(d, f), null)).filter(Boolean).filter(l => !input.beatId || l.beatId === input.beatId).map(l => ({ id: l.id, beatId: l.beatId, start: l.start, end: l.end, intent: l.intent, status: l.status, iterations: l.iterations.length, bestTakeId: l.bestTakeId, spentSeconds: r3(l.spent.ms / 1000), closedReason: l.closedReason })).sort((a, b) => String(b.id).localeCompare(String(a.id))) }; }
+  /**
+   * Abre um ciclo intenção → implementar → observar → criticar → refinar sobre um trecho.
+   * Salva a versão atual como linha de base (com observação), fixa orçamento e critérios de parada.
+   */
+  async loopStart(pid, input, actor) {
+    const tl = timelineEngine.getTimeline(pid);
+    const plan = this.plan(pid), beat = input.beatId ? plan.beats.find(b => b.id === input.beatId) : null;
+    if (input.beatId && !beat) fail('BEAT_NOT_FOUND', 'Beat não encontrado');
+    const start = Number(input.start ?? beat?.start), end = Math.min(tl.duration, Number(input.end ?? beat?.end));
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) fail('INVALID_RANGE', 'start/end (ou beatId) obrigatórios');
+    const intentText = str(input.intent, 1000) || beat?.intent || (beat?.intents || []).map(i => i.kind).join(', ');
+    if (!intentText) fail('INTENT_REQUIRED', 'Declare a intenção que o ciclo persegue (ou use um beat com intenção)');
+    const criteria = (Array.isArray(input.stopCriteria) ? input.stopCriteria : beat?.reviewCriteria || []).map(c => String(c).slice(0, 300)).slice(0, 12);
+    if (!criteria.length) fail('STOP_CRITERIA_REQUIRED', 'Declare 1–12 critérios de parada observáveis (o que precisa ser verdade para parar)');
+    const budget = { maxIterations: Math.max(1, Math.min(8, Number(input.budget?.maxIterations) || 4)), maxSeconds: Math.max(30, Math.min(7200, Number(input.budget?.maxSeconds) || 900)) };
+    const t0 = Date.now();
+    const base = input.baselineTakeId ? { take: this.getTake(pid, input.baselineTakeId) } : await this.saveTake(pid, { start, end, label: `Linha de base · ${intentText.slice(0, 60)}`, beatId: beat?.id, observe: input.observe !== false, note: 'Versão antes do ciclo de refinamento' }, actor);
+    const loop = { id: uid('loop'), beatId: beat?.id || null, start: r3(start), end: r3(end), intent: intentText, stopCriteria: criteria, budget, status: 'open', createdAt: new Date().toISOString(), by: actor.clientName,
+      baselineTakeId: base.take.id, bestTakeId: base.take.id, iterations: [], spent: { iterations: 0, ms: Date.now() - t0 } };
+    atomicWriteJsonSync(this.loopPath(pid, loop.id), loop);
+    return { loop, next: 'Implemente UMA mudança (creative_composition/world/timeline), renderize o necessário e registre com loop-step: hipótese, mudança, critica do que foi visto, veredito e keep.' };
+  }
+  /** Registra uma tentativa: salva/observa a versão, cobra o orçamento, mantém a melhor ou volta a ela. */
+  async loopStep(pid, input, actor) {
+    const loop = this.getLoop(pid, input.loopId);
+    if (loop.status !== 'open') fail(loop.status === 'budget-exhausted' ? 'BUDGET_EXHAUSTED' : 'LOOP_CLOSED', `Ciclo ${loop.status}: feche (loop-close) ou abra outro com nova intenção`);
+    const hypothesis = str(input.hypothesis, 1000), change = str(input.change, 2000), critique = str(input.critique, 3000);
+    if (!hypothesis || !change) fail('STEP_REQUIRED', 'hypothesis (por que deve melhorar) e change (o que foi alterado) são obrigatórios');
+    if (!critique) fail('CRITIQUE_REQUIRED', 'Registre o que você VIU/ouviu no resultado (critique). Sem observação não há passo de revisão.');
+    if (!LOOP_VERDICTS.includes(input.verdict)) fail('INVALID_VERDICT', `verdict: ${LOOP_VERDICTS.join(', ')}`);
+    const t0 = Date.now();
+    const saved = await this.saveTake(pid, { start: loop.start, end: loop.end, label: `Tentativa ${loop.iterations.length + 1} · ${hypothesis.slice(0, 50)}`, beatId: loop.beatId, observe: input.observe !== false, note: change }, actor);
+    const take = saved.take, observeMs = Date.now() - t0, renderMs = Math.max(0, Number(input.renderMs) || 0);
+    const it = { n: loop.iterations.length + 1, at: new Date().toISOString(), hypothesis, change, artifacts: clone(input.artifacts) || null, takeId: take.id, observationId: take.observationId || null, flags: take.flags ?? null,
+      critique, verdict: input.verdict, criteriaMet: Array.isArray(input.criteriaMet) ? input.criteriaMet.map(c => String(c).slice(0, 300)) : [], kept: input.keep === true, cost: { renderMs, observeMs, totalMs: renderMs + observeMs } };
+    if (it.kept) loop.bestTakeId = take.id;
+    else if (input.restore !== false && loop.bestTakeId) {
+      // descartar a ideia: volta o trecho à melhor versão conhecida numa transação canônica (desfazível)
+      try { it.restored = this.restoreTake(pid, { takeId: loop.bestTakeId }, actor); } catch (e) { it.restoreError = { code: e.code, message: e.message }; }
+    }
+    loop.iterations.push(it); loop.spent.iterations++; loop.spent.ms += it.cost.totalMs;
+    const outOfBudget = loop.spent.iterations >= loop.budget.maxIterations || loop.spent.ms >= loop.budget.maxSeconds * 1000;
+    if (outOfBudget) loop.status = 'budget-exhausted';
+    atomicWriteJsonSync(this.loopPath(pid, loop.id), loop);
+    const allMet = loop.stopCriteria.every(c => it.criteriaMet.includes(c));
+    return { iteration: it, loop: { id: loop.id, status: loop.status, bestTakeId: loop.bestTakeId, spent: { iterations: loop.spent.iterations, seconds: r3(loop.spent.ms / 1000) }, budget: loop.budget },
+      next: allMet ? 'Todos os critérios de parada foram marcados como atendidos: feche com loop-close reason=criteria-met.' : outOfBudget ? 'Orçamento esgotado: feche com loop-close (a melhor versão é restaurada).' : 'Continue com uma nova hipótese, ou feche se não há melhora plausível (no-improvement).' };
+  }
+  /** Fecha o ciclo e garante que a timeline fique com a melhor versão escolhida. */
+  closeLoop(pid, input, actor) {
+    const loop = this.getLoop(pid, input.loopId);
+    if (loop.status === 'closed') fail('LOOP_CLOSED', 'Ciclo já fechado');
+    if (!LOOP_CLOSE.includes(input.reason)) fail('INVALID_REASON', `reason: ${LOOP_CLOSE.join(', ')}`);
+    let restored = null;
+    if (input.restoreBest !== false && loop.bestTakeId) {
+      const best = this.getTake(pid, loop.bestTakeId), tl = timelineEngine.getTimeline(pid);
+      const now = tl.clips.filter(c => c.start < best.end && c.start + c.duration > best.start);
+      if (sha(stable(now)) !== best.contentHash) restored = this.restoreTake(pid, { takeId: best.id }, actor);
+    }
+    const metKept = [...new Set(loop.iterations.filter(i => i.kept).flatMap(i => i.criteriaMet || []))];
+    loop.status = 'closed'; loop.closedReason = input.reason; loop.closedAt = new Date().toISOString();
+    loop.summary = { iterations: loop.iterations.length, kept: loop.iterations.filter(i => i.kept).map(i => i.n), chosenTakeId: loop.bestTakeId, baselineKept: loop.bestTakeId === loop.baselineTakeId,
+      // critérios atendidos = união das iterações MANTIDAS (cada uma parte da melhor anterior); descartadas não contam
+      criteriaMet: metKept, criteriaOpen: loop.stopCriteria.filter(c => !metKept.includes(c)), spentSeconds: r3(loop.spent.ms / 1000), note: str(input.note, 2000) };
+    atomicWriteJsonSync(this.loopPath(pid, loop.id), loop);
+    if (loop.beatId) { try { this.observe(pid, { beatId: loop.beatId, text: `Ciclo ${loop.id} fechado (${input.reason}): ${loop.summary.iterations} tentativa(s), mantida ${loop.summary.baselineKept ? 'a linha de base' : `a tentativa ${loop.summary.kept[loop.summary.kept.length - 1]}`}. ${loop.summary.note || ''}`.trim(), evidence: { loopId: loop.id, takeId: loop.bestTakeId } }, actor.clientName); } catch {} }
+    return { loop: { id: loop.id, status: loop.status, summary: loop.summary }, restored };
   }
 
   /* ------------------------------------------------------------ pedidos do usuário */
   requests(pid) { return readJson(requestsFile(pid), { version: 1, requests: [] }); }
-  createRequest(pid, input, actor) {
+  async createRequest(pid, input, actor) {
     const tl = timelineEngine.getTimeline(pid);
     let start = Number(input.start), end = Number(input.end);
     if (!Number.isFinite(start) || start < 0) fail('INVALID_RANGE', 'start obrigatório');
@@ -206,31 +377,66 @@ class CreativeDirection {
     const req = {
       id: uid('dreq'), start: r3(start), end: r3(end), instruction: instruction.slice(0, 2000), intent: str(input.intent, 40) || null,
       preserve: input.preserve === true, status: 'open', from: actor.agent ? 'agent' : 'user', by: actor.clientName, at: new Date().toISOString(), revision: tl.revision,
-      context: { speech: ws.map(w => w.text).join(' ').slice(0, 2000), clips: tl.clips.filter(c => c.start < end && c.start + c.duration > start).map(c => ({ id: c.id, trackId: c.trackId, type: c.type, mediaName: c.mediaName, compositionId: c.compositionId })).slice(0, 80), beats: this.plan(pid).beats.filter(b => b.end > start && b.start < end).map(b => b.id) },
-      takes: [], responses: []
+      context: this.requestContext(pid, tl, start, end, ws),
+      takes: [], responses: [], revisions: []
     };
     // "mantenha exatamente como está" vindo do usuário é uma decisão: protege o trecho
     if (req.preserve && !actor.agent) {
       timelineEngine.applyOperations(pid, [{ type: 'protectRange', rangeId: `keep-${req.id}`, start: req.start, end: req.end, note: instruction.slice(0, 300), reason: 'user-keep' }], { client: actor.clientName, tool: 'creative_direction', summary: 'Trecho protegido pelo usuário' });
       req.status = 'accepted'; req.protectedRangeId = `keep-${req.id}`;
     }
+    else {
+      // linha de base: o estado do trecho quando o pedido foi feito; "Rejeitar" volta a ele
+      try { const b = await this.saveTake(pid, { start: req.start, end: req.end, label: 'Antes do pedido', observe: false, note: instruction.slice(0, 300) }, actor); req.baselineTakeId = b.take.id; } catch (e) { req.baselineError = e.message; }
+    }
     data.requests.push(req); data.requests = data.requests.slice(-500);
     atomicWriteJsonSync(requestsFile(pid), data);
-    return { request: req, next: req.preserve ? 'Trecho protegido.' : 'O agente lê com creative_direction requests, salva a versão atual (take-save), propõe e salva a nova versão; o usuário compara e aceita ou reverte.' };
+    return { request: req, next: req.preserve ? 'Trecho protegido.' : 'O agente lê com creative_direction requests, muda a timeline/composições de verdade (a mudança já é a prévia), salva a nova versão com take-save requestId=… e marca proposed; o usuário aceita, rejeita (volta à linha de base) ou pede revisão.' };
+  }
+  /** O que o agente precisa para atender o pedido sem perguntar de novo. */
+  requestContext(pid, tl, start, end, ws) {
+    const clips = tl.clips.filter(c => c.start < end && c.start + c.duration > start);
+    const ce = require('./creative-engine').creativeEngine;
+    const compositions = [...new Set(clips.map(c => c.compositionId).filter(Boolean))].slice(0, 20).map(id => { try { const s = ce.get(pid, id); return { id, name: s.name, mode: s.mode, world: s.world ? { id: s.world.id, shotId: s.world.shotId } : undefined, parameters: Object.keys(s.parameters || {}).slice(0, 40), reviewed: Boolean(s.review?.approved && s.review.sourceHash === s.sourceHash), sourceHash: s.sourceHash }; } catch { return { id, missing: true }; } });
+    const plan = this.plan(pid);
+    return {
+      speech: ws.map(w => w.text).join(' ').slice(0, 2000),
+      clips: clips.map(c => ({ id: c.id, trackId: c.trackId, type: c.type, start: r3(c.start), end: r3(c.start + c.duration), mediaName: c.mediaName, compositionId: c.compositionId, locked: c.locked || undefined })).slice(0, 80),
+      media: [...new Set(clips.map(c => c.mediaName).filter(n => n && !/^comp-|^w-/.test(n)))].slice(0, 40),
+      compositions,
+      beats: plan.beats.filter(b => b.end > start && b.start < end).map(b => ({ id: b.id, intent: b.intent, intents: (b.intents || []).map(i => i.kind), treatment: b.treatment?.kind, status: b.status })),
+      protectedRanges: protection.active(tl).filter(r => r.end > start && r.start < end).map(r => ({ id: r.id, start: r.start, end: r.end, note: r.note })),
+      previousRequests: this.requests(pid).requests.filter(r => r.end > start && r.start < end).slice(-5).map(r => ({ id: r.id, instruction: r.instruction, status: r.status }))
+    };
   }
   updateRequest(pid, input, actor) {
     const data = this.requests(pid), r = data.requests.find(x => x.id === input.requestId); if (!r) fail('REQUEST_NOT_FOUND', 'Pedido não encontrado');
-    const allowedAgent = ['in-progress', 'proposed', 'needs-user'], allowedUser = ['accepted', 'rejected', 'cancelled', 'open'];
+    const allowedAgent = ['in-progress', 'proposed', 'needs-user'], allowedUser = ['accepted', 'rejected', 'cancelled', 'open', 'revise'];
+    let restored = null;
     if (input.status) {
-      if (actor.agent && !allowedAgent.includes(input.status)) fail('USER_DECISION_REQUIRED', 'Aceitar/rejeitar é decisão do usuário');
+      if (actor.agent && !allowedAgent.includes(input.status)) fail('USER_DECISION_REQUIRED', 'Aceitar/rejeitar/revisar é decisão do usuário');
       if (!actor.agent && ![...allowedAgent, ...allowedUser].includes(input.status)) fail('INVALID_STATUS', 'Status desconhecido');
-      r.status = input.status;
+      if (input.status === 'revise') {
+        // revisão: o pedido volta para o agente com a nova instrução; a versão atual fica como proposta anterior
+        const text = String(input.message || '').trim(); if (!text) fail('INSTRUCTION_REQUIRED', 'Diga o que mudar na proposta');
+        r.revisions = [...(r.revisions || []), { at: new Date().toISOString(), instruction: text.slice(0, 2000), afterTakes: [...r.takes] }];
+        r.status = 'open';
+      } else if (input.status === 'rejected') {
+        // rejeitar devolve o trecho ao estado de antes do pedido (transação canônica, desfazível)
+        if (r.baselineTakeId && input.restore !== false) restored = this.restoreTake(pid, { takeId: r.baselineTakeId }, actor);
+        r.status = 'rejected';
+      } else if (input.status === 'accepted') {
+        const chosen = input.chosenTakeId || r.chosenTakeId;
+        if (chosen) { restored = this.restoreTake(pid, { takeId: chosen }, actor); r.chosenTakeId = chosen; }
+        r.status = 'accepted';
+      } else r.status = input.status;
+      if (restored && !restored.unchanged) r.restoredAt = { takeId: restored.take?.id || input.chosenTakeId || r.baselineTakeId, revision: restored.revision };
     }
     if (input.message || input.takeId) r.responses.push({ at: new Date().toISOString(), by: actor.clientName, from: actor.agent ? 'agent' : 'user', message: str(input.message, 3000) || '', takeId: str(input.takeId, 64) });
     if (input.takeId && !r.takes.includes(input.takeId)) r.takes.push(input.takeId);
-    if (input.chosenTakeId) { if (actor.agent) fail('USER_DECISION_REQUIRED', 'A escolha da versão é do usuário'); r.chosenTakeId = input.chosenTakeId; }
+    if (input.chosenTakeId && input.status !== 'accepted') { if (actor.agent) fail('USER_DECISION_REQUIRED', 'A escolha da versão é do usuário'); r.chosenTakeId = input.chosenTakeId; }
     atomicWriteJsonSync(requestsFile(pid), data);
-    return { request: r };
+    return { request: r, restored };
   }
 
   /* ------------------------------------------------------------ versões de trecho (takes) */

@@ -76,6 +76,7 @@ const DIRECTOR_TOOL_DEFINITIONS = [
   def('audio_balance', 'Mixagem com a voz em primeiro lugar, numa transação: mede a loudness real (BS.1770) de cada clipe de voz, música e efeito; nivela cada trecho de voz ao alvo do preset; reposiciona trilha (abaixo da voz, com ducking), ambiente e cada efeito pelo papel (impacto, whoosh, clique…) relativo à voz; liga normalização do master (LUFS/true peak do preset). Clipes com audio.levelLocked e, para agentes, trechos protegidos não são alterados. Rode depois de inserir narração/sons e antes de exportar; dryRun mostra as mudanças.', {
     preset: { type: 'string', enum: ['shorts', 'youtube', 'podcast', 'cinematic'], description: 'shorts: voz −16, master −14 LUFS; youtube: voz −17, master −14; podcast: voz −18, master −16; cinematic: voz −20, master −16' },
     voiceLufs: { type: 'number', description: 'Alvo da voz (sobrepõe o preset)' },
+    treatVoice: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['replace'] }], description: 'Tratar a voz gravada antes de nivelar: mede cada mídia de voz (BS.1770 + bandas) e aplica a cadeia derivada (passa-altas, embolamento, compressor, de-esser, presença, ar). Preview e export ouvem a mesma cadeia. Clipes já tratados ficam como estão ("replace" refaz).' },
     music: { type: 'boolean', description: 'Ajustar trilha (padrão true)' },
     effects: { type: 'boolean', description: 'Ajustar efeitos (padrão true)' },
     master: { type: 'boolean', description: 'Ligar normalização do master (padrão true)' },

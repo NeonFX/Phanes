@@ -14,6 +14,16 @@ const VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|ogg|aac|flac)$/i;
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 const BROWSER_VIDEO_CODECS = ['h264', 'vp8', 'vp9', 'av1'];
+/** Intervalo médio (s) entre os tempos de quadros-chave dados; um só quadro-chave em 30 s ⇒ 30. */
+function keyframeIntervalOf(times) {
+  const t = times.filter(Number.isFinite).sort((a, b) => a - b);
+  if (t.length < 2) return t.length === 1 ? 30 : null;
+  return Math.round(((t[t.length - 1] - t[0]) / (t.length - 1)) * 1000) / 1000;
+}
+// Acima deste intervalo entre quadros-chave o preview usa proxy (GOP 15). Gravações de tela e de celular
+// costumam usar GOP longo (x264/OBS: 250 quadros ≈ 8 s) e cada seek decodifica desde o quadro-chave anterior:
+// medido ~250 ms por seek em 1080p com GOP de 8,3 s contra ~11 ms no proxy (scripts/bench-seek.js).
+const PROXY_GOP_SECONDS = 4;
 
 const FULL_HASH_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MB
 
@@ -165,7 +175,7 @@ class MediaService {
     try {
       const { stdout } = await runExecutable(
         'ffprobe',
-        ['-v', 'error', '-show_entries', 'format=duration,bit_rate:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels', '-of', 'json', filePath],
+        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,width,height,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
         { timeout: 25000 }
       );
       const parsed = JSON.parse(stdout);
@@ -176,13 +186,18 @@ class MediaService {
       let fpsRate = timebase.rate(30);
       try { fpsRate = timebase.rate(vStream?.avg_frame_rate !== '0/0' && vStream?.avg_frame_rate || vStream?.r_frame_rate || 30); } catch {}
       const fps = timebase.value(fpsRate);
+      // quadros-chave nos primeiros 30 s, na mesma chamada (abrir o ffprobe custa ~1 s no Windows)
+      const keyframeInterval = vStream && !IMAGE_EXT_RE.test(filePath) ? keyframeIntervalOf((parsed.packets || []).filter(pk => pk.stream_index === vStream.index && String(pk.flags || '').includes('K')).map(pk => +pk.pts_time)) : null;
 
       return {
+        keyframeInterval,
         duration: Math.round((+parsed.format?.duration || 0) * 1000) / 1000,
         bitRate: +parsed.format?.bit_rate || null,
         video: Boolean(vStream),
         audio: Boolean(aStream),
         videoCodec: vStream?.codec_name || null,
+        // faixa completa (yuvj*/pc): navegadores leem como faixa limitada e escurecem o preview
+        fullRange: vStream ? (vStream.color_range === 'pc' || /^yuvj/.test(vStream.pix_fmt || '')) : false,
         audioCodec: aStream?.codec_name || null,
         width: vStream?.width || null,
         height: vStream?.height || null,
@@ -214,10 +229,17 @@ class MediaService {
       this.saveIndex(id, index);
     }
     const found = list.find(m => m.name === targetName);
+    // mesmo critério do upload pela interface: mídia que precisa de proxy já começa a gerá-lo em segundo
+    // plano (importações por agente/MCP antes nunca geravam e o usuário editava sobre o original)
+    let proxy = found?.proxy || null;
+    if (options.proxy !== false && found?.video && this.needsProxy(this.lookupMediaSync(id, targetName))) {
+      try { proxy = this.ensureProxy(id, targetName)?.status || proxy; } catch {}
+    }
     return {
       ok: true,
       media: {
         ...(found || { name: targetName }),
+        ...(proxy ? { proxy } : {}),
         originalPath: path.resolve(sourcePath),
         id: targetName,
         mediaName: targetName,
@@ -889,6 +911,11 @@ class MediaService {
     if (/^(creative|matte)_.*\.webm$/i.test(info.name || '')) return false;
     if ((info.height || 0) > 1080 || (info.width || 0) > 1920) return true;
     if ((info.bitRate || 0) > 16_000_000) return true;
+    // GOP longo: seek/scrub lento no preview (ver probeKeyframeInterval)
+    if ((info.keyframeInterval || 0) > PROXY_GOP_SECONDS) return true;
+    // vídeo em faixa completa (celular, captura de tela): o navegador decodifica como faixa limitada
+    // (preto esmagado, SSIM 0,58 contra a fonte); o proxy é gravado em faixa limitada BT.709
+    if (info.fullRange) return true;
     if (info.videoCodec && !BROWSER_VIDEO_CODECS.includes(info.videoCodec)) return true;
     return /\.(avi|mkv)$/i.test(info.name || '');
   }
@@ -920,7 +947,9 @@ class MediaService {
     const filePath = this.resolveMediaFile(projectId, mediaName);
     runExecutable('ffmpeg', [
       '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-y', '-i', filePath,
-      '-vf', "scale=-2:'min(720,ih)'", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
+      // faixa limitada BT.709 com tags explícitas: o navegador e o FFmpeg leem as mesmas cores
+      '-vf', "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
+      '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
       '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
     ], {
       timeout: 60 * 60 * 1000,

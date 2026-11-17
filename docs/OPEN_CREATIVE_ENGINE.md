@@ -100,3 +100,36 @@ Resumo; detalhes, medições e pendências em [CREATIVE_STUDIO_PROFESSIONAL_CAPA
 - **Render**: `quality: "draft"` (meia largura, meio FPS, não aprovável); blocos de 4 s em sandboxes novos, em cache, retomáveis e paralelos (`parallel` 1–4, padrão por núcleos/RAM); `timing` por fase em todo resultado; encoder que morre informa o quadro.
 - **Edição**: `parametersPatch`, `sourceEdits`, `history`/`revert`; `sheet` (folha de contato); `attach` com `segments`.
 - **Regra de canvas**: sob SwiftShader, `ctx.filter` em canvas acelerado pode repetir a camada filtrada do quadro anterior (medido: círculo com blur duplicado; a verificação de determinismo rejeitou o render). Use `canvas2d()` do kit (canvas em CPU + `reset()` por quadro) e poucos offscreens, que ocupam a memória do Job.
+
+## Mundos ancorados na fala e invalidação seletiva (16/11/2026)
+
+Ver [CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md](CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md) §3–4 e §12.
+
+- **Âncoras de fala em `creative_world`:** keyframes de `state` e `roles` de objetos aceitam `at: { quote, nth, edge: start|end, offset, after }` no lugar de um número.
+  - A âncora é resolvida na fala **editada** a cada `status`/`sync-shots`, em tempo de mundo.
+  - Âncora sem correspondência é descartada e listada, nunca inventada (`action: anchors`).
+  - `nth` começa em 0, como `cue()` do kit.
+- **Invalidação seletiva:**
+  - Cada plano recebe só os keyframes que podem afetá-lo (`at < shot.to`, mais o primeiro).
+  - O hash compartilhado cobre fonte, esquema, assets, objetos, dimensões e sync, mas não o estado inteiro.
+  - Mudar um keyframe tardio (ou mover a fala que o ancora) desatualiza só os planos posteriores.
+  - Mudar a **fonte** continua desatualizando todos os planos: sem prova de independência, o cache não é reaproveitado.
+  - Prática medida: corrigir por `statePatch` custa 1–2 planos; corrigir pela fonte custa o mundo inteiro.
+- **Armadilha registrada:** um comentário `//` inserido no meio de uma linha de código autoral apaga o resto da linha. Aconteceu na prova e foi pego pelo `take-compare`, não pela inspeção de quadros.
+
+## Kit 2, regiões medidas e mídia legível (16/11/2026)
+
+- `creative/kit` passa a `creative-kit/2` (primitivas de câmera, profundidade, nós, máscaras, morph, tipografia, look, enquadramento e rastreio simples de UI); técnicas descobríveis por `creative_catalog action=techniques`.
+- `sync.regions: [{ mediaName, times | start,end,every }]` grava rostos/texto/conteúdo medidos em `__creativeContext.regions` (entra no hash) — use com `regionsAt` e `frameRegions`.
+- `<video data-segments='[[t0,src0],…]'>` faz o vídeo seguir os cortes da edição; o worker posiciona os vídeos **antes** de `__creativeRender`, então `drawImage(video)` vê o quadro certo. Prefira `preload="metadata"` (com `auto` a página não fica ociosa e o carregamento estoura 10 s).
+- `<img/video/audio src="asset:…">` recebe `crossorigin="anonymous"` automaticamente: pixels de mídia **declarada** podem ser lidos (`getImageData`) sem quebrar o isolamento do frame de origem opaca.
+- Custo medido: em 1080p o seek de `<video>` por quadro domina (≈ 68 % do tempo de worker). Ver [CREATIVE_STUDIO_REFERENCE_INTEGRATION.md](CREATIVE_STUDIO_REFERENCE_INTEGRATION.md).
+
+## Cenas sobre filmagem e transporte de quadros (16/11/2026)
+
+- `layout: 'overlay'` nas cenas narrativas: fundo transparente e véu de leitura só onde há texto;
+  usado na produção cinematográfica (ver [CREATIVE_STUDIO_CINEMATIC_PRODUCTION.md](CREATIVE_STUDIO_CINEMATIC_PRODUCTION.md)).
+- `emphasisTone` e conclusão `tone: 'credit'` mantêm a tipografia fiel ao sentido da fala.
+- `mediaFrames` (quadros decodificados pelo FFmpeg no lugar do seek de `<video>`) é opt-in experimental:
+  fora do Job custa ~230–345 ms/quadro e dentro do Job o renderer morre; o padrão permanece o seek
+  verificado, sem afrouxar CSP, sandbox ou o Job.

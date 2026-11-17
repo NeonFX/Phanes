@@ -73,8 +73,45 @@ function gather(projectId, opts = {}) {
   const want = new Set(opts.include?.length ? opts.include : ['editorial', 'visual', 'audio']);
   const out = { projectId, revision: timeline.revision, duration: r3(total), styleProfile: profile ? { id: profile.id, name: profile.name } : null, planId: plan?.id || null };
 
-  const main = timeline.clips.filter(c => c.trackId === 'v1' && c.type !== 'graphic').sort((a, b) => a.start - b.start);
+  // faixa principal: v1; em voice-over (v1 vazio, narração em a1 e imagem por cima) o fio é a narração
+  let main = timeline.clips.filter(c => c.trackId === 'v1' && c.type !== 'graphic').sort((a, b) => a.start - b.start);
+  if (!main.length) main = timeline.clips.filter(c => c.trackId === 'a1' && c.mediaName).sort((a, b) => a.start - b.start);
   const words = editedWords(timeline);
+
+  // relação imagem × fala: cada inserto (B-roll/plano sobre a narração) com o que é DITO naquele
+  // intervalo e o que a imagem MOSTRA segundo a leitura semântica — evidência para o julgamento do agente
+  if (want.has('visual')) {
+    try {
+      const sem = require('./scene-semantics').sceneSemantics;
+      const { semanticTokens } = require('./scene-semantics');
+      const mainIds = new Set(main.map(c => c.id));
+      const visualTracks = new Set(timeline.tracks.filter(t => t.type === 'video' && !t.hidden).map(t => t.id));
+      const inserts = timeline.clips.filter(c => c.mediaName && !mainIds.has(c.id) && visualTracks.has(c.trackId) && !c.disabled && !c.compositionId && c.type !== 'graphic').sort((a, b) => a.start - b.start).slice(0, 60);
+      const byMedia = new Map();
+      const rows = [];
+      for (const c of inserts) {
+        if (!byMedia.has(c.mediaName)) byMedia.set(c.mediaName, sem.scenes(projectId, { mediaNames: [c.mediaName] }));
+        const a = c.inPoint || 0, b = a + c.duration * (c.speed || 1);
+        const says = words.filter(w => w.end > c.start && w.start < c.start + c.duration).map(w => w.text).join(' ');
+        const scenes = byMedia.get(c.mediaName).filter(sc => sc.seg.end > a && sc.seg.start < b);
+        const readings = scenes.map(sc => ({ sc, e: sem.entryFor(projectId, sc.seg.id) })).filter(x => sem.fresh(x.e, x.sc.record));
+        const q = [...new Set(semanticTokens(says))];
+        let best = { score: 0, matched: [] };
+        for (const x of readings) { const r = sem.score(q, sem.fieldsOf(x.e, x.sc.seg)); if (r.score > best.score) best = r; }
+        const row = { clipId: c.id, start: r3(c.start), end: r3(c.start + c.duration), media: c.mediaName, source: [r3(a), r3(b)], says: says.length > 200 ? says.slice(0, 200) + '…' : says || undefined,
+          shows: readings.length ? readings.map(x => x.e.observed?.summary).filter(Boolean).join(' | ').slice(0, 300) : undefined, sceneIds: scenes.map(sc => sc.seg.id), read: readings.length > 0,
+          lexicalLink: readings.length && q.length ? { score: best.score, terms: best.matched.map(m => m.term) } : undefined };
+        rows.push(row);
+      }
+      if (rows.length) {
+        out.insertRelation = rows;
+        const unread = rows.filter(r => !r.read).length;
+        if (unread) issue('INSERTS_UNREAD', 'info', 'visual', unread + ' inserto(s) sem leitura semântica: não dá para afirmar que a imagem tem relação com a fala (media_semantics pending → record).');
+        const loose = rows.filter(r => r.read && r.says && (r.lexicalLink?.score || 0) === 0);
+        if (loose.length) issue('INSERTS_WITHOUT_LEXICAL_LINK', 'info', 'visual', loose.length + ' inserto(s) sem termo em comum entre a fala e o que a imagem mostra (' + loose.slice(0, 4).map(r => r.clipId).join(', ') + '). Pode ser metáfora intencional — confira se a imagem explica a frase.', { clipIds: loose.map(r => r.clipId).slice(0, 12) });
+      }
+    } catch {}
+  }
 
   /* ---------------------------------------------------------------- editorial */
   if (want.has('editorial')) {
@@ -199,7 +236,10 @@ function gather(projectId, opts = {}) {
     const capStats = caps.map(c => ({ id: c.id, start: r2(c.start), duration: r2(c.duration), chars: String(c.text || '').length, cps: r2(String(c.text || '').length / Math.max(0.1, c.duration)), words: c.words?.length || 0 }));
     const fast = capStats.filter(c => c.cps > 22 && c.chars > 8);
     for (const c of fast.slice(0, 8)) issue('CAPTION_FAST', 'warning', 'visual', `Legenda "${c.id}" exige ${c.cps} caracteres/s (difícil de ler).`, { timeRange: { start: c.start, end: r2(c.start + c.duration) }, clipId: c.id });
-    if (P.captions?.mode === 'transcript' && words.length > 10 && !caps.length) issue('CAPTIONS_MISSING', 'warning', 'visual', `O estilo "${P.name}" usa legendas, mas a timeline não tem nenhuma.`);
+    // legenda é decisão editorial: só cobra ausência quando o USUÁRIO pediu legendas completas
+    const capPref = (() => { try { return require('./editorial-preferences').editorialPreferences.get(timeline.projectId || projectId).captions; } catch { return 'free'; } })();
+    if (capPref === 'full' && words.length > 10 && !caps.length) issue('CAPTIONS_MISSING', 'warning', 'visual', 'O usuário pediu legendas completas (editorial_preferences), mas a timeline não tem nenhuma.');
+    if (capPref === 'none' && caps.length) issue('CAPTIONS_AGAINST_PREFERENCE', 'warning', 'visual', `${caps.length} legenda(s) na timeline, mas o usuário escolheu "sem legendas".`);
     if (caps.length && words.length) {
       const capped = words.filter(w => caps.some(c => w.start >= c.start - 0.15 && w.start <= c.start + c.duration)).length;
       if (capped / words.length < 0.85) issue('CAPTION_COVERAGE_LOW', 'info', 'visual', `Só ${Math.round((capped / words.length) * 100)}% das palavras faladas têm legenda.`);

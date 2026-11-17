@@ -10,14 +10,16 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const puppeteer = require('puppeteer-core');
 const { prepareDocument } = require('./creative-source');
+const { mediaIndex, frameAt, FrameStream, colorHypotheses, colorFilter } = require('./media-frame-source');
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 
 async function main(requestFile) {
   const req = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
+  const TRACE = Boolean(process.env.CREATIVE_MF_TRACE || req.trace); // diagnóstico: passos do quadro + console da página em framesDir/mf-trace.log
   let browser, encoder, server;
   const diagnostics = { errors: [], deniedRequests: [], frames: [], deterministic: false };
   // medição por fase: o agente vê onde o tempo foi (carga, composição/seek, captura, redimensionamento, encoder)
-  const timing = { launchMs: 0, loadMs: 0, seekMs: 0, captureMs: 0, resizeMs: 0, encodeWaitMs: 0, frames: 0, t0: Date.now() };
+  const timing = { launchMs: 0, loadMs: 0, seekMs: 0, captureMs: 0, resizeMs: 0, encodeWaitMs: 0, frames: 0, videoSeekMs: 0, videoSeeks: 0, mediaPresentMs: 0, mediaFramesUsed: 0, mediaWaitMs: 0, mediaVerifyMs: 0, t0: Date.now() };
   const finishTiming = () => { const total = Date.now() - timing.t0; const { t0, ...rest } = timing; return { ...rest, totalMs: total, msPerFrame: timing.frames ? Math.round((timing.seekMs + timing.captureMs + timing.resizeMs + timing.encodeWaitMs) / timing.frames) : null }; };
   // Progresso observável: fase e quadro atual num arquivo ao lado do resultado (lido pelo motor, ≤ 4 escritas/s).
   const progressFile = path.join(req.framesDir, 'progress.json'); let lastProgress = 0;
@@ -34,11 +36,13 @@ async function main(requestFile) {
       ['runtime/stage-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), mime: 'text/javascript' }],
       // Creative Kit: tempo/sincronia/câmera/tipografia reutilizáveis (extraídos da produção "A linha")
       ['runtime/creative-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/creative-kit.js'), mime: 'text/javascript' }],
+      // quadros pré-decodificados no lugar do seek de <video> (media-frame-source.js)
+      ['runtime/media-frames.js', { path: path.join(__dirname, '../assets/creative-runtime/media-frames.js'), mime: 'text/javascript' }],
       ['runtime/hyperframes-waapi.js', { path: path.join(__dirname, '../vendor/professional/hyperframes-waapi.js'), mime: 'text/javascript' }],
       ['runtime/hyperframes-path-traveler.js', { path: path.join(__dirname, '../vendor/professional/hyperframes-path-traveler.js'), mime: 'text/javascript' }]
     ]);
     for (const f of req.assets) files.set(`assets/${f.id}`, { path: f.path, mime: f.mime });
-    for (const name of ['Inter-400', 'Inter-700', 'EBGaramond-400', 'EBGaramond-700', 'JetBrainsMono-400']) files.set(`assets/${name}.woff2`, { path: path.join(__dirname, '../assets/fonts', `${name}.woff2`), mime: 'font/woff2' });
+    for (const name of ['Inter-400', 'Inter-700', 'Inter-800', 'Inter-900', 'EBGaramond-400', 'EBGaramond-700', 'JetBrainsMono-400']) files.set(`assets/${name}.woff2`, { path: path.join(__dirname, '../assets/fonts', `${name}.woff2`), mime: 'font/woff2' });
     let host, html;
     server = http.createServer((r, s) => {
       const relative = r.url?.startsWith(`/${token}/`) ? r.url.slice(token.length + 2) : null;
@@ -75,9 +79,9 @@ async function main(requestFile) {
     // No --no-sandbox, --disable-web-security, file access, extensions, inherited
     // profile, CDP TCP listener, Node bindings or native host APIs.
     const tLaunch = Date.now(); progress('launch', 0, 0, true);
-    browser = await puppeteer.launch({ executablePath: req.browserPath, headless: true, pipe: true, protocolTimeout: 15000,
+    browser = await puppeteer.launch({ executablePath: req.browserPath, headless: true, pipe: true, protocolTimeout: 15000, dumpio: Boolean(TRACE),
       env: Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'LOCALAPPDATA', 'USERPROFILE'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
-      args: ['--enable-sandbox', '--deterministic-mode', '--disable-lcd-text', '--font-render-hinting=none', '--disable-threaded-animation', '--disable-threaded-scrolling', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=128', '--force-color-profile=srgb', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-shader-disk-cache'] });
+      args: ['--enable-sandbox', '--deterministic-mode', '--disable-lcd-text', '--font-render-hinting=none', '--disable-threaded-animation', '--disable-threaded-scrolling', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=128', '--force-color-profile=srgb', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-shader-disk-cache', ...(req.chromeArgs || [])] });
     const page = await browser.newPage();
     timing.launchMs = Date.now() - tLaunch; const tLoad = Date.now(); progress('load', 0, 0, true);
     page.setDefaultTimeout(10000);
@@ -91,6 +95,8 @@ async function main(requestFile) {
       else { if (diagnostics.deniedRequests.length < 30) diagnostics.deniedRequests.push(url.slice(0, 180)); r.abort().catch(() => {}); }
     });
     page.on('pageerror', e => { if (diagnostics.errors.length < 30) diagnostics.errors.push(e.message); });
+    if (TRACE) page.on('console', m => { try { fs.appendFileSync(path.join(req.framesDir, 'mf-trace.log'), `${Date.now()} page: ${m.text()}
+`); } catch {} });
     await page.goto(`${host}/host`, { waitUntil: 'networkidle0' });
     const frame = page.frames().find(f => f.url() === `${host}/composition`);
     if (!frame) throw new Error('Sandbox frame unavailable');
@@ -154,6 +160,7 @@ async function main(requestFile) {
       return out;
     };
     await frame.evaluate(instrument);
+    if (TRACE) await frame.evaluate(() => { window.__mfTrace = true; });
     for (const { frame: child } of layerFrames) await child.evaluate(instrument).catch(() => {});
     const textSpans = new Map(), closedSpans = [];
     const minPx = Math.min(req.spec.width, req.spec.height) * 0.028; // abaixo disso é textura/detalhe, não algo a ler
@@ -173,14 +180,14 @@ async function main(requestFile) {
       window.__creativeWaapi.discover();
       window.__creativeWaapi.pause();
       await document.fonts.ready;
-      await Promise.all(['400 32px Inter', '700 32px Inter', '400 32px "EB Garamond"', '700 32px "EB Garamond"', '400 32px "JetBrains Mono"'].map(f => document.fonts.load(f)));
+      await Promise.all(['400 32px Inter', '700 32px Inter', '800 32px Inter', '900 32px Inter', '400 32px "EB Garamond"', '700 32px "EB Garamond"', '400 32px "JetBrains Mono"'].map(f => document.fonts.load(f)));
       await Promise.all([...document.images].map(i => i.decode()));
       return { custom: typeof window.__creativeRender === 'function', timelines: Object.keys(window.__timelines || {}), waapi: document.getAnimations().length, native: Boolean(window.__TAURI__ || window.require || window.process) };
     });
     timing.loadMs = Date.now() - tLoad;
     if (contract.native || (!contract.custom && !contract.timelines.length && !contract.waapi)) throw new Error('Composition must implement __creativeRender(t, params), WAAPI animations or a paused HyperFrames timeline');
-    const seekFrame = async (target, time) => {
-      await target.evaluate(async t => {
+    // mf: { [índice do <video>]: { url, target, src } } = quadros pré-decodificados para este instante (ou null = seek real)
+    const seekFrame = async (target, time, mf = null) => target.evaluate(async ({ t, mf }) => {
         window.__creativeTime = t;
         for (const tl of Object.values(window.__timelines || {})) tl.pause().totalTime(t, false);
         window.gsap?.ticker.sleep();
@@ -193,30 +200,47 @@ async function main(requestFile) {
         // Original HyperFrames adapter preserves authored offsets and animations
         // created on a later seek; setting every currentTime=t loses both.
         window.__creativeWaapi.seek({ time: t });
+        const MF = window.__creativeMediaFrames, now = () => Performance.prototype.now.call(performance); // performance.now da página é o relógio da composição
+        const report = { used: 0, seeks: 0, seekMs: 0, presentMs: 0, misses: [] };
+        const realSeek = async v => {
+          const target = MF.targetFor(v, t);
+          if (Math.abs(MF.CT.get.call(v) - target) <= 0.001 && v.__presentedFor === target) return;
+          const t0 = now(); report.seeks++;
+          await MF.seek(v, target); // seeked + quadro apresentado conferido (media-frames.js)
+          report.seekMs += now() - t0;
+        };
+        // vídeos são resolvidos ANTES do render (canvas que desenha o quadro do vídeo vê o quadro certo,
+        // drawMedia do kit) e conferidos de novo depois (render pode criar/alterar <video>)
+        const seekVideos = async phase => {
+          for (const v of document.querySelectorAll('audio')) throw new Error('Composition audio must be placed on the canonical audio timeline');
+          const vids = [...document.querySelectorAll('video')];
+          for (let i = 0; i < vids.length; i++) {
+            const v = vids[i];
+            if (!v.muted) throw new Error('Composition audio must be placed on the canonical audio timeline');
+            v.pause();
+            // data-segments='[[t0, src0, rate?], ...]': o mesmo vídeo seguindo os cortes da edição (a partir de t0 toca desde src0)
+            const target = MF.targetFor(v, t), p = mf?.[i];
+            if (p && p.src === (v.currentSrc || v.src) && Math.abs(p.target - target) < 1e-9) {
+              if (phase === 'pre') { const t0 = now(); MF.present(v, p.frame, target); report.presentMs += now() - t0; report.used++; }
+              // aparece no DOM (não só via canvas): o próprio elemento precisa mostrar o quadro; coberto: sai da captura
+              else if (MF.domVisible(v)) await realSeek(v); else MF.park(v);
+            } else { MF.clear(v); await realSeek(v); }
+          }
+        };
+        MF.unparkAll(); // a composição sempre vê o estilo original
+        await seekVideos('pre');
+        if (window.__mfTrace) console.log('render', t);
         if (window.__creativeRender) await window.__creativeRender(t, window.__creativeParams);
+        if (window.__mfTrace) console.log('post', t);
         await Promise.all(pending);
         window.__creativeWaapi.seek({ time: t });
-        for (const v of document.querySelectorAll('video, audio')) {
-          if (v.tagName === 'AUDIO' || !v.muted) throw new Error('Composition audio must be placed on the canonical audio timeline');
-          v.pause();
-          const target = Math.max(0, t - Number(v.dataset.start || 0) + Number(v.dataset.mediaStart || 0));
-          if (Math.abs(v.currentTime - target) > 0.001 || v.__presentedFor !== target) {
-            // 'seeked' does not guarantee the new frame is composited yet; also wait for the
-            // presented frame (requestVideoFrameCallback) so captures never show the previous frame.
-            // The first seek after load can present a stale decoded frame (observed ~1 s early in
-            // Chromium): verify the presented mediaTime and re-seek until it matches the target.
-            for (let attempt = 0; attempt < 4; attempt++) {
-              const presented = v.requestVideoFrameCallback ? new Promise(resolve => { const id = v.requestVideoFrameCallback((now, meta) => resolve(meta?.mediaTime)); setTimeout(() => { v.cancelVideoFrameCallback?.(id); resolve(null); }, 1500); }) : Promise.resolve(null);
-              await new Promise((resolve, reject) => { v.addEventListener('seeked', resolve, { once: true }); v.addEventListener('error', reject, { once: true }); v.currentTime = attempt % 2 ? target + 1e-4 : target; });
-              const mediaTime = await presented;
-              if (mediaTime == null || Math.abs(mediaTime - target) <= 0.1) break;
-            }
-            v.__presentedFor = target;
-          }
-        }
+        await seekVideos('post');
+        if (window.__mfTrace) console.log('done', t);
+        report.misses = MF.takeMisses();
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }, time);
-    };
+        if (window.__mfTrace) console.log('raf', t);
+        return report;
+      }, { t: time, mf });
     const rasterDiff = async (pngA, pngB) => {
       try {
         const { createCanvas, loadImage } = require('@napi-rs/canvas');
@@ -231,9 +255,12 @@ async function main(requestFile) {
         return { pixels, max, total: A.length / 4 };
       } catch { return null; }
     };
-    const renderAt = async time => {
-      const tSeek = Date.now();
-      await seekFrame(frame, time);
+    // mfs: Map(frame da composição/camada → mapa de quadros pré-decodificados) ou null (seek real)
+    let lastMisses = [];
+    const account = (r, f) => { if (!r) return; timing.videoSeekMs += r.seekMs; timing.videoSeeks += r.seeks; timing.mediaPresentMs += r.presentMs; timing.mediaFramesUsed += r.used; if (r.misses.length) lastMisses.push({ frame: f, videos: r.misses }); };
+    const renderAt = async (time, mfs = null) => {
+      const tSeek = Date.now(); lastMisses = [];
+      account(await seekFrame(frame, time, mfs?.get(frame) || null), frame);
       for (const { frame: child, layer } of layerFrames) {
         await frame.evaluate(({ l, t }) => {
           const el = document.getElementById(l.id), local = t - l.start;
@@ -250,10 +277,14 @@ async function main(requestFile) {
           el.style.transformOrigin = '0 0'; el.style.transform = `translate(${x}px,${y}px) scale(${scale * l.baseScale})`;
           el.style.opacity = opacity; el.style.visibility = local >= 0 && local < l.duration ? 'visible' : 'hidden';
         }, { l: layer, t: time });
-        await seekFrame(child, Math.max(0, Math.min(layer.duration - 0.00001, time - layer.start)));
+        account(await seekFrame(child, Math.max(0, Math.min(layer.duration - 0.00001, time - layer.start)), mfs?.get(child) || null), child);
       }
       const tCap = Date.now(); timing.seekMs += tCap - tSeek; timing.frames++;
+      if (TRACE) fs.appendFileSync(path.join(req.framesDir, 'mf-trace.log'), `${Date.now()} capture ${time}
+`);
       const png = Buffer.from(await page.screenshot({ type: 'png', omitBackground: true, optimizeForSpeed: true }));
+      if (TRACE) fs.appendFileSync(path.join(req.framesDir, 'mf-trace.log'), `${Date.now()} captured
+`);
       const tRes = Date.now(); timing.captureMs += tRes - tCap;
       if (req.width === req.spec.width || req.draft) return png;
       // Avoid fractional browser device scale and adaptive text raster caches.
@@ -288,22 +319,118 @@ async function main(requestFile) {
     if (diagnostics.errors.length) throw new Error(`Composition script errors: ${diagnostics.errors.join('; ')}`);
     if (diagnostics.deniedRequests.length) throw new Error('Undeclared dependencies/assets were blocked; localize them before rendering');
     if (req.stillsOnly) { fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, timing: finishTiming() })); return; }
-    encoder = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', `${req.spec.fpsRate?.num || req.spec.fps}/${req.spec.fpsRate?.den || 1}`, '-i', 'pipe:0', '-an', '-c:v', 'libvpx-vp9', '-lossless', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-row-mt', '1', '-threads', '2', '-f', 'webm', req.outputFile], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+    const count = Math.max(1, Math.ceil((req.end - req.start) * req.spec.fps - 1e-7));
+    // ---------- quadros de mídia pré-decodificados (media-frame-source.js) ----------
+    // Plano: quais quadros da ORIGEM cada <video> mostra em cada quadro do bloco (mesma regra do seek).
+    // Cada vídeo é decodificado em sequência por FFmpeg com janela limitada; antes do bloco, a equivalência
+    // com o seek real do Chromium é conferida no próprio sandbox (quadro escolhido vs vizinhos ±1).
+    // Qualquer dúvida → este vídeo (ou o bloco) volta ao seek real, e o motivo fica em diagnostics.media.
+    const media = { mode: 'seek', reason: null, videos: [] }; diagnostics.media = media;
+    const trace = TRACE ? m => fs.appendFileSync(path.join(req.framesDir, 'mf-trace.log'), `${Date.now()} ${m} ${streams.map(s => s.stream ? `[bytes ${(s.stream.bytes / 1048576).toFixed(0)} ready ${s.stream.ready.size} paused ${s.stream.paused} dec ${s.stream.decoded} run ${s.stream.runIndex}]` : '').join('')}
+`) : () => {};
+    const streams = [];
+    // quadro → argumento do evaluate (CDP, já usado para tudo no sandbox): pixels crus em base64.
+    // Nada de rota HTTP nova nem decodificação de imagem no Chromium (o cache de imagens decodificadas
+    // não é liberado dentro do Job e o renderer estourava a memória; medido).
+    const pack = (buf, st) => ({ b64: buf.toString('base64'), w: st.width, h: st.height, rgba: st.kind === 'rgba' });
+    const times = Array.from({ length: count }, (_, n) => req.start + n / req.spec.fps);
+    const targetsOf = [{ f: frame, tOf: t => t }, ...layerFrames.map(({ frame: f, layer }) => ({ f, tOf: t => Math.max(0, Math.min(layer.duration - 0.00001, t - layer.start)) }))];
+    const startStream = (s, color = {}) => { s.stream?.close(); s.stream = new FrameStream({ ffmpeg: req.ffmpegPath, file: s.asset.path, idx: s.idx, uses: s.uses, scale: s.scale, color, threads: 1, ...(req.mediaWindowMB ? { windowBytes: req.mediaWindowMB * 1048576 } : {}) }); };
+    // hipótese de cor vencedora por arquivo (hash): começa por ela no próximo bloco; a verificação continua obrigatória
+    const colorMemo = hash => path.join(req.mediaIndexDir || req.framesDir, `${hash}.color.json`);
+    const readMemo = hash => { try { return JSON.parse(fs.readFileSync(colorMemo(hash), 'utf8')).hypothesis; } catch { return null; } };
+    if (!req.mediaFrames) media.reason = 'disabled (default; experimental opt-in mediaFrames=true)';
+    else if (!req.ffprobePath) media.reason = 'ffprobe unavailable';
+    else {
+      const tVerify = Date.now();
+      try {
+        const scale = req.draft ? Math.max(.25, Math.min(1, req.width / req.spec.width)) : 1;
+        const prefix = `${host}/assets/`;
+        for (const { f, tOf } of targetsOf) {
+          const inv = await f.evaluate(ts => window.__creativeMediaFrames?.plan(ts) || [], times.map(tOf));
+          for (const v of inv) {
+            const id = v.src?.startsWith(prefix) ? decodeURIComponent(v.src.slice(prefix.length)) : null;
+            const asset = id && req.assets.find(a => a.id === id);
+            if (!asset || !/^video\//.test(asset.mime) || !v.w) { media.videos.push({ index: v.index, mode: 'seek', reason: !asset ? 'source is not a declared asset' : !v.w ? 'metadata unavailable' : 'not a video asset' }); continue; }
+            const idx = await mediaIndex(req.ffprobePath, asset.path, asset.hash, req.mediaIndexDir);
+            const s = { f, index: v.index, src: v.src, asset, idx, targets: v.targets, uses: v.targets.map(T => frameAt(idx.pts, T)), scale, stream: null, disabled: null, report: { index: v.index, asset: asset.id, mode: 'frames' } };
+            startStream(s, readMemo(asset.hash) || {}); streams.push(s);
+          }
+        }
+        // verificação no sandbox: seek real vs quadro escolhido e vizinhos, no primeiro e no último uso do bloco,
+        // para cada hipótese de cor até uma passar (desalinhamento temporal reprova na hora: nunca troca de quadro)
+        for (const s of streams) {
+          const checks = [...new Set([0, s.uses.length - 1])], tried = [];
+          for (const hyp of colorHypotheses(s.idx, readMemo(s.asset.hash))) {
+            const results = [];
+            for (const k of checks) {
+              const fi = s.uses[k], cand = [fi - 1, fi, fi + 1].filter(x => x >= 0 && x < s.idx.pts.length);
+              // sempre em escala 1: alinhamento e cor são do decodificador; a redução do rascunho é a mesma cadeia + scale
+              const probe = new FrameStream({ ffmpeg: req.ffmpegPath, file: s.asset.path, idx: s.idx, uses: cand, scale: 1, color: hyp, threads: 1 });
+              const frames = [];
+              try { for (let j = 0; j < cand.length; j++) frames.push(pack(await probe.take(j), probe)); } finally { probe.close(); }
+              const d = await s.f.evaluate(async o => window.__creativeMediaFrames.compare(o), { index: s.index, target: s.targets[k], frames, debug: Boolean(process.env.CREATIVE_MF_DEBUG) });
+              if (d.shots) d.shots.forEach((u, j) => fs.writeFileSync(path.join(req.framesDir, `mf-debug-${k}-${tried.length}-${j}.png`), Buffer.from(u.split(',')[1], 'base64')));
+              const at = cand.indexOf(fi), mine = d.diffs[at], others = d.diffs.filter((_, j) => j !== at);
+              // alinhado: nenhum vizinho fica mais perto do seek real; fiel: diferença média pequena (arredondamento de cor)
+              results.push({ k, sourceFrame: fi, target: +s.targets[k].toFixed(6), presented: d.presented, means: d.means, diff: +mine.toFixed(3), neighbors: others.map(x => +x.toFixed(3)), aligned: others.every(x => x >= mine - 0.02) && (d.presented == null || Math.abs(d.presented - s.idx.pts[fi]) < 0.0005), faithful: mine <= 2 });
+            }
+            tried.push({ hypothesis: hyp, results });
+            if (results.every(r => r.aligned && r.faithful)) {
+              if (JSON.stringify(hyp) !== JSON.stringify(s.stream.hypothesis)) startStream(s, hyp);
+              try { fs.mkdirSync(path.dirname(colorMemo(s.asset.hash)), { recursive: true }); fs.writeFileSync(colorMemo(s.asset.hash), JSON.stringify({ hypothesis: hyp, at: new Date().toISOString() })); } catch {}
+              break;
+            }
+            if (results.some(r => !r.aligned)) break;
+          }
+          const last = tried[tried.length - 1];
+          s.report.verify = last.results; s.report.hypothesesTried = tried.length; s.report.color = colorFilter(s.idx, last.hypothesis);
+          if (!last.results.every(r => r.aligned && r.faithful)) { s.disabled = `equivalence check failed: ${JSON.stringify(tried.map(x => ({ h: x.hypothesis, r: x.results.map(r => [r.diff, r.neighbors, r.aligned]) })))}`; s.report.mode = 'seek'; s.report.reason = s.disabled.slice(0, 900); s.stream.close(); }
+        }
+        if (streams.some(s => !s.disabled)) media.mode = 'frames';
+        else media.reason ||= streams.length ? 'no video passed the equivalence check' : 'no declared video assets in use';
+      } catch (e) { media.mode = 'seek'; media.reason = `media frames unavailable: ${String(e.message || e).slice(0, 300)}`; for (const s of streams) { s.stream?.close(); s.disabled ||= 'planning failed'; } }
+      timing.mediaVerifyMs = Date.now() - tVerify;
+    }
+    const provide = async n => {
+      if (media.mode !== 'frames') return null;
+      const t0 = Date.now(), mfs = new Map();
+      for (const s of streams) {
+        if (s.disabled) continue;
+        const buf = await s.stream.take(n);
+        if (!mfs.has(s.f)) mfs.set(s.f, {});
+        mfs.get(s.f)[s.index] = { frame: pack(buf, s.stream), target: s.targets[n], src: s.src };
+      }
+      timing.mediaWaitMs += Date.now() - t0;
+      return { mfs };
+    };
+    encoder = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'png', '-framerate', `${req.spec.fpsRate?.num || req.spec.fps}/${req.spec.fpsRate?.den || 1}`, '-i', 'pipe:0', '-an', '-c:v', 'libvpx-vp9', '-lossless', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0', '-lag-in-frames', '0', '-row-mt', '1', '-threads', '2', '-f', 'webm', req.outputFile], { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
     let err = ''; encoder.stderr.on('data', b => { err = (err + b).slice(-3000); });
     const done = once(encoder, 'close');
     let encoderClosed = false; encoder.on('close', () => { encoderClosed = true; });
     encoder.stdin.on('error', () => {});
-    const count = Math.max(1, Math.ceil((req.end - req.start) * req.spec.fps - 1e-7));
     progress('frames', 0, count, true);
     await frame.evaluate(() => { window.__textProbe?.splice(0); }).catch(() => {});
     for (const { frame: child } of layerFrames) await child.evaluate(() => { window.__textProbe?.splice(0); }).catch(() => {});
     for (let n = 0; n < count; n++) {
       progress('frames', n, count);
-      const png = await renderAt(req.start + n / req.spec.fps);
-      await trackText(req.start + n / req.spec.fps);
+      trace(`frame ${n} provide`);
+      const supply = await provide(n);
+      trace(`frame ${n} render`);
+      let png = await renderAt(times[n], supply?.mfs);
+      trace(`frame ${n} rendered`);
+      if (lastMisses.length) {
+        // a composição usou um <video> por um caminho que não sabemos substituir: refaz com seek real e desliga esses vídeos no bloco
+        for (const m of lastMisses) for (const i of m.videos) for (const s of streams) if (s.f === m.frame && s.index === i && !s.disabled) { s.disabled = `unsupported use at ${times[n].toFixed(3)} s`; s.report.mode = 'seek'; s.report.reason = s.disabled; }
+        for (const s of streams) if (s.disabled && s.stream) { Object.assign(s.report, s.stream.stats()); s.stream.close(); s.stream = null; }
+        png = await renderAt(times[n], null); timing.missRerenders = (timing.missRerenders || 0) + 1;
+      }
+      await trackText(times[n]);
       if (encoderClosed) throw new Error(`Composition encoder exited early at frame ${n}/${count}: ${err.trim() || 'no stderr (likely memory limit of the sandbox job)'}`);
       if (!encoder.stdin.write(png)) { const tw = Date.now(); await once(encoder.stdin, 'drain'); timing.encodeWaitMs += Date.now() - tw; }
     }
+    for (const s of streams) { if (s.stream) Object.assign(s.report, s.stream.stats()); s.stream?.close(); }
+    media.videos.push(...streams.map(s => s.report));
     progress('encode', count, count, true);
     encoder.stdin.end();
     const [code] = await done;

@@ -3,6 +3,7 @@
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
 import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
+import { buildVoiceNodes, configureLimiter } from './audio-chain.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 const pool = new Map(); // clipId -> { el, mediaName, node, gain, pan, lastUsed, freezeSnap }
@@ -12,6 +13,7 @@ let dirty = true;
 let boxes = [];
 let audioCtx = null;
 let master = null;
+let limiter = null; // { comp, trim, key }: teto do master igual ao da exportação
 let buses = null; // { voice, music, other, duck, analyser, buf } — mesmos barramentos da exportação
 let monitorVolume = 1;
 let clock = { wall: 0, at: 0 };
@@ -60,7 +62,10 @@ function ensureAudio() {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     master = audioCtx.createGain();
     master.gain.value = monitorVolume;
-    master.connect(audioCtx.destination);
+    // limitador do master: o mesmo teto da proteção de clipping da exportação (alimiter)
+    limiter = { comp: audioCtx.createDynamicsCompressor(), trim: audioCtx.createGain(), key: null };
+    master.connect(limiter.comp).connect(limiter.trim).connect(audioCtx.destination);
+    updateMasterLimiter();
     // Barramentos iguais aos da exportação: a voz alimenta um analisador que reduz a música (ducking) em tempo real.
     const voice = audioCtx.createGain(), music = audioCtx.createGain(), other = audioCtx.createGain(), duck = audioCtx.createGain();
     const analyser = audioCtx.createAnalyser();
@@ -81,10 +86,41 @@ function connectAudio(entry) {
     entry.gain = audioCtx.createGain();
     entry.pan = audioCtx.createStereoPanner();
     src.connect(entry.gain).connect(entry.pan);
+    entry.fx = [];
+    entry.voiceKey = '';
     entry.busName = null;
     routeEntry(entry, entry.wantBus || 'other');
     entry.el.volume = 1;
+    if (entry.wantVoice) applyVoiceChain(entry, entry.wantVoice);
   } catch { /* elemento já conectado */ }
+}
+
+/**
+ * Tratamento de voz do clipe (clip.audio.voice) no preview, com os MESMOS estágios da exportação
+ * (C.voiceChain → audio-chain.js). O de-esser não tem nó equivalente no WebAudio e fica só na exportação.
+ */
+function applyVoiceChain(entry, voice) {
+  entry.wantVoice = voice || null;
+  if (!audioCtx || !entry.node) return;
+  const stages = C.voiceChain ? C.voiceChain(voice) : [];
+  const key = JSON.stringify(stages);
+  if (key === entry.voiceKey) return;
+  entry.voiceKey = key;
+  try { entry.node.disconnect(); } catch {}
+  for (const n of entry.fx || []) { try { n.disconnect(); } catch {} }
+  const { nodes } = buildVoiceNodes(audioCtx, stages);
+  entry.fx = nodes;
+  if (nodes.length) { entry.node.connect(nodes[0]); nodes[nodes.length - 1].connect(entry.gain); } else entry.node.connect(entry.gain);
+}
+
+/** Teto do master igual ao da exportação (proteção de clipping / pico verdadeiro do perfil). */
+function updateMasterLimiter() {
+  if (!limiter) return;
+  const spec = C.masterLimiter ? C.masterLimiter(state.timeline?.settings || {}) : null;
+  const key = JSON.stringify(spec);
+  if (key === limiter.key) return;
+  limiter.key = key;
+  configureLimiter(limiter.comp, limiter.trim, spec);
 }
 
 /** Liga o clipe ao barramento da sua faixa (voz, música ou outros), como no grafo de áudio da exportação. */
@@ -208,6 +244,7 @@ function syncMedia(t) {
       && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
       && spd >= 0.25 && spd <= 4;
     routeEntry(entry, busOf(trackById(n.clip.trackId)));
+    if (entry.voiceRef !== n.clip.audio?.voice) { entry.voiceRef = n.clip.audio?.voice; applyVoiceChain(entry, n.clip.audio?.voice); }
     setGain(entry, state.playing && allowAudio ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
@@ -251,10 +288,13 @@ function syncMedia(t) {
     setGain(entry, 0, 0);
     if (!clipById(id) || (pool.size > 10 && now - entry.lastUsed > 8000)) disposeEntry(id);
   }
+  updateMasterLimiter();
   updateDucking();
 }
 
 export function requestRender() { dirty = true; }
+/** Alguma mídia em uso no quadro atual ainda buscando/sem quadro decodificado (o canvas pode estar incompleto). */
+export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && (e.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
 
 let lastTick = 0;
 function loop() {

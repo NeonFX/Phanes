@@ -347,12 +347,14 @@ class VoiceService {
     const narrationClipIds = new Set(current.clips.filter(c => c.syntheticVoice?.narrationId === id).map(c => c.id));
     const oldCaptions = current.clips.filter(c => c.type === 'caption' && narrationClipIds.has(c.sourceAnchor?.clipId));
     for (const seg of n.segments) await captionService.transcribeFile(pid, seg.result.mediaName, { language: options.language || 'pt', model: options.whisperModel });
-    if (oldCaptions.length) timelineEngine.applyOperations(pid, [{ type: 'deleteClips', clipIds: oldCaptions.map(c => c.id) }], { tool: 'voice_narration', summary: 'Atualizar somente as legendas desta narração' });
+    if (oldCaptions.length && (options.captions === true || require('./editorial-preferences').editorialPreferences.get(pid).captions === 'full')) timelineEngine.applyOperations(pid, [{ type: 'deleteClips', clipIds: oldCaptions.map(c => c.id) }], { tool: 'voice_narration', summary: 'Atualizar somente as legendas desta narração' });
     // Populate the owning intelligence index used by Creative Engine word anchors.
     const { mediaIntelligenceService } = require('./media-intelligence-service');
     const analysis = await mediaIntelligenceService.startAnalysis(pid, { mediaNames: n.segments.map(s => s.result.mediaName), transcribe: true, language: options.language || 'pt', whisperModel: options.whisperModel });
     const clipIds = timelineEngine.getTimeline(pid).clips.filter(c => c.syntheticVoice?.narrationId === id).map(c => c.id);
-    const captions = clipIds.length ? await captionService.generateCaptions(pid, { clipIds, language: options.language || 'pt', model: options.whisperModel, replaceExisting: false }) : null;
+    // transcrição sempre (âncoras de palavra); legenda visível só quando pedida ou preferida pelo usuário
+    const wantCaptions = options.captions === true || require('./editorial-preferences').editorialPreferences.get(pid).captions === 'full';
+    const captions = clipIds.length && wantCaptions ? await captionService.generateCaptions(pid, { clipIds, language: options.language || 'pt', model: options.whisperModel, replaceExisting: false }) : null;
     return { analysisJob: analysis.job, captions: captions ? { generated: captions.generated, revision: captions.revision } : null, note: 'Timestamps medidos pelo Faster-Whisper; revise a transcrição. Consulte a análise antes de sincronizar composições.' };
   }
   requireWhisper(model) {

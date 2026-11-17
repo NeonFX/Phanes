@@ -340,3 +340,57 @@ Detalhes em [AUDIO_MIX_AND_READABILITY.md](AUDIO_MIX_AND_READABILITY.md).
   - sem redistribuição nem treino de IA.
 - **QA de mixagem**: efeito acima da voz, trilha alta, voz baixa e picos no MP4 acima da fala.
 - **Tempo de leitura**: medido quadro a quadro no render das composições; `TEXT_TOO_FAST` e helpers `readTime`/`hold` no kit.
+
+## 14. Direção autônoma e edição profissional (16/11/2026, quinta etapa)
+
+Relatório completo: [CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md](CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md). Ele traz:
+
+- o estudo denso de 4 trechos do benchmark, com as 10 perguntas;
+- a matriz de capacidades;
+- a prova real de 72,6 s.
+
+O que mudou:
+
+- **Intenções ≠ tratamentos:** intenções com obrigações verificáveis, sugestão sem tratamento e detecção de mapeamento fixo.
+- **Mundos:** âncoras de fala em `creative_world` e invalidação seletiva por tempo de estado.
+- **Medidas:** `language` (monotonia × repetição declarada) e `sync-report` (imagem/fala/som).
+- **Iteração:** loops de refinamento com orçamento, critério de parada, descarte e restauração.
+- **Pedidos na aba Direção:** linha de base automática; Aceitar / Revisar / Rejeitar (rejeitar restaura).
+- **Workflows:** papéis lógicos e orientação por material.
+
+Testes:
+
+- `scripts/verify-autonomous-director.js`: 8 verificações;
+- regressão de `verify-creative-direction.js`;
+- `npm run check`.
+
+Limites que permanecem:
+
+- não há escuta do mix nem OCR;
+- regiões de UI são escolhidas à mão;
+- `EXPORT_BLACK_FRAMES` acusa design escuro como preto;
+- a leitura em planos de mundo não sabe o que é fala.
+
+## 15. Integração das referências visuais (16/11/2026, sexta etapa)
+
+Detalhe, antes/depois e limitações em [CREATIVE_STUDIO_REFERENCE_INTEGRATION.md](CREATIVE_STUDIO_REFERENCE_INTEGRATION.md).
+
+| Capacidade | Estado | Evidência |
+|---|---|---|
+| `creative-kit/2` (mola com redirecionamento, sequência com sobreposição, árvore de nós, parallax, máscaras, morph, kinetic type, look, `frameRegions`, `brightestColumn`) | Operacional | prova `.qa/reference-integration`; `scripts/verify-reference-integration.js` |
+| Catálogo de técnicas (`creative_catalog action=techniques`, 23 técnicas, rejeitados com motivo) | Operacional | idem |
+| `creative_review action=framing/regions` (rostos medidos e projetados, texto, ocupação; cobertura por composição opaca medida) | Operacional | antes: 15 FACE_CUT + 2 EMPTY_FRAME; depois: 0 + 0 |
+| `observe` com movimentos (início/fim/pico) e folha de movimentos | Operacional | idem |
+| `sync.regions`, `<video data-segments>`, seek antes do render, CORS de mídia declarada | Operacional | idem |
+| Motion Canvas / motion3js / Motion Graphics MAX | Estudados (conceitos); nenhum código ou asset copiado | seções 2, 5 e 6 do documento |
+
+## 16. Produção cinematográfica e tratamento de voz (16/11/2026, sétima etapa)
+
+Detalhes e medidas em [CREATIVE_STUDIO_CINEMATIC_PRODUCTION.md](CREATIVE_STUDIO_CINEMATIC_PRODUCTION.md).
+
+- `voice_narration action=treat`: cadeia de voz não destrutiva por clipe (`audio.voice`) derivada da
+  medida — passa-altas abaixo da F0, corte de lama, compressor pela LRA, de-esser calibrado pelo pico
+  de sibilância, compensação que preserva a loudness; WAVs cru/tratado para comparação.
+- Cenas narrativas: `emphasisTone: 'muted'` (ênfase pelo sentido) e conclusão `tone: 'credit'`.
+- Seek por quadros decodificados: experimental e desligado (sem ganho expressivo; instável no Job).
+- Peça real de 65,5 s (Mixkit licenciado, clone "Minha voz" verificado): −15,6 LUFS, −1,3 dBTP.

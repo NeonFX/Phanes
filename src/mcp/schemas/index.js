@@ -596,7 +596,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'timeline_add_captions',
-    description: 'Insere legendas estilizadas na faixa de legendas (cap1) da timeline.',
+    description: 'Insere legendas/texto da fala na faixa de legendas (cap1). Decisão editorial: a transcrição existir não pede legenda; bloqueado quando o usuário escolheu "sem legendas" (editorial_preferences).',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'captions'],

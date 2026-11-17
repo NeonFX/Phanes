@@ -3,7 +3,7 @@ const timebase = require('./timebase');
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { storage, uid, safeId, atomicWriteJsonSync } = require('./storage');
+const { storage, uid, safeId, atomicWriteJsonSync, atomicWriteFileSync } = require('./storage');
 const compositor = require('./compositor');
 const ext = require('./timeline-ops-ext');
 const { bindCaptions, syncLinks } = require('./timeline-links');
@@ -61,7 +61,8 @@ function defaultAudioProps(overrides = {}) {
     pan: Math.max(-1, Math.min(1, Number(overrides.pan) || 0)),
     playDuringFreeze: Boolean(overrides.playDuringFreeze),
     muteOnSpeedRamp: Boolean(overrides.muteOnSpeedRamp),
-    preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo)
+    preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo),
+    ...(overrides.voice ? { voice: require('./voice-processing').normalize(overrides.voice) } : {})
   };
 }
 
@@ -369,7 +370,8 @@ class TimelineEngine {
         clipCount: timeline.clips.length,
         timeline
       };
-      atomicWriteJsonSync(revFile, snapshot, { backup: false });
+      // instantâneo interno de revisão: JSON compacto (metade do tamanho e do tempo num projeto longo)
+      atomicWriteFileSync(revFile, JSON.stringify(snapshot), { encoding: 'utf8', backup: false });
     }
 
     // canal de eventos do editor (SSE): só revisão/autor/resumo, nunca o conteúdo nem o playhead
@@ -917,7 +919,9 @@ class TimelineEngine {
 
     for (let i = 0; i < operations.length; i++) {
       try {
-        const before = JSON.parse(JSON.stringify(working));
+        // syncLinks só compara campos de tempo/origem dos clipes: cópia rasa por clipe (rampa copiada
+        // a fundo) em vez de clonar a timeline inteira a cada operação (custo quadrático em lotes).
+        const before = { clips: working.clips.map(c => ({ ...c, speedRamp: c.speedRamp ? JSON.parse(JSON.stringify(c.speedRamp)) : c.speedRamp })) };
         const msg = require('./range-protection').execute(working, { ...operations[i], type: operations[i]?.type || operations[i]?.op }, actor) ?? this.executeSingleOperation(working, operations[i]);
         syncLinks(before, working, operations[i]);
         appliedSummaries.push(msg);

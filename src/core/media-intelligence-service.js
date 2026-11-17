@@ -188,6 +188,8 @@ class MediaIntelligenceService {
     if (record.info.hasAudio && wantTranscript !== false && !['done', 'unavailable'].includes(steps.transcript?.status)) need.push('transcript');
     if (record.info.hasAudio && wantTranscript === true && steps.transcript?.status === 'unavailable' && this.whisperAvailable()) need.push('transcript');
     if (steps.segments?.status !== 'done' || record.segmentVersion !== SEGMENT_VERSION) need.push('segments');
+    // índice visual ausente (registros anteriores): só ele é calculado, sobre os quadros já extraídos
+    if (record.info.hasVideo && (!['done', 'failed'].includes(steps.look?.status) || (steps.look?.status === 'done' && record.looks?.v !== require('./visual-index').DESCRIPTOR_VERSION))) need.push('look');
     return { state: need.length ? 'partial' : 'fresh', record, need };
   }
 
@@ -902,6 +904,19 @@ class MediaIntelligenceService {
       record.analysisVersion = ANALYSIS_VERSION;
       record.analyzedAt = new Date().toISOString();
     });
+    // índice visual: descritores medidos nos quadros já extraídos (+ rostos quando o detector local existe)
+    if (info.hasVideo && opts.visualIndex !== false) {
+      await step('look', 2, async p => {
+        const transcript = record.transcript?.file ? this.loadTranscript(projectId, record) : null;
+        const words = transcript ? this.buildUtterances(transcript).words : [];
+        const wantFaces = opts.faces !== false;
+        record.lookSummary = await require('./visual-index').indexRecord(record, {
+          words, signal, onProgress: p,
+          getFrameFile: async f => (await this.extractFrame(projectId, record.mediaName, f.time, 480, signal)).file,
+          detectFaces: wantFaces ? times => require('./visual-framing').detectFacesInMedia(projectId, file, times, { width: info.width || 1920, height: info.height || 1080 }) : null
+        });
+      });
+    }
     this.remapAnnotations(projectId, record);
     return record;
   }
@@ -1178,12 +1193,13 @@ class MediaIntelligenceService {
   /** Todos os segmentos (analisados + personalizados) com as anotações editoriais aplicadas. */
   allSegments(projectId, mediaName = null) {
     const ann = this.loadAnnotations(projectId);
+    let sem = new Map(); try { sem = require('./scene-semantics').sceneSemantics.decorateMap(projectId); } catch {}
     const out = [];
     const seen = new Set();
     for (const record of this.recordsFor(projectId, mediaName)) {
       for (const s of record.segments || []) {
         seen.add(s.id);
-        out.push(this.decorate(s, ann[s.id], record));
+        out.push(this.decorate(s, ann[s.id], record, sem.get(s.id)));
       }
     }
     for (const [id, a] of Object.entries(ann)) {
@@ -1195,8 +1211,10 @@ class MediaIntelligenceService {
     return out;
   }
 
-  decorate(seg, a, record) {
+  decorate(seg, a, record, se = null) {
     const out = { ...seg, displayName: record.displayName };
+    // leitura semântica (scene-semantics): só vale para o mesmo conteúdo de mídia
+    if (se && se.fingerprint === record.fingerprint?.hash) out.semantic = { summary: se.observed?.summary, setting: se.observed?.setting, objects: se.observed?.objects, actions: se.observed?.actions, terms: se.terms, by: se.by?.provider };
     if (seg.kind === 'custom') {
       const text = (record.utterances || []).filter(u => overlap(seg.start, seg.end, u.start, u.end) > 0.2).map(u => u.text).join(' ');
       if (text) out.transcript = { text, wordCount: text.split(/\s+/).length, confidence: null };
@@ -1227,11 +1245,21 @@ class MediaIntelligenceService {
     if (s.role) out.role = s.role;
     if (s.description) out.description = s.description;
     if (s.rating) out.rating = s.rating;
+    if (s.semantic?.summary) out.sees = s.semantic.summary.length > 160 ? `${s.semantic.summary.slice(0, 160)}…` : s.semantic.summary;
     if (s.relevant) out.relevant = true;
     if (s.visual?.motion) out.motion = s.visual.motion;
     if (s.quality?.issues?.length) out.issues = s.quality.issues;
     if (s.quality && !s.quality.usable) out.usable = false;
     if (s.hints?.length) out.hints = s.hints;
+    const look = s.visual?.look;
+    if (look) {
+      out.look = { content: look.content, sharpness: look.sharpness };
+      if (look.people) out.look.people = look.people.presence;
+      if (look.people?.framing) out.look.framing = `${look.people.framing.size}/${look.people.framing.side}`;
+      if (look.textLines) out.look.textLines = look.textLines;
+      if (look.changes?.length) out.look.changes = look.changes.map(c => (c.word ? `${c.t}s "${c.word}"` : `${c.t}s`));
+    }
+    if (Number.isFinite(s.quality?.technicalScore)) out.technicalScore = s.quality.technicalScore;
     if (s.frames?.length) out.frames = s.frames;
     return out;
   }
@@ -1253,14 +1281,39 @@ class MediaIntelligenceService {
       const a = Number.isFinite(+f.start) ? +f.start : 0, b = Number.isFinite(+f.end) ? +f.end : Infinity;
       list = list.filter(s => s.end > a && s.start < b);
     }
+    // índice visual (visual-index.js): dicas medidas, tipo de conteúdo, plano e qualidade técnica
+    const asList = v => (Array.isArray(v) ? v : String(v).split(',')).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+    if (f.hints) { const want = asList(f.hints); list = list.filter(s => want.every(h => (s.hints || []).includes(h))); }
+    if (f.anyHints) { const want = asList(f.anyHints); list = list.filter(s => want.some(h => (s.hints || []).includes(h))); }
+    if (f.excludeIssues) { const bad = asList(f.excludeIssues); list = list.filter(s => !(s.quality?.issues || []).some(i => bad.includes(i))); }
+    if (f.content) { const want = asList(f.content); list = list.filter(s => want.includes(s.visual?.look?.content)); }
+    if (f.framing) { const want = asList(f.framing); list = list.filter(s => want.includes(s.visual?.look?.people?.framing?.size)); }
+    if (f.people === true) list = list.filter(s => (s.visual?.look?.people?.presence || 0) >= 0.6);
+    if (f.people === false) list = list.filter(s => s.visual?.look?.people && s.visual.look.people.presence === 0);
+    if (Number.isFinite(+f.minTechnicalScore)) list = list.filter(s => (s.quality?.technicalScore ?? 1) >= +f.minTechnicalScore);
+    let scored = null;
     if (f.query) {
       const terms = norm(f.query).split(/\s+/).filter(Boolean);
+      // camadas pesadas de forma diferente: o que o agente/usuário anotou > fala > dicas medidas > nome
+      const fields = s => [
+        [3, `${s.tags.join(' ')} ${s.description || ''} ${s.role || ''} ${s.notes || ''} ${s.semantic ? [s.semantic.summary, s.semantic.setting, ...(s.semantic.objects || []), ...(s.semantic.actions || []), ...(s.semantic.terms || [])].join(' ') : ''}`],
+        [2, s.transcript?.text || ''],
+        [1, `${(s.hints || []).join(' ')} ${s.visual?.look?.content || ''} ${s.visual?.look?.people?.framing?.size || ''} ${(s.visual?.look?.changes || []).map(c => c.word || '').join(' ')}`],
+        [0.5, s.displayName || '']
+      ].map(([w, t]) => [w, norm(t)]);
+      const any = f.match === 'any';
+      scored = new Map();
       list = list.filter(s => {
-        const hay = norm(`${s.transcript?.text || ''} ${s.tags.join(' ')} ${s.description || ''} ${s.role || ''} ${s.displayName}`);
-        return terms.every(t => hay.includes(t));
+        const fs_ = fields(s);
+        let score = 0, hit = 0;
+        for (const t of terms) { const best = Math.max(0, ...fs_.filter(([, h]) => h.includes(t)).map(([w]) => w)); if (best) { hit++; score += best; } }
+        if (any ? hit === 0 : hit < terms.length) return false;
+        scored.set(s.id, r3(score + (s.rating || 0) * 0.2 + (s.quality?.technicalScore ?? 0.5) * 0.3));
+        return true;
       });
     }
-    list.sort((a, b) => a.mediaName.localeCompare(b.mediaName) || a.start - b.start);
+    if (scored && (f.match === 'any' || f.rank)) list.sort((a, b) => scored.get(b.id) - scored.get(a.id) || a.start - b.start);
+    else list.sort((a, b) => a.mediaName.localeCompare(b.mediaName) || a.start - b.start);
     const total = list.length;
     const offset = Math.max(0, Math.floor(+f.offset || +f.cursor || 0));
     const limit = clamp(Math.floor(+f.limit || 40), 1, 200);
@@ -1269,7 +1322,7 @@ class MediaIntelligenceService {
       projectId, total, offset, limit,
       nextOffset: offset + limit < total ? offset + limit : null,
       totalDuration: r3(list.reduce((n, s) => n + s.duration, 0)),
-      segments: f.detail === 'full' ? page : page.map(s => this.compactSegment(s, clamp(+f.textLimit || 160, 40, 2000)))
+      segments: (f.detail === 'full' ? page : page.map(s => this.compactSegment(s, clamp(+f.textLimit || 160, 40, 2000)))).map(s => (scored ? { ...s, score: scored.get(s.id) } : s))
     };
   }
 
