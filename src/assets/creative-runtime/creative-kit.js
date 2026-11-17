@@ -637,3 +637,276 @@ export function brightestColumn(el, rect, { rows = 16, minLuma = 150 } = {}) {
   mean /= cw; const peak = col[best] / (rh * 255);
   return { x: x + (best + .5) * w / cw, strength: clamp(peak - mean / (rh * 255)) };
 }
+
+/* =====================================================================================================
+ * Creative Kit 3 — mecanismos de motion design para peças no nível das referências (17/11/2026).
+ * Implementação original. Cada item cobre algo que as peças de referência fazem o tempo todo e que é
+ * trabalhoso acertar à mão: legenda cinética por frase no tempo da fala, cursor com clique, molduras de
+ * dispositivo para material real, destaque/holofote sobre uma captura, dígitos que rolam, partículas,
+ * tremor e squash de impacto, brilho que varre, sombra em camadas e blur de obturador (amostragem temporal).
+ * Continuam sendo MECANISMOS: cor, forma, tipografia e composição são decisão de quem cria a cena.
+ * Tudo é função pura de t. Técnicas com exemplo: creative_catalog action=techniques.
+ * ===================================================================================================== */
+
+/* ---- legenda cinética ---- */
+/**
+ * Agrupa palavras com tempo em frases curtas de leitura (uma linha por vez na tela).
+ * Quebra em pausa ≥ gap, pontuação, ou ao passar de maxChars/maxWords. list = [{ text, start, end }].
+ * Devolve [{ text, words, start, end }].
+ */
+export function phrases(list = words(), { maxChars = 28, maxWords = 5, gap = .45 } = {}) {
+  const out = []; let cur = [];
+  const flush = () => { if (cur.length) out.push({ text: cur.map(w => w.text).join(' '), words: cur, start: cur[0].start, end: cur[cur.length - 1].end }); cur = []; };
+  const src = (list || []).map(w => ({ text: String(w.text ?? w.word ?? '').trim(), start: +w.start, end: +w.end })).filter(w => w.text && Number.isFinite(w.start));
+  src.forEach((w, i) => {
+    const len = cur.reduce((n, x) => n + x.text.length + 1, 0);
+    const closes = /[.!?]$/.test(w.text) && cur.length <= maxWords && len + w.text.length <= maxChars * 1.3; // evita palavra órfã no fim da frase
+    if (cur.length && (w.start - cur[cur.length - 1].end >= gap || ((cur.length >= maxWords || len + w.text.length > maxChars) && !closes))) flush();
+    cur.push(w);
+    if (/[.!?;:]$/.test(w.text) || (/,$/.test(w.text) && cur.length >= 3)) flush();
+  });
+  flush();
+  return out;
+}
+/**
+ * Linha de legenda cinética (Canvas): UMA frase por vez, sempre no mesmo lugar, cada palavra entra no
+ * instante em que é dita; `accent` marca a palavra de ênfase (função (palavra, i, frase) → bool, lista de
+ * palavras, ou 'longest' = a mais longa de cada frase). A frase sai quando a próxima começa.
+ * opts: list (palavras com tempo; padrão: fala do contexto), x, y (topo da linha), maxWidth, align,
+ *       font, weight, size, color, accentColor, from (estado de entrada, como drawText), dur, lead (s antes
+ *       da palavra), hold (s depois da última palavra), group (opções de phrases).
+ * Devolve { phrase, index, boxes } da frase visível (caixas por palavra, para sublinhar/apontar).
+ */
+export function captionLine(ctx, t, { list, x = 0, y = 0, maxWidth = 1200, align = 'center', font = 'Inter', weight = 800, size = 72, color = '#fff', accentColor = null, accent = null, from = { y: .35, opacity: 0, blur: 10 }, dur = .22, lead = .05, hold = .35, outDur = .14, group = {} } = {}) {
+  const ph = Array.isArray(list) && list[0]?.words ? list : phrases(list, group);
+  let idx = -1;
+  for (let i = 0; i < ph.length; i++) if (t >= ph[i].start - lead) idx = i;
+  if (idx < 0) return { phrase: null, index: -1, boxes: [] };
+  const p = ph[idx], next = ph[idx + 1];
+  const endAt = next ? Math.min(next.start - lead, p.end + hold + 4) : p.end + hold;
+  const out = seg(t, endAt - outDur, endAt);
+  if (out >= 1 && (!next || t < next.start - lead)) return { phrase: null, index: idx, boxes: [] };
+  const L = layoutText(ctx, p.text, { font, weight, size, maxWidth, align });
+  const key = s => fold(s);
+  const longest = accent === 'longest' ? p.words.reduce((a, w) => key(w.text).length > key(a.text).length ? w : a, p.words[0]) : null;
+  const isAccent = (w, i) => !accentColor ? false : typeof accent === 'function' ? Boolean(accent(w.text, i, p)) : Array.isArray(accent) ? accent.some(a => key(a) === key(w.text)) : longest ? p.words[i] === longest : false;
+  const x0 = align === 'center' ? x - L.width / 2 : align === 'right' ? x - L.width : x;
+  const boxes = drawText(ctx, L, t, { x: x0, y, times: p.words.map(w => w.start - lead), dur, from, color, out, style: w => isAccent(w, w.i) ? { color: accentColor } : null });
+  return { phrase: p, index: idx, boxes };
+}
+
+/* ---- cursor ---- */
+/**
+ * Cursor que percorre pontos e clica. keys = [{ t, x, y, click? }]: o cursor CHEGA em (x, y) no instante t
+ * (viaja nos `travel` s anteriores, com curva leve) e, se click, pressiona em t.
+ * Devolve { x, y, press (0..1), clicks: [{ t, x, y, k }] (k = progresso 0..1 da onda de cada clique), visible }.
+ */
+export function cursorTrack(keys, t, { travel = .55, e = 'inOutCubic', arc = .12, pressDur = .22, rippleDur = .5 } = {}) {
+  const ks = [...keys].sort((a, b) => a.t - b.t);
+  if (!ks.length) return { x: 0, y: 0, press: 0, clicks: [], visible: false };
+  let x = ks[0].x, y = ks[0].y;
+  for (let i = 1; i < ks.length; i++) {
+    const a = ks[i - 1], b = ks[i], dur = Math.min(travel, Math.max(.05, b.t - a.t));
+    const k = easeOf(e)(seg(t, b.t - dur, b.t));
+    if (t < b.t - dur) break;
+    const bend = Math.sin(Math.PI * k) * arc, dx = b.x - a.x, dy = b.y - a.y;
+    x = a.x + dx * k - dy * bend; y = a.y + dy * k + dx * bend;
+  }
+  const clicks = ks.filter(k => k.click && t >= k.t).map(k => ({ t: k.t, x: k.x, y: k.y, k: seg(t, k.t, k.t + rippleDur) }));
+  const last = ks.filter(k => k.click && t >= k.t).pop();
+  const press = last ? Math.sin(Math.PI * seg(t, last.t, last.t + pressDur)) : 0;
+  return { x, y, press, clicks, visible: t >= ks[0].t - travel };
+}
+/** desenha o cursor (seta) e as ondas de clique de um cursorTrack; size em px */
+export function drawCursor(ctx, c, { size = 44, fill = '#fff', stroke = '#111', ripple = 'rgba(255,255,255,.7)', shadow = 'rgba(0,0,0,.35)' } = {}) {
+  if (!c.visible) return;
+  ctx.save();
+  for (const k of c.clicks) if (k.k < 1) { ctx.globalAlpha = (1 - k.k) * .9; ctx.strokeStyle = ripple; ctx.lineWidth = Math.max(2, size * .07 * (1 - k.k)); ctx.beginPath(); ctx.arc(k.x, k.y, size * (.25 + 1.1 * ease.outCubic(k.k)), 0, Math.PI * 2); ctx.stroke(); }
+  ctx.globalAlpha = 1; ctx.translate(c.x, c.y); const s = (size / 24) * (1 - .14 * c.press); ctx.scale(s, s);
+  ctx.shadowColor = shadow; ctx.shadowBlur = 10; ctx.shadowOffsetY = 4;
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 20.5); ctx.lineTo(5.2, 16); ctx.lineTo(8.6, 23.6); ctx.lineTo(12, 22.1); ctx.lineTo(8.7, 14.7); ctx.lineTo(15.6, 14.7); ctx.closePath();
+  ctx.fillStyle = fill; ctx.fill(); ctx.shadowColor = 'transparent'; ctx.lineJoin = 'round'; ctx.lineWidth = 1.6; ctx.strokeStyle = stroke; ctx.stroke();
+  ctx.restore();
+}
+
+/* ---- partículas ---- */
+/**
+ * Explosão determinística de partículas (confete, faíscas, poeira) a partir de (x, y) no instante `at`.
+ * Trajetória em forma fechada (velocidade inicial + arrasto + gravidade): qualquer t dá o mesmo quadro.
+ * opts: n, angle (graus, direção média; -90 = para cima), spread (graus), speed [min, max] px/s, gravity px/s²,
+ *       drag (1/s), life [min, max] s, size [min, max] px, colors [], shape 'rect'|'circle'|'mix', spin (voltas/s), seed.
+ */
+export function burst(ctx, t, at, { x = 0, y = 0, n = 40, angle = -90, spread = 70, speed = [500, 1400], gravity = 1800, drag = 1.6, life = [.7, 1.4], size = [8, 18], colors = ['#fff'], shape = 'mix', spin = 2, seed = 1 } = {}) {
+  const dt = t - at; if (dt < 0 || dt > life[1]) return;
+  const R = rng(seed * 7919 + 13);
+  ctx.save();
+  for (let i = 0; i < n; i++) {
+    const a = (angle + (R() - .5) * spread) * Math.PI / 180, v = lerp(speed[0], speed[1], R()), lf = lerp(life[0], life[1], R()), sz = lerp(size[0], size[1], R());
+    const col = colors[Math.floor(R() * colors.length) % colors.length], rot = R() * 6.283, sp = (R() - .5) * 2 * spin * 6.283, circle = shape === 'circle' || (shape === 'mix' && R() < .35);
+    if (dt > lf) continue;
+    const q = (1 - Math.exp(-drag * dt)) / drag; // integral do arrasto
+    const px = x + Math.cos(a) * v * q, py = y + Math.sin(a) * v * q + gravity * (dt - q) / drag;
+    const k = dt / lf, op = k < .7 ? 1 : 1 - (k - .7) / .3;
+    ctx.globalAlpha = op; ctx.fillStyle = col; ctx.save(); ctx.translate(px, py); ctx.rotate(rot + sp * dt);
+    if (circle) { ctx.beginPath(); ctx.arc(0, 0, sz * .45, 0, 6.283); ctx.fill(); }
+    else { ctx.scale(1, Math.cos(sp * dt * .7 + rot)); ctx.fillRect(-sz / 2, -sz * .3, sz, sz * .6); }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/* ---- molduras de dispositivo e material real ---- */
+/**
+ * Moldura de dispositivo em volta de um conteúdo (captura real, vídeo, UI desenhada).
+ * kind: 'phone' | 'tablet' | 'browser' | 'window'. box = [x, y, w, h] da moldura inteira.
+ * drawScreen(ctx, [sx, sy, sw, sh]) desenha o conteúdo já recortado na tela. Devolve o retângulo da tela.
+ * opts: body, bezel, bar, line (cores), radius, title (browser/window), shadow (0..1), dots (cores dos botões).
+ */
+export function deviceFrame(ctx, kind, [x, y, w, h], drawScreen, { body = '#16181d', bezel = '#0b0c0f', bar = '#f1f2f4', line = 'rgba(0,0,0,.12)', radius = null, title = '', shadow = .35, dots = ['#ff5f57', '#febc2e', '#28c840'], ink = '#3a3d44', font = 'Inter' } = {}) {
+  const phone = kind === 'phone' || kind === 'tablet';
+  const r = radius ?? (kind === 'phone' ? w * .13 : kind === 'tablet' ? w * .05 : Math.min(w, h) * .025);
+  const pad = phone ? w * (kind === 'phone' ? .035 : .028) : 0, barH = phone ? 0 : Math.max(28, h * .06);
+  const screen = phone ? [x + pad, y + pad, w - 2 * pad, h - 2 * pad] : [x, y + barH, w, h - barH];
+  ctx.save();
+  if (shadow > 0) { ctx.save(); ctx.shadowColor = `rgba(0,0,0,${shadow})`; ctx.shadowBlur = Math.min(w, h) * .09; ctx.shadowOffsetY = Math.min(w, h) * .035; ctx.beginPath(); roundRectPath(ctx, [x, y, w, h, r]); ctx.fillStyle = phone ? body : bar; ctx.fill(); ctx.restore(); }
+  if (phone) {
+    ctx.beginPath(); roundRectPath(ctx, [x, y, w, h, r]); ctx.fillStyle = body; ctx.fill();
+    ctx.beginPath(); roundRectPath(ctx, [x + pad * .35, y + pad * .35, w - pad * .7, h - pad * .7, r - pad * .35]); ctx.fillStyle = bezel; ctx.fill();
+  } else {
+    ctx.beginPath(); roundRectPath(ctx, [x, y, w, h, r]); ctx.fillStyle = bar; ctx.fill();
+    const cy = y + barH / 2, d = barH * .2;
+    dots.forEach((c, i) => { ctx.beginPath(); ctx.arc(x + barH * .55 + i * d * 3.2, cy, d, 0, 6.283); ctx.fillStyle = c; ctx.fill(); });
+    if (kind === 'browser') { const bx = x + barH * 2.6, bw = w - barH * 3.4; ctx.beginPath(); roundRectPath(ctx, [bx, y + barH * .2, bw, barH * .6, barH * .3]); ctx.fillStyle = 'rgba(0,0,0,.06)'; ctx.fill(); }
+    if (title) { ctx.fillStyle = ink; ctx.font = `500 ${Math.round(barH * .36)}px ${font}`; ctx.textBaseline = 'middle'; ctx.textAlign = kind === 'browser' ? 'left' : 'center'; ctx.fillText(title, kind === 'browser' ? x + barH * 3 : x + w / 2, cy + 1, w - barH * 4); }
+    ctx.fillStyle = line; ctx.fillRect(x, y + barH - 1, w, 1);
+  }
+  ctx.save(); ctx.beginPath();
+  if (phone) roundRectPath(ctx, [...screen, Math.max(0, r - pad)]);
+  else { const [sx, sy, sw, sh] = screen; ctx.moveTo(sx, sy); ctx.lineTo(sx + sw, sy); ctx.arcTo(sx + sw, sy + sh, sx, sy + sh, r); ctx.arcTo(sx, sy + sh, sx, sy, r); ctx.closePath(); }
+  ctx.clip(); if (drawScreen) drawScreen(ctx, screen); ctx.restore();
+  if (kind === 'phone') { ctx.beginPath(); roundRectPath(ctx, [x + w * .36, y + pad * 1.5, w * .28, w * .055, w * .03]); ctx.fillStyle = bezel; ctx.fill(); }
+  ctx.restore();
+  return screen;
+}
+/** desenha uma imagem/vídeo/canvas cobrindo o retângulo (cover), com âncora (ax, ay em 0..1) — conteúdo de uma moldura */
+export function drawCover(ctx, src, [x, y, w, h], { ax = .5, ay = .5, zoom = 1 } = {}) {
+  const sw = src.videoWidth || src.naturalWidth || src.width, sh = src.videoHeight || src.naturalHeight || src.height;
+  if (!sw || !sh) return;
+  const s = Math.max(w / sw, h / sh) * zoom, dw = sw * s, dh = sh * s;
+  ctx.drawImage(src, x + (w - dw) * ax, y + (h - dh) * ay, dw, dh);
+}
+/**
+ * Marca-texto que cresce sobre um trecho (texto na tela ou linha de uma captura real). rect = [x, y, w, h].
+ * k 0..1 = fração revelada (da esquerda para a direita). blend 'multiply' sobre fundo claro, 'screen' sobre escuro.
+ */
+export function highlight(ctx, [x, y, w, h], k, { color = '#ffe14a', alpha = .85, blend = 'multiply', pad = .12, skew = .06, radius = .18 } = {}) {
+  k = clamp(k); if (k <= 0) return;
+  const p = h * pad, hh = h + 2 * p, ww = (w + 2 * p) * k, sk = hh * skew;
+  ctx.save(); ctx.globalCompositeOperation = blend; ctx.globalAlpha = alpha; ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(x - p + sk, y - p); ctx.lineTo(x - p + ww + sk, y - p); ctx.arcTo(x - p + ww + sk + hh * radius, y - p + hh / 2, x - p + ww - sk, y - p + hh, hh * radius); ctx.lineTo(x - p + ww - sk, y - p + hh); ctx.lineTo(x - p - sk, y - p + hh); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+/**
+ * Holofote: escurece tudo menos uma região (linha de uma tabela, botão, trecho de artigo). k 0..1 = intensidade.
+ * rect = [x, y, w, h, r]; W, H = tamanho da área a escurecer; ring = cor do contorno (opcional).
+ */
+export function spotlight(ctx, rect, k, W, H, { dim = .62, color = '0,0,0', ring = null, ringWidth = 3, origin = [0, 0] } = {}) {
+  k = clamp(k); if (k <= 0) return;
+  ctx.save(); ctx.beginPath(); ctx.rect(origin[0], origin[1], W, H); roundRectPath(ctx, [rect[0], rect[1], rect[2], rect[3], rect[4] ?? 8]);
+  ctx.fillStyle = `rgba(${color},${dim * k})`; ctx.fill('evenodd');
+  if (ring) { ctx.beginPath(); roundRectPath(ctx, [rect[0], rect[1], rect[2], rect[3], rect[4] ?? 8]); ctx.globalAlpha = k; ctx.strokeStyle = ring; ctx.lineWidth = ringWidth; ctx.stroke(); }
+  ctx.restore();
+}
+
+/* ---- números ---- */
+/**
+ * Dígitos que rolam até o valor final (odômetro). `text` é o valor final já formatado ("R$ 48.200", "92%"):
+ * cada dígito gira até o seu número, da esquerda para a direita; os demais caracteres ficam fixos.
+ * (x, y) = canto superior esquerdo. opts: font, weight, size, color, dur, each (atraso entre dígitos), spins, align.
+ * Devolve { width, k } (k = 1 quando todos assentaram — bom instante para o som/impacto).
+ */
+export function rollDigits(ctx, text, t, at, { x = 0, y = 0, font = 'Inter', weight = 800, size = 120, color = '#fff', dur = 1.1, each = .07, spins = 1, align = 'left', e = 'outQuint' } = {}) {
+  const chars = [...String(text)];
+  ctx.save(); ctx.font = `${weight} ${size}px ${font}`; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left'; ctx.fillStyle = color; // não herda o alinhamento de quem chamou
+  const dw = Math.max(...'0123456789'.split('').map(d => ctx.measureText(d).width));
+  const widths = chars.map(c => /\d/.test(c) ? dw : ctx.measureText(c).width), total = widths.reduce((a, b) => a + b, 0);
+  let cx = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x, di = 0, done = 1;
+  const h = size * 1.12, base = y + size * .86;
+  chars.forEach((c, i) => {
+    if (!/\d/.test(c)) { ctx.globalAlpha = win(t, at, .25); ctx.fillText(c, cx, base); cx += widths[i]; return; }
+    const k = win(t, at + di * each, dur, e); di++; done = Math.min(done, k);
+    const pos = (+c + 10 * spins) * k, d0 = Math.floor(pos), fr = pos - d0;
+    ctx.save(); ctx.globalAlpha = Math.min(1, k * 6); ctx.beginPath(); ctx.rect(cx - 2, y - size * .04, dw + 4, h); ctx.clip();
+    const off = (dw - ctx.measureText(String(d0 % 10)).width) / 2, off2 = (dw - ctx.measureText(String((d0 + 1) % 10)).width) / 2;
+    ctx.fillText(String(d0 % 10), cx + off, base - fr * h);
+    if (fr > .001) ctx.fillText(String((d0 + 1) % 10), cx + off2, base + (1 - fr) * h);
+    ctx.restore(); cx += widths[i];
+  });
+  ctx.restore();
+  return { width: total, k: done };
+}
+/** passo atual de uma lista de instantes: { index (-1 antes do primeiro), k (progresso 0..1 de entrada do passo, em `dur` s) } — indicadores de progresso, estados */
+export function stepAt(times, t, dur = .3) { let index = -1; for (let i = 0; i < times.length; i++) if (t >= times[i]) index = i; return { index, k: index < 0 ? 0 : seg(t, times[index], times[index] + dur) }; }
+
+/* ---- impacto ---- */
+/** tremor de impacto que decai: [dx, dy, rot(graus)] a somar na câmera ou no objeto a partir de `at` */
+export function shake(t, at, { amp = 14, dur = .35, freq = 26, rot = .4, seed = 1 } = {}) {
+  const dt = t - at; if (dt < 0 || dt > dur) return [0, 0, 0];
+  const d = (1 - dt / dur) ** 2, p = seed * 12.9898;
+  return [Math.sin(dt * freq * 6.283 + p) * amp * d, Math.cos(dt * freq * 5.1 + p * 1.7) * amp * .7 * d, Math.sin(dt * freq * 4.3 + p * .6) * rot * d];
+}
+/** squash & stretch de assentamento: [sx, sy] a partir do impacto em `at` (volume preservado, decai como mola) */
+export function squash(t, at, { amount = .18, dur = .5, freq = 3.2 } = {}) {
+  const dt = t - at; if (dt < 0 || dt > dur) return [1, 1];
+  const s = amount * Math.exp(-6 * dt / dur) * Math.cos(dt * freq * 6.283);
+  return [1 + s, 1 / (1 + s)];
+}
+
+/* ---- luz e profundidade ---- */
+/** brilho que varre uma caixa [x,y,w,h,r] (k 0..1): logotipo, cartão, botão que "acende" */
+export function sheen(ctx, box, k, { angle = 20, width = .28, color = '255,255,255', alpha = .55 } = {}) {
+  k = clamp(k); if (k <= 0 || k >= 1) return;
+  const [x, y, w, h] = box, bw = w * width, cx = x - bw + (w + 2 * bw) * k, sk = Math.tan(angle * Math.PI / 180) * h;
+  ctx.save(); ctx.beginPath(); roundRectPath(ctx, box); ctx.clip();
+  const g = ctx.createLinearGradient(cx - bw / 2, 0, cx + bw / 2, 0);
+  g.addColorStop(0, `rgba(${color},0)`); g.addColorStop(.5, `rgba(${color},${alpha})`); g.addColorStop(1, `rgba(${color},0)`);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(cx - bw / 2 + sk / 2, y); ctx.lineTo(cx + bw / 2 + sk / 2, y); ctx.lineTo(cx + bw / 2 - sk / 2, y + h); ctx.lineTo(cx - bw / 2 - sk / 2, y + h); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+/**
+ * Sombra em camadas (contato + ambiente) sob uma caixa [x,y,w,h,r]: dá peso a cartões e objetos, sobretudo
+ * em fundo claro. elevation em px (altura aparente); desenhe ANTES do objeto.
+ */
+export function softShadow(ctx, box, { elevation = 24, color = '0,0,0', strength = 1 } = {}) {
+  const [x, y, w, h, r = 0] = box;
+  ctx.save();
+  for (const [blur, dy, a] of [[elevation * .35, elevation * .12, .22], [elevation * 1.1, elevation * .5, .16], [elevation * 2.6, elevation * 1.1, .1]]) {
+    ctx.shadowColor = `rgba(${color},${a * strength})`; ctx.shadowBlur = blur; ctx.shadowOffsetY = dy; ctx.shadowOffsetX = 0;
+    ctx.beginPath(); roundRectPath(ctx, [x + w * .02, y + h * .04, w * .96, h * .94, r]); ctx.fillStyle = `rgba(${color},1)`; ctx.fill();
+  }
+  ctx.restore();
+}
+/**
+ * Blur de obturador (motion blur real por amostragem temporal): desenha draw(ctx, ti) em `samples` instantes
+ * dentro da janela do obturador e faz a média. Objetos parados ficam nítidos; só o que se move borra, na
+ * direção e no tamanho do movimento. Use em trechos rápidos (custo = samples × draw).
+ * opts: fps (da composição), angle (graus de obturador; 180 = metade do quadro), samples (fixo), ou travel:
+ *       função t → posição (número ou [x, y], em px) do que mais se move (câmera, objeto). Com travel, o número
+ *       de amostras acompanha o deslocamento na janela (1 amostra a cada `step` px, até `max`): quadro parado
+ *       é desenhado uma vez só, direto, sem custo e sem perda de precisão; movimento rápido não deixa cópias.
+ */
+export function shutter(ctx, t, draw, { samples = 5, fps = 30, angle = 180, travel = null, step = 2, max = 32 } = {}) {
+  const windowS = (angle / 360) / fps;
+  if (typeof travel === 'function') { const a = travel(t), b = travel(t - windowS), d = Array.isArray(a) ? Math.hypot(...a.map((v, i) => v - b[i])) : Math.abs(a - b); samples = Math.max(1, Math.min(max, Math.ceil(d / step))); }
+  if (samples <= 1) { draw(ctx, t); return; }
+  const cv = ctx.canvas, W = cv.width, H = cv.height;
+  const buf = ctx.__kitShutter && ctx.__kitShutter.W === W && ctx.__kitShutter.H === H ? ctx.__kitShutter : (ctx.__kitShutter = { W, H, acc: canvas2d(Object.assign(document.createElement('canvas'), { width: W, height: H })), one: canvas2d(Object.assign(document.createElement('canvas'), { width: W, height: H })) });
+  const span = (angle / 360) / fps, m = ctx.getTransform();
+  buf.acc.frame();
+  for (let i = 0; i < samples; i++) {
+    const ti = t - span * (samples === 1 ? 0 : i / (samples - 1));
+    buf.one.frame(); buf.one.setTransform(m); draw(buf.one, ti);
+    buf.acc.globalCompositeOperation = 'lighter'; buf.acc.globalAlpha = 1 / samples; buf.acc.drawImage(buf.one.canvas, 0, 0);
+  }
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(buf.acc.canvas, 0, 0); ctx.restore();
+}

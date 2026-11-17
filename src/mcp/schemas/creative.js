@@ -20,6 +20,13 @@ CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_assets').inputSchema.pr
   Object.assign(rv.inputSchema.properties, { analysisFps: N, stripFps: N, resolution: S, label: S, observationId: S, a: S, b: S, samples: N, cols: N, rows: N });
 }
 CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_composition').inputSchema.properties.action.enum.push('refresh');
+{ // beats sonoros: o som da peça segue a história da cena (sound_design lê estes eventos)
+  const comp = CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_composition');
+  comp.inputSchema.properties.action.enum.push('events');
+  const EV = { type: 'array', maxItems: 200, items: { type: 'object', required: ['t'], properties: { t: { type: 'number', description: 'Local composition time (s)' }, kind: { type: 'string', description: 'land|hit|pass|reveal|card-in|slide|title-reveal|counter-end|ui-confirm|type|build|swap|transition|exit (aliases: impact, whoosh, pop, riser, click, cut)' }, strength: { type: 'number', minimum: 0, maximum: 1 }, label: S } } };
+  Object.assign(comp.inputSchema.properties, { events: EV, soundEvents: EV });
+  comp.description += ' SOUND BEATS: every visible beat of a motion piece needs sound. action=events lists the beats sound_design will score (declared, else measured automatically from the approved final render: land/pass/reveal/swap); pass events=[{t,kind,strength,label}] (or soundEvents on create) to declare intent - not part of sourceHash, no re-render needed.';
+}
 CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_composition').inputSchema.properties.clipIds = { type: 'array', items: S };
 CREATIVE_TOOL_DEFINITIONS.push(def('creative_interchange', 'Export through the official optional OpenTimelineIO Python API. Tracks, gaps, media ranges and linear speed are interoperable; unsupported effects/graphics/captions are preserved as metadata with explicit warnings. The canonical project ZIP remains the complete editable deliverable. No Python module or heavy model is auto-installed.', ['status', 'export'], {}));
 const CREATIVE_TOOL_SCOPES = Object.fromEntries(CREATIVE_TOOL_DEFINITIONS.map(t => [t.name, 'read']));

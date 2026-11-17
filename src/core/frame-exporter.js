@@ -578,7 +578,7 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
     const all = ['[1:a]', ...audio.finals];
     let masterSuffix = '';
     if (audioNormalize) {
-      const lt = Number.isFinite(Number(timeline.settings?.loudnessTarget)) ? Number(timeline.settings.loudnessTarget) : -16;
+      const lt = Number.isFinite(Number(timeline.settings?.loudnessTarget)) ? Number(timeline.settings.loudnessTarget) : require('./audio-levels').DEFAULT_MASTER_LUFS;
       const tp = Number.isFinite(Number(timeline.settings?.truePeakMax)) ? Number(timeline.settings.truePeakMax) : -1.5;
       masterSuffix = `,loudnorm=I=${lt}:TP=${tp}:LRA=11`;
     }

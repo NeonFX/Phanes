@@ -611,7 +611,7 @@ class PresenterFx {
     const res = await this.apply(pid, args, ctx);
     // os SFX automáticos do grupo saem com ele; refaz o sound design para reancorar nos novos eventos
     if (hadSound) {
-      try { const { soundDesignService } = require('./sound-design-service'); const s = await soundDesignService.design(pid, {}, ctx); res.sound = { placed: s.placements?.length || 0 }; res.revision = s.revision || res.revision; } catch (e) { res.sound = { error: e.code || e.message }; }
+      try { const { soundDesignService } = require('./sound-design-service'); const s = await soundDesignService.design(pid, { music: 'keep' }, ctx); res.sound = { placed: s.placements?.length || 0 }; res.revision = s.revision || res.revision; } catch (e) { res.sound = { error: e.code || e.message }; }
     }
     return res;
   }

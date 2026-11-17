@@ -36,7 +36,7 @@ function timelineMix(pid, tl = timelineEngine.getTimeline(pid)) {
   const W = words(tl);
   const speaking = t => W.some(w => t >= w.start - 0.03 && t <= w.end + 0.03);
   const normalize = tl.settings?.audioNormalize;
-  const master = Number(tl.settings?.loudnessTarget ?? -14);
+  const master = Number(tl.settings?.loudnessTarget ?? require('./audio-levels').DEFAULT_MASTER_LUFS);
   // voz: nível absoluto (antes do master) e consistência entre trechos
   const lift = normalize ? 0 : null;
   if (voice.lufs < -24) issues.push({ severity: 'warning', code: 'VOICE_LOW', category: 'audio', timeRange: [0, tl.duration], message: `Voz efetiva em ${voice.lufs} LUFS (origem ${voice.sourceLufs}): baixa em relação a trilha/efeitos e ao alvo de ${master} LUFS${lift === null ? '' : ' — o master sobe tudo junto, inclusive os efeitos'}. Rode audio_balance.` });
@@ -68,7 +68,9 @@ function timelineMix(pid, tl = timelineEngine.getTimeline(pid)) {
   // densidade e repetição: muitos efeitos cansam e mascaram a fala
   const sfx = effects.slice().sort((a, b) => a.hitAt - b.hitAt);
   const perMin = tl.duration > 5 ? sfx.length / (tl.duration / 60) : 0;
-  if (perMin > 45) issues.push({ severity: 'info', code: 'SFX_DENSITY_HIGH', category: 'audio', timeRange: [0, tl.duration], message: `${Math.round(perMin)} efeitos por minuto: acima de ~45/min os efeitos deixam de marcar momentos e cansam.` });
+  // limite pelo formato (anúncio/motion aceitam ~1 efeito por beat; talking head, poucos)
+  let lim = 45, fmt = null; try { const d = require('./sound-design-service').soundDesignService.densityLimit(pid, tl); lim = Math.max(d.maxPerMinute, 12); fmt = d.mode; } catch {}
+  if (perMin > lim) issues.push({ severity: 'info', code: 'SFX_DENSITY_HIGH', category: 'audio', timeRange: [0, tl.duration], message: `${Math.round(perMin)} efeitos por minuto: acima de ~${Math.round(lim)}/min${fmt ? ` (formato ${fmt})` : ''} os efeitos deixam de marcar momentos e cansam.` });
   return { voice: { effectiveLufs: voice.lufs, sourceLufs: voice.sourceLufs, clips: voice.clips }, effects, issues };
 }
 

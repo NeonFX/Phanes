@@ -232,7 +232,12 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
         resolution: preview ? '720p' : args.resolution || undefined,
         client: clientName
       });
-      return renderResult(await waitRender(completionPromise, job, args));
+      const out = renderResult(await waitRender(completionPromise, job, args));
+      // aviso (não bloqueia): peça sem SFX/trilha ou inserts mudos chegam ao agente junto com o job
+      if (!preview) { try { const a = require('../../core/sound-design-service').soundDesignService.audit(pid); if (a.verdict !== 'ready') out.soundReadiness = { verdict: a.verdict, mode: a.mode, issues: a.issues.filter(i => i.severity === 'warning').map(i => ({ code: i.code, message: i.message, fix: i.fix })) }; } catch {} }
+      // idem para retenção e estrutura (gancho, capítulos, ritmo, CTA): aviso, não bloqueio
+      if (!preview) { try { const rr = require('../../core/retention').retention.readiness(pid); if (rr.verdict !== 'ready') out.retentionReadiness = { verdict: rr.verdict, format: rr.format, issues: rr.warnings.map(w => ({ code: w.code, message: w.message, fix: w.fix })), next: 'retention action=audit' }; } catch {} }
+      return out;
     }
 
     case 'qa_analyze_project': {

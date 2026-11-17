@@ -407,6 +407,10 @@ class QAService {
     // 8. Mixagem voz primeiro: voz efetiva, efeitos e trilha relativos à voz (loudness medida, BS.1770)
     let mix = null;
     try { mix = require('./mix-check').timelineMix(id, timeline); issues.push(...mix.issues); } catch {}
+    // 8b. Prontidão sonora por formato: SFX, trilha, inserts mudos e densidade (o export não deve sair mudo)
+    try { issues.push(...require('./sound-design-service').soundDesignService.audit(id).issues); } catch {}
+    // 8c. Retenção e estrutura (gancho, capítulos, ritmo, CTA): informativo aqui; a auditoria completa é a tool retention
+    try { const rr = require('./retention').retention.readiness(id); issues.push(...rr.warnings.map(w => ({ severity: 'info', code: `RETENTION_${w.code}`, category: 'retention', timeRange: w.timeRange, message: w.message, fix: w.fix ? `${w.fix.tool}${w.fix.action ? ` action=${w.fix.action}` : ''}${w.fix.hint ? `: ${w.fix.hint}` : ''}` : 'retention action=audit' }))); } catch {}
     // 9. Tempo de leitura medido nos renders das composições/mundos (texto que some antes de dar para ler)
     try { const rd = require('./creative-engine').creativeEngine.timelineReadability(id); if (rd) issues.push(...rd.issues); } catch {}
     // 10. Clipe de composição tocando um render antigo (houve render novo, mas o clipe não foi atualizado)

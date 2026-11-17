@@ -102,7 +102,7 @@ class CreativeEngine {
         libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'))).slice(0, 12)}`, 'creative/kit': `creative-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, 'creative/media-frames': `media-frames/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/media-frames.js')) + fs.readFileSync(path.join(__dirname, 'media-frame-source.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
         adapters: Object.values(adapters.ADAPTERS), embeddedAudio: 'Use canonical audio tracks', maxDurationSeconds: 120, maxFps: 240,
         context: 'window.__creativeContext = { timelineStart, timeOffset, duration, fps, words:[{text,start,end}] (tempo local), envelope:{fps,data(base64 u8)}, markers:[{label,time}], tracks:{id:{mediaName,samples:[[t,x,y,w,h,conf]]}} (sync.tracks) } — preenchido por sync na criação/atualização',
-        kit: "import { ... } from 'creative/kit' — easing/bezier/spring, trilhas de keyframes, cue('palavra'), envelope, câmera 2D (foco em retângulo) e 3D (pinhole), revelação de palavras, traços progressivos; kit 2: springTrack/follow/followCamera, sequence/stagger com overlap, árvore de nós (node/drawTree/locate), parallax/toScreen/depthBlur, wipe/iris/clipBox, morph/boxMix/pathAt, layoutText/fitText/drawText/textOnPath, glow/shadowed/lightPool/vignette/grain, drawMedia/frameRegions/regionsAt (sync.regions), cueSpan/speechTimes. Técnicas com exemplos: creative_catalog action=techniques",
+        kit: "import { ... } from 'creative/kit' — easing/bezier/spring, trilhas de keyframes, cue('palavra'), envelope, câmera 2D (foco em retângulo) e 3D (pinhole), revelação de palavras, traços progressivos; kit 2: springTrack/follow/followCamera, sequence/stagger com overlap, árvore de nós (node/drawTree/locate), parallax/toScreen/depthBlur, wipe/iris/clipBox, morph/boxMix/pathAt, layoutText/fitText/drawText/textOnPath, glow/shadowed/lightPool/vignette/grain, drawMedia/frameRegions/regionsAt (sync.regions), cueSpan/speechTimes; kit 3: phrases/captionLine (legenda cinética por frase no tempo da fala), cursorTrack/drawCursor, burst (partículas), deviceFrame/drawCover (material real em moldura), highlight/spotlight, rollDigits/stepAt, shake/squash, sheen/softShadow, shutter (motion blur por amostragem temporal). Técnicas com exemplos: creative_catalog action=techniques",
         rendering: { chunkSeconds: `adaptativo: ${CHUNK_SECONDS}–8 s (≈ 2 blocos por faixa); chunkSeconds força`, parallelDefault: defaultParallel(), parallelMemoryCap: '1 faixa por 1,6 GiB livres', parallelHeavyCap: 'até 2 faixas quando o último render desta composição mediu ≥ 250 ms/quadro (CPU já saturada); parallel explícito ignora', draft: 'quality=draft: metade da largura e metade do FPS, só para revisão; nunca é anexado' }
       },
       limitations: ['Catalog drafts require actual rendered evidence and agent visual approval before insertion.', 'Source and parameters remain editable; rendered timeline assets do not expose individual objects.', 'GSAP license for visual authoring has not been cleared; professional integrations use WAAPI.', 'Motion Canvas and proprietary MAX are not bundled execution engines.']
@@ -153,6 +153,8 @@ class CreativeEngine {
       if (!validate(spec.parameters)) fail('INVALID_PARAMETERS', ajv.errorsText(validate.errors));
     }
     if (input.classic) spec.classic = clone(input.classic);
+    // beats sonoros declarados (fora do hash: trocar o som não exige novo render)
+    { const ce = require('./composition-events'); const ev = input.soundEvents !== undefined ? ce.normalizeDeclared(input.soundEvents, spec.duration) : (existing?.soundEvents || []).filter(e => e.t <= spec.duration); if (ev.length) spec.soundEvents = ev; }
     // Contexto temporal (sincronia com fala/eventos e tempo global): resolvido aqui, gravado no spec e
     // incluído no hash — o render continua uma função pura de (fonte, parâmetros, contexto, t).
     if (input.sync) spec.context = await this.resolveContext(pid, spec, input.sync, input.timeOffset);
@@ -637,6 +639,20 @@ class CreativeEngine {
     this.running.set(key, { promise, controller, job });
     opts.onJob?.(job); // wait=false: quem chamou recebe o job assim que ele existe (sem corrida com as etapas assíncronas)
     return promise;
+  }
+  /** Beats sonoros da composição (tempo local): grava os declarados e devolve também os medidos no render aprovado. */
+  events(pid, id, opts = {}) {
+    const ce = require('./composition-events');
+    const spec = this.get(pid, id);
+    if (opts.events !== undefined) {
+      if (opts.expectedHash && opts.expectedHash !== spec.sourceHash) fail('COMPOSITION_CONFLICT', 'Source changed; reload before updating', 409);
+      const ev = ce.normalizeDeclared(opts.events, spec.duration);
+      if (ev.length) spec.soundEvents = ev; else delete spec.soundEvents;
+      atomicWriteJsonSync(path.join(compDir(pid, id), 'spec.json'), spec); this.syncIndex(pid, spec);
+      storage.recordAudit({ tool: 'creative_composition', projectId: pid, summary: `Beats sonoros: ${spec.name} (${ev.length})`, client: opts.client || 'mcp-client' });
+    }
+    const r = ce.compositionEvents(pid, id);
+    return { ok: true, compositionId: id, duration: spec.duration, source: r.source, declared: r.declared, measured: r.measured, note: r.source === 'none' ? 'Sem beats: declare events ou aprove um render final (os beats são medidos no arquivo aprovado).' : r.source === 'measured' ? 'Beats medidos no render aprovado. Declare events para impor a intenção (o sound_design usa os declarados primeiro).' : 'sound_design usa estes beats ao posicionar SFX, risers e drop-outs.' };
   }
   cancel(jobId) { const running = [...this.running.values()].find(r => r.job.id === jobId); if (!running) return { cancelled: false }; running.controller.abort(); return { cancelled: true, jobId }; }
   review(pid, id, opts) {

@@ -118,6 +118,12 @@ function listConcreteResources() {
   const state = storage.getState();
   const resources = [
     {
+      uri: 'studio://guide/tier-s',
+      name: 'Padrão Tier S (guia de produção)',
+      description: 'Como chegar ao nível das referências profissionais: estrutura, visual, movimento, gramática de som por beat, mixagem e antipadrões, com números medidos. Leia antes de produzir.',
+      mimeType: 'text/markdown'
+    },
+    {
       uri: 'studio://capabilities',
       name: 'Capacidades da Plataforma e Motores Locais',
       description: 'Status de FFmpeg, FFprobe, HyperFrames, NVENC, modelos de análise e independência de IA',
@@ -186,6 +192,10 @@ function listConcreteResources() {
 
 async function readResourceByUri(uri) {
   const cleanUri = String(uri || '').trim();
+
+  if (cleanUri === 'studio://guide/tier-s') {
+    return { contents: [{ uri: cleanUri, mimeType: 'text/markdown', text: require('../guide').TIER_S_GUIDE }] };
+  }
 
   if (cleanUri === 'studio://capabilities') {
     return {

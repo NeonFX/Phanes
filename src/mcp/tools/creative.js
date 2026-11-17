@@ -67,6 +67,7 @@ async function executeCreativeTool(name, args, context) {
     }
     if (action === 'status') return { job: engine.jobStatus(pid, args.jobId) };
     if (action === 'history') return engine.history(pid, args.compositionId);
+    if (action === 'events') { if (args.events !== undefined) edit(); return engine.events(pid, args.compositionId, { events: args.events, expectedHash: args.expectedHash, client: context.clientName }); }
     if (action === 'sheet') { const r = engine.sheet(pid, args.compositionId, { evidenceId: args.evidenceId, start: args.start, end: args.end, fps: args.sheetFps, cols: args.cols }); return { ...r, _images: [await preview(r.file, 1600)] }; }
     if (action === 'resync') { edit(); return engine.resync(pid, args.compositionId, { expectedHash: args.expectedHash, force: args.force === true, client: context.clientName }); }
     if (action === 'revert') { edit(); return engine.revert(pid, args.compositionId, { toHash: args.toHash, expectedHash: args.expectedHash, client: context.clientName }); }

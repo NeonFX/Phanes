@@ -282,7 +282,10 @@ function gather(projectId, opts = {}) {
     }
     const sfx = timeline.clips.filter(c => c.mediaName && tracks.get(c.trackId)?.type === 'audio' && c.trackId !== (duck.musicTrackId || 'a2') && c.trackId !== 'a1' && !c.linkedTo && !/^amb/.test(c.trackId)).sort((a, b) => a.start - b.start);
     const sfxPerMin = r2(sfx.length / Math.max(1, minutes));
-    if (sfxPerMin > (P.audio?.sfx?.perMinuteMax || 6) * 1.25) issue('SFX_DENSITY_HIGH', 'warning', 'audio', `${sfx.length} efeito(s) (${sfxPerMin}/min); o estilo sugere até ${P.audio?.sfx?.perMinuteMax}/min.`);
+    // o estilo vale para o apresentador; inserts motion pedem densidade de formato (sound_design densityLimit)
+    let sfxLim = (P.audio?.sfx?.perMinuteMax || 6) * 1.25, fmt = null;
+    try { const d = require('./sound-design-service').soundDesignService.densityLimit(projectId, timeline); if (d.maxPerMinute > sfxLim) { sfxLim = d.maxPerMinute; fmt = d.mode; } } catch {}
+    if (sfxPerMin > sfxLim) issue('SFX_DENSITY_HIGH', 'warning', 'audio', `${sfx.length} efeito(s) (${sfxPerMin}/min); ${fmt ? `o formato ${fmt} sugere até ${r2(sfxLim)}/min` : `o estilo sugere até ${P.audio?.sfx?.perMinuteMax}/min`}.`);
     for (let i = 2; i < sfx.length; i++) if (sfx[i].mediaName === sfx[i - 1].mediaName && sfx[i].mediaName === sfx[i - 2].mediaName) { issue('SFX_REPEATED_FILE', 'info', 'audio', `"${sfx[i].mediaName}" toca 3x seguidas; alterne arquivos.`, { clipId: sfx[i].id }); break; }
     const sfxNearCut = sfx.map(s => {
       const peak = (() => { const m = /^lib-(.+?)\.(wav)$/.exec(s.mediaName); return m ? library.peakTime(m[1]) : null; })();

@@ -209,6 +209,36 @@ export function laptop({ body = '#8d98a3', screen = '#10161d', parent, pos = [0,
   g.userData = { lid, screen: scr, setOpen: p => { lid.rotation.x = lerp(Math.PI / 2 - 0.02, -0.18, p); } };
   g.userData.setOpen(open); return g;
 }
+/**
+ * Live 2D screen for a 3D object: a canvas you redraw from t (with plain Canvas 2D or the
+ * creative/kit helpers) used as an unlit, exact-colour texture. This is how real material, UI,
+ * a rolling number or a chart goes INSIDE the 3D world instead of floating over it.
+ *   const scr = liveScreen((ctx, t, w, h) => { ...draw... }, { w: 540, h: 1170 });
+ *   phone({ parent: stage.scene, screen: scr });   // or: laptopObj.userData.screen.material = scr.material
+ *   window.__creativeRender = t => { scr.update(t); stage.render(); };
+ * draw must be a pure function of t (clear and repaint everything each call).
+ */
+export function liveScreen(draw, { w = 540, h = 1170, bg = '#0b0f14' } = {}) {
+  const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace; texture.anisotropy = 8;
+  const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false });
+  const update = t => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h); } else ctx.clearRect(0, 0, w, h); ctx.save(); draw(ctx, t, w, h); ctx.restore(); texture.needsUpdate = true; };
+  update(0);
+  return { canvas, ctx, texture, material, update, width: w, height: h, aspect: w / h };
+}
+/** Screen-first device standing upright: kind 'phone' | 'tablet' | 'panel' (thin floating screen). Pass `screen` from liveScreen(). */
+export function phone({ kind = 'phone', height = 2.6, body = '#15181d', screen = null, parent, pos = [0, 0, 0] } = {}) {
+  const g = new THREE.Group(); g.position.set(...pos); if (parent) parent.add(g);
+  const aspect = screen?.aspect || (kind === 'phone' ? 9 / 19.5 : kind === 'tablet' ? 3 / 4 : 16 / 10);
+  const bezel = kind === 'panel' ? 0.03 : height * 0.022, depth = kind === 'panel' ? 0.05 : height * 0.045;
+  const sh = height - bezel * 2, sw = sh * aspect, w = sw + bezel * 2;
+  const shell = box(w, height, depth, gloss(body, { roughness: 0.32 }), g, [0, height / 2, 0], Math.min(depth / 2.2, kind === 'phone' ? height * 0.05 : 0.04));
+  const scr = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), screen?.material || new THREE.MeshBasicMaterial({ color: '#0b0f14', toneMapped: false }));
+  scr.position.set(0, height / 2, depth / 2 + 0.004); g.add(scr);
+  g.userData = { shell, screen: scr, size: [w, height, depth] };
+  return g;
+}
 /** Hub disk (the "core" of a system). */
 export function disk({ r = 0.9, h = 0.35, color = '#34b6cc', parent, pos = [0, 0, 0] } = {}) {
   const pts = [new THREE.Vector2(0, 0), new THREE.Vector2(r - 0.06, 0), new THREE.Vector2(r, 0.06), new THREE.Vector2(r, h - 0.06), new THREE.Vector2(r - 0.06, h), new THREE.Vector2(0, h)];

@@ -1,0 +1,71 @@
+<!-- Composição de prova 3D (autoral, sem material de terceiros): palco creative/stage + tela viva.
+     Exercita: createStage, phone + liveScreen (número que rola e gráfico desenhados com creative/kit
+     DENTRO do objeto 3D), labelCard, connector, enter, float, cameraRig e headline.
+     Usada por scripts/verify-retention-render.js. -->
+<div id="hl" style="position:absolute;left:0;right:0;top:64px;text-align:center;font:800 78px Inter,system-ui,sans-serif;letter-spacing:-.02em;z-index:3"></div>
+<script type="module">
+import * as THREE from 'three';
+import { createStage, phone, liveScreen, labelCard, connector, disk, enter, rest, float, cameraRig, headline, clay, win, ease } from 'creative/stage';
+import { rollDigits, roundRectPath, seg } from 'creative/kit';
+
+const W = 1920, H = 1080;
+const stage = createStage({ width: W, height: H, palette: 'paper', fov: 26 });
+const P = stage.palette, GREEN = '#17a673';
+
+// ---- tela viva: tudo aqui é Canvas 2D em função de t, usado como textura do aparelho
+const BARS = [.34, .46, .4, .62, .74, .97];
+const screen = liveScreen((c, t, w, h) => {
+  const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#101820'); g.addColorStop(1, '#0a0e13'); c.fillStyle = g; c.fillRect(0, 0, w, h);
+  c.textAlign = 'center'; c.fillStyle = 'rgba(255,255,255,.55)'; c.font = '600 30px Inter'; c.fillText('RECEITA DE HOJE', w / 2, 170);
+  const r = rollDigits(c, 'R$ 9.840', t, 1.25, { x: w / 2, y: 205, size: 104, weight: 800, align: 'center', color: t >= 2.55 ? '#3ddc97' : '#ffffff', dur: 1.1 });
+  // gráfico: barras crescem em cascata; a última assume a cor de ênfase quando o número assenta
+  const x0 = 62, bw = 52, gap = 20.8, base = 800, maxH = 330;
+  BARS.forEach((v, i) => {
+    const k = win(t, 2.0 + i * .09, .55, ease.outBack), bh = Math.max(0, maxH * v * k);
+    c.beginPath(); roundRectPath(c, [x0 + i * (bw + gap), base - bh, bw, bh, 12]);
+    c.fillStyle = i === BARS.length - 1 && r.k >= 1 ? '#3ddc97' : 'rgba(255,255,255,.22)'; c.fill();
+  });
+  // botão: preenche e confirma no "clique" (t = 5.0)
+  const on = seg(t, 5.0, 5.25), bx = [62, 930, w - 124, 112, 56];
+  c.beginPath(); roundRectPath(c, bx); c.fillStyle = `rgba(61,220,151,${.16 + .84 * on})`; c.fill();
+  c.fillStyle = on > .5 ? '#06281b' : '#3ddc97'; c.font = '700 40px Inter'; c.fillText(on > .5 ? 'Publicado' : 'Publicar', w / 2, bx[1] + 70);
+}, { w: 540, h: 1170 });
+
+// ---- mundo
+const base = disk({ r: 1.5, h: .16, color: P.accent, parent: stage.scene, pos: [0, 0, 0] });
+const dev = phone({ height: 2.4, screen, parent: stage.scene, pos: [0, .16, 0] });
+dev.rotation.set(-.1, 0, 0); rest(dev); rest(base);
+const spots = [['Roteiro', -3.5, .9, .42, 2.9], ['Voz', -3.1, -1.7, .3, 3.3], ['Edição', 3.5, .9, -.42, 3.7], ['Som', 3.1, -1.7, -.3, 4.1]];
+const cards = spots.map(([text, x, z, ry, at]) => {
+  const card = labelCard(text, { w: 1.7, h: 1.02, parent: stage.scene, pos: [x, 0, z], color: '#f7f4ee', size: 96 });
+  card.rotation.y = ry; rest(card);
+  const link = connector([x * .82, .08, z * .82], [Math.sign(x) * 1.35, .2, z * .25], { color: GREEN, parent: stage.scene, lift: .55, radius: .04 });
+  return { card, link, at };
+});
+
+const rig = cameraRig(stage.camera, [
+  { t: 0, pos: [0, 2.1, 9.6], look: [0, 1.9, 0], fov: 24 },
+  { t: 2.4, pos: [.5, 2.1, 9.0], look: [0, 1.85, 0], fov: 24 },
+  { t: 4.4, pos: [-1.6, 5.4, 13], look: [0, 1.5, -.2], fov: 27 },
+  { t: 6.2, pos: [1.4, 4.8, 12.2], look: [0, 1.5, -.2], fov: 27 },
+  { t: 8, pos: [.3, 2.1, 8.8], look: [0, 1.85, 0], fov: 24 }
+], { drift: .05 });
+const title = headline(document.getElementById('hl'), [
+  { text: 'Um', at: .3 }, { text: 'pedido.', at: .55 }, { text: 'O', at: 2.9 }, { text: 'resto', at: 3.1 }, { text: 'se', at: 3.5 }, { text: 'monta', at: 3.7 }, { text: 'sozinho.', at: 4.1, accent: true }
+], { ink: P.ink, accent: GREEN, enter: .2 });
+
+window.__creativeRender = t => {
+  screen.update(t);
+  enter(base, t, -.5, { kind: 'pop', dur: .5 });
+  enter(dev, t, -.3, { kind: 'drop', dur: .8, height: 4 }); // já em queda no primeiro quadro: conteúdo desde t = 0 float(dev, t, { amp: .025, speed: .8 });
+  dev.rotation.y = Math.sin(t * .7) * .12;
+  // o "clique": o aparelho afunda um pouco e volta
+  const press = win(t, 4.95, .12, ease.outCubic) * (1 - win(t, 5.07, .35, ease.settle));
+  dev.position.z -= press * .12; dev.scale.multiplyScalar(1 - press * .03);
+  for (const { card, link, at } of cards) {
+    enter(card, t, at, { kind: 'drop', dur: .7, height: 2.2 });
+    link.set(win(t, at + .5, .5, ease.inOutCubic), t - at, 1.3);
+  }
+  rig(t); title(t); stage.render();
+};
+</script>

@@ -29,7 +29,7 @@ const r1 = v => Math.round(v * 10) / 10;
 const r3 = v => Math.round(v * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
-const KINDS = ['flow', 'comparison', 'list', 'timeline', 'data', 'statement', 'evidence', 'concept'];
+const KINDS = ['flow', 'comparison', 'list', 'timeline', 'data', 'statement', 'evidence', 'concept', 'roadmap'];
 const LOOK_VERSION = 'cinematic/2';
 
 /* ----------------------------------------------------------------- ícones originais (24×24, traço) */
@@ -431,13 +431,70 @@ function layoutConcept(plan, scene) {
   conclusion(plan, scene, { x: box.x, y: H - a.margin.y - a.type.body * 1.4, w: box.w });
 }
 
-const LAYOUTS = { flow: layoutFlow, comparison: layoutComparison, list: layoutList, timeline: layoutTimeline, data: layoutData, statement: layoutStatement, evidence: layoutEvidence, concept: layoutConcept };
+/**
+ * Mapa de capítulos: todos os itens do vídeo numa grade numerada — o MESMO objeto na abertura e em cada capítulo.
+ * Sem "current": apresenta o mapa (cards em cascata, plano aberto). Com "current" (1..n): marcador de capítulo —
+ * o mapa volta montado, os capítulos anteriores apagam, o atual acende e a câmera vai até ele.
+ * O espectador passa a saber onde está e quanto falta.
+ */
+function layoutRoadmap(plan, scene) {
+  const a = plan.art, P = a.palette, L = plan.look, { width: W, height: H, vertical } = a;
+  const items = scene.items.slice(0, 12), n = items.length;
+  const cur = Number.isInteger(scene.current) && scene.current >= 1 && scene.current <= n ? scene.current : null;
+  const box = { x: a.margin.x, y: a.margin.y, w: W - 2 * a.margin.x };
+  heading(plan, scene, box, 'left', { beatUntil: cur ? null : firstAt(scene) });
+  const cols = vertical ? (n <= 5 ? 1 : 2) : (n <= 4 ? n : n <= 8 ? Math.ceil(n / 2) : 4), rows = Math.ceil(n / cols);
+  const gap = Math.round(a.unit * 0.028);
+  const cardW = Math.round(Math.min((box.w - (cols - 1) * gap) / cols, W * (vertical ? 0.9 : 0.3)));
+  const cardH = Math.round(Math.min(cardW * (vertical && cols === 1 ? 0.2 : 0.6), (H * 0.62 - (rows - 1) * gap) / rows));
+  const wide = cardW / cardH > 2.6;
+  const totalW = cols * cardW + (cols - 1) * gap, totalH = rows * cardH + (rows - 1) * gap;
+  const x0 = Math.round((W - totalW) / 2), y0 = Math.round(H * 0.56 - totalH / 2);
+  const focusAt = cur ? clamp(Number(scene.focusAt) || 0.6, 0.35, Math.max(0.4, (Number(scene.duration) || 3) - 1)) : null;
+  const cards = items.map((it, i) => {
+    const row = Math.floor(i / cols), col = i % cols;
+    // última linha incompleta fica centralizada
+    const inRow = row === rows - 1 ? n - row * cols : cols, shift = (cols - inRow) * (cardW + gap) / 2;
+    const c = { x: Math.round(x0 + shift + col * (cardW + gap)), y: y0 + row * (cardH + gap), w: cardW, h: cardH };
+    const id = 'chapter' + (i + 1), at = cur ? r3(0.08 + i * 0.04) : it.at;
+    const state = cur ? (i + 1 < cur ? 'done' : i + 1 === cur ? 'current' : 'next') : 'intro';
+    const context = Boolean(cur) && state !== 'current'; // no marcador, os outros capítulos são contexto: podem sair do quadro no zoom
+    const card = plan.add({ id, type: 'card', role: 'item', context, ...c, radius: a.radius * 1.3, fill: P.surface, border: state === 'current' ? P.accent : P.line, accent: P.accent, accent2: P.accent2 });
+    card.events.push(ev(at, 'in'));
+    if (state === 'done') card.events.push(ev(Math.max(at + 0.1, focusAt - 0.25), 'dim'));
+    if (state === 'current') card.events.push(ev(focusAt, 'active'), ev(focusAt + 0.15, 'pulse'));
+    const pad = Math.round(cardH * (wide ? 0.2 : 0.13)), numSize = Math.round(cardH * (wide ? 0.46 : 0.3));
+    const numW = Math.round(numSize * 1.5);
+    const num = plan.text(id + '-n', String(it.n ?? i + 1).padStart(2, '0'), { x: c.x + pad, y: wide ? c.y + (cardH - numSize * 1.1) / 2 : c.y + pad, w: numW, size: numSize, min: Math.min(numSize, a.type.min), weight: L.heavy, font: a.fonts.display, color: state === 'done' ? P.muted : P.accent, maxLines: 1, role: 'label', glow: state === 'current' ? 'accent' : null, lineHeight: 1.1 });
+    num.context = context; num.events.push(ev(at + 0.05, 'in'));
+    const lx = wide ? c.x + pad + numW + pad * 0.5 : c.x + pad, lw = c.x + cardW - pad - lx;
+    const size = Math.round(Math.min(a.type.body * 1.05, cardH * (wide ? 0.3 : 0.17)));
+    const lab = plan.text(id + '-label', it.label, { x: lx, y: 0, w: lw, size, weight: L.strong, color: state === 'done' ? P.muted : P.ink, maxLines: wide ? 2 : 3, role: 'item', lineHeight: 1.12 });
+    lab.y = Math.round(wide ? c.y + (cardH - lab.h) / 2 : Math.min(c.y + cardH - pad - lab.h, num.y + num.h + pad * 0.5));
+    lab.context = context; lab.events.push(ev(at + 0.1, 'in'));
+    if (state === 'done') { num.events.push(ev(Math.max(at + 0.2, focusAt - 0.25), 'soften')); lab.events.push(ev(Math.max(at + 0.2, focusAt - 0.25), 'soften')); }
+    return c;
+  });
+  const g = groupFit(plan, cards, 0.06), open = Math.min(1, g.z);
+  if (!cur) {
+    plan.camAt(0, g.cx, g.cy, open * 1.08);
+    plan.camAt(Math.max(0.1, (items[0].at ?? 0.4) - 0.2), g.cx, g.cy, open);
+    conclusion(plan, scene, { x: box.x, y: H - a.margin.y - a.type.body * 1.6, w: box.w });
+    return;
+  }
+  // marcador: plano aberto (reconhecer o mapa) → aproxima do capítulo atual, sem perder os vizinhos
+  const c = cards[cur - 1], z = Math.min(1.5, W * 0.92 / c.w, Math.max(open * 1.25, Math.min(W * 0.5 / c.w, H * 0.42 / c.h)));
+  plan.camAt(0, g.cx, g.cy, open);
+  plan.camAt(Math.max(0.15, focusAt - 0.3), g.cx + (c.x + c.w / 2 - g.cx) * 0.8, g.cy + (c.y + c.h / 2 - g.cy) * 0.8, z);
+}
+
+const LAYOUTS = { flow: layoutFlow, comparison: layoutComparison, list: layoutList, timeline: layoutTimeline, data: layoutData, statement: layoutStatement, evidence: layoutEvidence, concept: layoutConcept, roadmap: layoutRoadmap };
 
 /** Valida, calcula a geometria e devolve { plan, report } — sem renderizar nada. */
 function layout(scene, art) {
   if (!KINDS.includes(scene.kind)) fail('UNKNOWN_SCENE_KIND', `Tipo de cena desconhecido: ${scene.kind}`);
   const duration = clamp(Number(scene.duration) || 6, 1.5, 60);
-  if (['flow', 'list', 'timeline', 'data', 'concept'].includes(scene.kind) && !scene.items?.length) fail('SCENE_EMPTY', `Cena ${scene.kind} sem itens`);
+  if (['flow', 'list', 'timeline', 'data', 'concept', 'roadmap'].includes(scene.kind) && !scene.items?.length) fail('SCENE_EMPTY', `Cena ${scene.kind} sem itens`);
   if (scene.kind === 'evidence' && !scene.media?.assetId) fail('EVIDENCE_MEDIA_REQUIRED', 'Cena de evidência exige mídia real do projeto');
   const plan = new Plan(art, duration);
   LAYOUTS[scene.kind](plan, scene);
@@ -459,7 +516,7 @@ function layout(scene, art) {
   const minX = Math.min(...onScreen.map(e => e.x)), maxX = Math.max(...onScreen.map(e => e.x + e.w)), minY = Math.min(...onScreen.map(e => e.y)), maxY = Math.max(...onScreen.map(e => e.y + e.h));
   // menor texto efetivo no quadro: tamanho × zoom no instante em que o texto está em foco
   const effPx = e => { const first = e.events.find(x => ['in', 'words'].includes(x.action)); const t = first ? Math.min(tEnd, settle(first.t)) : 0; return Math.round(e.fontSize * screen(e, t).s); };
-  const outOfFrame = [...new Set(boxes.flatMap(e => times.filter(t => isIn(e, t) && e.events.some(x => x.action === 'in' && Math.abs(x.t - t) < 1e-6)).map(t => { const s = screen(e, settle(t)); return s.x < -2 || s.y < -2 || s.x + s.w > art.width + 2 || s.y + s.h > art.height + 2 ? e.id : null; }).filter(Boolean)))];
+  const outOfFrame = [...new Set(boxes.filter(e => !e.context).flatMap(e => times.filter(t => isIn(e, t) && e.events.some(x => x.action === 'in' && Math.abs(x.t - t) < 1e-6)).map(t => { const s = screen(e, settle(t)); return s.x < -2 || s.y < -2 || s.x + s.w > art.width + 2 || s.y + s.h > art.height + 2 ? e.id : null; }).filter(Boolean)))];
   const report = {
     look: LOOK_VERSION,
     firstMeaningfulAt: Math.min(...plan.els.filter(e => ['item', 'value', 'evidence'].includes(e.role)).flatMap(e => e.events.filter(x => ['in', 'words', 'draw'].includes(x.action)).map(x => x.t))),

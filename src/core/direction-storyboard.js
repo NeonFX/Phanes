@@ -377,7 +377,7 @@ class DirectionStoryboard {
     save(pid, sb);
     let sound = null;
     if (!opts.dryRun && opts.sound !== false) {
-      try { const { soundDesignService } = require('./sound-design-service'); const r = await soundDesignService.design(pid, { mode: sb.mode }, ctx); sound = { placed: r.placed?.length ?? r.placements?.length, skipped: r.skipped?.length, unavailable: r.unavailable }; } catch (e) { sound = { error: e.code || e.message }; }
+      try { const { soundDesignService } = require('./sound-design-service'); const r = await soundDesignService.design(pid, { mode: sb.mode, music: 'keep' }, ctx); sound = { placed: r.placed?.length ?? r.placements?.length, skipped: r.skipped?.length, unavailable: r.unavailable }; } catch (e) { sound = { error: e.code || e.message }; }
     }
     return { mode: sb.mode, applied: results.filter(r => r.ok).length, failed: results.filter(r => r.ok === false).length, results, sound };
   }

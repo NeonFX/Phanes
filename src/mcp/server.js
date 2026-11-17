@@ -15,6 +15,7 @@ const { TOOL_DEFINITIONS, executeMcpTool } = require('./tools');
 const { RESOURCE_TEMPLATES, listConcreteResources, readResourceByUri } = require('./resources');
 const { PROMPT_DEFINITIONS, getPromptByName } = require('./prompts');
 const { touchMcpSession, DEFAULT_SCOPES } = require('./security');
+const { SERVER_INSTRUCTIONS } = require('./guide');
 
 function createMcpServerInstance(sessionMeta = {}) {
   const server = new Server(
@@ -27,7 +28,9 @@ function createMcpServerInstance(sessionMeta = {}) {
         tools: {},
         resources: {},
         prompts: {}
-      }
+      },
+      // padrão de produção entregue na inicialização a todo cliente (caminho, som obrigatório, verificação)
+      instructions: SERVER_INSTRUCTIONS
     }
   );
 

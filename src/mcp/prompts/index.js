@@ -27,6 +27,7 @@ Escolha o estilo (style_list_profiles; crie um derivado com style_save_profile s
 
 Passagens B, C, D — Montagem, visual, áudio
 creative_plan_apply com passes=["assembly"], depois ["visual"], depois ["audio"] (ou todas de uma vez). Entre elas, confira com review_get_evidence e render_frame.
+Áudio não é opcional: depois de inserir composições e gráficos, sound_design apply com o mode do formato (ad, short, motion, explainer, dynamic, natural, cinematic) coloca efeitos nos beats (declare-os em creative_composition action=events quando a intenção importa), riser antes dos momentos, trilha (music=auto quando não há música do usuário) e drop-out; em seguida audio_balance (preset do formato) e sound_design audit até verdict="ready". Leia studio://guide/tier-s para a gramática completa.
 
 Passagem E — Revisão (até ${cycles} ciclos)
 Direção de movimento: creative_reference profiles lista perfis editoriais (reel-reference-v1 vem de referências estudadas; measure mede o ritmo de cortes de uma referência importada). Defina direction.referenceProfile no plano para auditar ritmo, repetição de modo visual, metáforas, títulos que repetem a fala e ausência do apresentador. Escolha o modo visual pelo sentido da fala (apresentador, B-roll real, split, cartão com imagem real, explicação 2D/3D, demo, gráfico), use layout (split-top/split-bottom/punch-in/card/full-visual) para enquadrar sem perder rosto, área segura e legenda, e ancore composições na palavra com atItem + atWord. Em código, importe 'creative/stage' (palco Three.js de argila/papel, luz e sombra, câmeras, entradas, conectores, títulos) antes de reinventar cena, e mantenha um mundo contínuo entre beats com callback no fim.
@@ -37,7 +38,33 @@ review_get_evidence (frames=true se você vê imagens) + qa_analyze_project (rev
 Exportação
 render_export, render_get_status, qa_analyze_export (reviewCycle=false) e production_get_status. Relate o arquivo final, duração, estilo, decisões editoriais principais (com timecodes), revisões feitas e limitações conhecidas.`;
 
+
+/** Produção no padrão Tier S: o roteiro de trabalho que leva um agente ao nível das referências (sem copiá-las). */
+const TIER_S_PROMPT = (pid, brief, format) => `${DIRECTOR_PROMPT}
+
+Projeto: "${pid}". Formato: ${format}. Instrução: ${brief}
+
+Antes de tudo leia o recurso studio://guide/tier-s (números medidos nas referências, gramática de som por beat, antipadrões). O trabalho termina quando render_export conclui, sound_design audit está "ready" e qa_analyze_export confirma o arquivo.
+
+1. Material e mensagem — production_get_status; media_analyze_project (gravações) ou voice_narration generate/align (roteiro → locução). creative_direction context + plan-brief: o que a peça precisa provar, para quem, onde respirar.
+2. Estrutura — retention action=blueprint dá a ossatura do formato (beats, tempo, palavras, o que mostrar); para roteiro novo, retention action=script-check antes da locução. Gancho sem saudação com a prova na tela, CTA no fim. Para gravações: editorial_director analyze/plan (cria o mapa de capítulos roadmap em vídeos de lista) ou creative_plan_*. Para motion: uma cena por oração, com o estado visual de cada beat.
+3. Sistema visual — creative_direction plan (tokens: fundo, ênfase única, tipografia, raio, brilho). Objetos persistentes que evoluem entre estados; texto pelo tempo de leitura.
+4. Construção — escreva as cenas você mesmo (creative_composition mode=code: Canvas/DOM/SVG, GSAP, Three.js; creative_catalog action=techniques) ou creative_world para cenas contínuas; as cenas prontas são o piso, não o teto. Mostre a coisa (número que rola, material real em moldura com holofote, cursor, objeto 3D), não só texto sobre ela; sync com a fala (cue/words) para que cada entrada caia na palavra. Antecipação, spring/overshoot, motion blur, câmera que acompanha. Declare os beats sonoros com action=events (t, kind: land/hit/pass/reveal/swap/type/build, strength).
+5. Inspeção — render quality=final, sheet dos quadros, retention action=visual (ocupação, escala, contraste, cor e quadros parados contra a referência), corrija o que estiver ilegível, sem hierarquia ou parado sem motivo; review com sourceHash+evidenceId; attach/refresh com expectedRevision.
+6. Retenção — retention action=audit; corrija os avisos (retention action=reframe para cortes secos do apresentador; inserts e reenquadramentos concentrados no começo).
+7. Som — sound_design plan mode=${format === 'youtube' ? 'explainer' : format} (veja escolhas) → apply → audio_balance preset=${format === 'youtube' || format === 'explainer' ? 'youtube' : 'shorts'} → sound_design audit = "ready". Escute 5–10 s com render_preview range: whoosh terminando no corte, impacto no assentamento, trilha cedendo à voz.
+8. Entrega — qa_analyze_project; render_export (se vier soundReadiness ou retentionReadiness, corrija e repita); qa_analyze_export. Relate decisões com timecodes, o que foi medido e limitações. Nunca afirme na tela números que não mediu.`;
+
 const PROMPT_DEFINITIONS = [
+  {
+    name: 'tier-s-production',
+    description: 'Produção no padrão Tier S (nível das referências profissionais, sem copiá-las): mensagem, estrutura, sistema visual, composições com beats, sound design obrigatório (trilha, SFX por beat, riser/drop-out), mixagem, auditoria e entrega.',
+    arguments: [
+      { name: 'projectId', description: 'ID do projeto no Creative Studio', required: true },
+      { name: 'creativeBrief', description: 'Objetivo, público, mensagem e duração', required: false },
+      { name: 'format', description: 'ad | short | motion | explainer | youtube (padrão ad)', required: false }
+    ]
+  },
   {
     name: 'autonomous-video-production',
     description: 'Diretor de IA: das gravações brutas e uma instrução ao MP4 final — análise progressiva, direção com perfil de estilo, plano, montagem/visual/áudio em passagens, revisão com evidências e exportação, tudo por ferramentas MCP.',
@@ -76,6 +103,10 @@ const PROMPT_DEFINITIONS = [
 
 function getPromptByName(name, args = {}) {
   const pid = args.projectId || '<projectId>';
+  if (name === 'tier-s-production') {
+    const format = ['ad', 'short', 'motion', 'explainer', 'youtube'].includes(args.format) ? args.format : 'ad';
+    return { description: 'Produção no padrão Tier S via Creative Studio MCP', messages: [{ role: 'user', content: { type: 'text', text: TIER_S_PROMPT(pid, args.creativeBrief || 'Peça clara, com ritmo, visual coeso e som profissional.', format) } }] };
+  }
   if (name === 'autonomous-video-production') {
     return {
       description: 'Produção autônoma de vídeo via Creative Studio MCP',
@@ -90,7 +121,7 @@ function getPromptByName(name, args = {}) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Você está conectado ao Creative Studio MCP. Edite o projeto "${pid}".\nBriefing: ${args.creativeBrief || 'Narrativa envolvente, cortes sem silêncio, B-roll contextual, animações 2D/3D justificadas, texto na tela só onde ajudar e trilha com ducking.'}\n\nSiga estas etapas usando as ferramentas MCP:\n1. Chame production_get_status e media_analyze_project para montar o índice de segmentos (cenas, silêncios, pausas e transcrição).\n2. Explore com media_list_segments, media_get_storyboard e media_get_transcript_range.\n3. Descreva a narrativa em creative_plan_create, valide com creative_plan_validate e monte a timeline com creative_plan_apply (fala na faixa v1, planos de apoio como B-roll); ajuste com timeline_apply_operations.\n4. Crie composições visuais 2D/3D com motion_create_composition e anexe-as com motion_attach_to_timeline.\n5. Decida o tratamento de texto (editorial_preferences: o usuário pode ter pedido sem legendas, destaques ou legendas completas) e configure o ducking musical com audio_configure_ducking.\n6. Dispare render_preview (waitForCompletion=true) e execute qa_analyze_export para verificar possíveis problemas técnicos antes do render_export final.`
+            text: `Você está conectado ao Creative Studio MCP. Edite o projeto "${pid}".\nBriefing: ${args.creativeBrief || 'Narrativa envolvente, cortes sem silêncio, inserts que explicam (não decoram), texto na tela só onde ajudar, trilha e efeitos profissionais.'}\n\nLeia studio://guide/tier-s. Etapas:\n1. production_get_status; media_analyze_project; media_get_overview; speech_find_edit_candidates (hesitações, retomadas).\n2. editorial_director analyze → plan (blocos de argumento; cena narrativa só onde a fala precisa) ou creative_plan_create/validate/apply. Corte pausas e repetições (rough-cut).\n3. Inserts originais: creative_composition (code ou library) / creative_world para cenas contínuas, sincronizadas com a fala; render final, sheet, review, attach. Declare os beats sonoros (action=events).\n4. Texto: editorial_preferences antes de colocar fala na tela.\n5. Som: sound_design apply mode=explainer (apresentador limpo, inserts densos, trilha music=auto, riser e drop-out nos momentos) → audio_balance preset=youtube → sound_design audit = ready.\n6. render_preview com range nos inserts para ver e ouvir; qa_analyze_project; render_export; qa_analyze_export.`
           }
         }
       ]
@@ -105,7 +136,7 @@ function getPromptByName(name, args = {}) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Produza um trailer cinematográfico de ${args.targetDuration || 45}s no projeto "${pid}" usando o Creative Studio MCP:\n1. Analise as cenas visuais com media_detect_scenes e os picos da trilha sonora com audio_detect_beats (addMarkersToTimeline=true).\n2. Monte uma progressão de tensão (Impacto Inicial → Escalada → Clímax → Assinatura) na timeline com timeline_apply_operations, alinhando cortes e transições (fade/dissolve/zoom) aos marcadores de batida.\n3. Crie o título cinematográfico e o endcard com motion_create_composition (template: "cinematic-title") e anexe com motion_attach_to_timeline.\n4. Renderize e valide com qa_analyze_export.`
+            text: `Produza um trailer cinematográfico de ${args.targetDuration || 45}s no projeto "${pid}" usando o Creative Studio MCP (leia studio://guide/tier-s):\n1. media_analyze_project / media_detect_scenes para os planos; se houver trilha, audio_detect_beats (addMarkersToTimeline=true).\n2. Progressão de tensão (impacto inicial → escalada → clímax → assinatura) com timeline_apply_operations, cortes nos marcadores de batida.\n3. Títulos e endcard originais com creative_composition (code; render final, review, attach) e beats sonoros declarados (action=events: build antes do clímax, hit no título).\n4. sound_design apply mode=cinematic (riser → impacto, drop-out antes do título, cama bed-cinematic se não houver trilha) → audio_balance preset=cinematic → sound_design audit = ready.\n5. render_export e qa_analyze_export.`
           }
         }
       ]
@@ -131,6 +162,7 @@ function getPromptByName(name, args = {}) {
 }
 
 module.exports = {
+  TIER_S_PROMPT,
   PROMPT_DEFINITIONS,
   AUTONOMOUS_PRODUCTION_PROMPT,
   DIRECTOR_PROMPT,

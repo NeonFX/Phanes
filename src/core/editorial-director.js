@@ -29,6 +29,7 @@ const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
 const { reviewEvidence } = require('./review-evidence');
 const { artDirection } = require('./art-direction');
+const { retention } = require('./retention');
 const { narrativeScenes } = require('./narrative-scenes');
 
 const r3 = v => Math.round(v * 1000) / 1000;
@@ -194,10 +195,13 @@ function analyze(pid, { brief = {} } = {}) {
   const types = blocks.map(b => b.type);
   const objective = brief.objective || (types.includes('cta') ? 'convencer e converter' : types.includes('process') ? 'explicar como algo funciona' : types.includes('comparison') ? 'mostrar uma mudança/contraste' : 'informar');
   const structure = blocks.map(b => `${b.type}@${b.start}`);
+  // capítulos anunciados ("a segunda estratégia…"): viram o mapa do conteúdo e os marcadores do plano
+  const ch = retention.detectChapters(sents, r3(words[words.length - 1].end));
+  const chapters = ch.found ? { noun: ch.noun, announced: ch.announced, missing: ch.missing, items: ch.chapters.map(c => ({ n: c.n, start: c.start, end: c.end, title: c.title, ...(c.inferred ? { inferred: true } : {}) })) } : null;
   const analysis = {
     version: 1, createdAt: new Date().toISOString(), total, wordCount: words.length,
     subject: brief.subject || terms.slice(0, 3).map(t => t.term).join(', '), terms, objective,
-    audience: brief.audience || null, brief, structure,
+    audience: brief.audience || null, brief, structure, chapters,
     sentences: sents.map(s => ({ i: s.i, text: s.text, start: s.start, end: s.end, role: s.role, why: s.why, numbers: s.numbers, cohesion: s.cohesion, words: s.words })),
     blocks: blocks.map(b => ({ id: b.id, type: b.type, sentences: b.sentences, start: b.start, end: b.end, importance: b.importance, text: b.text })),
     transcriptHash: crypto.createHash('sha1').update(words.map(w => `${w.text}@${w.start}`).join('|')).digest('hex').slice(0, 16)
@@ -253,9 +257,9 @@ const wordAt = (s, w) => s.words.find(x => clean(x.text) === w)?.start ?? s.star
 /* ------------------------------------------------------------------ decisões */
 const MODES = { natural: { coverage: 0.35, minBase: 2.5 }, dynamic: { coverage: 0.5, minBase: 1.6 }, motion: { coverage: 0.6, minBase: 1.2 } };
 // tempo máximo que cada tipo de cena merece na tela (depois disso volta ao plano base)
-const MAX_DURATION = { statement: 6.5, data: 6.5, evidence: 11, list: 14, comparison: 15, flow: 24, timeline: 16, concept: 16 };
+const MAX_DURATION = { roadmap: 7, statement: 6.5, data: 6.5, evidence: 11, list: 14, comparison: 15, flow: 24, timeline: 16, concept: 16 };
 // blocos que carregam o argumento: o orçamento corta primeiro os opcionais
-const STRUCTURAL = new Set(['process', 'evidence', 'comparison', 'data']);
+const STRUCTURAL = new Set(['process', 'evidence', 'comparison', 'data', 'chapter']);
 
 function mediaCatalog(pid, assets = {}) {
   const tl = timelineEngine.getTimeline(pid);
@@ -349,6 +353,42 @@ function decide(block, an, ctx) {
   }
 }
 
+/**
+ * Mapa de capítulos (vídeos de lista): UMA cena de apresentação quando a fala anuncia a contagem e um marcador
+ * curto na entrada de cada capítulo — sempre o mesmo objeto, com o item atual aceso. Dá ao espectador a posição
+ * e o que falta. Cenas do plano que colidem com um marcador cedem o lugar (encurtam ou começam depois).
+ */
+function chapterScenes(an, scenes) {
+  const ch = an.chapters;
+  if (!ch || ch.items.length < 3) return;
+  const total = ch.items.length, noun = ch.noun ? cap(ch.noun) : 'Parte';
+  const labels = ch.items.map(c => ({ n: c.n, label: c.title || `${noun} ${c.n}`, by: 'director' }));
+  const mk = (start, end, content, why, extra = {}) => ({ id: null, blockId: null, blockType: 'chapter', importance: 0.95, text: '', by: 'director', decision: 'scene', kind: 'roadmap', why, alternatives: [{ kind: 'statement', rejected: 'um título solto não mostra a posição no todo' }], content, status: 'planned', cycles: 0, start: r3(start), end: r3(end), ...extra });
+  const added = [];
+  const first = ch.items[0];
+  if (ch.announced && first.start - ch.announced.at >= 3) {
+    const start = Math.max(0, ch.announced.at - 0.2), end = Math.min(first.start - 0.4, start + Math.max(4, Math.min(MAX_DURATION.roadmap, 1.6 + total * 0.45)));
+    const stagger = Math.min(0.4, Math.max(0.12, (end - start - 2) / total));
+    added.push(mk(start, end, { kind: 'roadmap', heading: `${ch.announced.count} ${ch.noun ? plural(ch.noun) : 'partes'}`, items: labels.map((l, i) => ({ ...l, at: start + 0.55 + i * stagger })), current: null }, `A fala anuncia ${ch.announced.count} itens: mostrar o mapa inteiro agora dá ao espectador o tamanho do vídeo e um motivo para esperar os próximos.`, { chapter: 0, text: ch.announced.text }));
+  }
+  ch.items.forEach((c, i) => {
+    const room = (ch.items[i + 1]?.start ?? an.total) - c.start;
+    const start = Math.max(0, c.start - 0.3), end = start + clamp(room * 0.25, 2.4, 3.4);
+    added.push(mk(start, end, { kind: 'roadmap', eyebrow: `${noun} ${c.n} de ${Math.max(total, ch.announced?.count || 0)}`, items: labels.map(l => ({ ...l, at: start + 0.2 })), current: i + 1, focusAt: 0.6 }, `Entrada do capítulo ${c.n}: o mesmo mapa volta com este item aceso — o espectador vê onde está e quanto falta${c.inferred ? ' (posição inferida: confira a transcrição)' : ''}.`, { chapter: c.n, text: an.sentences.find(x => x.start >= c.start - 0.01)?.text || '' }));
+  });
+  // cenas existentes cedem o lugar ao marcador
+  for (const m of added) for (const s of scenes.filter(x => x.decision === 'scene')) {
+    if (s.end <= m.start || s.start >= m.end) continue;
+    if (s.start < m.start - 1.5) s.end = r3(m.start);
+    else s.start = r3(m.end);
+    if (s.end - s.start < 2.2) Object.assign(s, { decision: 'base', status: 'base', droppedKind: s.kind, kind: null, why: 'Cedeu o lugar ao marcador de capítulo (sobraria menos de 2,2 s de cena).' });
+  }
+  scenes.push(...added);
+  scenes.sort((x, y) => (x.start ?? an.blocks.find(b => b.id === x.blockId)?.start ?? 0) - (y.start ?? an.blocks.find(b => b.id === y.blockId)?.start ?? 0));
+  scenes.forEach((s, i) => { s.id = `s${i + 1}`; });
+}
+const plural = w => /s$/.test(w) ? w : /[aeiou]$/.test(fold(w)) ? `${w}s` : /m$/.test(w) ? `${w.slice(0, -1)}ns` : /[rz]$/.test(w) ? `${w}es` : `${w}s`;
+
 function plan(pid, { mode = 'dynamic', brief, assets = {}, art: artOpts = {}, reanalyze = true } = {}) {
   const an = reanalyze ? analyze(pid, { brief }) : readJson(files(pid).analysis) || analyze(pid, { brief });
   const M = MODES[mode] || MODES.dynamic;
@@ -385,6 +425,7 @@ function plan(pid, { mode = 'dynamic', brief, assets = {}, art: artOpts = {}, re
     }
     scenes.push(sc);
   }
+  chapterScenes(an, scenes);
   // orçamento de cobertura e respiro mínimo de plano base entre cenas
   const total = an.total;
   const chosen = () => scenes.filter(s => s.decision === 'scene');
@@ -420,7 +461,7 @@ function plan(pid, { mode = 'dynamic', brief, assets = {}, art: artOpts = {}, re
     if (c.kind === 'evidence') { c.media.focus.forEach((f, i, a) => { f.at = rel(f.at); if (a[i + 1]) f.until = rel(a[i + 1].at); }); delete c.demoAt; }
     c.duration = s.duration;
   }
-  const out = { version: 1, mode, createdAt: new Date().toISOString(), analysis: { subject: an.subject, objective: an.objective, structure: an.structure, transcriptHash: an.transcriptHash }, art: { system: art.system, hash: art.hash, reason: art.reason }, coverage: r3(coverage), coverageBudget: budget, dropped, scenes, log: [{ at: new Date().toISOString(), by: 'director', action: 'plan', mode }] };
+  const out = { version: 1, mode, createdAt: new Date().toISOString(), analysis: { subject: an.subject, objective: an.objective, structure: an.structure, transcriptHash: an.transcriptHash }, art: { system: art.system, hash: art.hash, reason: art.reason }, chapters: an.chapters ? { noun: an.chapters.noun, count: an.chapters.items.length, announced: an.chapters.announced?.count ?? null, note: 'Rótulos provisórios (tirados da fala): reescreva em 2–4 palavras com action=edit em qualquer cena roadmap; os rótulos se propagam para todas.' } : null, coverage: r3(coverage), coverageBudget: budget, dropped, scenes, log: [{ at: new Date().toISOString(), by: 'director', action: 'plan', mode }] };
   atomicWriteJsonSync(files(pid).plan, out);
   return out;
 }
@@ -437,6 +478,11 @@ function edit(pid, { sceneId, patch = {}, by = 'agent', reason } = {}) {
   if (patch.skip === false && s.content) { Object.assign(s, { decision: 'scene', status: 'planned', kind: s.kind || s.droppedKind || s.content.kind, why: reason ? `Reativada (${by}): ${reason}` : s.why }); delete s.skippedBy; }
   if (patch.kind) { if (!narrativeScenes.KINDS.includes(patch.kind)) fail('UNKNOWN_SCENE_KIND', patch.kind); s.kind = patch.kind; if (s.content) s.content.kind = patch.kind; }
   if (patch.content) s.content = { ...(s.content || {}), ...patch.content, kind: s.kind || patch.content.kind };
+  // o mapa de capítulos é UM objeto: rótulos editados numa cena valem para todas (cada uma mantém seus tempos)
+  if (s.kind === 'roadmap' && Array.isArray(patch.content?.items)) for (const o of p.scenes.filter(x => x !== s && x.content?.kind === 'roadmap')) {
+    o.content.items = o.content.items.map((it, i) => ({ ...it, label: s.content.items[i]?.label ?? it.label, by }));
+    if (o.status !== 'base') o.status = 'planned';
+  }
   for (const k of ['start', 'end']) if (Number.isFinite(patch[k])) s[k] = r3(patch[k]);
   if (s.start != null && s.end != null) { s.duration = r3(s.end - s.start); if (s.content) s.content.duration = s.duration; }
   if (s.status !== 'base') s.status = 'planned';
@@ -513,6 +559,10 @@ function sceneSoundEvents(s) {
   const c = s.content;
   if (s.kind === 'flow' && !c.recap) c.items.slice(1).filter((_, i, a) => i === a.length - 1).forEach(it => ev.push({ t: it.at, kind: 'card-in', strength: 0.3, label: it.label }));
   if (s.kind === 'comparison') ev.push({ t: c.sides.after.at, kind: 'slide', strength: 0.4, label: 'lado novo' });
+  if (s.kind === 'roadmap') {
+    if (c.current) ev.push({ t: c.focusAt ?? 0.6, kind: 'land', strength: 0.5, label: `capítulo ${c.current}` });
+    else [0, Math.floor((c.items.length - 1) / 2), c.items.length - 1].filter((v, i, a) => a.indexOf(v) === i).forEach(i => ev.push({ t: c.items[i].at, kind: 'card-in', strength: 0.3, label: c.items[i].label }));
+  }
   if (s.kind === 'data') ev.push({ t: (c.items[0]?.at ?? 0.5) + 1.1, kind: 'counter-end', strength: 0.5, label: 'valor' });
   if (c.conclusion?.text) ev.push({ t: c.conclusion.at, kind: 'land', strength: 0.45, label: 'conclusão' });
   return ev.filter(e => e.t < s.duration - 0.3).map(e => ({ ...e, t: r3(e.t) }));
@@ -542,7 +592,7 @@ async function apply(pid, { sceneIds, sound = true, client = 'editorial-director
   let soundResult = null;
   if (sound && applied.length) {
     const { soundDesignService } = require('./sound-design-service');
-    soundResult = await soundDesignService.design(pid, { mode: p.mode }, { client });
+    soundResult = await soundDesignService.design(pid, { mode: p.mode, music: 'keep' }, { client });
   }
   return { applied, skipped, sound: soundResult && { placed: soundResult.placements?.length ?? null, skipped: soundResult.skipped?.length ?? null, unavailable: soundResult.unavailable || [] } };
 }
@@ -581,4 +631,4 @@ function roughCut(pid, mediaName, { pauseMin = 0.45, before = 0.12, after = 0.2,
   return { pieces: ranges.length, sourceSeconds: r3(src + after), editedSeconds: r3(at), removedSeconds: r3(src + after - at), removedTakes: removed };
 }
 
-module.exports = { editorialDirector: { enumeration, analyze, plan, get, edit, build, approve, apply, roughCut, files, decide, stepLabel, condense, keyClause, numbersIn, sentencesFrom, MODES } };
+module.exports = { editorialDirector: { enumeration, analyze, plan, chapterScenes, get, edit, build, approve, apply, roughCut, files, decide, stepLabel, condense, keyClause, numbersIn, sentencesFrom, MODES } };

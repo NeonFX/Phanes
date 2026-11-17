@@ -539,6 +539,237 @@
         "camera.frame-region"
       ],
       "provenance": "adaptador WAAPI HyperFrames (Apache-2.0, já integrado) + kit original"
+    },
+    {
+      "id": "typography.caption-line",
+      "category": "typography",
+      "name": "Legenda cinética por frase",
+      "what": "phrases() agrupa as palavras da fala em frases curtas; captionLine() mostra UMA frase por vez no mesmo lugar, cada palavra entrando no instante em que é dita, com uma palavra de ênfase por frase.",
+      "when": "Anúncios e peças motion com locução; shorts. Substitui a legenda corrida quando a peça inteira é motion.",
+      "limits": "Uma linha (duas no máximo): passe maxWidth e ajuste maxChars. Não cubra o elemento principal — reserve uma faixa fixa.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "list": "palavras com tempo (padrão: fala do contexto)",
+        "accent": "função | lista | 'longest'",
+        "group": "{ maxChars, maxWords, gap }"
+      },
+      "example": "captionLine(ctx, t, { x: W / 2, y: 70, maxWidth: W * .8, size: 66, color: INK, accentColor: ACCENT, accent: 'longest' });",
+      "combines": [
+        "av-sync.anchor-states",
+        "typography.kinetic-layout"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "real-media.device-frame",
+      "category": "real-media",
+      "name": "Material real em moldura de dispositivo",
+      "what": "deviceFrame() desenha celular, tablet, navegador ou janela e recorta o conteúdo na tela; drawCover() encaixa captura, foto ou vídeo real (ou UI desenhada) dentro.",
+      "when": "Mostrar o anúncio, o site, o painel ou o app de que a fala trata — a prova, em vez de um ícone.",
+      "limits": "Só use material real do projeto como real; UI desenhada deve ser plausível e não imitar marcas. Texto de captura precisa de zoom para ler.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "kind": "phone|tablet|browser|window",
+        "box": "[x,y,w,h]",
+        "drawScreen": "(ctx, [sx,sy,sw,sh])"
+      },
+      "example": "deviceFrame(ctx, 'phone', [x, y, 300, 620], (s, r) => drawCover(s, media, r));",
+      "combines": [
+        "real-media.ui-inside-composition",
+        "real-media.spotlight-highlight",
+        "camera.frame-region"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "real-media.spotlight-highlight",
+      "category": "real-media",
+      "name": "Holofote e marca-texto sobre a evidência",
+      "what": "spotlight() escurece tudo menos uma região (linha de tabela, botão, parágrafo); highlight() cresce como marca-texto sobre o trecho citado.",
+      "when": "A fala aponta um ponto específico de uma tela, artigo ou tabela.",
+      "limits": "Um alvo por vez. highlight com blend 'multiply' em fundo claro e 'screen' em fundo escuro.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "rect": "[x,y,w,h,r]",
+        "k": "0..1"
+      },
+      "example": "spotlight(ctx, row, win(t, at, .4), w, h, { origin: [x, y], ring: ACCENT }); highlight(ctx, cell, win(t, at + 1, .4));",
+      "combines": [
+        "real-media.device-frame",
+        "ui.cursor-gesture"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "ui.cursor-gesture",
+      "category": "real-media",
+      "name": "Cursor que viaja e clica",
+      "what": "cursorTrack() leva o cursor de ponto em ponto (chega no instante marcado, com curva leve), pressiona e solta ondas de clique; drawCursor() desenha.",
+      "when": "Demonstrar uma ação (ligar, escolher, dispensar) e fechar com o gesto do CTA.",
+      "limits": "O estado do alvo deve mudar NO clique (mesmo t). Um gesto por ideia.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "keys": "[{ t, x, y, click? }]",
+        "travel": "s"
+      },
+      "example": "const cur = cursorTrack([{ t: 4.5, x: 1500, y: 1000 }, { t: 5.7, x: bx, y: by, click: true }], t); drawCursor(ctx, cur);",
+      "combines": [
+        "real-media.spotlight-highlight",
+        "motion.impact-reaction"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "typography.rolling-digits",
+      "category": "typography",
+      "name": "Número que rola até o valor",
+      "what": "rollDigits() gira cada dígito até o número final (odômetro), da esquerda para a direita; devolve k = 1 quando assenta.",
+      "when": "O número É a mensagem (resultado, preço, contagem). Dê a ele a escala principal do quadro.",
+      "limits": "Só valores ditos ou medidos. Dispare impacto/cor/som quando k chega a 1.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "text": "valor final formatado",
+        "dur": "s",
+        "each": "atraso por dígito"
+      },
+      "example": "const r = rollDigits(ctx, 'R$ 48.200', t, .5, { x: W / 2, y: 330, size: 250, align: 'center' });",
+      "combines": [
+        "motion.impact-reaction",
+        "fx.particle-burst"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "fx.particle-burst",
+      "category": "motion",
+      "name": "Explosão de partículas determinística",
+      "what": "burst() lança confete, faíscas ou poeira com trajetória em forma fechada (arrasto + gravidade): qualquer t dá o mesmo quadro.",
+      "when": "Marcar um resultado, um impacto ou uma conquista — um momento por peça, não enfeite contínuo.",
+      "limits": "Cores da paleta da peça; n moderado (40–90).",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "n": "partículas",
+        "spread": "graus",
+        "speed": "[min,max] px/s",
+        "seed": "semente"
+      },
+      "example": "burst(ctx, t, settle, { x: W / 2, y: 520, n: 70, spread: 150, colors: [ACCENT, WARM, INK] });",
+      "combines": [
+        "typography.rolling-digits",
+        "motion.impact-reaction"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "motion.impact-reaction",
+      "category": "motion",
+      "name": "Reação ao impacto (tremor, squash, brilho)",
+      "what": "shake() dá o tremor que decai (some à câmera), squash() o achatamento elástico de quem pousou, sheen() o brilho que varre um cartão ou logotipo.",
+      "when": "Todo assentamento importante: o objeto reage, a cena reage, o som cai no mesmo quadro.",
+      "limits": "Amplitudes pequenas (tremor ≤ 14 px, squash ≤ 0,18). Reservado aos beats fortes.",
+      "cost": "nenhum",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "amp": "px",
+        "amount": "0..0.3"
+      },
+      "example": "const [dx, dy] = shake(t, hit); const [sx, sy] = squash(t, hit); sheen(ctx, box, seg(t, hit + .1, hit + .7));",
+      "combines": [
+        "motion.anticipation-overshoot",
+        "fx.particle-burst"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "motion.shutter-blur",
+      "category": "motion",
+      "name": "Blur de obturador (amostragem temporal)",
+      "what": "shutter() desenha a cena em vários instantes dentro da janela do obturador e faz a média: só o que se move borra, na direção e no tamanho do movimento.",
+      "when": "Câmera que viaja entre ideias, objetos que cruzam a tela, transições rápidas.",
+      "limits": "Passe travel (posição do que mais se move) para amostrar só quando há deslocamento; custo = amostras × draw.",
+      "cost": "médio",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "travel": "t → posição (px)",
+        "angle": "graus de obturador",
+        "step": "px por amostra"
+      },
+      "example": "shutter(ctx, t, world, { fps: 30, travel: camY });",
+      "combines": [
+        "motion.velocity-blur",
+        "transition.spatial-move"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "look.layered-shadow",
+      "category": "look",
+      "name": "Sombra em camadas",
+      "what": "softShadow() soma sombra de contato e ambiente sob um cartão ou objeto: dá peso e altura, sobretudo em fundo claro.",
+      "when": "Cartões, avisos, molduras e objetos que precisam se destacar do fundo sem contorno.",
+      "limits": "Desenhe antes do objeto; elevation proporcional ao tamanho.",
+      "cost": "baixo",
+      "requires": [
+        "creative/kit"
+      ],
+      "params": {
+        "elevation": "px",
+        "strength": "0..1"
+      },
+      "example": "softShadow(ctx, box, { elevation: 30 }); /* depois desenhe o cartão */",
+      "combines": [
+        "look.light-and-shadow",
+        "motion.impact-reaction"
+      ],
+      "provenance": "original (kit 3); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "real-media.live-screen-3d",
+      "category": "real-media",
+      "name": "Tela viva dentro do objeto 3D",
+      "what": "liveScreen() transforma um desenho Canvas 2D em função de t (UI, número que rola, gráfico, captura real, texto) na textura de cor exata de um aparelho 3D; phone() cria celular, tablet ou painel com essa tela. Também serve no laptop (userData.screen.material).",
+      "when": "O produto, o painel ou o resultado precisa existir DENTRO do mundo 3D — a câmera orbita, aproxima e o conteúdo da tela continua mudando no tempo da fala.",
+      "limits": "O draw deve repintar tudo a cada chamada (função pura de t). Chame screen.update(t) antes de stage.render(). Texto pequeno na tela só lê com a câmera perto: dê ao aparelho ≥ metade da altura do quadro no momento da leitura.",
+      "cost": "médio",
+      "requires": [
+        "creative/stage",
+        "creative/kit"
+      ],
+      "params": {
+        "draw": "(ctx, t, w, h)",
+        "w": "px da textura",
+        "h": "px da textura",
+        "kind": "phone|tablet|panel"
+      },
+      "example": "const scr = liveScreen((c, t, w, h) => { rollDigits(c, 'R$ 9.840', t, 1.2, { x: w / 2, y: 200, size: 104, align: 'center' }); }, { w: 540, h: 1170 });\nconst dev = phone({ height: 2.4, screen: scr, parent: stage.scene });\nwindow.__creativeRender = t => { scr.update(t); enter(dev, t, 0, { kind: 'drop' }); rig(t); stage.render(); };",
+      "combines": [
+        "camera.dolly-orbit-3d",
+        "typography.rolling-digits",
+        "real-media.device-frame"
+      ],
+      "provenance": "original (stage kit); necessidade observada nas peças de referência, sem código ou asset de terceiros"
     }
   ],
   "rejected": [

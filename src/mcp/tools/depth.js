@@ -16,7 +16,7 @@ async function executeDepthTool(name, args, context = {}) {
   const def = DEPTH_TOOL_DEFINITIONS.find(d => d.name === name);
   const action = args.action, pid = args.projectId;
   if (!def.inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', `Ação desconhecida em ${name}`);
-  const GLOBAL = ['list', 'modes', 'looks', 'libraries', 'register-library', 'remove-library', 'status', 'install-models', 'art', 'sources', 'source-detect', 'source-import', 'index-status'];
+  const GLOBAL = ['list', 'modes', 'looks', 'libraries', 'register-library', 'remove-library', 'status', 'install-models', 'art', 'sources', 'source-detect', 'source-import', 'index-status', 'blueprint', 'targets', 'script-check'];
   if (!pid && !GLOBAL.includes(action)) fail('PROJECT_REQUIRED', `${name} action=${action} exige projectId`);
   if (depthActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
   const ctx = { clientName: context.clientName, transport: context.transport, expectedRevision: args.expectedRevision };
@@ -54,7 +54,8 @@ async function executeDepthTool(name, args, context = {}) {
 
   if (name === 'sound_design') {
     const { soundDesignService: sd } = require('../../core/sound-design-service');
-    if (action === 'events') return { events: sd.events(pid) };
+    if (action === 'events') return { mode: sd.mode(pid, args.mode), events: sd.events(pid, args.mode) };
+    if (action === 'audit') return sd.audit(pid, { mode: args.mode });
     if (action === 'libraries') return sd.libraries();
     if (action === 'register-library') return sd.registerLibrary({ dir: args.dir, name: args.name, license: args.license, redistribution: args.redistribution, confirmRights: args.confirmRights });
     if (action === 'remove-library') return sd.removeLibrary(args.libraryId);
@@ -62,10 +63,28 @@ async function executeDepthTool(name, args, context = {}) {
     if (action === 'sources' || action === 'index-status') return { sources: require('../../core/sound-sources').status() };
     if (action === 'source-detect') return require('../../core/sound-sources').detect(args.sourceId || 'sonniss-gdc-2026', { dir: args.dir });
     if (action === 'source-import') return require('../../core/sound-sources').importSource(args.sourceId || 'sonniss-gdc-2026', { dir: args.dir, confirmLicense: args.confirmLicense, allowPartial: args.allowPartial });
-    const opts = { mode: args.mode, style: args.style, maxPerMinute: args.maxPerMinute, minSpacing: args.minSpacing, sources: args.sources, events: args.events, dryRun: action === 'plan' };
+    const opts = { mode: args.mode, style: args.style, maxPerMinute: args.maxPerMinute, minSpacing: args.minSpacing, sources: args.sources, events: args.events, music: args.music, musicUnderDb: args.musicUnderDb, risers: args.risers, dropouts: args.dropouts, expectedRevision: args.expectedRevision, dryRun: action === 'plan' };
     return sd.design(pid, opts, ctx);
   }
 
+  if (name === 'retention') {
+    const { retention, RETENTION_FORMATS, RETENTION_REFERENCE } = require('../../core/retention');
+    if (action === 'targets') { const { VISUAL_CRAFT_TARGETS, VISUAL_CRAFT_REFERENCE } = require('../../core/visual-craft'); return { formats: RETENTION_FORMATS, reference: RETENTION_REFERENCE, visual: { targets: VISUAL_CRAFT_TARGETS, reference: VISUAL_CRAFT_REFERENCE }, note: 'Alvo = piso aceitável; reference = o que foi medido nas peças de referência. Passe targets para substituir campos.' }; }
+    if (action === 'blueprint') return retention.blueprint({ format: args.format || 'ad', duration: args.duration, chapters: args.chapters, wpm: args.wpm });
+    if (action === 'script-check') {
+      if (!args.fromTimeline && !args.text) fail('SCRIPT_REQUIRED', 'Informe text (roteiro) ou fromTimeline=true (fala já na timeline).');
+      if (!args.fromTimeline) return retention.scriptCheck({ text: args.text, format: args.format || 'ad', duration: args.duration, wpm: args.wpm });
+      if (!pid) fail('PROJECT_REQUIRED', 'fromTimeline exige projectId');
+      const tl = require('../../core/timeline-engine').timelineEngine.getTimeline(pid); tl.projectId = pid;
+      const words = require('../../core/review-evidence').reviewEvidence.editedWords(tl);
+      if (words.length < 3) fail('NO_TRANSCRIPT', 'Não há fala transcrita na timeline (voice_narration align ou media_transcribe).');
+      return retention.scriptCheck({ words, format: args.format || retention.inferFormat(tl, null, words), duration: args.duration, wpm: args.wpm });
+    }
+    if (!pid) fail('PROJECT_REQUIRED', `retention action=${action} exige projectId`);
+    if (action === 'audit') return retention.audit(pid, { format: args.format, targets: args.targets });
+    if (action === 'reframe') return retention.reframe(pid, { format: args.format, minHold: args.minHold, maxStatic: args.maxStatic, levels: args.levels, point: args.point, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision, client: ctx.clientName || 'retention' });
+    if (action === 'visual') return require('../../core/visual-craft').visualCraft.audit(pid, { compositionId: args.compositionId, mediaName: args.mediaName, start: args.start, end: args.end, format: args.format === 'ad' || args.format === 'short' ? 'ad' : args.format ? 'insert' : undefined, targets: args.targets });
+  }
   if (name === 'editorial_director') {
     const { editorialDirector: ed } = require('../../core/editorial-director');
     const { editorialReview: er } = require('../../core/editorial-review');

@@ -124,6 +124,8 @@ const ROLE_OFFSETS = {
 };
 const SPEECH_DUCK_DB = 3;     // efeito que cai em cima de uma palavra fica 3 dB mais baixo
 const MUSIC_UNDER_DB = { shorts: 13, youtube: 15, podcast: 20, cinematic: 11 };
+/** Alvo de master quando o projeto não define loudnessTarget (YouTube/Shorts normalizam em −14 LUFS). Único para export, prévia e QA. */
+const DEFAULT_MASTER_LUFS = -14;
 const PRESETS = {
   shorts: { voiceLufs: -16, master: -14, truePeak: -1.5, musicUnder: 13 },
   youtube: { voiceLufs: -17, master: -14, truePeak: -1.5, musicUnder: 15 },
@@ -161,7 +163,7 @@ function musicGain({ analysis, voiceLufs, under = 13, duckDb = 12 }) {
   return Math.round(clamp(Math.pow(10, ((voiceLufs - under + Math.min(duckDb, 6)) - ml) / 20), 0.01, 2) * 1000) / 1000;
 }
 
-module.exports = { SR, decode, analyzeBuffer, measureFile, flush, kWeight, ROLE_OFFSETS, SPEECH_DUCK_DB, MUSIC_UNDER_DB, PRESETS, roleOf, effectGain, musicGain, lufs };
+module.exports = { SR, decode, analyzeBuffer, measureFile, flush, kWeight, ROLE_OFFSETS, SPEECH_DUCK_DB, MUSIC_UNDER_DB, DEFAULT_MASTER_LUFS, PRESETS, roleOf, effectGain, musicGain, lufs };
 
 /* ---------------------------------------------------------------- análise assíncrona (indexação em lote) */
 

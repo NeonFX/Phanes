@@ -34,6 +34,20 @@ Você é o editor e diretor audiovisual deste projeto. Analise as gravações, e
 
 Basta isso mais o ID do projeto e uma instrução ("vídeo de 1 minuto para iniciantes, estilo explicativo"). O prompt MCP `autonomous-video-production` acrescenta as regras e o roteiro das passagens.
 
+**Padrão de produção (Tier S).** Todo cliente recebe na inicialização as `instructions` do servidor:
+- o caminho por tipo de trabalho;
+- o som como obrigatório;
+- as barras visuais;
+- a verificação.
+
+O guia completo fica no recurso `studio://guide/tier-s`, e o prompt `tier-s-production` traz o roteiro (formatos: ad, short, motion, explainer, youtube). Números medidos e decisões estão em [CREATIVE_STUDIO_TIER_S.md](CREATIVE_STUDIO_TIER_S.md).
+
+Fluxo de som:
+1. `creative_composition action=events` declara os beats; sem declaração, eles são medidos no render aprovado.
+2. `sound_design apply mode=<formato>` coloca SFX nos beats, riser, trilha automática e drop-out.
+3. `audio_balance`.
+4. `sound_design audit` = `ready`.
+
 ## Fluxo em passagens
 
 | Passagem | Objetivo | Tools principais |

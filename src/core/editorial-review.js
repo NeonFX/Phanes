@@ -65,11 +65,13 @@ async function review(pid, { sheet = true, technical = true, exportFile } = {}) 
     if (!s.report) { add('info', 'SCENE_NOT_BUILT', 'comunica', `Cena ${s.id} ainda não foi construída`, where); continue; }
     const R = s.report, c = s.content;
     if (R.firstMeaningfulAt > 1.2) add('warning', 'EARLY_EMPTY_SCENE', 'escala', `O conteúdo explicativo começa em ${R.firstMeaningfulAt}s; inspecione os primeiros quadros em vez de só o hero frame.`, { ...where, evidence: (s.frames || []).filter(f => f.t <= 1.2).map(f => f.file) });
-    const win = words.filter(w => w.start >= s.start - 0.3 && w.end <= s.end + 0.3);
+    // o mapa de capítulos resume o vídeo inteiro: o apoio dos rótulos é a fala toda, não só o trecho
+    const win = s.kind === 'roadmap' ? words : words.filter(w => w.start >= s.start - 0.3 && w.end <= s.end + 0.3);
     const winStems = stems(win.map(w => w.text).join(' '));
     // 1. significado: cada texto da cena precisa ter apoio na fala daquele trecho
     // callback (recap): itens retomados de uma cena anterior já foram ditos e lidos lá; não são texto novo
-    const recalled = t => Boolean(c.recap) && (c.items || []).some(i => i.label === t.text || i.sub === t.text);
+    // marcador de capítulo: só o item atual é texto novo; os demais já foram lidos no mapa
+    const recalled = t => (Boolean(c.recap) && (c.items || []).some(i => i.label === t.text || i.sub === t.text)) || (s.kind === 'roadmap' && Boolean(c.current) && !t.id.startsWith(`chapter${c.current}-`));
     const texts = R.texts.filter(t => ['item', 'label', 'title', 'value', 'conclusion'].includes(t.role) && t.id !== 'eyebrow' && !/-title$/.test(t.id) && !/^\d+$/.test(t.text));
     const off = texts.filter(t => { const st = stems(t.text); return st.size && ![...st].some(k => winStems.has(k)); });
     if (texts.length && off.length === texts.length && s.kind !== 'evidence') add('error', 'SCENE_OFF_TOPIC', 'comunica', `Nada do texto da cena ${s.id} aparece na fala do trecho — a cena não acompanha o que está sendo dito.`, where);
@@ -90,7 +92,7 @@ async function review(pid, { sheet = true, technical = true, exportFile } = {}) 
     if (R.outOfFrame.length) add('error', 'OUT_OF_FRAME', 'escala', `Elementos fora do quadro: ${R.outOfFrame.join(', ')}`, where);
     if (s.kind === 'evidence') { const m = s.report.texts && s.frames ? null : null; void m; }
     // 5. densidade
-    if (R.maxVisible > art.rules.maxVisibleElements) add('warning', 'CLUTTER', 'densidade', `${R.maxVisible} blocos simultâneos (máx. ${art.rules.maxVisibleElements}).`, where);
+    if (R.maxVisible > (s.kind === 'roadmap' ? Math.max(13, art.rules.maxVisibleElements) : art.rules.maxVisibleElements)) add('warning', 'CLUTTER', 'densidade', `${R.maxVisible} blocos simultâneos (máx. ${art.rules.maxVisibleElements}).`, where);
     // 6. continuidade e estados
     if (R.states < 2 && s.duration > 5) add('warning', 'STATIC_SCENE', 'continuidade', `Cena de ${s.duration}s com um único estado — não evolui com a fala.`, where);
     if (R.lastRevealAt != null && R.exitAt - R.lastRevealAt < 1.0) add('warning', 'CONCLUSION_RUSHED', 'continuidade', `Último estado entra ${r3(R.exitAt - R.lastRevealAt)} s antes da saída: não dá tempo de ler.`, { ...where, fix: 'extend' });

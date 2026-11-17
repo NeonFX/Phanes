@@ -639,10 +639,18 @@ function measure(file) {
 
 /** Instante (s) do pico de energia de um efeito curto — usado para alinhar o impacto ao corte. Determinístico. */
 const PEAK_CACHE = new Map();
+// cache em disco: sem ele, cada processo novo decodificava os ~340 sons gravados (minutos no primeiro sound_design)
+const PEAK_FILE = () => path.join(LIB_DIR, 'peak-times.json');
+let peakDisk = null, peakDirty = false;
+const peakKey = s => s.packFile ? (() => { try { const st = fs.statSync(s.packFile); return `${st.size}:${Math.round(st.mtimeMs)}`; } catch { return null; } })() : 'gen';
+function savePeaks() { if (!peakDirty) return; peakDirty = false; try { fs.mkdirSync(LIB_DIR, { recursive: true }); const tmp = `${PEAK_FILE()}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(peakDisk)); fs.renameSync(tmp, PEAK_FILE()); } catch {} }
 function peakTime(soundId) {
   const s = BY_ID.get(soundId);
   if (!s || s.variableDuration) return null;
   if (PEAK_CACHE.has(soundId)) return PEAK_CACHE.get(soundId);
+  if (!peakDisk) { try { peakDisk = JSON.parse(fs.readFileSync(PEAK_FILE(), 'utf8')); } catch { peakDisk = {}; } }
+  const key = peakKey(s), hit = peakDisk[soundId];
+  if (hit && key && hit.k === key && Number.isFinite(hit.t)) { PEAK_CACHE.set(soundId, hit.t); return hit.t; }
   let buf;
   if (s.packFile) { // decodifica a gravação (PCM float) para achar o pico real
     const ff = ffmpegPath(); if (!ff) return null;
@@ -661,6 +669,7 @@ function peakTime(soundId) {
   }
   const t = Math.round(((at + win / 2) / SR) * 1000) / 1000;
   PEAK_CACHE.set(soundId, t);
+  if (key) { peakDisk[soundId] = { k: key, t }; if (!peakDirty) { peakDirty = true; setImmediate(savePeaks); } }
   return t;
 }
 

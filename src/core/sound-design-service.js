@@ -74,16 +74,37 @@ const EVENT_MAP = {
   'counter-end': { cats: ['chime', 'impact', 'pop'], weight: 0.7 },
   reveal: { cats: ['whoosh', 'pop', 'impact'], weight: 0.6 },
   exit: { cats: ['whoosh'], weight: 0.22 },
-  'punch-in': { cats: [], weight: 0 }
+  'punch-in': { cats: [], weight: 0 },
+  // beats de composições (declarados ou medidos no render) e camadas da gramática
+  hit: { cats: ['impact', 'tap', 'pop'], weight: 1 },
+  swap: { cats: ['whoosh', 'impact', 'glitch'], weight: 0.7 },
+  type: { cats: ['click', 'tick', 'tap', 'ui'], weight: 0.35 },
+  build: { cats: ['riser'], weight: 0.75 }
 };
+/** Beats que merecem riser antes e drop-out da trilha (os "momentos" da peça). */
+const HERO_KINDS = new Set(['title-reveal', 'reveal', 'land', 'hit', 'counter-end', 'swap', 'freeze']);
+/** Eventos de inserts (composições, gráficos, títulos, efeitos): orçamento próprio, mais denso que o do apresentador. */
+const INSERT_SOURCES = new Set(['composition', 'scene', 'graphic', 'text', 'fx', 'explicit']);
 
-/** Orçamento por modo editorial (efeitos por minuto) e limiar de prioridade. */
+/**
+ * Perfis por formato, medidos nas referências (docs/CREATIVE_STUDIO_TIER_S.md): anúncios/motion chegam a
+ * um evento a cada 1–1,5 s com trilha quase contínua; explicações longas mantêm o apresentador limpo e
+ * concentram os sons nos inserts. perMinute = base (apresentador/plano); insertPerMinute = dentro de inserts.
+ * music = cama sintetizada padrão quando o projeto não tem trilha (biblioteca local "music" tem prioridade);
+ * musicUnder = dB abaixo da voz; risers/dropouts = gramática de "momento" (riser termina no beat; a trilha
+ * some ~0,3 s antes dele). minSpacing/speechMinPriority controlam o quanto os sons podem se aproximar e
+ * cair sobre a fala.
+ */
 const MODE_BUDGET = {
-  natural: { perMinute: 3, minPriority: 0.45, styles: ['minimal', 'natural'] },
-  dynamic: { perMinute: 7, minPriority: 0.3, styles: ['kinetic', 'dynamic', 'cartoon'] },
-  motion: { perMinute: 12, minPriority: 0.2, styles: ['kinetic', 'cinematic', 'diorama', 'paper', 'sketch', 'cartoon', 'minimal'] },
-  cinematic: { perMinute: 5, minPriority: 0.4, styles: ['cinematic'] }
+  natural: { perMinute: 3, insertPerMinute: 10, minPriority: 0.45, speechMinPriority: 0.4, minSpacing: 0.35, music: null, musicUnder: 18, risers: false, dropouts: false, supplement: false, styles: ['minimal', 'natural'] },
+  dynamic: { perMinute: 7, insertPerMinute: 22, minPriority: 0.3, speechMinPriority: 0.4, minSpacing: 0.3, music: 'bed-drive', musicUnder: 16, risers: true, dropouts: false, supplement: false, styles: ['kinetic', 'dynamic', 'cartoon'] },
+  explainer: { perMinute: 4, insertPerMinute: 24, minPriority: 0.28, speechMinPriority: 0.3, minSpacing: 0.25, music: 'bed-calm', musicUnder: 18, risers: true, dropouts: true, supplement: true, styles: ['minimal', 'kinetic', 'paper', 'sketch'] },
+  motion: { perMinute: 12, insertPerMinute: 32, minPriority: 0.2, speechMinPriority: 0.25, minSpacing: 0.22, music: 'bed-drive', musicUnder: 15, risers: true, dropouts: true, supplement: true, styles: ['kinetic', 'cinematic', 'diorama', 'paper', 'sketch', 'cartoon', 'minimal'] },
+  short: { perMinute: 14, insertPerMinute: 36, minPriority: 0.18, speechMinPriority: 0.2, minSpacing: 0.2, music: 'bed-drive', musicUnder: 14, risers: true, dropouts: true, supplement: true, styles: ['kinetic', 'cartoon', 'dynamic'] },
+  ad: { perMinute: 30, insertPerMinute: 45, minPriority: 0.12, speechMinPriority: 0.15, minSpacing: 0.18, music: 'bed-drive', musicUnder: 14, risers: true, dropouts: true, supplement: true, styles: ['kinetic', 'cinematic', 'cartoon', 'minimal'] },
+  cinematic: { perMinute: 5, insertPerMinute: 14, minPriority: 0.4, speechMinPriority: 0.4, minSpacing: 0.4, music: 'bed-cinematic', musicUnder: 12, risers: true, dropouts: true, supplement: false, styles: ['cinematic'] }
 };
+const SOUND_MODES = Object.keys(MODE_BUDGET);
 
 /* ------------------------------------------------------------------ catálogo */
 
@@ -221,11 +242,45 @@ function wordsOf(timeline) {
   try { return require('./review-evidence').reviewEvidence.editedWords(timeline); } catch { return []; }
 }
 
-/** Eventos visuais da timeline: efeitos de profundidade (fx.events) + entradas de títulos, gráficos, composições e transições. */
-function collectEvents(timeline) {
+/** Janelas da timeline ocupadas por inserts (composições, gráficos, efeitos), unidas. */
+function insertWindows(timeline) {
+  const w = timeline.clips.filter(c => !c.disabled && (c.compositionId || c.type === 'composition' || c.type === 'graphic' || c.fx)).map(c => [c.start, c.start + c.duration]).sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const [a, b] of w) { const last = out[out.length - 1]; if (last && a <= last[1] + 0.05) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+  return out;
+}
+
+/**
+ * Beats de um clipe de composição no tempo da timeline. Usa os declarados (spec.soundEvents) e, sem eles,
+ * os medidos no render aprovado; com supplement, os medidos completam os declarados (sem duplicar).
+ * Trechos anexados respeitam inPoint e velocidade.
+ */
+function compositionBeats(c, resolver, { supplement = false, declaredLocal = null } = {}) {
+  if (!resolver || !c.compositionId) return [];
+  const r = resolver(c.compositionId) || {};
+  const inP = Number(c.inPoint) || 0, sp = Number(c.speed) || 1;
+  const declared = declaredLocal || (r.declared || []).map(e => ({ ...e, origin: 'declared' }));
+  const measured = (r.measured || []).map(e => ({ ...e, origin: 'measured' }));
+  let list = declared.length ? declared : measured;
+  if (declared.length && supplement) list = list.concat(measured.filter(m => !declared.some(d => Math.abs(d.t - m.t) < 0.3)).map(m => ({ ...m, strength: r3(m.strength * 0.7) })));
+  const out = [];
+  for (const e of list) {
+    if (e.t < inP - 0.02 || e.t > inP + c.duration * sp + 0.02) continue;
+    out.push({ t: r3(c.start + (e.t - inP) / sp), kind: e.kind, strength: e.strength ?? 0.5, clipId: c.id, label: e.label || c.label, source: 'composition', origin: e.origin });
+  }
+  return out;
+}
+
+/**
+ * Eventos visuais da timeline: efeitos de profundidade (fx.events) + entradas de títulos, gráficos, composições
+ * (com os beats internos: declarados ou medidos no render) e transições.
+ * opts.compositionEvents(id) → { declared, measured } em tempo local; opts.supplement completa declarados com medidos.
+ */
+function collectEvents(timeline, opts = {}) {
   const out = [];
   const seen = new Set();
   const push = e => { const k = `${e.kind}@${Math.round(e.t * 20)}@${e.clipId}`; if (!seen.has(k)) { seen.add(k); out.push(e); } };
+  const resolver = typeof opts.compositionEvents === 'function' ? opts.compositionEvents : null;
   for (const c of timeline.clips) {
     if (c.disabled) continue;
     if (c.fx?.role === 'subject' && Array.isArray(c.fx.allEvents)) for (const e of c.fx.allEvents) push({ ...e, group: c.fx.group, effect: c.fx.effect, source: 'fx' });
@@ -239,8 +294,19 @@ function collectEvents(timeline) {
       if (c.component === 'counter') push({ t: r3(c.start + Math.min(c.duration * 0.6, 1.8)), kind: 'counter-end', strength: 0.55, clipId: c.id, source: 'graphic' });
     }
     // cenas narrativas declaram os próprios momentos (entrada, estados-chave, conclusão): o som segue a história da cena
-    if (Array.isArray(c.scene?.events) && c.scene.events.length) { for (const e of c.scene.events) if (e.t <= c.duration) push({ t: r3(c.start + e.t), kind: e.kind, strength: e.strength ?? 0.4, clipId: c.id, label: e.label || c.label, source: 'scene' }); }
-    else if (c.type === 'composition' || c.compositionId) push({ t: r3(c.start + 0.05), kind: 'reveal', strength: 0.55, clipId: c.id, label: c.label, source: 'composition' });
+    if (Array.isArray(c.scene?.events) && c.scene.events.length) {
+      for (const e of c.scene.events) if (e.t <= c.duration) push({ t: r3(c.start + e.t), kind: e.kind, strength: e.strength ?? 0.4, clipId: c.id, label: e.label || c.label, source: 'scene' });
+      // a cena declara poucos momentos; nos formatos densos os beats medidos no render completam a trilha de efeitos
+      if (opts.supplement && resolver && c.compositionId) {
+        const inP = Number(c.inPoint) || 0, sp = Number(c.speed) || 1;
+        const declaredLocal = c.scene.events.map(e => ({ ...e, t: inP + e.t * sp, origin: 'declared' }));
+        for (const e of compositionBeats(c, resolver, { supplement: true, declaredLocal })) if (e.origin === 'measured') push(e);
+      }
+    } else if (c.type === 'composition' || c.compositionId) {
+      const beats = compositionBeats(c, resolver, { supplement: opts.supplement });
+      if (beats.length) for (const e of beats) push(e);
+      else push({ t: r3(c.start + 0.05), kind: 'reveal', strength: 0.55, clipId: c.id, label: c.label, source: 'composition' });
+    }
     const ti = c.transitionIn?.type;
     if (ti && ti !== 'none' && c.transitionIn.duration > 0 && ['v1', 'v2'].includes(c.trackId) && c.start > 0.1) push({ t: r3(c.start + (/whip|slide|zoom/.test(ti) ? c.transitionIn.duration / 2 : 0)), kind: 'transition', strength: /whip|zoom|flash/.test(ti) ? 0.55 : 0.3, clipId: c.id, label: ti, source: 'transition' });
   }
@@ -289,31 +355,71 @@ class SoundDesignService {
     return items.filter(i => i.category !== 'ambience');
   }
 
-  events(pid) {
-    const timeline = timelineEngine.getTimeline(pid);
-    return collectEvents(timeline);
+  /** Resolve beats de composições (declarados/medidos) com cache por chamada. */
+  resolver(pid) {
+    const ce = require('./composition-events'), cache = new Map();
+    return id => { if (!cache.has(id)) cache.set(id, ce.compositionEvents(pid, id)); return cache.get(id); };
   }
 
-  mode(pid, override) {
-    if (override && MODE_BUDGET[override]) return override;
-    try { const sb = require('./direction-storyboard').directionStoryboard.load(pid); if (sb?.mode && MODE_BUDGET[sb.mode]) return sb.mode; } catch {}
+  events(pid, mode) {
+    const timeline = timelineEngine.getTimeline(pid);
+    const m = this.mode(pid, mode, timeline);
+    return collectEvents(timeline, { compositionEvents: this.resolver(pid), supplement: MODE_BUDGET[m].supplement });
+  }
+
+  stateFile(pid) { return path.join(storage.projectPaths(pid).analysis, 'sound-design.json'); }
+  loadState(pid) { try { return JSON.parse(fs.readFileSync(this.stateFile(pid), 'utf8')); } catch { return null; } }
+
+  /** Formato provável pela timeline: proporção coberta por inserts e duração. */
+  inferMode(timeline) {
+    const total = Math.max(1, timeline.duration || 0);
+    const ins = insertWindows(timeline).reduce((s, [a, b]) => s + Math.min(b, total) - Math.max(0, a), 0) / total;
+    if (ins >= 0.6) return total <= 75 ? 'ad' : 'motion';
+    if (ins >= 0.12) return 'explainer';
     return 'dynamic';
+  }
+
+  mode(pid, override, timeline) {
+    if (override && MODE_BUDGET[override]) return override;
+    const saved = this.loadState(pid)?.mode;
+    if (saved && MODE_BUDGET[saved]) return saved;
+    try { const sb = require('./direction-storyboard').directionStoryboard.load(pid); if (sb?.mode && MODE_BUDGET[sb.mode]) return sb.mode; } catch {}
+    try { return this.inferMode(timeline || timelineEngine.getTimeline(pid)); } catch { return 'dynamic'; }
   }
 
   /**
    * Planeja (dryRun) ou aplica o sound design automático.
-   * opts: mode, style, sources, replace (padrão true: troca só os efeitos automáticos anteriores),
-   *       maxPerMinute, minSpacing, volumeDb (ajuste global), events (lista explícita opcional).
+   * opts: mode, style, sources, replace (padrão true: troca só o que foi automático), maxPerMinute (força os dois
+   *       orçamentos), minSpacing, volumeDb, events (lista explícita), music ('auto' | false | 'none' | 'keep' | id de cama),
+   *       musicUnderDb, risers, dropouts.
    */
   async design(pid, opts = {}, ctx = {}) {
     const timeline = timelineEngine.getTimeline(pid);
-    const mode = this.mode(pid, opts.mode);
-    const budget = MODE_BUDGET[mode];
+    const mode = this.mode(pid, opts.mode, timeline);
+    const P = MODE_BUDGET[mode];
     const style = String(opts.style || '').toLowerCase() || null;
-    const perMinute = clamp(Number(opts.maxPerMinute) || budget.perMinute, 0.5, 40);
-    const minSpacing = clamp(Number(opts.minSpacing) || 0.35, 0.1, 3);
+    const explicitRate = Number(opts.maxPerMinute) > 0 ? clamp(Number(opts.maxPerMinute), 0.5, 90) : null;
+    const baseRate = explicitRate ?? P.perMinute, insertRate = explicitRate ?? P.insertPerMinute;
+    const minSpacing = clamp(Number(opts.minSpacing) || P.minSpacing, 0.1, 3);
     const catalog = await this.catalog(pid, { sources: opts.sources });
-    const events = Array.isArray(opts.events) && opts.events.length ? opts.events.map(e => ({ ...e, t: Number(e.t), strength: Number(e.strength ?? 0.5), source: 'explicit' })) : collectEvents(timeline);
+    const resolver = this.resolver(pid);
+    const events = Array.isArray(opts.events) && opts.events.length ? opts.events.map(e => ({ ...e, t: Number(e.t), strength: Number(e.strength ?? 0.5), source: 'explicit' })) : collectEvents(timeline, { compositionEvents: resolver, supplement: P.supplement });
+    const windows = insertWindows(timeline);
+    const inInsert = t => windows.some(([a, b]) => t >= a - 0.05 && t <= b + 0.05);
+    for (const e of events) e.insert = INSERT_SOURCES.has(e.source) || inInsert(e.t);
+    // gramática de "momento": riser terminando no beat forte (sem outros beats fortes no caminho)
+    const risersOn = opts.risers ?? P.risers;
+    if (risersOn) {
+      const gap = mode === 'ad' || mode === 'short' ? 4 : 7;
+      let last = -Infinity;
+      const hero = e => e.t >= 1 && !['type', 'exit', 'build', 'punch-in'].includes(e.kind) && ((HERO_KINDS.has(e.kind) && e.strength >= 0.75) || e.strength >= 0.9);
+      for (const h of events.filter(hero).sort((a, b) => a.t - b.t)) {
+        if (h.t - last < gap) continue;
+        if (events.some(o => o !== h && o.kind !== 'build' && o.t > h.t - 1.2 && o.t < h.t - 0.15 && o.strength >= 0.5)) continue;
+        events.push({ t: h.t, kind: 'build', strength: r3(h.strength * 0.85), clipId: h.clipId, label: `riser → ${h.label || h.kind}`, source: h.source, insert: h.insert, layerOf: h.kind });
+        last = h.t;
+      }
+    }
     const words = wordsOf(timeline);
     const speaking = t => words.some(w => t >= w.start - 0.02 && t <= w.end + 0.02);
     const tracks = new Map(timeline.tracks.map(t => [t.id, t]));
@@ -324,30 +430,40 @@ class SoundDesignService {
     const kept = replace ? manual : sfxClips;
     const hitOf = c => c.start - (c.inPoint || 0) + (c.sfx?.hitOffset ?? 0);
     // voz EFETIVA (loudness medida × ganhos atuais): os efeitos ficam relativos ao que se ouve
-    const voiceLufs = require('./audio-balance').voiceReference(pid, timeline)?.lufs ?? -18;
+    const balance = require('./audio-balance');
+    const vref = balance.voiceReference(pid, timeline);
+    const voiceLufs = vref?.lufs ?? -18;
     const usage = new Map();
     for (const c of kept) usage.set(c.mediaName, (usage.get(c.mediaName) || 0) + 1);
     const placed = [], skipped = [];
     const scored = events.map(e => ({ e, prio: clamp((EVENT_MAP[e.kind]?.weight ?? 0.3) * (0.5 + clamp(e.strength, 0, 1)), 0, 2) })).sort((a, b) => b.prio - a.prio || a.e.t - b.e.t);
     const total = Math.max(1, timeline.duration);
-    // vídeos curtos são avaliados como se tivessem 30 s (senão um vídeo de 10 s só comportaria 1 som)
-    const maxCount = Math.max(1, Math.floor((perMinute * Math.max(total, 30)) / 60 + 0.5));
-    const hits = kept.map(c => hitOf(c));
+    // dois orçamentos: inserts (densos) e base/apresentador; vídeos curtos sem inserts contam como 30 s
+    const insDur = windows.reduce((s, [a, b]) => s + Math.min(b, total) - Math.max(0, a), 0);
+    const baseDur = Math.max(0, total - insDur);
+    const maxCount = { insert: insDur > 0 ? Math.max(2, Math.round(insertRate * insDur / 60)) : 0, base: Math.max(insDur > 0 ? 0 : 1, Math.round(baseRate * baseDur * (total < 30 ? 30 / total : 1) / 60)) };
+    const count = { insert: 0, base: 0 };
+    for (const c of kept) count[inInsert(hitOf(c)) ? 'insert' : 'base']++;
+    const hits = kept.map(c => ({ t: hitOf(c), build: c.sfx?.event === 'build' }));
     let lastFile = null;
     for (const { e, prio } of scored) {
       const map = EVENT_MAP[e.kind];
       const why = reason => skipped.push({ t: e.t, kind: e.kind, clipId: e.clipId, reason });
       if (!map || !map.cats.length) { why('EVENT_NOT_SCORED'); continue; }
-      if (prio < budget.minPriority) { why('BELOW_MODE_PRIORITY'); continue; }
+      if (prio < P.minPriority) { why('BELOW_MODE_PRIORITY'); continue; }
       if (kept.some(c => Math.abs(hitOf(c) - e.t) < 0.15 && !c.sfx?.auto)) { why('MANUAL_SOUND_PRESENT'); continue; }
-      if (placed.length + kept.length >= maxCount) { why('BUDGET_PER_MINUTE'); continue; }
+      const pool = e.insert ? 'insert' : 'base';
+      if (count[pool] >= maxCount[pool]) { why('BUDGET_PER_MINUTE'); continue; }
+      const isBuild = e.kind === 'build';
       const sameGroup = placed.filter(p => p.group && p.group === e.group);
       const spacing = sameGroup.length ? 0.16 : minSpacing;
-      if (hits.some(h => Math.abs(h - e.t) < spacing)) { why('TOO_CLOSE_TO_OTHER_SOUND'); continue; }
+      // riser e impacto coexistem no mesmo beat (são camadas); só se afastam de outros da mesma camada
+      if (hits.some(h => h.build === isBuild && Math.abs(h.t - e.t) < (isBuild ? 2 : spacing))) { why('TOO_CLOSE_TO_OTHER_SOUND'); continue; }
+      const rate = e.insert ? insertRate : baseRate;
       const windowCount = placed.filter(p => Math.abs(p.hitAt - e.t) <= 30).length + kept.filter(c => Math.abs(hitOf(c) - e.t) <= 30).length;
-      if (windowCount >= Math.ceil(perMinute / 2) + 1) { why('LOCAL_DENSITY'); continue; }
+      if (windowCount >= Math.ceil(rate / 2) + 1) { why('LOCAL_DENSITY'); continue; }
       const inSpeech = speaking(e.t);
-      if (inSpeech && prio < 0.4) { why('SPEECH_PRIORITY'); continue; }
+      if (inSpeech && prio < P.speechMinPriority) { why('SPEECH_PRIORITY'); continue; }
       // candidatos: categoria aceita, estilo compatível, intensidade próxima, impacto não depois do fim do evento
       const cand = [];
       for (const [ci, cat] of map.cats.entries()) {
@@ -366,7 +482,7 @@ class SoundDesignService {
       cand.sort((a, b) => b.score - a.score || a.s.id.localeCompare(b.s.id));
       const s = cand[0].s;
       const hitOffset = s.hitMs / 1000;
-      let start = e.t - hitOffset, inPoint = 0; const sliceIn = (s.sliceStartMs || 0) / 1000;
+      let start = e.t - hitOffset, inPoint = 0;
       if (start < 0) { inPoint = -start; start = 0; }
       const len = Math.max(0.05, s.durationMs / 1000 - inPoint);
       if (placed.filter(p => p.start < start + len && start < p.start + p.duration).length + kept.filter(c => c.start < start + len && start < c.start + c.duration).length >= 2) { why('OVERLAP_LIMIT'); continue; }
@@ -377,21 +493,65 @@ class SoundDesignService {
       const levelDb = -(1 - clamp(e.strength, 0, 1)) * 4 + (Number(opts.volumeDb) || 0);
       const gain = levels.effectGain({ analysis, role, voiceLufs, levelDb, inSpeech });
       const volume = gain ? gain.volume : 0.2;
-      placed.push({ t: e.t, hitAt: e.t, kind: e.kind, group: e.group, eventClipId: e.clipId, soundId: s.id, source: s.source, category: s.category, role, levelDb: Math.round(levelDb * 10) / 10, start: r3(start), inPoint: r3(inPoint), duration: r3(len), hitOffset: r3(hitOffset), volume, inSpeech, rights: s.rights, _s: s });
-      hits.push(e.t);
+      placed.push({ t: e.t, hitAt: e.t, kind: e.kind, group: e.group, eventClipId: e.clipId, soundId: s.id, source: s.source, category: s.category, role, levelDb: Math.round(levelDb * 10) / 10, start: r3(start), inPoint: r3(inPoint), duration: r3(len), hitOffset: r3(hitOffset), volume, inSpeech, insert: e.insert, strength: e.strength, origin: e.origin, rights: s.rights, _s: s });
+      hits.push({ t: e.t, build: isBuild });
+      count[pool]++;
       usage.set(s.mediaName || s.id, (usage.get(s.mediaName || s.id) || 0) + 1);
       lastFile = s.id;
     }
     placed.sort((a, b) => a.start - b.start);
-    const summary = { mode, style, events: events.length, placed: placed.length, skipped: skipped.length, perMinute: r3((placed.length + kept.length) / (total / 60)), budgetPerMinute: perMinute, replacedAuto: replace ? autoOld.length : 0, keptManual: manual.length };
+
+    // trilha: cama automática quando o projeto não tem música do usuário; drop-outs antes dos beats mais fortes
+    const musicClips = timeline.clips.filter(c => !c.disabled && balance.classify(pid, timeline, c) === 'music');
+    const autoMusic = musicClips.filter(c => c.sfx?.auto && c.sfx?.music);
+    const userMusic = musicClips.filter(c => !(c.sfx?.auto && c.sfx?.music));
+    // 'keep': chamadas internas (efeitos, diretor, storyboard) ressincronizam só os SFX e não mexem na trilha
+    const keepMusic = opts.music === 'keep';
+    const wantMusic = keepMusic || opts.music === false || opts.music === 'none' ? null : typeof opts.music === 'string' && opts.music !== 'auto' ? opts.music : P.music;
+    let music = null;
+    if (userMusic.length) music = { status: 'user-music-kept', clips: userMusic.map(c => c.id) };
+    else if (keepMusic) music = { status: 'kept', clips: autoMusic.map(c => c.id) };
+    else if (wantMusic) {
+      const snd = soundLibrary.getSound(wantMusic);
+      if (!snd || snd.category !== 'music') music = { status: 'unknown-music', id: wantMusic, available: soundLibrary.SOUND_CATALOG.filter(x => x.category === 'music').map(x => x.id) };
+      else {
+        const dur = Math.max(5, Math.ceil(total + 0.5));
+        const under = Number(opts.musicUnderDb) || P.musicUnder;
+        music = { status: 'planned', soundId: wantMusic, mood: snd.mood, bpm: snd.bpm, mediaName: soundLibrary.projectMediaName(wantMusic, dur), start: 0, duration: r3(total), underVoiceDb: vref ? under : null, duck: Boolean(vref), fadeIn: mode === 'ad' || mode === 'short' ? 0.15 : 0.8, fadeOut: 1.2, dropouts: [] };
+        if (!opts.dryRun) {
+          const mat = soundLibrary.materializeSound(wantMusic, { duration: dur });
+          const ml = mat.loudness?.integratedLufs;
+          music.volume = vref ? levels.musicGain({ analysis: { integratedLufs: ml }, voiceLufs, under, duckDb: 10 }) ?? 0.25 : Number.isFinite(ml) ? r3(clamp(Math.pow(10, (-20 - ml) / 20), 0.05, 2)) : 0.5;
+          music.sourceLufs = ml ?? null; music._file = mat.file;
+        }
+        if (opts.dropouts ?? P.dropouts) {
+          const gap = mode === 'ad' || mode === 'short' ? 5 : 9;
+          const heroes = placed.filter(p => p.kind !== 'build' && HERO_KINDS.has(p.kind) && p.strength >= 0.8 && p.hitAt >= 2 && p.hitAt <= total - 0.5).sort((a, b) => b.strength - a.strength || a.hitAt - b.hitAt);
+          const chosen = [];
+          for (const h of heroes) { if (chosen.length >= Math.ceil(total / gap)) break; if (chosen.every(c => Math.abs(c - h.hitAt) >= gap)) chosen.push(h.hitAt); }
+          music.dropouts = chosen.sort((a, b) => a - b).map(r3);
+        }
+      }
+    } else music = { status: 'none', reason: opts.music === false || opts.music === 'none' ? 'music disabled' : `mode ${mode} has no default bed` };
+
+    const insertPlaced = placed.filter(p => p.insert).length + kept.filter(c => inInsert(hitOf(c))).length;
+    const summary = {
+      mode, style, events: events.length, placed: placed.length, skipped: skipped.length, perMinute: r3((placed.length + kept.length) / (total / 60)),
+      budgetPerMinute: baseRate, insertBudgetPerMinute: insertRate, insertSeconds: r3(insDur), insertPerMinute: insDur > 0 ? r3(insertPlaced / (insDur / 60)) : null,
+      risers: placed.filter(p => p.kind === 'build').length, music: music?.status, dropouts: music?.dropouts?.length || 0,
+      replacedAuto: replace ? autoOld.length : 0, keptManual: manual.length,
+      eventSources: events.reduce((m, e) => { const k = e.origin ? `${e.source}:${e.origin}` : e.source; m[k] = (m[k] || 0) + 1; return m; }, {})
+    };
     const unavailable = skipped.filter(x => x.reason === 'NO_SUITABLE_SOUND');
     const pub = p => { const { _s, ...rest } = p; return rest; };
-    if (opts.dryRun) return { ok: true, dryRun: true, summary, placements: placed.map(pub), skipped, unavailable: unavailable.length ? unavailable : undefined };
+    const pubMusic = m => m && Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith('_')));
+    if (opts.dryRun) return { ok: true, dryRun: true, summary, placements: placed.map(pub), music: pubMusic(music), skipped, unavailable: unavailable.length ? unavailable : undefined };
 
     // materializa e aplica numa transação
     const media = await mediaService.listMedia(pid);
     const ops = [];
     if (replace && autoOld.length) ops.push({ type: 'deleteClips', clipIds: autoOld.map(c => c.id) });
+    if (replace && autoMusic.length && !keepMusic) ops.push({ type: 'deleteClips', clipIds: autoMusic.map(c => c.id) });
     const busy = {};
     for (const c of kept) (busy[c.trackId] ||= []).push([c.start, c.start + c.duration]);
     const trackIds = new Set(timeline.tracks.map(t => t.id));
@@ -420,10 +580,78 @@ class SoundDesignService {
       ops.push({ type: 'addMedia', clipId, mediaName, trackId, start: p.start, duration: p.duration, inPoint: r3(p.inPoint + ((s.sliceStartMs || 0) / 1000)), audio: { volume: p.volume }, label: `SFX · ${p.kind} · ${s.name}`.slice(0, 100), pass: 'audio', sfx: { auto: true, group: p.group || null, event: p.kind, eventClipId: p.eventClipId, hitAt: p.hitAt, hitOffset: p.hitOffset, soundId: s.id, source: s.source, role: p.role, levelDb: p.levelDb } });
       p.clipId = clipId; p.mediaName = mediaName; p.trackId = trackId;
     }
+    if (music?.status === 'planned') {
+      if (!media.some(m => m.name === music.mediaName)) { await mediaService.importLocalMedia(pid, music._file, { targetName: music.mediaName }); media.push({ name: music.mediaName }); }
+      if (!trackIds.has('a2')) { ops.push({ type: 'addTrack', trackId: 'a2', kind: 'audio', role: 'music', name: 'Música' }); trackIds.add('a2'); }
+      const v = music.volume;
+      ops.push({ type: 'addMedia', clipId: 'music-auto', mediaName: music.mediaName, trackId: 'a2', start: 0, duration: music.duration, inPoint: 0, audio: { volume: v, fadeIn: music.fadeIn, fadeOut: music.fadeOut }, label: `Música · ${music.soundId} (auto)`, pass: 'audio', sfx: { auto: true, music: true, soundId: music.soundId, mode } });
+      if (music.dropouts.length) {
+        const kf = [];
+        for (const T of music.dropouts) kf.push({ t: r3(T - 0.55), v }, { t: r3(T - 0.35), v: r3(v * 0.15) }, { t: r3(T - 0.03), v: r3(v * 0.15) }, { t: r3(T + 0.02), v });
+        ops.push({ type: 'applyKeyframes', clipId: 'music-auto', keyframes: { volume: kf.filter(k => k.t >= 0) } });
+      }
+      if (vref && !timeline.settings?.audioDucking?.enabled) ops.push({ type: 'configureDucking', enabled: true, reductionDb: -10, musicTrackId: 'a2' });
+      music.status = 'applied'; music.clipId = 'music-auto';
+    }
     this.saveProvenance(pid, provenance);
-    if (!ops.length) return { ok: true, summary, placements: [], skipped, unavailable: unavailable.length ? unavailable : undefined };
-    const res = timelineEngine.applyOperations(pid, ops, { expectedRevision: opts.expectedRevision, client: ctx.clientName || 'web-ui', transport: ctx.transport, tool: 'sound_design', summary: `Sound design: ${placed.length} efeito(s) (${mode})` });
-    return { ok: true, summary, placements: placed.map(pub), skipped, unavailable: unavailable.length ? unavailable : undefined, revision: res.revision };
+    try { atomicWriteJsonSync(this.stateFile(pid), { mode, at: new Date().toISOString(), summary }); } catch {}
+    if (!ops.length) return { ok: true, summary, placements: [], music: pubMusic(music), skipped, unavailable: unavailable.length ? unavailable : undefined };
+    const res = timelineEngine.applyOperations(pid, ops, { expectedRevision: opts.expectedRevision, client: ctx.clientName || 'web-ui', transport: ctx.transport, tool: 'sound_design', summary: `Sound design: ${placed.length} efeito(s)${music?.status === 'applied' ? ' + trilha' : ''} (${mode})` });
+    return { ok: true, summary, placements: placed.map(pub), music: pubMusic(music), skipped, unavailable: unavailable.length ? unavailable : undefined, revision: res.revision, next: 'Rode audio_balance (preset do formato), confira sound_design action=audit e escute um trecho (render_preview com range) antes do render_export.' };
+  }
+
+  /**
+   * Prontidão sonora (antes do export): SFX, trilha, cobertura dos beats dos inserts, densidade frente ao
+   * formato e ducking. Cada problema traz a correção. Não altera nada.
+   */
+  /** Densidade esperada pelo formato (inserts × base), para checagens que não devem empurrar a peça para o silêncio. */
+  densityLimit(pid, timeline = timelineEngine.getTimeline(pid)) {
+    const mode = this.mode(pid, null, timeline), P = MODE_BUDGET[mode], total = Math.max(1, timeline.duration || 0);
+    const ins = Math.min(total, insertWindows(timeline).reduce((s, [a, b]) => s + Math.min(b, total) - Math.max(0, a), 0));
+    const expected = (ins * P.insertPerMinute + (total - ins) * P.perMinute) / total;
+    return { mode, expectedPerMinute: r3(expected), maxPerMinute: r3(expected * 1.3) };
+  }
+
+  audit(pid, opts = {}) {
+    const timeline = timelineEngine.getTimeline(pid);
+    const mode = this.mode(pid, opts.mode, timeline), P = MODE_BUDGET[mode];
+    const total = Math.max(1, timeline.duration || 0);
+    const balance = require('./audio-balance');
+    const tracks = new Map(timeline.tracks.map(t => [t.id, t]));
+    const live = timeline.clips.filter(c => !c.disabled && !c.muted && !c.audio?.muted && !tracks.get(c.trackId)?.muted);
+    const sfx = live.filter(c => tracks.get(c.trackId)?.type === 'audio' && (tracks.get(c.trackId)?.role === 'sfx' || /^a3/.test(c.trackId)));
+    const music = live.filter(c => balance.classify(pid, timeline, c) === 'music');
+    let voice = null; try { voice = balance.voiceReference(pid, timeline); } catch {}
+    const windows = insertWindows(timeline);
+    const insDur = windows.reduce((s, [a, b]) => s + Math.min(b, total) - Math.max(0, a), 0);
+    const inInsert = t => windows.some(([a, b]) => t >= a - 0.05 && t <= b + 0.05);
+    const hitOf = c => c.start - (c.inPoint || 0) + (c.sfx?.hitOffset ?? 0);
+    const sfxHits = sfx.map(c => (c.sfx?.hitAt ?? hitOf(c)));
+    const events = collectEvents(timeline, { compositionEvents: this.resolver(pid), supplement: P.supplement });
+    const strong = events.filter(e => e.strength >= 0.45 && (INSERT_SOURCES.has(e.source) || inInsert(e.t)));
+    const covered = strong.filter(e => sfxHits.some(h => Math.abs(h - e.t) <= 0.2));
+    const insertHits = sfxHits.filter(inInsert).length;
+    const insertRate = insDur > 0 ? r3(insertHits / (insDur / 60)) : null;
+    const issues = [];
+    const issue = (severity, code, message, fix, timeRange = [0, r3(total)]) => issues.push({ severity, code, category: 'audio', timeRange, message, fix });
+    const wantsMusic = Boolean(P.music);
+    if (!sfx.length && (insDur > 0 || mode !== 'natural')) issue('warning', 'NO_SFX', `Nenhum efeito sonoro na timeline (formato ${mode}; ${windows.length} trecho(s) de insert). Referências profissionais marcam cada beat visual com som.`, { tool: 'sound_design', action: 'apply', mode });
+    if (!music.length && wantsMusic) issue('warning', 'NO_MUSIC_BED', `Sem trilha. No formato ${mode} a trilha fica presente quase o tempo todo (~${P.musicUnder} dB abaixo da voz).`, { tool: 'sound_design', action: 'apply', music: 'auto' });
+    else if (!music.length && !wantsMusic && !voice) issue('info', 'NO_MUSIC_BED', 'Sem trilha e sem voz: a peça depende só dos efeitos.', { tool: 'sound_design', action: 'apply', music: 'bed-calm' });
+    if (insDur > 0 && sfx.length && insertRate < P.insertPerMinute * 0.45) issue('warning', 'SFX_DENSITY_LOW', `Inserts com ${insertRate} efeitos/min; o formato ${mode} pede ~${P.insertPerMinute}/min.`, { tool: 'sound_design', action: 'apply', mode });
+    for (const c of live.filter(x => x.compositionId || x.type === 'composition')) {
+      const a = c.start, b = c.start + c.duration;
+      if (c.duration >= 1.5 && !sfxHits.some(h => h >= a - 0.1 && h <= b + 0.1)) issue('warning', 'INSERT_SILENT', `Composição "${c.label || c.id}" (${r3(a)}–${r3(b)} s) toca sem nenhum efeito sonoro.`, { tool: 'sound_design', action: 'apply' }, [r3(a), r3(b)]);
+    }
+    if (strong.length >= 3 && sfx.length && covered.length / strong.length < 0.5) issue('info', 'BEATS_UNSCORED', `Só ${covered.length}/${strong.length} beats fortes dos inserts têm som a ±0,2 s. Declare os beats (creative_composition action=events) ou aumente a densidade.`, { tool: 'sound_design', action: 'plan' });
+    if (music.length && voice && !timeline.settings?.audioDucking?.enabled) issue('info', 'DUCKING_OFF', 'Trilha e voz juntas sem ducking: a trilha deve ceder à fala.', { tool: 'audio_balance', action: 'apply' });
+    const state = this.loadState(pid);
+    return {
+      ok: true, mode, inferredMode: this.inferMode(timeline), lastDesign: state ? { mode: state.mode, at: state.at } : null,
+      measured: { duration: r3(total), insertSeconds: r3(insDur), sfx: sfx.length, sfxPerMinute: r3(sfx.length / (total / 60)), insertSfxPerMinute: insertRate, music: music.length, voice: Boolean(voice), strongInsertBeats: strong.length, beatsWithSound: covered.length },
+      targets: { basePerMinute: P.perMinute, insertPerMinute: P.insertPerMinute, music: P.music, musicUnderVoiceDb: P.musicUnder },
+      verdict: issues.some(i => i.severity === 'warning') ? 'needs-sound' : 'ready', issues
+    };
   }
 
   provenanceFile(pid) { return path.join(storage.projectPaths(pid).analysis, 'sound-provenance.json'); }
@@ -433,11 +661,11 @@ class SoundDesignService {
   /** Evidência de sincronia: distância entre o impacto de cada SFX automático e o evento que o motivou. */
   syncReport(pid) {
     const timeline = timelineEngine.getTimeline(pid);
-    const events = collectEvents(timeline);
+    const events = collectEvents(timeline, { compositionEvents: this.resolver(pid), supplement: MODE_BUDGET[this.mode(pid, null, timeline)].supplement });
     const out = [];
-    for (const c of timeline.clips.filter(x => x.sfx?.hitAt !== undefined && !x.disabled)) {
+    for (const c of timeline.clips.filter(x => x.sfx?.hitAt !== undefined && !x.disabled && !x.sfx?.music)) {
       const hit = c.start - (c.inPoint || 0) + (c.sfx.hitOffset || 0);
-      const ev = events.filter(e => e.clipId === c.sfx.eventClipId && e.kind === c.sfx.event).sort((a, b) => Math.abs(a.t - hit) - Math.abs(b.t - hit))[0];
+      const ev = events.filter(e => e.clipId === c.sfx.eventClipId && (c.sfx.event === 'build' ? HERO_KINDS.has(e.kind) : e.kind === c.sfx.event)).sort((a, b) => Math.abs(a.t - hit) - Math.abs(b.t - hit))[0];
       out.push({ clipId: c.id, hit: r3(hit), event: ev ? { t: ev.t, kind: ev.kind } : null, offset: ev ? r3(hit - ev.t) : null });
     }
     return out;
@@ -445,4 +673,4 @@ class SoundDesignService {
 }
 
 const soundDesignService = new SoundDesignService();
-module.exports = { soundDesignService, collectEvents, EVENT_MAP, MODE_BUDGET, categoryOf, analyzeFile };
+module.exports = { soundDesignService, collectEvents, insertWindows, EVENT_MAP, MODE_BUDGET, SOUND_MODES, HERO_KINDS, categoryOf, analyzeFile };
