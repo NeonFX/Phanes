@@ -876,21 +876,22 @@ function buildShell(openEditor) {
     try { const deps = await refreshDesktopDependencies(); const n = systemAttention(deps?.manifest || state.desktop.dependencies); links.system.lastChild.hidden = !n; links.system.lastChild.className = 'shell-dot warn'; } catch {}
     try { const info = await refreshMcpInfo(); const on = (info?.activeSessions || state.desktop.mcp?.activeSessions || []).length > 0; links.agent.lastChild.hidden = !on; links.agent.lastChild.className = 'shell-dot ok'; } catch {}
   };
-  // Um agente pode propor uma publicação com o usuário em qualquer página: o ponto acende e um aviso curto aparece.
-  // Na própria página Publicação quem cuida disso é ela (o ponto vem por onAttention); ao sair, recomeça do estado atual.
+  // Um agente pode propor uma publicação com o usuário em qualquer página (ou um vídeo agendado entra no ar): o ponto
+  // acende e um aviso curto aparece. Na própria página Publicação o ponto e o aviso são dela (onAttention); o
+  // acompanhamento segue para que, ao sair dela, nada já visto apareça de novo. (Com o app em segundo plano, o aviso do
+  // Windows sai de publishing.js, em qualquer tela.)
   let pubSeen = null, pubTimer = null;
   const pubWatch = async () => {
     pubTimer = null;
     if (!el.isConnected) return;
-    if (current === 'publish') pubSeen = null;
-    else if (!document.hidden) {
+    if (!document.hidden) {
       try {
         const rev = await api('/organizer/revision');
         if (!pubSeen || rev.publishing !== pubSeen.revision) {
           const data = await loadPublishing();
-          publishDot(publishingAttention(data));
+          if (current !== 'publish') publishDot(publishingAttention(data));
           const note = pubSeen ? agentChange(data, pubSeen.at) : null;
-          if (note) toast(note);
+          if (note && current !== 'publish') toast(note);
           pubSeen = { revision: data.revision, at: data.lastChange?.at };
         }
       } catch { /* servidor reiniciando: tenta de novo */ }

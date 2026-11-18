@@ -56,6 +56,9 @@
   --cs-warn-subtle: rgba(239, 182, 83, .12);
   --cs-danger-subtle: rgba(236, 107, 95, .13);
 
+  /* Gráficos: uma série por gráfico, nesta cor (validada contra bg, campos e overlay no modo escuro) */
+  --cs-chart-1: #3987e5;
+
   /* Tipos de clipe (timeline) */
   --cs-clip-video: #3f7fd6;
   --cs-clip-image: #8a63d2;

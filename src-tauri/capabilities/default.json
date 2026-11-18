@@ -32,6 +32,7 @@
     "allow-save-file-dialog",
     "allow-open-file-default",
     "allow-copy-file-to-path",
-    "allow-restart-backend"
+    "allow-restart-backend",
+    "allow-notify-user"
   ]
 }

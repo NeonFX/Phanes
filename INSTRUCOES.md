@@ -134,12 +134,14 @@ No editor de um projeto:
 Tudo é local e usa a **sua** conta: não há serviço pago no meio, e nada vai para a rede sem você aprovar na tela.
 
 **Conectar o YouTube (uma vez)**
-1. No [Google Cloud](https://console.cloud.google.com/), crie um projeto e ative a **YouTube Data API v3**.
+1. No [Google Cloud](https://console.cloud.google.com/), crie um projeto e ative a **YouTube Data API v3** e, para a aba Desempenho, a **YouTube Analytics API**.
 2. Configure a tela de consentimento OAuth (tipo Externo) e adicione sua conta como usuário de teste.
 3. Crie uma credencial **ID do cliente OAuth** do tipo **App para computador**.
 4. No programa, abra **Publicação → Conectar**, cole o **Client ID** e a **chave do cliente** e autorize no navegador.
 
-O "?" do diálogo repete esses passos. Em modo "Teste" o Google pede para reconectar a cada 7 dias; publicar o app ("Em produção") tira esse prazo. A opção **Cancelar e reagendar por aqui** pede também a permissão de alterar vídeos; sem ela o programa só envia.
+O "?" do diálogo repete esses passos. Em modo "Teste" o Google pede para reconectar a cada 7 dias; publicar o app ("Em produção") tira esse prazo. Duas opções vêm marcadas: **Gerenciar os vídeos por aqui** (legendas, playlists, mudar ou cancelar a data) e **Ver o desempenho do canal** (só leitura dos números, para a aba Desempenho e a retenção na timeline). Desmarcadas, o programa só envia; dá para **Conectar de novo** depois.
+
+**Padrões do canal** (menu ⋯ da conta): rodapé da descrição, tags fixas, categoria, visibilidade, horário habitual, playlists e legendas. Cada publicação nova já vem com eles; o rodapé e as tags fixas entram também nas propostas do agente.
 
 As credenciais ficam só neste computador, cifradas e protegidas pela sua conta do Windows. **Desconectar** (menu ⋯ da conta) revoga o acesso e apaga os tokens; **Esquecer**, no diálogo Conectar, apaga também o Client ID e a chave.
 
@@ -147,9 +149,19 @@ As credenciais ficam só neste computador, cifradas e protegidas pela sua conta 
 1. Exporte o vídeo. Depois clique em **Publicar** — na janela de exportação, no menu do projeto, no cartão do Quadro ou em **Publicação → Publicar vídeo**.
 2. Confira título, descrição, tags e miniatura. A data do cartão ligado ao vídeo já vem sugerida.
 3. Escolha **Agora** (privado, não listado ou público) ou **Agendar** (o vídeo sobe privado e o próprio YouTube publica na data, mesmo com o computador desligado).
-4. O botão principal diz o que vai acontecer. Durante o envio dá para fechar a janela; se a rede cair ou o programa fechar, **Retomar** continua de onde parou.
+4. Logo abaixo do arquivo ficam o que vai junto: **Legendas** (as da timeline ou, sem elas, a transcrição; o menu ao lado troca o idioma ou usa um arquivo SRT), **Playlists** e **Checagem** — confere volume, silêncios, tela preta e duração do arquivo antes de enviar. A checagem só avisa; não impede o envio.
+5. O botão principal diz o que vai acontecer. Durante o envio dá para fechar a janela; se a rede cair ou o programa fechar, **Retomar** continua de onde parou.
 
-Depois de agendado, abra a publicação para **mudar a data**, **cancelar o agendamento** (o vídeo fica privado; nada é apagado) ou abrir no YouTube/Studio. As publicações com data aparecem no **Calendário** do Quadro, junto do cartão.
+Depois de agendado, abra a publicação para **mudar a data**, **cancelar o agendamento** (o vídeo fica privado; nada é apagado) ou abrir no YouTube/Studio. As publicações com data aparecem no **Calendário** do Quadro, junto do cartão. Quando o vídeo vai ao ar, o cartão ligado vai sozinho para a etapa final.
+
+**Preferências** (engrenagem no topo da Publicação): **Cartão acompanha a publicação** liga ou desliga essa mudança de etapa; **Avisos do Windows** (no aplicativo) mostra um aviso na área de notificação quando o agente propõe ou algo muda com o programa em segundo plano — clicar no aviso traz a janela de volta.
+
+**Desempenho**
+A aba **Desempenho**, no topo da Publicação, mostra os números reais do canal em 7, 28 ou 90 dias ou 1 ano: visualizações, tempo assistido, inscritos e média assistida, cada um comparado com o período anterior; o gráfico diário (troque a métrica no topo dele; **Tabela** mostra os mesmos números em linhas); os vídeos mais vistos e de onde veio o público. O YouTube fecha os números com cerca de dois dias de atraso, por isso o período termina antes de hoje.
+
+Clique num vídeo (ou em **Desempenho**, numa publicação enviada) para ver a **retenção**: a curva de quem ainda está assistindo em cada ponto, com as maiores quedas e os trechos revistos marcados, comparada com vídeos de duração parecida. No editor, o botão de retenção na barra da timeline liga a faixa **Retenção** acima das trilhas: passe o mouse para ver a porcentagem e o que se fala naquele ponto; clique para ir até lá. Se o vídeo foi editado depois de publicado, um aviso lembra que a curva é da versão enviada.
+
+Se a aba pedir permissão, use **Conectar de novo** com **Ver o desempenho do canal** marcada; se disser que a API está desligada, ative a **YouTube Analytics API** no Google Cloud. Impressões e taxa de cliques da miniatura não vêm pela API (veja no YouTube Studio).
 
 **Instagram e TikTok (envio manual)**
 Escolha a rede no diálogo e use **Preparar para postar**: o programa monta a legenda e as hashtags para copiar, abre a página da rede e você posta. Depois, **Marcar como publicada**.
@@ -157,6 +169,8 @@ Escolha a rede no diálogo e use **Preparar para postar**: o programa monta a le
 **Pelo agente (MCP)**
 - "Prepara a publicação do vídeo X para sexta às 18h." → `publishing` `prepare` (com `publishAt`). A proposta fica **aguardando aprovação**: um ponto acende em **Publicação** e você clica em **Revisar** para aprovar, editar ou recusar.
 - "O que está agendado?" → `publishing` `list` / `status`; "o que tenho para publicar esta semana?" → `kanban_board` `agenda`.
+- "Põe na playlist de tutoriais e manda as legendas." → `publishing` `playlists` e `update` (`playlistIds`, `captions`); "confere o arquivo antes" → `check`.
+- "Como foi o canal no último mês?" → `publishing` `performance` (`days: 28`); "onde o público saiu do último vídeo?" → `retention` (`projectId`), com as quedas e o que se fala em cada uma — bom para planejar o próximo corte.
 - O agente não tem como aprovar, conectar ou desconectar contas, nem recebe credenciais. `publish_prepare_package` continua gerando o pacote de metadados e capítulos do projeto; `publish_get_status` mostra o pacote e as publicações do projeto.
 
 **Se algo falhar**, a publicação mostra o motivo e o que fazer: cota diária da API esgotada (com a hora em que zera), limite de envios do canal, conexão expirada (**Reconectar**) ou um campo recusado pela rede.

@@ -207,12 +207,19 @@ async function handlePublishingAction(body) {
   switch (action) {
     case 'save-client': return publishing.saveClient(args.provider, { clientId: args.clientId, clientSecret: args.clientSecret }, who);
     case 'remove-client': return publishing.removeClient(args.provider, who);
-    case 'connect-start': return publishing.startConnect(args.provider, { manage: args.manage !== false }, who);
+    case 'connect-start': return publishing.startConnect(args.provider, { manage: args.manage !== false, analytics: args.analytics !== false }, who);
     case 'connect-status': return publishing.connectStatus(args.connectId, who);
     case 'connect-cancel': return publishing.cancelConnect(args.connectId, who);
     case 'disconnect': return publishing.disconnect(args.accountId, who);
     case 'sources': return publishing.listSources({ projectId: args.projectId, limit: args.limit });
-    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId });
+    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId, accountId: args.accountId });
+    case 'account-defaults': return publishing.setAccountDefaults(args.accountId, args, who);
+    case 'playlists': return publishing.listPlaylists(args.accountId, { refresh: args.refresh === true });
+    case 'settings': return publishing.setSettings(args, who);
+    case 'quality': return publishing.checkQuality(id, who);
+    case 'performance': return publishing.channelPerformance({ accountId: args.accountId, days: args.days, refresh: args.refresh === true });
+    case 'video-performance': return publishing.videoPerformance({ accountId: args.accountId, videoId: args.videoId, refresh: args.refresh === true });
+    case 'retention': return publishing.retentionFor({ projectId: args.projectId, publicationId: args.publicationId, refresh: args.refresh === true });
     case 'get': return { publication: publishing.getPublication(id, { full: true }) };
     case 'prepare': return publishing.prepare(args, who);
     case 'update': return publishing.update(id, args, who);
@@ -2530,6 +2537,8 @@ if (require.main === module) {
   try { storage.initSessionRecovery(); } catch {}
   // um envio que estava em andamento quando o programa fechou vira "retomar" (continua de onde parou)
   try { require('./src/core/publishing').recoverInterrupted(); } catch {}
+  // com o programa aberto, confirma na rede quando um vídeo agendado vai ao ar (move o cartão e avisa)
+  try { require('./src/core/publishing').startBackground(); } catch {}
   const server = createHttpServer();
   server.listen(PORT, HOST, () => {
     const addr = server.address();

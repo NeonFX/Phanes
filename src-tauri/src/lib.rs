@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod deps;
+pub mod notify;
 pub mod paths;
 
 use backend::{query_active_jobs, BackendSupervisor};
@@ -494,6 +495,15 @@ fn open_external_url(url: String) -> Result<Value, String> {
     Ok(json!({ "ok": true }))
 }
 
+/// Aviso do Windows (a interface só chama quando a janela está em segundo plano e o usuário deixou os avisos ligados).
+/// Síncrono de propósito: roda na thread da janela, que é a dona do HWND.
+#[tauri::command]
+fn notify_user(window: WebviewWindow, title: String, body: String) -> Result<Value, String> {
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as usize;
+    notify::show(hwnd, &title, &body)?;
+    Ok(json!({ "ok": true }))
+}
+
 #[tauri::command]
 async fn pick_folder_dialog(
     window: WebviewWindow,
@@ -821,7 +831,8 @@ pub fn run() {
             save_file_dialog,
             open_file_default,
             copy_file_to_path,
-            restart_backend
+            restart_backend,
+            notify_user
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
@@ -920,6 +931,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            notify::cleanup();
             let state = app_handle.state::<AppState>();
             state.shutdown_if_running();
         }

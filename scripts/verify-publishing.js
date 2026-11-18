@@ -41,7 +41,14 @@ function fakeGoogle() {
     dropChunkOnce: null,     // offset em que a conexão cai uma vez, depois de o bloco ter sido guardado
     expireAccessOnce: false, // o próximo pedido autenticado recebe 401 uma vez
     refreshDead: false,      // refresh token revogado: invalid_grant
-    rejectTitle: false       // a rede recusa o título ao abrir o envio (invalidTitle)
+    rejectTitle: false,      // a rede recusa o título ao abrir o envio (invalidTitle)
+    captions: new Map(), playlistItems: [], reports: [],
+    playlists: [{ id: 'PLfakeTutoriais0001', title: 'Tutoriais de edição', privacy: 'public', count: 12 }, { id: 'PLfakeBastidores002', title: 'Bastidores', privacy: 'unlisted', count: 3 }],
+    captionsForbidden: false, // a rede recusa a faixa de legendas
+    playlistGone: null,       // id de uma playlist que "foi apagada" no canal
+    analyticsDisabled: false, // a YouTube Analytics API não está ativada no projeto do usuário
+    noRetentionFor: null,     // id de um vídeo que ainda não tem curva de retenção (poucas visualizações)
+    videoDuration: 'PT1M35S'
   };
   const json = (res, status, body, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const apiError = (res, status, reason) => json(res, status, { error: { code: status, message: reason, errors: [{ domain: 'youtube', reason }] } });
@@ -51,12 +58,44 @@ function fakeGoogle() {
     g.access.set(token, { refreshToken, scope }); g.secrets.add(token);
     return token;
   };
-  const authed = (req, res) => {
+  /** Token válido e, quando `need` vem, com pelo menos uma das permissões pedidas (como a API de verdade). */
+  const authed = (req, res, need = null) => {
     const token = /^Bearer (.+)$/.exec(req.headers.authorization || '')?.[1];
     if (!token || !g.access.has(token)) { apiError(res, 401, 'authError'); return null; }
     if (g.expireAccessOnce) { g.expireAccessOnce = false; g.access.delete(token); apiError(res, 401, 'authError'); return null; }
-    return g.access.get(token);
+    const info = g.access.get(token);
+    if (need && !need.some(scope => String(info.scope).split(/\s+/).includes(`https://www.googleapis.com/auth/${scope}`))) { apiError(res, 403, 'insufficientPermissions'); return null; }
+    return info;
   };
+  const MANAGE = ['youtube.force-ssl', 'youtube'], READ = ['youtube.readonly', ...MANAGE];
+
+  /* números de mentira, mas estáveis: o mesmo dia e o mesmo vídeo dão sempre o mesmo valor */
+  const hash = text => { let h = 2166136261; for (const ch of String(text)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+  const dayOf = date => date.toISOString().slice(0, 10);
+  const addDays = (key, n) => { const d = new Date(`${key}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return dayOf(d); };
+  const daysBetween = (from, to) => { const out = []; for (let d = from; d <= to && out.length < 800; d = addDays(d, 1)) out.push(d); return out; };
+  /** A rede fecha os números com atraso: os três últimos dias ainda não existem. */
+  const dayStats = (day, videoId) => {
+    if (day > addDays(dayOf(new Date()), -3)) return null;
+    const seed = hash(`${day}|${videoId || ''}`), n = Math.floor(Date.parse(day) / 86400000);
+    const views = videoId ? 40 + (seed % 60) + (hash(videoId) % 80) : 700 + (seed % 300) + Math.round(140 * Math.sin(n / 3.5)) + (n % 7 === 5 || n % 7 === 6 ? 180 : 0);
+    // por vídeo, o tempo assistido bate com a duração (1:35) e com a média assistida; no canal, vídeos de vários tamanhos
+    const minutes = videoId ? views * (38 + (hash(videoId) % 250) / 10) / 100 * 95 / 60 : views * 2.4;
+    return { views, estimatedMinutesWatched: Math.round(minutes), subscribersGained: Math.round(views / 90), subscribersLost: Math.round(views / 400), likes: Math.round(views / 25), comments: Math.round(views / 120), shares: Math.round(views / 200) };
+  };
+  const totalsFor = (from, to, videoId) => {
+    const sum = { views: 0, estimatedMinutesWatched: 0, subscribersGained: 0, subscribersLost: 0, likes: 0, comments: 0, shares: 0 };
+    for (const day of daysBetween(from, to)) { const s = dayStats(day, videoId); if (s) for (const key of Object.keys(sum)) sum[key] += s[key]; }
+    return { ...sum, averageViewDuration: sum.views ? Math.round(sum.estimatedMinutesWatched * 60 / sum.views) : 0, averageViewPercentage: sum.views ? 38 + (hash(videoId || 'canal') % 250) / 10 : 0 };
+  };
+  /** Curva de retenção: cai rápido na abertura, tem uma queda brusca em 40% do vídeo e um trecho revisto em 70%. */
+  const retentionAt = ratio => {
+    let watch = 0.35 + 0.65 * Math.exp(-3 * ratio);
+    if (ratio >= 0.43) watch -= 0.08; else if (ratio >= 0.42) watch -= 0.06; else if (ratio >= 0.41) watch -= 0.03;
+    if (ratio >= 0.70 && ratio <= 0.72) watch += 0.04;
+    return Math.round(watch * 10000) / 10000;
+  };
+  const SOURCES = [['YT_SEARCH', 0.34], ['RELATED_VIDEO', 0.27], ['SUBSCRIBER', 0.22], ['EXT_URL', 0.11], ['NO_LINK_OTHER', 0.06]];
 
   g.server = http.createServer(async (req, res) => {
     const url = new URL(req.url, g.base);
@@ -138,7 +177,7 @@ function fakeGoogle() {
         const finish = () => {
           const id = `vid${++g.seq}`;
           const st = s.meta.status || {};
-          const video = { id, snippet: s.meta.snippet, status: { uploadStatus: 'uploaded', privacyStatus: g.forcePrivate ? 'private' : st.privacyStatus, ...(st.publishAt ? { publishAt: st.publishAt } : {}), selfDeclaredMadeForKids: st.selfDeclaredMadeForKids === true, embeddable: true, license: 'youtube', publicStatsViewable: true }, sha256: sha(s.received), bytes: s.received.length };
+          const video = { id, snippet: { ...s.meta.snippet, publishedAt: new Date(Date.now() - 20 * 86400000).toISOString() }, status: { uploadStatus: 'uploaded', privacyStatus: g.forcePrivate ? 'private' : st.privacyStatus, ...(st.publishAt ? { publishAt: st.publishAt } : {}), selfDeclaredMadeForKids: st.selfDeclaredMadeForKids === true, embeddable: true, license: 'youtube', publicStatsViewable: true }, sha256: sha(s.received), bytes: s.received.length };
           g.videos.set(id, video); s.videoId = id;
           return json(res, 201, { id, snippet: video.snippet, status: video.status });
         };
@@ -166,8 +205,65 @@ function fakeGoogle() {
       }
       if (route === 'GET /api/videos') {
         if (!authed(req, res)) return;
-        const v = g.videos.get(url.searchParams.get('id'));
-        return json(res, 200, { items: v ? [{ id: v.id, status: v.status, processingDetails: { processingStatus: 'succeeded' } }] : [] });
+        const items = String(url.searchParams.get('id') || '').split(',').map(id => g.videos.get(id)).filter(Boolean)
+          .map(v => ({ id: v.id, snippet: v.snippet, status: v.status, processingDetails: { processingStatus: 'succeeded' }, contentDetails: { duration: g.videoDuration },
+            statistics: { viewCount: String(1000 + (hash(v.id) % 9000)), likeCount: String(40 + (hash(v.id) % 400)), commentCount: String(hash(v.id) % 60) } }));
+        return json(res, 200, { items });
+      }
+      if (route === 'GET /api/playlists') {
+        if (!authed(req, res, READ)) return;
+        assert.strictEqual(url.searchParams.get('mine'), 'true');
+        return json(res, 200, { items: g.playlists.filter(pl => pl.id !== g.playlistGone).map(pl => ({ id: pl.id, snippet: { title: pl.title }, status: { privacyStatus: pl.privacy }, contentDetails: { itemCount: pl.count } })) });
+      }
+      if (route === 'POST /api/playlistItems') {
+        if (!authed(req, res, MANAGE)) return;
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const playlistId = body.snippet?.playlistId, videoId = body.snippet?.resourceId?.videoId;
+        assert.strictEqual(body.snippet?.resourceId?.kind, 'youtube#video');
+        if (!g.playlists.some(pl => pl.id === playlistId) || playlistId === g.playlistGone) return apiError(res, 404, 'playlistNotFound');
+        if (!g.videos.has(videoId)) return apiError(res, 404, 'videoNotFound');
+        g.playlistItems.push({ playlistId, videoId });
+        return json(res, 200, { id: `item${++g.seq}`, snippet: body.snippet });
+      }
+      if (route === 'POST /upload/captions') {
+        if (!authed(req, res, MANAGE)) return;
+        if (g.captionsForbidden) return apiError(res, 403, 'forbidden');
+        assert.strictEqual(url.searchParams.get('uploadType'), 'multipart');
+        const boundary = /boundary=([^;]+)/.exec(req.headers['content-type'] || '')?.[1];
+        assert.ok(boundary, 'envio em duas partes com boundary');
+        const parts = (await readBody(req)).toString('utf8').split(`--${boundary}`).map(part => part.replace(/^\r\n/, '')).filter(part => part.includes('\r\n\r\n'));
+        assert.strictEqual(parts.length, 2, 'uma parte com os dados e outra com o arquivo');
+        const meta = JSON.parse(parts[0].slice(parts[0].indexOf('\r\n\r\n') + 4));
+        const srt = parts[1].slice(parts[1].indexOf('\r\n\r\n') + 4).replace(/\r\n$/, '');
+        const videoId = meta.snippet?.videoId;
+        if (!g.videos.has(videoId)) return apiError(res, 404, 'videoNotFound');
+        if (!meta.snippet.language || typeof meta.snippet.name !== 'string') return apiError(res, 400, 'invalidMetadata');
+        if (g.captions.has(videoId)) return apiError(res, 409, 'captionExists');
+        g.captions.set(videoId, { language: meta.snippet.language, name: meta.snippet.name, isDraft: meta.snippet.isDraft === true, srt });
+        return json(res, 200, { id: `cap${++g.seq}`, snippet: meta.snippet });
+      }
+      if (route === 'GET /analytics/reports') {
+        if (g.analyticsDisabled) { if (!authed(req, res)) return; return apiError(res, 403, 'accessNotConfigured'); }
+        if (!authed(req, res, ['yt-analytics.readonly'])) return;
+        const q = Object.fromEntries(url.searchParams);
+        g.reports.push(q);
+        assert.strictEqual(q.ids, 'channel==MINE');
+        assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(q.startDate) && /^\d{4}-\d{2}-\d{2}$/.test(q.endDate) && q.startDate <= q.endDate, `período válido: ${q.startDate}..${q.endDate}`);
+        const metrics = String(q.metrics || '').split(',').filter(Boolean), dimension = q.dimensions || null;
+        const videoId = /^video==([\w-]+)$/.exec(q.filters || '')?.[1] || null;
+        const known = !videoId || g.videos.has(videoId);
+        const pickRow = (lead, stats) => [...lead, ...metrics.map(m => stats[m] ?? 0)];
+        let rows = [];
+        if (!known) rows = [];
+        else if (!dimension) rows = [pickRow([], totalsFor(q.startDate, q.endDate, videoId))];
+        else if (dimension === 'day') rows = daysBetween(q.startDate, q.endDate).map(day => [day, dayStats(day, videoId)]).filter(([, s]) => s).map(([day, s]) => pickRow([day], s));
+        else if (dimension === 'video') rows = [...g.videos.keys()].map(id => [id, totalsFor(q.startDate, q.endDate, id)]).sort((a, b) => b[1].views - a[1].views).slice(0, Number(q.maxResults) || 10).map(([id, s]) => pickRow([id], s));
+        else if (dimension === 'insightTrafficSourceType') { const t = totalsFor(q.startDate, q.endDate, videoId); rows = SOURCES.map(([id, share]) => pickRow([id], { views: Math.round(t.views * share), estimatedMinutesWatched: Math.round(t.estimatedMinutesWatched * share) })); }
+        else if (dimension === 'elapsedVideoTimeRatio') {
+          assert.ok(videoId, 'a retenção exige um vídeo no filtro');
+          rows = totalsFor(q.startDate, q.endDate, videoId).views && g.noRetentionFor !== videoId ? Array.from({ length: 100 }, (_, i) => { const ratio = (i + 1) / 100; return pickRow([ratio], { audienceWatchRatio: retentionAt(ratio), relativeRetentionPerformance: Math.round((0.5 + 0.2 * Math.cos(ratio * 6)) * 1000) / 1000 }); }) : [];
+        } else return apiError(res, 400, 'invalidDimension');
+        return json(res, 200, { kind: 'youtubeAnalytics#resultTable', columnHeaders: [...(dimension ? [{ name: dimension, columnType: 'DIMENSION' }] : []), ...metrics.map(name => ({ name, columnType: 'METRIC' }))], rows });
       }
       if (route === 'PUT /api/videos') {
         if (!authed(req, res)) return;
@@ -203,7 +299,7 @@ module.exports = { fakeGoogle, browserConsent };
 if (MAIN) (async () => {
   const google = await fakeGoogle().start();
   process.env.CREATIVE_STUDIO_PUBLISH_ENDPOINTS = JSON.stringify({
-    youtube: { auth: `${google.base}/auth`, token: `${google.base}/token`, revoke: `${google.base}/revoke`, api: `${google.base}/api`, upload: `${google.base}/upload` },
+    youtube: { auth: `${google.base}/auth`, token: `${google.base}/token`, revoke: `${google.base}/revoke`, api: `${google.base}/api`, upload: `${google.base}/upload`, analytics: `${google.base}/analytics` },
     tuning: { chunkBytes: KB256, retryBaseMs: 3 }
   });
   const captured = [];
@@ -251,6 +347,9 @@ if (MAIN) (async () => {
     const card = organizer.addCard({ title: 'Vídeo dos atalhos', due: '2031-03-14', projectId: project.id }).card;
     const future = (days, hour = 18) => { const d = new Date(Date.now() + days * 86400000); d.setHours(hour, 0, 0, 0); return d.toISOString(); };
     const localDay = iso => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    /** Onde o cartão está agora no quadro: prazo, etapa e se ela é a final. */
+    const cardNow = (id = card.id) => { for (const col of organizer.getBoard().columns) { const found = col.cards.find(c => c.id === id); if (found) return { due: found.due || null, done: col.done === true, column: col.name }; } return null; };
+    const today = () => localDay(new Date().toISOString());
 
     /* ── cofre ── */
     await checkAsync('cofre: cifra em disco, abre de novo e não deixa texto puro', async () => {
@@ -285,7 +384,13 @@ if (MAIN) (async () => {
       assert.deepStrictEqual(codes(long, { longUploads: 'allowed', scopes }).errors, []);
       assert.ok(codes(base, { longUploads: 'allowed', scopes: [] }).errors.includes('PERMISSION_MISSING'));
       assert.ok(codes({ ...base, source: { ...base.source, width: 1080, height: 1920 } }, null).warnings.includes('SHORT'));
-      assert.deepStrictEqual(youtube.capabilitiesOf(youtube.oauth.scopes({ manage: false })), { upload: true, read: true, manage: false });
+      assert.deepStrictEqual(youtube.capabilitiesOf(youtube.oauth.scopes({ manage: false })), { upload: true, read: true, manage: false, analytics: true });
+      assert.deepStrictEqual(youtube.capabilitiesOf(youtube.oauth.scopes({ manage: true, analytics: false })), { upload: true, read: true, manage: true, analytics: false });
+      // legendas e playlists pedem a permissão de gerenciar; legenda sem nenhuma fala não vai
+      const extras = { ...base, metadata: { ...base.metadata, playlistIds: ['PL1'], captions: { enabled: true, cues: 0 } } };
+      assert.ok(codes(extras, { longUploads: 'allowed', scopes }).errors.includes('CAPTIONS_EMPTY'));
+      const limited = youtube.validate({ ...base, metadata: { ...base.metadata, playlistIds: ['PL1'], captions: { enabled: true, cues: 4 } } }, { longUploads: 'allowed', scopes: youtube.oauth.scopes({ manage: false }) });
+      assert.deepStrictEqual(limited.errors.filter(e => e.code === 'PERMISSION_MISSING').map(e => e.field).sort(), ['captions', 'playlists']);
     });
     check('YouTube: endereços de teste só valem em 127.0.0.1 e textos de erro saem sem credencial', () => {
       assert.strictEqual(youtube.settings().sandbox, true);
@@ -294,7 +399,14 @@ if (MAIN) (async () => {
       const s = youtube.settings();
       assert.strictEqual(s.sandbox, false, 'endereço fora do computador é ignorado');
       assert.strictEqual(s.endpoints.token, 'https://oauth2.googleapis.com/token');
+      // configuração de teste antiga, sem o endereço do Analytics: continua em teste e o que falta nunca aponta para o Google
+      const old = JSON.parse(saved); delete old.youtube.analytics;
+      process.env.CREATIVE_STUDIO_PUBLISH_ENDPOINTS = JSON.stringify(old);
+      const partial = youtube.settings();
+      assert.strictEqual(partial.sandbox, true);
+      assert.ok(partial.endpoints.analytics.startsWith('http://127.0.0.1:'), `sem endereço de teste, fica no próprio computador: ${partial.endpoints.analytics}`);
       process.env.CREATIVE_STUDIO_PUBLISH_ENDPOINTS = saved;
+      assert.strictEqual(youtube.settings().endpoints.analytics, `${google.base}/analytics`);
       const clean = youtube.redact('falhou Bearer ya29.abc-def refresh_token=1//xyz-123456789 {"access_token":"ya29.zzz"} upload_id=AbCdEf');
       for (const leak of ['ya29.abc-def', '1//xyz-123456789', 'ya29.zzz', 'AbCdEf']) assert.ok(!clean.includes(leak), `sem ${leak}`);
       assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(youtube.nextQuotaReset()));
@@ -331,7 +443,8 @@ if (MAIN) (async () => {
       account = status.account;
       assert.strictEqual(account.title, 'Canal de Teste');
       assert.strictEqual(account.handle, '@canaldeteste');
-      assert.deepStrictEqual(account.capabilities, { upload: true, read: true, manage: true });
+      assert.deepStrictEqual(account.capabilities, { upload: true, read: true, manage: true, analytics: true });
+      assert.ok(google.lastAuth.scope.includes('yt-analytics.readonly'), 'o desempenho do canal entra no mesmo pedido de autorização');
       assert.strictEqual(google.pkceVerified, 1, 'o verificador PKCE bateu com o desafio');
       assert.strictEqual(google.lastClientSecret, CLIENT_SECRET);
       assert.ok(google.lastAuth.scope.includes('youtube.upload'));
@@ -454,6 +567,7 @@ if (MAIN) (async () => {
       const agenda = await executeMcpTool('kanban_board', { action: 'agenda', from: scheduled.day, to: scheduled.day }, agentCtx);
       assert.deepStrictEqual(agenda.publications.map(p => [p.id, p.state, p.cardId]), [[proposal.id, 'scheduled', card.id]]);
       assert.strictEqual((await call({ action: 'list', from: scheduled.day, to: scheduled.day, state: 'scheduled' })).total, 1);
+      assert.deepStrictEqual(cardNow(), { due: scheduled.day, done: false, column: 'Ideias' }, 'o prazo do cartão foi para o dia em que o vídeo sai');
       await rejectsCode(publishing.update(proposal.id, { title: 'Tarde demais' }, AGENT), 'INVALID_STATE');
       await rejectsCode(publishing.approve(proposal.id, { fingerprint: scheduled.fingerprint }, HUMAN), 'INVALID_STATE');
     });
@@ -464,6 +578,7 @@ if (MAIN) (async () => {
       const moved = await publishing.reschedule(proposal.id, { publishAt: future(6) }, HUMAN);
       assert.strictEqual(google.videos.get(scheduled.remote.id).status.publishAt, moved.publication.metadata.publishAt);
       assert.strictEqual(google.videos.get(scheduled.remote.id).status.embeddable, true, 'videos.update reenviou o que já existia');
+      assert.strictEqual(cardNow().due, localDay(moved.publication.metadata.publishAt), 'mudou a data, o prazo do cartão acompanha');
       const ask = await call({ action: 'cancel', publication: proposal.id });
       assert.strictEqual(ask.code, 'CONFIRMATION_REQUIRED');
       assert.ok(google.videos.get(scheduled.remote.id).status.publishAt, 'sem confirm nada muda na rede');
@@ -497,6 +612,7 @@ if (MAIN) (async () => {
       assert.strictEqual(after.state, 'published');
       assert.strictEqual(google.videos.get(after.remote.id).status.privacyStatus, 'unlisted');
       assert.strictEqual(after.error, undefined);
+      assert.deepStrictEqual(cardNow(), { due: today(), done: true, column: 'Publicado' }, 'no ar: o cartão foi para a etapa final, com o dia em que saiu');
     });
     await checkAsync('título longo demais e data vencida são barrados antes de enviar; título recusado pela rede vira erro do campo', async () => {
       const sessions = google.sessions.size;
@@ -601,7 +717,8 @@ if (MAIN) (async () => {
       let pub = made.publication;
       assert.strictEqual(pub.mode, 'assisted');
       assert.strictEqual(pub.state, 'awaiting_approval');
-      assert.strictEqual(pub.suggestedDate, '2031-03-14', 'a data do cartão é a sugestão');
+      assert.ok(cardNow().due, 'o cartão tem prazo');
+      assert.strictEqual(pub.suggestedDate, cardNow().due, 'a data do cartão é a sugestão');
       assert.strictEqual(pub.assisted.texts[0].value, 'Três atalhos para editar mais rápido.\n\n#ediçãodevídeo #atalhos');
       assert.ok(pub.assisted.links[0].url.startsWith('https://www.instagram.com'));
       assert.ok(pub.validation.warnings.some(w => w.code === 'NOT_VERTICAL'));
@@ -610,10 +727,12 @@ if (MAIN) (async () => {
       assert.strictEqual(pub.when, planned, 'planejada: o Calendário usa a data combinada');
       const ready = await publishing.approve(pub.id, { fingerprint: pub.fingerprint }, HUMAN);
       assert.strictEqual(ready.publication.state, 'ready');
+      assert.strictEqual(cardNow().due, localDay(planned), 'aprovada com dia marcado: o prazo do cartão vai junto');
       assert.throws(() => publishing.markPublished(pub.id, { url: 'javascript:alert(1)' }, HUMAN), e => e.code === 'INVALID_ARGUMENTS');
       const posted = publishing.markPublished(pub.id, { url: 'https://www.instagram.com/reel/abc123/' }, HUMAN);
       assert.strictEqual(posted.publication.state, 'published');
       assert.strictEqual(posted.publication.remote.manual, true);
+      assert.strictEqual(cardNow().due, today(), 'postada: o cartão fica no dia em que saiu');
       assert.ok(Math.abs(Date.parse(posted.publication.when) - Date.now()) < 60000, 'postada antes do dia planejado: vale o momento em que saiu');
       const manualYoutube = await call({ action: 'prepare', provider: 'youtube', jobId: 'job1', assisted: true });
       assert.strictEqual(manualYoutube.publication.mode, 'assisted');
@@ -623,12 +742,13 @@ if (MAIN) (async () => {
     });
 
     /* ── rotas da interface ── */
+    let base = null;
+    const post = async body => { const r = await fetch(`${base}/api/publishing`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); const text = await r.text(); outputs.push(text); return { status: r.status, body: JSON.parse(text) }; };
     await checkAsync('rotas locais: visão geral, revisão junto do quadro, erro com código, ação desconhecida', async () => {
       const { createHttpServer } = require(path.join(ROOT, 'server.js'));
       httpServer = createHttpServer();
       await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
-      const base = `http://127.0.0.1:${httpServer.address().port}`;
-      const post = async body => { const r = await fetch(`${base}/api/publishing`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); const text = await r.text(); outputs.push(text); return { status: r.status, body: JSON.parse(text) }; };
+      base = `http://127.0.0.1:${httpServer.address().port}`;
       const overviewText = await (await fetch(`${base}/api/publishing`)).text();
       outputs.push(overviewText);
       const overview = JSON.parse(overviewText);
@@ -639,7 +759,7 @@ if (MAIN) (async () => {
       const revision = await (await fetch(`${base}/api/organizer/revision`)).json();
       assert.strictEqual(revision.publishing, overview.revision);
       const defaults = await post({ action: 'defaults', projectId: project.id });
-      assert.strictEqual(defaults.body.card.due, '2031-03-14');
+      assert.strictEqual(defaults.body.card.due, cardNow().due);
       assert.strictEqual(defaults.body.chaptersValid, true);
       // pela interface o usuário prepara com um arquivo qualquer do computador e aprova
       const made = await post({ action: 'prepare', provider: 'youtube', filePath: videoFile, title: 'Pela interface', privacy: 'private', projectId: project.id });
@@ -661,6 +781,343 @@ if (MAIN) (async () => {
       assert.strictEqual(bridge.status, 400);
     });
 
+    /* ── playlists, padrões do canal e legendas ── */
+    const PL_TUTORIAIS = 'PLfakeTutoriais0001', PL_BASTIDORES = 'PLfakeBastidores002';
+    const FOOTER = 'Inscreva-se no canal: vídeo novo toda semana.';
+    const playlistReads = () => google.log.filter(e => e.route === 'GET /api/playlists').length;
+    await checkAsync('playlists do canal: lidas da rede uma vez, guardadas com a conta e listadas pelo agente', async () => {
+      const before = playlistReads();
+      const first = await call({ action: 'playlists' });
+      assert.deepStrictEqual(first.playlists, [{ id: PL_TUTORIAIS, title: 'Tutoriais de edição', privacy: 'public', count: 12 }, { id: PL_BASTIDORES, title: 'Bastidores', privacy: 'unlisted', count: 3 }]);
+      assert.strictEqual(first.canAdd, true);
+      assert.strictEqual((await call({ action: 'playlists' })).fetchedAt, first.fetchedAt);
+      assert.strictEqual(playlistReads(), before + 1, 'a segunda consulta saiu do que estava guardado');
+      await call({ action: 'playlists', refresh: true });
+      assert.strictEqual(playlistReads(), before + 2);
+      assert.deepStrictEqual(publishing.listAccounts().accounts[0].playlists.map(pl => pl.id), [PL_TUTORIAIS, PL_BASTIDORES]);
+      // só leitura: quem não pode editar também consulta
+      assert.strictEqual((await call({ action: 'playlists' }, { ...agentCtx, scopes: ['read'] })).playlists.length, 2);
+      await rejectsCode(publishing.listPlaylists('conta-que-nao-existe'), 'ACCOUNT_NOT_FOUND');
+    });
+    await checkAsync('padrões do canal: só o usuário define; entram sozinhos no que é preparado depois', async () => {
+      assert.throws(() => publishing.setAccountDefaults(account.id, { privacy: 'unlisted' }, AGENT), e => e.code === 'HUMAN_APPROVAL_REQUIRED');
+      assert.throws(() => publishing.setAccountDefaults(account.id, { playlistIds: ['PLnaoExisteNoCanal01'] }, HUMAN), e => e.code === 'PLAYLIST_NOT_FOUND');
+      assert.throws(() => publishing.setAccountDefaults(account.id, { time: '25:00' }, HUMAN), e => e.code === 'INVALID_ARGUMENTS' && e.field === 'time');
+      assert.throws(() => publishing.setAccountDefaults(account.id, { categoryId: '9999' }, HUMAN), e => e.code === 'INVALID_ARGUMENTS');
+      assert.throws(() => publishing.setAccountDefaults(account.id, { captionLanguage: 'português do brasil' }, HUMAN), e => e.code === 'INVALID_ARGUMENTS');
+      assert.deepStrictEqual(publishing.listAccounts().accounts[0].defaults, { descriptionFooter: '', tags: [], categoryId: null, privacy: null, time: null, playlistIds: [], captions: false, captionLanguage: null, notifySubscribers: true }, 'tentativa recusada não deixa nada pela metade');
+      const wanted = { descriptionFooter: FOOTER, tags: ['tutorial', 'Edição'], categoryId: '27', privacy: 'unlisted', time: '18:30', playlistIds: [PL_TUTORIAIS], captions: true, captionLanguage: 'pt-br', notifySubscribers: false };
+      const saved = publishing.setAccountDefaults(account.id, wanted, HUMAN);
+      assert.deepStrictEqual(saved.account.defaults, { ...wanted, captionLanguage: 'pt-BR' });
+      // proposta do agente com texto próprio: o rodapé e as tags fixas do canal entram mesmo assim, e o usuário revê antes de aprovar
+      const made = (await call({ action: 'prepare', jobId: 'job1', title: 'Com os padrões do canal', description: 'Texto do agente.', tags: ['edição', 'novidade'] })).publication;
+      assert.strictEqual(made.metadata.description, `Texto do agente.\n\n${FOOTER}`);
+      assert.deepStrictEqual(made.metadata.tags, ['edição', 'novidade', 'tutorial'], 'tags fixas entram sem repetir a que já estava');
+      assert.strictEqual(made.metadata.categoryId, '27');
+      assert.strictEqual(made.metadata.privacy, 'unlisted');
+      assert.strictEqual(made.metadata.notifySubscribers, false);
+      assert.deepStrictEqual(made.metadata.playlists, [{ id: PL_TUTORIAIS, title: 'Tutoriais de edição' }]);
+      assert.strictEqual(made.metadata.captions.enabled, false, 'o projeto ainda não tem legendas: nada a enviar');
+      // o que o agente pede passa por cima do padrão
+      const over = (await call({ action: 'prepare', jobId: 'job1', title: 'Sem playlist', playlistIds: null, privacy: 'private', notifySubscribers: true })).publication;
+      assert.deepStrictEqual(over.metadata.playlistIds, []);
+      assert.strictEqual(over.metadata.privacy, 'private');
+      assert.strictEqual(over.metadata.notifySubscribers, true);
+      await rejectsCode(publishing.prepare({ jobId: 'job1', playlistIds: ['PLnaoExisteNoCanal01'] }, AGENT), 'PLAYLIST_NOT_FOUND');
+      await assert.rejects(call({ action: 'prepare', jobId: 'job1', captionsPath: path.join(tmp, 'x.srt') }), /Argumentos inválidos/);
+      // o texto que o próprio usuário escreveu fica como ele escreveu; sem texto, vale o do projeto com o rodapé
+      const mine = (await publishing.prepare({ jobId: 'job1', title: 'Texto meu', description: 'Só isto.', tags: ['vlog'] }, HUMAN)).publication;
+      assert.strictEqual(mine.metadata.description, 'Só isto.');
+      assert.deepStrictEqual(mine.metadata.tags, ['vlog']);
+      const auto = (await publishing.prepare({ jobId: 'job1' }, HUMAN)).publication;
+      assert.ok(auto.metadata.description.endsWith(`\n\n${FOOTER}`) && auto.metadata.description.startsWith('Três atalhos'));
+      assert.ok(auto.metadata.tags.includes('tutorial'));
+      // o diálogo Publicar parte daqui
+      const d = publishing.defaultsFor({ projectId: project.id, accountId: account.id });
+      assert.ok(d.description.endsWith(FOOTER));
+      assert.deepStrictEqual([d.categoryId, d.privacy, d.time, d.playlistIds, d.notifySubscribers], ['27', 'unlisted', '18:30', [PL_TUTORIAIS], false]);
+      assert.deepStrictEqual(d.captions, { available: false, cues: 0, burned: false, enabled: false, language: 'pt-BR' });
+      assert.strictEqual(publishing.defaultsFor({ projectId: project.id }).time, null, 'sem conta escolhida não há padrão');
+      for (const pub of [made, over, mine, auto]) publishing.remove(pub.id, HUMAN);
+    });
+    await checkAsync('legendas e playlists: entram na aprovação, vão junto com o vídeo, e a falha de um extra não derruba o envio', async () => {
+      const snapshot = id => path.join(tmp, 'publishing', 'captions', `${id}.srt`);
+      timelineEngine.applyOperations(project.id, [{ type: 'addCaptions', trackId: 'cap1', captions: [{ text: 'Três atalhos que mudam tudo', start: 1, duration: 3 }, { text: 'O primeiro é o corte rápido', start: 15, duration: 4 }, { text: 'E o último fecha o vídeo', start: 91, duration: 4 }] }], { client: 'teste' });
+      assert.deepStrictEqual(publishing.defaultsFor({ projectId: project.id, accountId: account.id }).captions, { available: true, cues: 3, burned: true, enabled: true, language: 'pt-BR' });
+      // a exportação foi feita nesta revisão da timeline
+      const job = storage.getState().jobs.find(j => j.id === 'job1');
+      const stamp = () => { job.revision = timelineEngine.getTimeline(project.id).revision; storage.saveStateSync(); };
+      stamp();
+      let pub = (await call({ action: 'prepare', jobId: 'job1', title: 'Com legendas e playlist' })).publication;
+      assert.deepStrictEqual(pub.metadata.captions, { enabled: true, language: 'pt-BR', source: 'project', cues: 3 }, 'padrão do canal: legendas do projeto entram sozinhas');
+      assert.deepStrictEqual(pub.metadata.playlistIds, [PL_TUTORIAIS]);
+      assert.ok(!pub.validation.warnings.some(w => w.code === 'CAPTIONS_OUTDATED'));
+      assert.match(fs.readFileSync(snapshot(pub.id), 'utf8'), /00:00:01,000 --> 00:00:04,000\nTrês atalhos que mudam tudo/);
+      await rejectsCode(publishing.update(pub.id, { captionsPath: path.join(tmp, 'x.srt') }, AGENT), 'SOURCE_NOT_ALLOWED');
+      // playlist e legendas fazem parte do que o usuário aprova
+      const prints = new Set([pub.fingerprint]);
+      pub = (await call({ action: 'update', publication: pub.id, playlistIds: [PL_TUTORIAIS, PL_BASTIDORES] })).publication;
+      prints.add(pub.fingerprint);
+      pub = (await call({ action: 'update', publication: pub.id, captionLanguage: 'en' })).publication;
+      assert.strictEqual(pub.metadata.captions.language, 'en');
+      prints.add(pub.fingerprint);
+      assert.strictEqual(prints.size, 3, 'cada mudança dá um retrato novo');
+      pub = (await call({ action: 'update', publication: pub.id, captionLanguage: 'pt-BR' })).publication;
+      // a timeline mudou depois da exportação: as legendas podem não bater com o vídeo
+      timelineEngine.applyOperations(project.id, [{ type: 'addMarker', time: 60, label: 'ritmo', category: 'beat' }], { client: 'teste' });
+      pub = (await call({ action: 'update', publication: pub.id, title: 'Com legendas e playlist' })).publication;
+      assert.ok(pub.validation.warnings.some(w => w.code === 'CAPTIONS_OUTDATED'), 'avisa que as legendas podem não bater');
+      stamp();
+      pub = (await call({ action: 'update', publication: pub.id, title: 'Com legendas e playlist' })).publication;
+      assert.ok(!pub.validation.warnings.some(w => w.code === 'CAPTIONS_OUTDATED'));
+      const approvedSrt = fs.readFileSync(snapshot(pub.id), 'utf8');
+      const sent = await send(publishing.getPublication(pub.id, { full: true }));
+      assert.strictEqual(sent.state, 'published', JSON.stringify(sent.error || {}));
+      const track = google.captions.get(sent.remote.id);
+      assert.deepStrictEqual([track.language, track.name, track.isDraft], ['pt-BR', '', false]);
+      assert.strictEqual(track.srt, approvedSrt, 'a rede recebeu exatamente as legendas aprovadas');
+      assert.deepStrictEqual(google.playlistItems.filter(i => i.videoId === sent.remote.id).map(i => i.playlistId), [PL_TUTORIAIS, PL_BASTIDORES]);
+      assert.deepStrictEqual([sent.remote.captionsSet, sent.remote.playlistsAdded, sent.warnings], [true, 2, undefined]);
+      assert.strictEqual(google.videos.get(sent.remote.id).snippet.categoryId, '27');
+      assert.strictEqual([...google.sessions.values()].pop().notify, 'false', 'padrão do canal: sem avisar os inscritos');
+      // a rede recusa as legendas e uma playlist some: o vídeo sai mesmo assim, com os avisos
+      google.captionsForbidden = true; google.playlistGone = PL_BASTIDORES;
+      const partial = await send((await call({ action: 'prepare', jobId: 'job1', title: 'Extras recusados', playlistIds: [PL_TUTORIAIS, PL_BASTIDORES] })).publication);
+      google.captionsForbidden = false; google.playlistGone = null;
+      assert.strictEqual(partial.state, 'published');
+      assert.deepStrictEqual(partial.warnings.map(w => w.code), ['CAPTIONS_FAILED', 'PLAYLIST_FAILED']);
+      assert.deepStrictEqual([partial.remote.captionsSet, partial.remote.playlistsAdded], [undefined, 1]);
+      // playlist apagada no canal depois da proposta: barra antes de enviar
+      const orphan = (await call({ action: 'prepare', jobId: 'job1', title: 'Playlist apagada', playlistIds: [PL_BASTIDORES] })).publication;
+      google.playlistGone = PL_BASTIDORES;
+      await publishing.listPlaylists(account.id, { refresh: true });
+      const blocked = publishing.getPublication(orphan.id, { full: true });
+      assert.ok(blocked.validation.errors.some(e => e.code === 'PLAYLIST_NOT_FOUND'));
+      assert.strictEqual((await rejectsCode(publishing.approve(orphan.id, { fingerprint: blocked.fingerprint }, HUMAN), 'INVALID_METADATA')).field, 'playlists');
+      google.playlistGone = null;
+      await publishing.listPlaylists(account.id, { refresh: true });
+      publishing.remove(orphan.id, HUMAN);
+      // o usuário pode trocar pelas legendas revisadas dele; desligar apaga o retrato guardado
+      const srtFile = path.join(tmp, 'legenda-revisada.srt');
+      fs.writeFileSync(srtFile, '﻿1\r\n00:00:00,500 --> 00:00:02,000\r\nLegenda revisada à mão\r\n\r\n2\r\n00:00:03,000 --> 00:00:05,000\r\nSegunda linha\r\n');
+      let own = (await publishing.prepare({ jobId: 'job1', title: 'SRT do usuário', captionsPath: srtFile }, HUMAN)).publication;
+      assert.deepStrictEqual(own.metadata.captions, { enabled: true, language: 'pt-BR', source: 'file', cues: 2, fileName: 'legenda-revisada.srt' });
+      assert.ok(fs.readFileSync(snapshot(own.id), 'utf8').startsWith('1\n00:00:00,500'), 'guardado sem BOM e com quebras de linha simples');
+      await rejectsCode(publishing.update(own.id, { captionsPath: thumbFile }, HUMAN), 'INVALID_ARGUMENTS');
+      own = (await publishing.update(own.id, { captionsPath: null }, HUMAN)).publication;
+      assert.deepStrictEqual([own.metadata.captions.source, own.metadata.captions.cues], ['project', 3]);
+      own = (await publishing.update(own.id, { captions: false }, HUMAN)).publication;
+      assert.strictEqual(own.metadata.captions.enabled, false);
+      assert.ok(!fs.existsSync(snapshot(own.id)));
+      // retrato sumiu do disco entre aprovar e enviar: o vídeo vai, as legendas não, e isso é dito
+      own = (await publishing.update(own.id, { captions: true }, HUMAN)).publication;
+      fs.rmSync(snapshot(own.id));
+      const lost = await send(own);
+      assert.strictEqual(lost.state, 'published');
+      assert.ok(lost.warnings.some(w => w.code === 'CAPTIONS_FAILED'));
+      assert.ok(!google.captions.has(lost.remote.id));
+      // volta aos padrões neutros para o resto da verificação
+      const neutral = publishing.setAccountDefaults(account.id, { descriptionFooter: '', tags: [], categoryId: null, privacy: null, time: null, playlistIds: [], captions: false, captionLanguage: null, notifySubscribers: true }, HUMAN);
+      assert.deepStrictEqual(neutral.account.defaults, { descriptionFooter: '', tags: [], categoryId: null, privacy: null, time: null, playlistIds: [], captions: false, captionLanguage: null, notifySubscribers: true });
+    });
+
+    /* ── o cartão acompanha a publicação ── */
+    await checkAsync('cartão do quadro: prazo no dia da publicação e, no ar, etapa final; a confirmação em segundo plano vira aviso', async () => {
+      const cardB = organizer.addCard({ title: 'Vídeo com cartão próprio' }).card;
+      let pub = await send(await draft({ title: 'Acompanhado', publishAt: future(4), cardId: cardB.id }));
+      assert.strictEqual(pub.state, 'scheduled', JSON.stringify(pub.error || {}));
+      assert.deepStrictEqual(cardNow(cardB.id), { due: localDay(future(4)), done: false, column: 'Ideias' });
+      await publishing.reschedule(pub.id, { publishAt: future(7) }, HUMAN);
+      assert.deepStrictEqual(cardNow(cardB.id), { due: localDay(future(7)), done: false, column: 'Ideias' });
+      // a data chega: a rede publica sozinha e o programa confirma em segundo plano
+      const video = google.videos.get(pub.remote.id);
+      video.status.privacyStatus = 'public'; delete video.status.publishAt;
+      const raw = readState(), rec = raw.publications.find(p => p.id === pub.id);
+      rec.remote.publishAt = rec.metadata.publishAt = new Date(Date.now() - 90000).toISOString(); delete rec.remote.checkedAt;
+      fs.writeFileSync(stateFile, JSON.stringify(raw));
+      assert.strictEqual(publishing.getPublication(pub.id).unconfirmed, true, 'a data passou, mas ainda falta a rede confirmar');
+      const tick = await publishing.refresh({}, { kind: 'system', name: 'sistema' });
+      assert.strictEqual(tick.checked, 1);
+      pub = publishing.getPublication(pub.id, { full: true });
+      assert.deepStrictEqual([pub.state, pub.unconfirmed], ['published', undefined]);
+      const change = readState().lastChange;
+      assert.strictEqual(change.by, 'sistema');
+      assert.strictEqual(change.summary, '“Acompanhado” está no ar no YouTube');
+      assert.deepStrictEqual(cardNow(cardB.id), { due: today(), done: true, column: 'Publicado' });
+      assert.ok(pub.remote.stats.views >= 1000, 'a consulta traz os números do vídeo');
+      // consulta sem novidade não vira aviso
+      await publishing.refresh({ id: pub.id, force: true }, AGENT);
+      assert.strictEqual(readState().lastChange.at, change.at);
+      // preferência do usuário: o cartão fica onde está
+      assert.throws(() => publishing.setSettings({ followCard: false }, AGENT), e => e.code === 'HUMAN_APPROVAL_REQUIRED');
+      assert.throws(() => publishing.setSettings({ followCard: 'sim' }, HUMAN), e => e.code === 'INVALID_ARGUMENTS');
+      assert.deepStrictEqual(publishing.setSettings({ followCard: false }, HUMAN).settings, { followCard: false, notify: true });
+      const cardC = organizer.addCard({ title: 'Cartão que fica onde está', due: '2031-05-20' }).card;
+      const still = await send(await draft({ title: 'Sem acompanhar', cardId: cardC.id }));
+      assert.strictEqual(still.state, 'published');
+      assert.deepStrictEqual(cardNow(cardC.id), { due: '2031-05-20', done: false, column: 'Ideias' });
+      publishing.setSettings({ followCard: true }, HUMAN);
+      assert.deepStrictEqual(publishing.overview().settings, { followCard: true, notify: true });
+    });
+
+    /* ── checagem do arquivo antes de enviar ── */
+    await checkAsync('checagem do arquivo: só os achados do arquivo, guardada na proposta, sem travar o envio', async () => {
+      const { qaService } = require(path.join(ROOT, 'src/core/qa-service'));
+      const original = qaService.analyzeExport, calls = [];
+      let report = { passed: false, exportAudio: { integratedLufs: -22.1, truePeakDbfs: -3.2 }, issues: [
+        { severity: 'error', code: 'EXPORT_BLACK_FRAMES', message: 'Tela preta por 2,4 s', timeRange: [41, 43.4] },
+        { severity: 'warning', code: 'EXPORT_TOO_QUIET', message: 'Volume médio de -22 LUFS, abaixo do alvo' },
+        { severity: 'info', code: 'EXPORT_OUTDATED', message: 'A timeline mudou depois da exportação' },
+        { severity: 'error', code: 'CAPTION_OVERLAP', message: 'Legendas sobrepostas na timeline', timeRange: [3, 4] }
+      ] };
+      qaService.analyzeExport = async (projectId, options) => { calls.push({ projectId, ...options }); await new Promise(r => setTimeout(r, 15)); if (report instanceof Error) throw report; return report; };
+      try {
+        const made = (await call({ action: 'prepare', jobId: 'job1', title: 'Checar antes' })).publication;
+        const checked = await call({ action: 'check', publication: made.id });
+        assert.deepStrictEqual(calls, [{ projectId: project.id, jobId: 'job1', frames: 3 }]);
+        assert.deepStrictEqual(checked.quality, { status: 'done', checkedAt: checked.quality.checkedAt, passed: false, errors: 1, warnings: 1, loudness: -22.1, truePeak: -3.2, issues: [
+          { severity: 'error', code: 'EXPORT_BLACK_FRAMES', message: 'Tela preta por 2,4 s', at: 41 },
+          { severity: 'warning', code: 'EXPORT_TOO_QUIET', message: 'Volume médio de -22 LUFS, abaixo do alvo', at: null }
+        ] }, 'só o que é do arquivo; o que é da timeline de agora e o que é só informação ficam de fora');
+        assert.ok(checked.publication.validation.warnings.some(w => w.code === 'QUALITY_ERRORS' && /Tela preta/.test(w.message)));
+        assert.deepStrictEqual(checked.publication.validation.errors, [], 'a checagem informa; quem decide é o usuário');
+        assert.strictEqual(checked.publication.fingerprint, made.fingerprint, 'checar não muda o que será aprovado');
+        // pela interface: começa, a tela acompanha, e o resultado fica guardado
+        report = { passed: true, issues: [], exportAudio: { integratedLufs: -14.2, truePeakDbfs: -1.1 } };
+        const started = await post({ action: 'quality', id: made.id });
+        assert.strictEqual(started.body.publication.quality.status, 'running');
+        await publishing.idle();
+        const clean = (await post({ action: 'get', id: made.id })).body.publication;
+        assert.deepStrictEqual([clean.quality.status, clean.quality.passed, clean.quality.loudness], ['done', true, -14.2]);
+        assert.ok(!clean.validation.warnings.some(w => w.code === 'QUALITY_ERRORS'));
+        // o arquivo foi exportado de novo: a checagem antiga não vale mais
+        fs.writeFileSync(videoFile, Buffer.concat([videoBytes, Buffer.from('x')]));
+        await rejectsCode(publishing.approve(made.id, { fingerprint: made.fingerprint }, HUMAN), 'STALE_APPROVAL');
+        assert.strictEqual(publishing.getPublication(made.id).quality, undefined);
+        fs.writeFileSync(videoFile, videoBytes);
+        // a análise falha: fica dito, sem derrubar nada
+        report = new Error('ffmpeg indisponível');
+        const failed = await publishing.checkQuality(made.id, AGENT, { wait: true });
+        assert.deepStrictEqual([failed.publication.quality.status, failed.publication.quality.message], ['failed', 'Não foi possível checar o arquivo.']);
+        // arquivo avulso, sem exportação do programa por trás
+        const loose = (await publishing.prepare({ filePath: videoFile, title: 'Arquivo avulso' }, HUMAN)).publication;
+        await rejectsCode(publishing.checkQuality(loose.id, HUMAN), 'QUALITY_UNAVAILABLE');
+        publishing.remove(loose.id, HUMAN); publishing.remove(made.id, HUMAN);
+      } finally { qaService.analyzeExport = original; }
+    });
+
+    /* ── desempenho do canal e retenção real ── */
+    const reportCount = () => google.reports.length;
+    await checkAsync('desempenho do canal: totais, série diária, vídeos e fontes; guardado em disco e servido sem repetir pedidos', async () => {
+      const start = reportCount();
+      const perf = await publishing.channelPerformance({ days: 28 });
+      assert.deepStrictEqual(perf.account, { id: account.id, title: 'Canal de Teste', provider: 'youtube' });
+      assert.strictEqual(reportCount() - start, 5);
+      assert.strictEqual(perf.daily.length, 27, 'os dias que a rede ainda não fechou ficam de fora, sem virar zero');
+      assert.strictEqual(perf.daily.reduce((sum, d) => sum + d.views, 0), perf.totals.views, 'os totais batem com a soma dos dias');
+      assert.ok(perf.totals.views > 15000 && perf.previous.views > 15000 && perf.totals.watchMinutes > perf.totals.views);
+      assert.strictEqual(perf.totals.subscribersNet, perf.totals.subscribersGained - perf.totals.subscribersLost);
+      assert.ok(perf.videos.length >= 5 && perf.videos.every((v, i) => i === 0 || perf.videos[i - 1].views >= v.views), 'vídeos do mais visto para o menos');
+      const top = perf.videos[0];
+      assert.ok(top.title && top.durationSeconds === 95 && top.publicationId && top.projectId === project.id, JSON.stringify(top));
+      assert.deepStrictEqual(perf.sources.map(s => s.label), ['Busca do YouTube', 'Vídeos sugeridos', 'Início e inscrições', 'Sites externos', 'Acesso direto']);
+      assert.ok(Math.abs(perf.sources.reduce((sum, s) => sum + s.share, 0) - 1) < 0.01);
+      // segunda vez: sai do disco
+      assert.strictEqual((await publishing.channelPerformance({ days: 28 })).fetchedAt, perf.fetchedAt);
+      assert.strictEqual(reportCount() - start, 5);
+      await publishing.channelPerformance({ days: 28, refresh: true });
+      assert.strictEqual(reportCount() - start, 10);
+      await rejectsCode(publishing.channelPerformance({ days: 30 }), 'INVALID_ARGUMENTS');
+      const kept = fs.readFileSync(path.join(tmp, 'publishing', 'analytics', account.id, 'channel-28.json'), 'utf8');
+      assert.ok(JSON.parse(kept).totals.views === perf.totals.views && !/token|Bearer|ya29/.test(kept), 'em disco ficam só os números');
+      // pelo agente: mês em dias, períodos longos em semanas, e o aviso do que a API não tem
+      const month = await call({ action: 'performance' });
+      assert.strictEqual(month.daily.length, 27);
+      assert.match(month.note, /impressões/);
+      assert.match(month.units, /watchMinutes em minutos/);
+      const quarter = await call({ action: 'performance', days: 90 });
+      assert.ok(!quarter.daily && quarter.weekly.length === 13, `semanas: ${quarter.weekly?.length}`);
+      assert.strictEqual(quarter.weekly.reduce((sum, w) => sum + w.views, 0), quarter.totals.views);
+      assert.strictEqual((await call({ action: 'performance' }, { ...agentCtx, scopes: ['read'] })).days, 28, 'ler o desempenho não pede permissão de edição');
+      // sem rede: sai o último retrato guardado, marcado como antigo
+      const live = process.env.CREATIVE_STUDIO_PUBLISH_ENDPOINTS, cut = JSON.parse(live);
+      delete cut.youtube.analytics;
+      process.env.CREATIVE_STUDIO_PUBLISH_ENDPOINTS = JSON.stringify(cut);
+      const offline = await publishing.channelPerformance({ days: 28, refresh: true });
+      process.env.CREATIVE_STUDIO_PUBLISH_ENDPOINTS = live;
+      assert.deepStrictEqual([offline.stale, offline.totals.views], [true, perf.totals.views]);
+      // a API de métricas não está ativada no projeto do usuário: é um passo dele, dito com clareza
+      google.analyticsDisabled = true;
+      const off = await call({ action: 'performance', days: 7 });
+      google.analyticsDisabled = false;
+      assert.deepStrictEqual([off.available, off.reason], [false, 'API_DISABLED']);
+      assert.match(off.message, /YouTube Analytics API/);
+    });
+    await checkAsync('desempenho de um vídeo e retenção real: curva em segundos do vídeo, quedas e trechos revistos', async () => {
+      const byTitle = title => publishing.listPublications({ state: 'published', limit: 200 }).publications.find(p => p.metadata.title === title);
+      const target = byTitle('Com legendas e playlist');
+      const video = await call({ action: 'performance', publication: target.id });
+      assert.deepStrictEqual([video.videoId, video.title, video.durationSeconds, video.publicationId, video.projectId], [target.remote.id, 'Com legendas e playlist', 95, target.id, project.id]);
+      assert.ok(video.totals.views > 0 && video.daily.reduce((sum, d) => sum + d.views, 0) === video.totals.views);
+      assert.match(video.studioUrl, /^https:\/\/studio\.youtube\.com\/video\//);
+      assert.strictEqual(video.retention.points.length, 26, 'a curva chega resumida ao agente');
+      assert.deepStrictEqual([video.retention.points[0].ratio, video.retention.points[25].ratio], [0.01, 1]);
+      const { intro, drops, peaks, end } = video.retention.insights;
+      assert.ok(Math.abs(intro.at - 30) <= 1.5 && intro.watch < 0.7, JSON.stringify(intro));
+      assert.ok(drops.length === 2 && Math.abs(drops[0].at - 38) <= 1.5 && drops[0].change > 0.08, JSON.stringify(drops));
+      assert.ok(peaks.length === 1 && Math.abs(peaks[0].at - 65) <= 2.5, JSON.stringify(peaks));
+      assert.ok(end.watch > 0.25 && end.watch < 0.35);
+      assert.strictEqual((await call({ action: 'performance', videoId: target.remote.id })).videoId, target.remote.id);
+      // a mesma curva, já em segundos, para cruzar com a timeline
+      const ret = await call({ action: 'retention', publication: target.id });
+      assert.deepStrictEqual([ret.available, ret.durationSeconds, ret.points.length, ret.points[25].t, ret.timelineChanged], [true, 95, 26, 95, false]);
+      assert.ok(Math.abs(ret.insights.drops[0].at - 38) <= 1.5);
+      const full = await post({ action: 'retention', publicationId: target.id });
+      assert.strictEqual(full.body.points.length, 100, 'a interface recebe a curva inteira');
+      assert.ok((await post({ action: 'retention', projectId: project.id })).body.available, 'pelo projeto: o vídeo enviado mais recente');
+      // sem transcrição, a queda cita a legenda do projeto naquele instante (o agente sabe o que estava na tela)
+      timelineEngine.applyOperations(project.id, [{ type: 'addCaptions', trackId: 'cap1', captions: [{ text: 'Desvio para as configurações', start: 37.5, duration: 3 }] }], { client: 'teste' });
+      const spoken = await publishing.retentionFor({ publicationId: target.id });
+      assert.ok(spoken.timelineChanged === false && /configurações/.test(spoken.insights.drops[0].spoken || ''), JSON.stringify(spoken.insights.drops[0]));
+      // a timeline mudou depois de publicar: os tempos podem não bater mais, e isso é dito
+      timelineEngine.applyOperations(project.id, [{ type: 'addCaptions', trackId: 'cap1', captions: [{ text: 'Trecho novo depois de publicar', start: 120, duration: 3 }] }], { client: 'teste' });
+      assert.strictEqual((await publishing.retentionFor({ publicationId: target.id })).timelineChanged, true);
+      // o que ainda não dá para mostrar não é erro
+      const fresh = (await call({ action: 'prepare', jobId: 'job1', title: 'Ainda não enviado' })).publication;
+      assert.strictEqual((await call({ action: 'retention', publication: fresh.id })).reason, 'NOT_PUBLISHED');
+      assert.strictEqual((await call({ action: 'performance', publication: fresh.id })).reason, 'NOT_PUBLISHED');
+      publishing.remove(fresh.id, HUMAN);
+      const quiet = byTitle('Extras recusados');
+      google.noRetentionFor = quiet.remote.id;
+      const none = await call({ action: 'retention', publication: quiet.id });
+      google.noRetentionFor = null;
+      assert.deepStrictEqual([none.available, none.reason], [false, 'NO_DATA']);
+      await assert.rejects(call({ action: 'retention' }), e => e.code === 'INVALID_ARGUMENTS' || /precisa de/.test(e.message));
+      // rotas da interface
+      const page = await post({ action: 'performance', accountId: account.id, days: 28 });
+      assert.deepStrictEqual([page.status, page.body.days, page.body.daily.length], [200, 28, 27]);
+      const detail = await post({ action: 'video-performance', accountId: account.id, videoId: target.remote.id });
+      assert.strictEqual(detail.body.retention.points.length, 100);
+      assert.strictEqual((await post({ action: 'performance', days: 30 })).status, 400);
+    });
+    await checkAsync('rotas locais das novidades: playlists, padrões do canal e preferências', async () => {
+      const lists = await post({ action: 'playlists', accountId: account.id });
+      assert.deepStrictEqual([lists.status, lists.body.playlists.length, lists.body.canAdd], [200, 2, true]);
+      const defs = await post({ action: 'account-defaults', accountId: account.id, time: '19:00', playlistIds: [PL_BASTIDORES] });
+      assert.deepStrictEqual([defs.body.account.defaults.time, defs.body.account.defaults.playlistIds], ['19:00', [PL_BASTIDORES]]);
+      const forAccount = await post({ action: 'defaults', projectId: project.id, accountId: account.id });
+      assert.deepStrictEqual([forAccount.body.time, forAccount.body.playlistIds], ['19:00', [PL_BASTIDORES]]);
+      assert.strictEqual((await post({ action: 'account-defaults', accountId: account.id, playlistIds: ['PLnaoExisteNoCanal01'] })).body.code, 'PLAYLIST_NOT_FOUND');
+      await post({ action: 'account-defaults', accountId: account.id, time: null, playlistIds: [] });
+      const prefs = await post({ action: 'settings', notify: false });
+      assert.deepStrictEqual(prefs.body.settings, { followCard: true, notify: false });
+      await post({ action: 'settings', notify: true });
+      const overview = await (await fetch(`${base}/api/publishing`)).json();
+      assert.deepStrictEqual(overview.settings, { followCard: true, notify: true });
+      assert.deepStrictEqual(overview.networks[0].captionLanguages[0], ['pt-BR', 'Português (Brasil)']);
+      assert.deepStrictEqual(overview.accounts[0].capabilities, { upload: true, read: true, manage: true, analytics: true });
+    });
+
     /* ── conexão expirada e desconexão ── */
     await checkAsync('autorização revogada: falha clara, conta marcada como expirada, credencial morta apagada', async () => {
       const pub = await draft({ title: 'Conexão expirada' });
@@ -676,13 +1133,24 @@ if (MAIN) (async () => {
       await rejectsCode(publishing.approve(pub.id, { fingerprint: after.fingerprint }, HUMAN), 'INVALID_METADATA');
       google.refreshDead = false;
       // reconectar a mesma conta reaproveita o registro (e as publicações ligadas a ela)
-      const started = await publishing.startConnect('youtube', { manage: false }, HUMAN);
+      const started = await publishing.startConnect('youtube', { manage: false, analytics: false }, HUMAN);
       await browserConsent(started.authUrl);
+      assert.ok(!/force-ssl|yt-analytics/.test(google.lastAuth.scope), 'desmarcou, não é pedido');
       const again = publishing.listAccounts().accounts;
       assert.strictEqual(again.length, 1);
       assert.strictEqual(again[0].id, acc.id);
       assert.strictEqual(again[0].status, 'connected');
-      assert.strictEqual(again[0].capabilities.manage, false);
+      assert.deepStrictEqual(again[0].capabilities, { upload: true, read: true, manage: false, analytics: false });
+      // sem a permissão de métricas: o agente recebe o passo que falta, e o painel guardado continua lá
+      const noMetrics = await call({ action: 'performance', days: 7 });
+      assert.deepStrictEqual([noMetrics.available, noMetrics.reason], [false, 'ANALYTICS_PERMISSION']);
+      assert.strictEqual((await publishing.retentionFor({ projectId: project.id })).reason, 'ANALYTICS_PERMISSION');
+      await rejectsCode(publishing.channelPerformance({ days: 28 }), 'ANALYTICS_PERMISSION');
+      // sem a permissão de gerenciar: playlists só para ver; legendas e playlists são barradas antes do envio
+      assert.strictEqual((await publishing.listPlaylists(acc.id, { refresh: true })).canAdd, false);
+      const limited = (await publishing.prepare({ jobId: 'job1', title: 'Sem gerenciar', privacy: 'unlisted', captions: true, playlistIds: [PL_TUTORIAIS] }, HUMAN)).publication;
+      assert.deepStrictEqual(limited.validation.errors.filter(e => e.code === 'PERMISSION_MISSING').map(e => e.field).sort(), ['captions', 'playlists']);
+      publishing.remove(limited.id, HUMAN);
       const sent = await send(publishing.getPublication(pub.id, { full: true }));
       assert.strictEqual(sent.state, 'published', JSON.stringify(sent.error || {}));
       // sem a permissão de alterar vídeos, cancelar um agendamento aponta para o site da rede em vez de falhar calado
@@ -694,8 +1162,13 @@ if (MAIN) (async () => {
       const acc = publishing.listAccounts().accounts[0];
       const secret = await vault.get(`account-${acc.id}`);
       await rejectsCode(publishing.removeClient('youtube', HUMAN), 'CLIENT_IN_USE');
+      const metricsDir = path.join(tmp, 'publishing', 'analytics', acc.id);
+      assert.ok(fs.existsSync(path.join(metricsDir, 'channel-28.json')));
       const out = await publishing.disconnect(acc.id, HUMAN);
       assert.strictEqual(out.revoked, true);
+      assert.ok(!fs.existsSync(metricsDir), 'os números guardados do canal saem junto com a conta');
+      assert.strictEqual((await call({ action: 'performance' })).reason, 'ACCOUNT_REQUIRED');
+      assert.strictEqual((await publishing.retentionFor({ projectId: project.id })).reason, 'ACCOUNT_REQUIRED');
       assert.strictEqual(google.revoked.pop(), secret.refreshToken, 'o refresh token foi revogado no servidor');
       assert.strictEqual(await vault.get(`account-${acc.id}`), null);
       assert.strictEqual(publishing.listAccounts().accounts.length, 0);
@@ -746,7 +1219,9 @@ if (MAIN) (async () => {
       assert.ok(guide.SERVER_INSTRUCTIONS.length < 4500);
       assert.match(guide.TIER_S_GUIDE, /## 9\. Publicação/);
       const def = TOOL_DEFINITIONS.find(t => t.name === 'publishing');
-      assert.deepStrictEqual(def.inputSchema.properties.action.enum, ['accounts', 'sources', 'prepare', 'update', 'schedule', 'list', 'status', 'cancel']);
+      assert.deepStrictEqual(def.inputSchema.properties.action.enum, ['accounts', 'sources', 'playlists', 'prepare', 'update', 'schedule', 'check', 'list', 'status', 'cancel', 'performance', 'retention']);
+      assert.ok(!('captionsPath' in def.inputSchema.properties) && !('filePath' in def.inputSchema.properties), 'arquivo do computador é escolha do usuário, não do agente');
+      assert.match(guide.TIER_S_GUIDE, /retention/);
       assert.strictEqual(def.inputSchema.additionalProperties, false);
       const text = fs.readFileSync(path.join(ROOT, 'src/mcp/capabilities.js'), 'utf8');
       assert.match(text, /publishing:/);

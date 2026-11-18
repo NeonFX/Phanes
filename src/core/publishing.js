@@ -37,6 +37,8 @@ const { PublishError, redact } = youtube;
 const ROOT_DIR = path.join(STORAGE_ROOT, 'publishing');
 const STATE_FILE = path.join(ROOT_DIR, 'state.json');
 const AVATAR_DIR = path.join(ROOT_DIR, 'avatars');
+/** Retrato das legendas de cada publicação: o texto exato que o usuário aprovou é o que vai para a rede. */
+const CAPTION_DIR = path.join(ROOT_DIR, 'captions');
 
 /** Redes conhecidas, na ordem em que aparecem. */
 const PROVIDERS = new Map([youtube, ...assisted.providers].map(p => [p.id, p]));
@@ -45,10 +47,13 @@ const STATES = ['draft', 'awaiting_approval', 'ready', 'uploading', 'scheduled',
 const STATE_LABEL = { draft: 'Rascunho', awaiting_approval: 'Aguardando aprovação', ready: 'Pronta para postar', uploading: 'Enviando', scheduled: 'Agendada', published: 'Publicada', failed: 'Falhou', canceled: 'Cancelada' };
 /** Estados em que ainda dá para mudar os dados (nada foi para a rede). */
 const EDITABLE = ['draft', 'awaiting_approval', 'ready', 'failed', 'canceled'];
-const LIMITS = { title: 300, description: 20000, tags: 100, tag: 100, publications: 2000, history: 40 };
+const LIMITS = { title: 300, description: 20000, tags: 100, tag: 100, publications: 2000, history: 40, footer: 2000, playlists: 10, captionBytes: 5 * 1024 * 1024 };
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
 const IMAGE_EXT_RE = /\.(jpe?g|png)$/i;
 const CONNECT_TIMEOUT_MS = 10 * 60 * 1000;
+const PLAYLIST_TTL_MS = 10 * 60 * 1000;
+/** Preferências da área (valem para todas as contas). */
+const DEFAULT_SETTINGS = Object.freeze({ followCard: true, notify: true });
 
 const iso = () => new Date().toISOString();
 const fail = (code, message, status = 400, extra = {}) => { throw Object.assign(new PublishError(code, message, { status }), extra); };
@@ -64,17 +69,20 @@ function requireHuman(actor, what) {
 
 /* ══════════════ Estado em disco ══════════════ */
 
-const emptyState = () => ({ schemaVersion: 1, revision: 0, updatedAt: iso(), lastChange: null, clients: {}, accounts: [], publications: [] });
+const emptyState = () => ({ schemaVersion: 1, revision: 0, updatedAt: iso(), lastChange: null, settings: { ...DEFAULT_SETTINGS }, clients: {}, accounts: [], publications: [] });
 function sanitizeState(raw) {
   const s = raw && typeof raw === 'object' ? raw : {};
   s.schemaVersion = 1;
   s.revision = Number(s.revision) || 0;
+  s.settings = Object.fromEntries(Object.keys(DEFAULT_SETTINGS).map(k => [k, typeof s.settings?.[k] === 'boolean' ? s.settings[k] : DEFAULT_SETTINGS[k]]));
   s.clients = s.clients && typeof s.clients === 'object' ? s.clients : {};
   s.accounts = (Array.isArray(s.accounts) ? s.accounts : []).filter(a => a && typeof a.id === 'string' && PROVIDERS.has(a.provider));
   s.publications = (Array.isArray(s.publications) ? s.publications : []).filter(p => p && typeof p.id === 'string' && PROVIDERS.has(p.provider) && STATES.includes(p.state));
   for (const p of s.publications) {
     p.metadata = p.metadata && typeof p.metadata === 'object' ? p.metadata : {};
     p.metadata.tags = Array.isArray(p.metadata.tags) ? p.metadata.tags.filter(t => typeof t === 'string') : [];
+    p.metadata.playlistIds = Array.isArray(p.metadata.playlistIds) ? p.metadata.playlistIds.filter(t => typeof t === 'string') : [];
+    p.metadata.captions = p.metadata.captions && typeof p.metadata.captions === 'object' ? p.metadata.captions : null;
     p.source = p.source && typeof p.source === 'object' ? p.source : {};
     p.approval = p.approval && typeof p.approval === 'object' ? p.approval : { status: 'none' };
     p.history = Array.isArray(p.history) ? p.history : [];
@@ -92,15 +100,19 @@ function readState() {
     return emptyState();
   }
 }
-/** Relê, aplica e grava. `fn(state)` devolve { summary, ...resultado }; `quiet` não troca o "última mudança" (progresso de envio). */
+/**
+ * Relê, aplica e grava. `fn(state)` devolve { summary, ...resultado }; `quiet` não troca o "última mudança" (progresso de
+ * envio, consulta sem novidade). `fn` pode decidir na hora devolvendo { quiet: true | false }.
+ */
 function mutate(by, fn, { quiet = false } = {}) {
   fs.mkdirSync(ROOT_DIR, { recursive: true });
   const state = readState();
-  const result = fn(state) || {};
+  const { quiet: own, ...result } = fn(state) || {};
+  const silent = typeof own === 'boolean' ? own : quiet;
   state.revision += 1;
   state.updatedAt = iso();
-  if (!quiet) state.lastChange = { by: by || 'local', summary: result.summary || '', at: state.updatedAt };
-  atomicWriteJsonSync(STATE_FILE, state, { backup: !quiet });
+  if (!silent) state.lastChange = { by: by || 'local', summary: result.summary || '', at: state.updatedAt };
+  atomicWriteJsonSync(STATE_FILE, state, { backup: !silent });
   return { ...result, revision: state.revision };
 }
 const findPub = (state, id) => state.publications.find(p => p.id === id) || fail('PUBLICATION_NOT_FOUND', `Publicação não encontrada: ${String(id).slice(0, 60)}. Use action=list para ver as que existem.`, 404);
@@ -206,7 +218,7 @@ async function completeConnect(entry, code) {
 }
 
 /** Abre a tentativa de conexão e devolve o endereço que o navegador do usuário deve abrir. */
-async function startConnect(providerId, { manage = true } = {}, actor) {
+async function startConnect(providerId, { manage = true, analytics: metrics = true } = {}, actor) {
   requireHuman(actor, 'Conectar uma conta');
   const p = apiProvider(providerId);
   const client = readState().clients[p.id];
@@ -251,7 +263,7 @@ async function startConnect(providerId, { manage = true } = {}, actor) {
   entry.timer.unref?.();
   entry.server.unref?.();
   connects.set(entry.id, entry);
-  const authUrl = p.oauth.authorizeUrl({ clientId: entry.clientId, redirectUri: entry.redirectUri, scopes: p.oauth.scopes({ manage: manage !== false }), challenge, state: entry.state });
+  const authUrl = p.oauth.authorizeUrl({ clientId: entry.clientId, redirectUri: entry.redirectUri, scopes: p.oauth.scopes({ manage: manage !== false, analytics: metrics !== false }), challenge, state: entry.state });
   return { connectId: entry.id, authUrl, expiresAt: entry.expiresAt };
 }
 function connectStatus(connectId, actor) {
@@ -277,6 +289,7 @@ async function disconnect(accountId, actor) {
   const revoked = secret?.refreshToken && p.oauth ? await p.oauth.revoke(secret.refreshToken) : false;
   vault.remove(`account-${account.id}`);
   if (account.avatarFile) { try { fs.rmSync(path.join(AVATAR_DIR, path.basename(account.avatarFile)), { force: true }); } catch {} }
+  analytics.forgetAccount(account.id);
   const result = mutate(actorName(actor), state => {
     state.accounts = state.accounts.filter(a => a.id !== account.id);
     for (const pub of state.publications) {
@@ -335,8 +348,110 @@ function accountView(account) {
     status: account.status === 'expired' ? 'expired' : 'connected', ...(account.problem ? { problem: account.problem } : {}),
     capabilities: p?.capabilitiesOf ? p.capabilitiesOf(account.scopes) : {},
     longVideos: account.longUploads === 'allowed' ? true : account.longUploads ? false : null,
-    hasAvatar: Boolean(account.avatarFile), connectedAt: account.connectedAt || null
+    hasAvatar: Boolean(account.avatarFile), connectedAt: account.connectedAt || null,
+    defaults: defaultsView(account),
+    playlists: (account.playlists?.items || []).map(pl => ({ id: pl.id, title: pl.title, privacy: pl.privacy || null, count: pl.count || 0 })),
+    playlistsAt: account.playlists?.fetchedAt || null
   };
+}
+
+/* ══════════════ Padrões do canal, playlists e preferências ══════════════ */
+
+/** O que entra sozinho em toda publicação nova desta conta. Sempre a forma completa, com os valores neutros onde nada foi definido. */
+function defaultsView(account) {
+  const d = account.defaults && typeof account.defaults === 'object' ? account.defaults : {};
+  return { descriptionFooter: d.descriptionFooter || '', tags: Array.isArray(d.tags) ? d.tags : [], categoryId: d.categoryId || null, privacy: d.privacy || null, time: d.time || null,
+    playlistIds: Array.isArray(d.playlistIds) ? d.playlistIds : [], captions: d.captions === true, captionLanguage: d.captionLanguage || null, notifySubscribers: d.notifySubscribers !== false };
+}
+const knownPlaylists = account => new Map((account?.playlists?.items || []).map(pl => [pl.id, pl]));
+function cleanPlaylistIds(value, account, field = 'playlistIds') {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  if (!Array.isArray(value) || value.some(v => typeof v !== 'string')) fail('INVALID_ARGUMENTS', `${field} deve ser uma lista de ids de playlist`, 400, { field: 'playlists' });
+  const ids = [...new Set(value.map(v => v.trim()).filter(Boolean))];
+  if (ids.length > LIMITS.playlists) fail('INVALID_ARGUMENTS', `${field} aceita até ${LIMITS.playlists} playlists`, 400, { field: 'playlists' });
+  if (ids.length && !account) fail('INVALID_ARGUMENTS', 'Playlists só valem para envio com conta conectada.', 400, { field: 'playlists' });
+  const known = knownPlaylists(account);
+  for (const id of ids) {
+    if (!/^[\w-]{6,64}$/.test(id)) fail('INVALID_ARGUMENTS', `Id de playlist inválido: ${id.slice(0, 40)}`, 400, { field: 'playlists' });
+    // com a lista do canal em mãos, só entra o que existe nela
+    if (known.size && !known.has(id)) fail('PLAYLIST_NOT_FOUND', `Playlist desconhecida neste canal: ${id}. Use action=playlists para ver as que existem.`, 404, { field: 'playlists' });
+  }
+  return ids;
+}
+function cleanLanguage(value, p, field = 'captionLanguage') {
+  if (value === undefined || value === null || value === '') return null;
+  const code = String(value).trim();
+  if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/.test(code)) fail('INVALID_ARGUMENTS', `${field} deve ser um código de idioma como pt-BR ou en.`, 400, { field: 'captions' });
+  const known = (p.captionLanguages || []).find(([id]) => id.toLowerCase() === code.toLowerCase());
+  return known ? known[0] : code;
+}
+
+/** Define os padrões de uma conta. Só o usuário: é a configuração do canal dele. */
+function setAccountDefaults(accountId, input = {}, actor) {
+  requireHuman(actor, 'Definir os padrões do canal');
+  return mutate(actorName(actor), state => {
+    const account = findAccount(state, String(accountId)) || fail('ACCOUNT_NOT_FOUND', 'Conta não encontrada.', 404);
+    const p = provider(account.provider), d = { ...defaultsView(account) };
+    if (input.descriptionFooter !== undefined) d.descriptionFooter = cleanText(input.descriptionFooter, 'descriptionFooter', LIMITS.footer, { multiline: true });
+    if (input.tags !== undefined) d.tags = cleanTags(input.tags);
+    if (input.categoryId !== undefined) {
+      const id = input.categoryId === null || input.categoryId === '' ? null : String(input.categoryId);
+      if (id && !(p.categories || []).some(([cid]) => cid === id)) fail('INVALID_ARGUMENTS', 'Categoria desconhecida.', 400, { field: 'categoryId' });
+      d.categoryId = id;
+    }
+    if (input.privacy !== undefined) {
+      if (input.privacy !== null && input.privacy !== '' && !p.privacyOptions.includes(input.privacy)) fail('INVALID_ARGUMENTS', `privacy deve ser: ${p.privacyOptions.join(', ')}.`, 400, { field: 'privacy' });
+      d.privacy = input.privacy || null;
+    }
+    if (input.time !== undefined) {
+      if (input.time !== null && input.time !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(input.time))) fail('INVALID_ARGUMENTS', 'time deve ser um horário como 18:00.', 400, { field: 'time' });
+      d.time = input.time || null;
+    }
+    if (input.playlistIds !== undefined) d.playlistIds = cleanPlaylistIds(input.playlistIds, account);
+    if (input.captions !== undefined) d.captions = input.captions === true;
+    if (input.captionLanguage !== undefined) d.captionLanguage = cleanLanguage(input.captionLanguage, p);
+    if (input.notifySubscribers !== undefined) d.notifySubscribers = input.notifySubscribers !== false;
+    account.defaults = d;
+    return { summary: `Padrões do canal atualizados: ${account.title}`, account: accountView(account) };
+  });
+}
+
+/**
+ * Playlists do canal. A lista fica guardada com a conta (nomes, sem credencial) e é renovada de tempos em tempos.
+ * Sem cofre neste processo (MCP por stdio) ou sem rede, sai a última lista guardada.
+ */
+async function listPlaylists(accountId, { refresh: force = false } = {}) {
+  const state = readState();
+  const capable = state.accounts.filter(a => typeof provider(a.provider).listPlaylists === 'function');
+  const account = accountId ? (findAccount(state, String(accountId)) || fail('ACCOUNT_NOT_FOUND', 'Conta não encontrada. Use action=accounts.', 404))
+    : capable.length === 1 ? capable[0] : fail(capable.length ? 'ACCOUNT_AMBIGUOUS' : 'ACCOUNT_REQUIRED', capable.length ? `Informe accountId: ${capable.map(a => `${a.id} (${a.title})`).join(', ')}.` : 'Nenhuma conta conectada.', 409);
+  const p = provider(account.provider);
+  if (typeof p.listPlaylists !== 'function') fail('PROVIDER_ASSISTED', `${p.label} não tem playlists por aqui.`, 409);
+  const view = (acc, extra = {}) => ({ accountId: acc.id, playlists: accountView(acc).playlists, fetchedAt: acc.playlists?.fetchedAt || null, canAdd: p.capabilitiesOf(acc.scopes).manage === true, ...extra });
+  const fresh = account.playlists?.fetchedAt && Date.now() - Date.parse(account.playlists.fetchedAt) < PLAYLIST_TTL_MS;
+  if (fresh && !force) return view(account);
+  try {
+    const items = await p.listPlaylists({ token: opts => tokenFor(account.id, opts) });
+    let saved = account;
+    mutate('sistema', st => { const cur = findAccount(st, account.id); if (cur) { cur.playlists = { items, fetchedAt: iso() }; saved = cur; } return {}; }, { quiet: true });
+    return view(saved);
+  } catch (err) {
+    if (account.playlists?.items && (err.code === 'VAULT_UNAVAILABLE' || err.code === 'NETWORK' || err.retryable === true)) return view(account, { stale: true });
+    throw err;
+  }
+}
+
+function setSettings(input = {}, actor) {
+  requireHuman(actor, 'Mudar as preferências de publicação');
+  return mutate(actorName(actor), state => {
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+      if (input[key] === undefined) continue;
+      if (typeof input[key] !== 'boolean') fail('INVALID_ARGUMENTS', `${key} deve ser true ou false`);
+      state.settings[key] = input[key];
+    }
+    return { summary: 'Preferências de publicação atualizadas', settings: { ...state.settings } };
+  });
 }
 function avatarFile(accountId) {
   const account = findAccount(readState(), accountId);
@@ -460,8 +575,70 @@ function cleanThumbnail(value, projectId, actor) {
   if (!stat.isFile()) fail('FILE_MISSING', 'A imagem da miniatura não foi encontrada.', 404, { field: 'thumbnail' });
   return { path: file, name: path.basename(file), bytes: stat.size, mtimeMs: Math.round(stat.mtimeMs) };
 }
-/** Aplica sobre `meta` só os campos que vieram em `input`. */
-function applyMetadata(meta, input, p, projectId, actor) {
+const withFooter = (description, footer) => { const d = String(description || ''), f = String(footer || '').trim(); return !f || d.includes(f) ? d : (d.trim() ? `${d.trim()}\n\n${f}` : f); };
+const mergeTags = (base, extra) => { const out = [...(base || [])]; for (const tag of extra || []) if (!out.some(t => t.toLowerCase() === tag.toLowerCase())) out.push(tag); return out; };
+
+/* ── legendas: o SRT do projeto (ou um arquivo do usuário) vira a faixa de legendas do vídeo ── */
+const captionFile = id => path.join(CAPTION_DIR, `${path.basename(String(id))}.srt`);
+const countCues = srt => (String(srt || '').match(/^\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->/gm) || []).length;
+/** O que o projeto tem para virar faixa: as legendas da timeline ou, sem elas, a transcrição da fala editada. */
+function projectCaptions(projectId) {
+  const none = { srt: '', cues: 0, burned: false };
+  if (!projectId) return none;
+  try {
+    const srt = require('./caption-service').captionService.exportSrt(projectId);
+    let burned = false;
+    try { burned = require('./timeline-engine').timelineEngine.getTimeline(projectId).clips.some(c => c.type === 'caption'); } catch {}
+    return { srt, cues: countCues(srt), burned };
+  } catch { return none; }
+}
+/**
+ * Liga, desliga ou refaz as legendas da publicação. O texto é copiado para publishing/captions/<id>.srt quando se decide
+ * enviar: é esse retrato (pelo hash) que entra na aprovação, e é ele que vai para a rede.
+ */
+function applyCaptions(pub, input, p, actor) {
+  if (input.captions !== undefined && input.captions !== null && typeof input.captions !== 'boolean') fail('INVALID_ARGUMENTS', 'captions deve ser true ou false', 400, { field: 'captions' });
+  const prev = pub.metadata.captions;
+  const language = input.captionLanguage !== undefined ? cleanLanguage(input.captionLanguage, p) : null;
+  const wants = pub.mode === 'api' && (input.captions === undefined || input.captions === null ? prev?.enabled === true : input.captions === true);
+  if (!wants) {
+    pub.metadata.captions = prev || language ? { enabled: false, language: language || prev?.language || null } : null;
+    try { fs.rmSync(captionFile(pub.id), { force: true }); } catch {}
+    return;
+  }
+  if (!p.captionLanguages) fail('INVALID_ARGUMENTS', `${p.label} não recebe legendas por aqui.`, 400, { field: 'captions' });
+  let source = prev?.source === 'file' ? 'file' : 'project', fileName = source === 'file' ? prev.fileName || null : null, srt = null;
+  if (input.captionsPath) {
+    if (!isHuman(actor)) fail('SOURCE_NOT_ALLOWED', 'O agente envia as legendas do próprio projeto; escolher um arquivo SRT é do usuário.', 403, { field: 'captions' });
+    const file = path.resolve(String(input.captionsPath));
+    if (!/\.srt$/i.test(file)) fail('INVALID_ARGUMENTS', 'O arquivo de legendas precisa ser SRT.', 400, { field: 'captions' });
+    let stat; try { stat = fs.statSync(file); } catch { fail('FILE_MISSING', 'O arquivo de legendas não foi encontrado.', 404, { field: 'captions' }); }
+    if (!stat.isFile() || stat.size > LIMITS.captionBytes) fail('INVALID_ARGUMENTS', 'O arquivo de legendas é grande demais (até 5 MB).', 400, { field: 'captions' });
+    srt = fs.readFileSync(file, 'utf8'); source = 'file'; fileName = path.basename(file);
+  } else if (input.captionsPath === null || (source === 'file' && !fs.existsSync(captionFile(pub.id)))) { source = 'project'; fileName = null; }
+  // as legendas do projeto são refeitas a cada gravação: o retrato acompanha a timeline até a hora de aprovar
+  if (source === 'project') srt = projectCaptions(pub.projectId).srt;
+  const lang = language || prev?.language || p.captionLanguages[0][0];
+  if (srt === null) { pub.metadata.captions = { ...prev, enabled: true, language: lang }; return; }
+  srt = srt.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  // as legendas do projeto valem para a timeline de agora; se o vídeo foi exportado antes de uma mudança, podem não bater
+  let matchesExport = null;
+  if (source === 'project' && pub.source?.jobId) {
+    try {
+      const job = require('./render-service').renderService.getJob(pub.source.jobId);
+      const tl = require('./timeline-engine').timelineEngine.getTimeline(pub.projectId);
+      if (job?.revision && tl?.revision) matchesExport = job.revision === tl.revision;
+    } catch { /* sem como comparar: não avisa */ }
+  }
+  fs.mkdirSync(CAPTION_DIR, { recursive: true });
+  atomicWriteFileSync(captionFile(pub.id), Buffer.from(srt, 'utf8'));
+  pub.metadata.captions = { enabled: true, language: lang, source, ...(fileName ? { fileName } : {}), cues: countCues(srt), hash: crypto.createHash('sha256').update(srt).digest('hex').slice(0, 16), generatedAt: iso(), ...(matchesExport === null ? {} : { matchesExport }) };
+}
+
+/** Aplica sobre `meta` só os campos que vieram em `input`. `account` valida o que depende do canal (playlists). */
+function applyMetadata(meta, input, p, projectId, actor, account = null) {
+  const playlists = cleanPlaylistIds(input.playlistIds, account);
+  if (playlists !== undefined) meta.playlistIds = playlists;
   if (input.title !== undefined) meta.title = cleanText(input.title, 'title', LIMITS.title);
   if (input.description !== undefined) meta.description = cleanText(input.description, 'description', LIMITS.description, { multiline: true });
   if (input.tags !== undefined) meta.tags = cleanTags(input.tags);
@@ -491,7 +668,8 @@ function applyMetadata(meta, input, p, projectId, actor) {
 function fingerprintOf(pub) {
   const m = pub.metadata || {}, s = pub.source || {};
   const snapshot = [pub.provider, pub.accountId || null, s.file || null, s.bytes || 0, s.mtimeMs || 0, m.title || '', m.description || '', m.tags || [], m.categoryId || null, m.privacy || null,
-    m.publishAt || null, m.madeForKids === true, m.syntheticMedia === true, m.notifySubscribers !== false, m.thumbnail?.path || null, m.thumbnail?.mtimeMs || 0];
+    m.publishAt || null, m.madeForKids === true, m.syntheticMedia === true, m.notifySubscribers !== false, m.thumbnail?.path || null, m.thumbnail?.mtimeMs || 0,
+    [...(m.playlistIds || [])].sort(), m.captions?.enabled ? [m.captions.language || null, m.captions.hash || null] : null];
   return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex').slice(0, 20);
 }
 
@@ -527,7 +705,19 @@ function validationOf(pub, state) {
     else if (account.status === 'expired') errors.push({ code: 'TOKEN_EXPIRED', field: 'account', message: 'A conexão com a conta expirou. Conecte de novo.' });
   }
   if (pub.metadata?.publishAt && !pub.remote?.id && Date.parse(pub.metadata.publishAt) <= Date.now() + 60000) errors.push({ code: 'PUBLISH_AT_PAST', field: 'publishAt', message: 'A data de publicação já passou. Escolha uma data futura ou publique agora.' });
+  if (pub.metadata?.captions?.enabled && pub.metadata.captions.matchesExport === false) warnings.push({ code: 'CAPTIONS_OUTDATED', field: 'captions', message: 'A timeline mudou depois desta exportação: as legendas podem não bater com o vídeo. Exporte de novo para garantir.' });
+  const known = knownPlaylists(account);
+  if (known.size && (pub.metadata?.playlistIds || []).some(id => !known.has(id))) errors.push({ code: 'PLAYLIST_NOT_FOUND', field: 'playlists', message: 'Uma das playlists escolhidas não existe mais no canal. Tire-a da lista.' });
+  const quality = qualityOf(pub);
+  if (quality?.status === 'done' && quality.errors) warnings.push({ code: 'QUALITY_ERRORS', field: 'source', message: `A checagem encontrou ${quality.errors === 1 ? 'um problema' : `${quality.errors} problemas`} no arquivo: ${quality.issues.find(i => i.severity === 'error')?.message || 'veja a checagem'}` });
   return { errors, warnings };
+}
+/** A checagem guardada só vale para o arquivo que ela leu (mesmo tamanho e data) e, se ficou "rodando", para este processo. */
+function qualityOf(pub) {
+  const q = pub.quality, src = pub.source || {};
+  if (!q || q.signature !== `${src.bytes}:${src.mtimeMs}`) return null;
+  if (q.status === 'running' && !qualityJobs.has(pub.id)) return null;
+  return q;
 }
 function pubView(pub, state, look, { full = false } = {}) {
   const p = PROVIDERS.get(pub.provider), m = pub.metadata, src = pub.source || {};
@@ -539,6 +729,7 @@ function pubView(pub, state, look, { full = false } = {}) {
   if (src.file && !sent) { try { missing = !fs.statSync(src.file).isFile(); } catch { missing = true; } }
   const check = EDITABLE.includes(pub.state) && !pub.remote?.id ? validationOf(pub, state) : { errors: [], warnings: [] };
   const total = Number(pub.upload?.bytesTotal) || Number(src.bytes) || 0, done = Number(pub.upload?.bytesSent) || 0;
+  const lists = knownPlaylists(account), quality = qualityOf(pub);
   return {
     id: pub.id, provider: pub.provider, providerLabel: p.label, mode: pub.mode, state: st, stateLabel: STATE_LABEL[st],
     ...(st !== pub.state ? { unconfirmed: true } : {}),
@@ -548,13 +739,17 @@ function pubView(pub, state, look, { full = false } = {}) {
     source: src.fileName ? { jobId: src.jobId || null, fileName: src.fileName, bytes: src.bytes || 0, durationSeconds: src.durationSeconds || null, width: src.width || null, height: src.height || null, ...(missing ? { missing: true } : {}), ...(full ? { file: src.file } : {}) } : null,
     metadata: { title: m.title || '', description: m.description || '', tags: m.tags || [], categoryId: m.categoryId || null, privacy: m.privacy || null, publishAt: m.publishAt || null,
       madeForKids: m.madeForKids === true, syntheticMedia: m.syntheticMedia === true, notifySubscribers: m.notifySubscribers !== false,
-      thumbnail: m.thumbnail ? { name: m.thumbnail.name, bytes: m.thumbnail.bytes, ...(full ? { path: m.thumbnail.path } : {}) } : null },
+      thumbnail: m.thumbnail ? { name: m.thumbnail.name, bytes: m.thumbnail.bytes, ...(full ? { path: m.thumbnail.path } : {}) } : null,
+      playlistIds: m.playlistIds || [], playlists: (m.playlistIds || []).map(pid => ({ id: pid, title: lists.get(pid)?.title || pid })),
+      captions: m.captions ? { enabled: m.captions.enabled === true, language: m.captions.language || null, source: m.captions.source || 'project', cues: m.captions.cues || 0, ...(m.captions.fileName ? { fileName: m.captions.fileName } : {}) } : null },
     when, day: when ? dayKey(new Date(when)) : null,
+    ...(quality ? { quality: { status: quality.status, ...(quality.checkedAt ? { checkedAt: quality.checkedAt } : {}), ...(quality.status === 'done' ? { passed: quality.errors === 0, errors: quality.errors, warnings: quality.warnings, issues: quality.issues, loudness: quality.loudness ?? null, truePeak: quality.truePeak ?? null } : {}), ...(quality.message ? { message: quality.message } : {}) } } : {}),
     approval: { status: pub.approval.status || 'none', ...(pub.approval.requestedBy ? { requestedBy: pub.approval.requestedBy, requestedAt: pub.approval.requestedAt } : {}), ...(pub.approval.decidedAt ? { decidedAt: pub.approval.decidedAt } : {}) },
     fingerprint: fingerprintOf(pub),
     ...(pub.state === 'uploading' || (pub.state === 'failed' && done) ? { upload: { bytesSent: done, bytesTotal: total, percent: total ? Math.min(100, Math.round(done / total * 100)) : 0 } } : {}),
     ...(pub.remote ? { remote: { id: pub.remote.id || null, url: pub.remote.url || null, studioUrl: pub.remote.studioUrl || null, privacy: pub.remote.privacy || null, publishAt: pub.remote.publishAt || null, uploadStatus: pub.remote.uploadStatus || null,
-      processing: pub.remote.processing || null, checkedAt: pub.remote.checkedAt || null, ...(pub.remote.problem ? { problem: pub.remote.problem } : {}), ...(pub.remote.manual ? { manual: true } : {}), ...(pub.remote.missing ? { missing: true } : {}) } } : {}),
+      processing: pub.remote.processing || null, checkedAt: pub.remote.checkedAt || null, ...(pub.remote.problem ? { problem: pub.remote.problem } : {}), ...(pub.remote.manual ? { manual: true } : {}), ...(pub.remote.missing ? { missing: true } : {}),
+      ...(pub.remote.stats ? { stats: pub.remote.stats } : {}), ...(pub.remote.thumbnailSet ? { thumbnailSet: true } : {}), ...(pub.remote.captionsSet ? { captionsSet: true } : {}), ...(pub.remote.playlistsAdded?.length ? { playlistsAdded: pub.remote.playlistsAdded.length } : {}) } } : {}),
     ...(pub.error ? { error: pub.error } : {}),
     ...(pub.warnings?.length ? { warnings: pub.warnings } : {}),
     validation: check,
@@ -569,7 +764,7 @@ function networkView(state, p, { full = false } = {}) {
     id: p.id, label: p.label, mode: p.mode, nativeScheduling: p.nativeScheduling === true, limits: p.limits, privacyOptions: p.privacyOptions,
     connected: accounts.some(a => a.status !== 'expired'), accounts: accounts.length,
     ...(p.mode === 'api' ? { client: full ? clientView(state, p) : { configured: Boolean(state.clients[p.id]?.clientId) } } : {}),
-    ...(full ? { links: p.links, categories: p.categories || [], ...(p.setup ? { setup: p.setup } : {}), ...(p.note ? { note: p.note } : {}) } : {}),
+    ...(full ? { links: p.links, categories: p.categories || [], ...(p.captionLanguages ? { captionLanguages: p.captionLanguages } : {}), ...(p.setup ? { setup: p.setup } : {}), ...(p.note ? { note: p.note } : {}) } : {}),
     ...(p.mode === 'assisted' ? { assistedOnly: true } : {})
   };
 }
@@ -579,7 +774,7 @@ function overview() {
   const state = readState(), look = lookups();
   const order = pub => (pub.state === 'uploading' ? 0 : pub.state === 'awaiting_approval' ? 1 : 2);
   const publications = [...state.publications].sort((a, b) => order(a) - order(b) || String(b.updatedAt).localeCompare(String(a.updatedAt))).map(pub => pubView(pub, state, look, { full: true }));
-  return { revision: state.revision, lastChange: state.lastChange, vault: { protection: vault.info().protection || vault.info().expected },
+  return { revision: state.revision, lastChange: state.lastChange, settings: { ...state.settings }, vault: { protection: vault.info().protection || vault.info().expected },
     networks: [...PROVIDERS.values()].map(p => networkView(state, p, { full: true })), accounts: state.accounts.map(accountView), publications };
 }
 /** Contas e redes, sem nenhuma credencial (é o que o agente enxerga). */
@@ -612,13 +807,22 @@ const revision = () => readState().revision;
 /* ══════════════ Preparar e alterar ══════════════ */
 
 /** Ponto de partida do diálogo "Publicar": os textos do projeto e o cartão do quadro ligado a ele (a data do cartão é a sugestão). */
-function defaultsFor({ projectId } = {}) {
+function defaultsFor({ projectId, accountId } = {}) {
   const pid = projectId ? safeId(projectId) : null;
-  const out = { projectId: pid, title: '', description: '', tags: [], chapters: [], chaptersValid: false, card: null };
-  if (!pid || !storage.getProject(pid)) return out;
-  try { const pkg = require('../integrations/publish-adapter').buildPackage(pid); Object.assign(out, { title: pkg.title, description: pkg.description, tags: pkg.tags, chapters: pkg.chapters, chaptersValid: pkg.chaptersValid }); } catch {}
-  const cardId = linkCard(null, pid), card = cardId ? lookups().card(cardId) : null;
-  if (card) out.card = { id: card.id, title: card.title, due: card.due || null };
+  const account = accountId ? findAccount(readState(), String(accountId)) : null;
+  const d = account ? defaultsView(account) : null;
+  const out = { projectId: pid, title: '', description: '', tags: [], chapters: [], chaptersValid: false, card: null,
+    categoryId: d?.categoryId || null, privacy: d?.privacy || null, time: d?.time || null, playlistIds: d?.playlistIds || [], notifySubscribers: d ? d.notifySubscribers : true,
+    captions: { available: false, cues: 0, burned: false, enabled: false, language: d?.captionLanguage || null } };
+  if (pid && storage.getProject(pid)) {
+    try { const pkg = require('../integrations/publish-adapter').buildPackage(pid); Object.assign(out, { title: pkg.title, description: pkg.description, tags: pkg.tags, chapters: pkg.chapters, chaptersValid: pkg.chaptersValid }); } catch {}
+    const cardId = linkCard(null, pid), card = cardId ? lookups().card(cardId) : null;
+    if (card) out.card = { id: card.id, title: card.title, due: card.due || null };
+    const found = projectCaptions(pid);
+    out.captions = { ...out.captions, available: found.cues > 0, cues: found.cues, burned: found.burned, enabled: Boolean(d?.captions && found.cues > 0) };
+  } else out.projectId = null;
+  // os padrões do canal entram por cima dos textos do projeto
+  if (d) { out.description = withFooter(out.description, d.descriptionFooter); out.tags = mergeTags(out.tags, d.tags); }
   return out;
 }
 
@@ -681,14 +885,28 @@ async function prepare(input = {}, actor) {
   // ponto de partida: o pacote do projeto (capítulos dos marcadores); o que veio em `input` passa por cima
   let base = { title: '', description: '', tags: [] };
   if (projectId) { try { const pkg = require('../integrations/publish-adapter').buildPackage(projectId); base = { title: pkg.title, description: pkg.description, tags: pkg.tags }; } catch {} }
-  const metadata = applyMetadata({ title: base.title, description: base.description, tags: base.tags, categoryId: null, privacy: p.privacyOptions.includes('private') ? 'private' : p.privacyOptions[0], publishAt: null, madeForKids: false, syntheticMedia: false, notifySubscribers: true, thumbnail: null },
-    input, p, projectId, actor);
+  // os padrões do canal preenchem o que não veio; no texto do agente, o rodapé e as tags fixas entram sempre (o usuário revisa antes de aprovar)
+  const d = account ? defaultsView(account) : null, agent = !isHuman(actor);
+  const canManage = Boolean(account && p.capabilitiesOf?.(account.scopes).manage);
+  const lists = knownPlaylists(account);
+  const metadata = applyMetadata({ title: base.title, description: base.description, tags: base.tags, categoryId: d?.categoryId || null,
+    privacy: d?.privacy && p.privacyOptions.includes(d.privacy) ? d.privacy : p.privacyOptions.includes('private') ? 'private' : p.privacyOptions[0],
+    publishAt: null, madeForKids: false, syntheticMedia: false, notifySubscribers: d ? d.notifySubscribers : true, thumbnail: null,
+    playlistIds: d && canManage ? d.playlistIds.filter(id => !lists.size || lists.has(id)) : [], captions: null },
+    input, p, projectId, actor, account);
+  if (d && (agent || input.description === undefined)) metadata.description = withFooter(metadata.description, d.descriptionFooter);
+  if (d && (agent || input.tags === undefined)) metadata.tags = mergeTags(metadata.tags, d.tags);
   const cardId = linkCard(input.cardId, projectId);
 
   const now = iso();
   const pub = { id: uid('pub'), provider: p.id, accountId: account?.id || null, mode: account ? 'api' : 'assisted', projectId, cardId,
     source: source ? { jobId: source.jobId, file: source.file, fileName: source.fileName, bytes: source.bytes, mtimeMs: source.mtimeMs, durationSeconds: source.durationSeconds, width: source.width, height: source.height } : {},
     metadata, state: 'draft', approval: { status: 'none' }, upload: null, remote: null, error: null, warnings: [], history: [], createdBy: actorName(actor), createdAt: now, updatedAt: now };
+  if (p.captionLanguages) {
+    // legendas: o que veio no pedido; sem pedido, o padrão do canal — e só quando o projeto tem o que enviar
+    const byDefault = input.captions === undefined && d?.captions && canManage && projectCaptions(projectId).cues > 0;
+    applyCaptions(pub, { ...input, ...(byDefault ? { captions: true } : {}), ...(input.captionLanguage === undefined && d?.captionLanguage ? { captionLanguage: d.captionLanguage } : {}) }, p, actor);
+  }
   return mutate(actorName(actor), state => {
     if (state.publications.length >= LIMITS.publications) fail('LIMIT_REACHED', 'Há publicações demais guardadas. Remova as antigas na página Publicação.', 409);
     settleAfterEdit(pub, actor);
@@ -720,7 +938,10 @@ async function update(id, input = {}, actor) {
       }
     }
     if (input.cardId !== undefined) pub.cardId = input.cardId === null || input.cardId === '' ? null : linkCard(input.cardId, null);
-    applyMetadata(pub.metadata, input, p, pub.projectId, actor);
+    const account = pub.accountId ? findAccount(state, pub.accountId) : null;
+    if (pub.mode !== 'api') pub.metadata.playlistIds = []; // playlists e legendas só existem no envio pela conta
+    applyMetadata(pub.metadata, pub.mode === 'api' ? input : { ...input, playlistIds: undefined }, p, pub.projectId, actor, account);
+    if (p.captionLanguages) applyCaptions(pub, input, p, actor);
     settleAfterEdit(pub, actor);
     note(pub, actor, 'edited');
     return { summary: `Publicação alterada: “${pub.metadata.title}”`, publication: pubView(pub, state, lookups(), { full: isHuman(actor) }) };
@@ -754,14 +975,23 @@ async function runUpload(id, job) {
   watcher.unref?.();
   let lastWrite = 0;
   const progress = { sent: 0, total: 0 }; // o último ponto que a rede confirmou (gravado em disco no máximo a cada 1,5 s)
+  // as legendas aprovadas: o retrato guardado quando a publicação foi preparada
+  let captions = null, captionsLost = false;
+  if (pub.metadata.captions?.enabled) {
+    try { const srt = fs.readFileSync(captionFile(id), 'utf8'); if (srt.trim()) captions = { srt, language: pub.metadata.captions.language, name: '' }; } catch { /* tratado abaixo */ }
+    captionsLost = !captions;
+  }
   const ctx = {
     signal: job.controller.signal,
+    captions,
     token: opts => tokenFor(pub.accountId, opts),
     session: { get: () => vault.get(`upload-${id}`), set: value => vault.put(`upload-${id}`, value), clear: async () => vault.remove(`upload-${id}`) },
     onProgress: (sent, total) => { progress.sent = sent; progress.total = total; const now = Date.now(); if (sent >= total || now - lastWrite > 1500) { lastWrite = now; persistProgress(id, sent, total); } }
   };
   try {
     const { remote, warnings } = await p.send(pub, ctx);
+    if (captionsLost) warnings.push({ code: 'CAPTIONS_FAILED', field: 'captions', message: 'O vídeo foi enviado, mas as legendas não: o arquivo guardado não está mais neste computador.' });
+    let sent = null;
     const done = mutate('sistema', state => {
       const cur = findPub(state, id);
       cur.remote = remote; cur.warnings = warnings; cur.error = null; cur.cancelRequested = false;
@@ -769,8 +999,10 @@ async function runUpload(id, job) {
       cur.state = remote.publishAt && remote.privacy === 'private' && Date.parse(remote.publishAt) > Date.now() ? 'scheduled' : 'published';
       if (cur.state === 'published') cur.publishedAt = iso();
       note(cur, { name: 'sistema' }, cur.state, cur.state === 'scheduled' ? remote.publishAt : remote.url);
+      sent = cur;
       return { summary: cur.state === 'scheduled' ? `Vídeo agendado no ${p.label}: “${cur.metadata.title}”` : `Vídeo enviado ao ${p.label}: “${cur.metadata.title}”`, state: cur.state, projectId: cur.projectId, url: remote.url, when: whenOf(cur) };
     });
+    followCard(sent);
     if (done.projectId) { try { storage.updateProject(done.projectId, { publishUrl: done.url, publishDate: done.when ? dayKey(new Date(done.when)) : dayKey(new Date()) }); } catch {} }
     try { storage.recordAudit({ client: 'creative-studio', tool: 'publishing', projectId: done.projectId || null, summary: done.summary }); } catch {}
   } catch (err) {
@@ -801,6 +1033,32 @@ async function runUpload(id, job) {
     uploads.delete(id);
   }
 }
+/**
+ * O cartão do quadro acompanha a publicação: o prazo vai para o dia em que o vídeo sai e, quando ele está no ar, o cartão
+ * vai para a etapa final. Preferência do usuário (settings.followCard); um cartão arquivado ou apagado fica como está.
+ */
+function followCard(pub) {
+  try {
+    if (!pub?.cardId || readState().settings.followCard === false) return null;
+    const st = effectiveState(pub);
+    // agendada na rede, no ar, ou (envio manual) aprovada com dia marcado
+    if (st !== 'scheduled' && st !== 'published' && !(st === 'ready' && pub.metadata?.publishAt)) return null;
+    const organizer = require('./organizer');
+    const board = organizer.getBoard();
+    const column = board.columns.find(col => col.cards.some(c => c.id === pub.cardId));
+    const card = column?.cards.find(c => c.id === pub.cardId);
+    if (!card) return null;
+    const when = whenOf(pub), day = when ? dayKey(new Date(when)) : null;
+    const changes = [];
+    if (day && card.due !== day) { organizer.updateCard(card.id, { due: day }, 'Publicação'); changes.push('due'); }
+    if (st === 'published' && !column.done) {
+      const target = board.columns.find(col => col.done);
+      if (target) { organizer.moveCard(card.id, { column: target.id, position: 0 }, 'Publicação'); changes.push('column'); }
+    }
+    return changes;
+  } catch { return null; /* o quadro é conveniência: nunca derruba uma publicação */ }
+}
+
 function startUpload(pub) {
   if (uploads.has(pub.id)) return;
   const job = { controller: new AbortController(), accountId: pub.accountId, reason: null };
@@ -828,7 +1086,7 @@ async function approve(id, { fingerprint } = {}, actor) {
       fail('STALE_APPROVAL', 'O vídeo foi exportado de novo depois que esta publicação foi preparada. Confira e aprove outra vez.', 409);
     }
   }
-  let started = null;
+  let started = null, planned = null;
   const result = mutate(actorName(actor), state => {
     const pub = findPub(state, id);
     if (!EDITABLE.includes(pub.state) || pub.remote?.id) fail('INVALID_STATE', 'A publicação mudou de estado. Abra de novo.', 409);
@@ -846,10 +1104,12 @@ async function approve(id, { fingerprint } = {}, actor) {
     } else {
       pub.state = 'ready';
       note(pub, actor, 'approved', 'pronta para postar');
+      planned = pub;
     }
     return { summary: pub.mode === 'api' ? `Publicação aprovada, enviando: “${pub.metadata.title}”` : `Publicação aprovada: “${pub.metadata.title}”`, publication: pubView(pub, state, lookups(), { full: true }) };
   });
   if (started) startUpload(started);
+  if (planned) followCard(planned);
   try { storage.recordAudit({ client: actorName(actor), tool: 'publishing', projectId: before.projectId || null, summary: result.summary }); } catch {}
   return result;
 }
@@ -907,7 +1167,16 @@ async function refresh({ id, force = false } = {}, actor) {
     try {
       const { p, ctx } = remoteContext(pub, state);
       const { remote } = await p.check(pub, ctx);
-      mutate(actorName(actor), st => { const cur = findPub(st, pub.id); const was = cur.state; absorbRemote(cur, remote, actor); return { summary: was !== cur.state ? `“${cur.metadata.title}”: ${STATE_LABEL[cur.state].toLowerCase()}` : '' }; }, { quiet: true });
+      let after = null;
+      mutate(actorName(actor), st => {
+        const cur = findPub(st, pub.id), was = cur.state;
+        absorbRemote(cur, remote, actor);
+        after = cur;
+        // só a virada de estado vira "última mudança" (é ela que a interface avisa); consulta sem novidade passa em silêncio
+        if (was === cur.state) return { quiet: true };
+        return { quiet: false, summary: cur.state === 'published' ? `“${cur.metadata.title}” está no ar no ${p.label}` : `“${cur.metadata.title}”: ${STATE_LABEL[cur.state].toLowerCase()}` };
+      });
+      followCard(after);
       results.push({ id: pub.id, ok: true });
     } catch (err) {
       if (id) throw err;
@@ -968,25 +1237,31 @@ async function reschedule(id, { publishAt } = {}, actor) {
   const { p, account, ctx } = remoteContext(pub, state);
   if (!p.capabilitiesOf(account.scopes).manage) fail('PERMISSION_DENIED', 'Esta conta foi conectada sem a permissão de alterar vídeos. Mude a data pelo site da rede.', 403);
   const { remote } = await p.setSchedule(pub, ctx, when);
-  return mutate(actorName(actor), s => {
+  let moved = null;
+  const result = mutate(actorName(actor), s => {
     const cur = findPub(s, id);
     cur.remote = remote; cur.metadata.publishAt = when; note(cur, actor, 'rescheduled', when);
+    moved = cur;
     return { summary: `Data alterada: “${cur.metadata.title}”`, publication: pubView(cur, s, lookups(), { full: true }) };
   });
+  followCard(moved);
+  return result;
 }
 
 /** Modo assistido: o usuário postou pela página da rede e registra isso aqui (com o link, se quiser). */
 function markPublished(id, { url } = {}, actor) {
   requireHuman(actor, 'Marcar como publicado');
-  let link = null;
+  let link = null, posted = null;
   if (url) { try { const u = new URL(String(url).trim()); if (!/^https?:$/.test(u.protocol)) throw new Error(); link = u.toString().slice(0, 500); } catch { fail('INVALID_ARGUMENTS', 'O link precisa começar com http:// ou https://.', 400, { field: 'url' }); } }
   const result = mutate(actorName(actor), state => {
     const pub = findPub(state, id);
     if (pub.remote?.id || pub.state === 'uploading') fail('INVALID_STATE', 'Esta publicação é enviada pelo programa.', 409);
     pub.state = 'published'; pub.publishedAt = iso(); pub.remote = { url: link, manual: true, checkedAt: iso() }; pub.error = null;
     note(pub, actor, 'published', 'postado manualmente');
+    posted = pub;
     return { summary: `Marcada como publicada: “${pub.metadata.title}”`, publication: pubView(pub, state, lookups(), { full: true }), projectId: pub.projectId };
   });
+  followCard(posted);
   if (result.projectId) { try { storage.updateProject(result.projectId, { ...(link ? { publishUrl: link } : {}), publishDate: dayKey(new Date()) }); } catch {} }
   return result;
 }
@@ -1003,8 +1278,66 @@ function remove(id, actor) {
     return { summary: `Publicação removida da lista: “${pub.metadata.title}”` };
   });
   vault.remove(`upload-${id}`);
+  try { fs.rmSync(captionFile(id), { force: true }); } catch { /* nada a apagar */ }
   return result;
 }
+
+/* ══════════════ Checagem do arquivo antes de enviar ══════════════ */
+
+const qualityJobs = new Map(); // id → checagem em andamento neste processo
+
+/**
+ * Passa o arquivo pela mesma inspeção do qa_analyze_export (vídeo válido, duração, quadros pretos, áudio ausente, silêncios,
+ * volume e pico) e guarda o resultado na publicação. Nunca impede o envio: é informação para quem aprova.
+ * `wait` espera terminar (o agente quer a resposta); sem ele a tela acompanha pelo estado.
+ */
+async function checkQuality(id, actor, { wait = false } = {}) {
+  const pub = findPub(readState(), id);
+  if (!pub.source?.file) fail('SOURCE_REQUIRED', 'Escolha o vídeo antes de checar.', 409, { field: 'source' });
+  if (!pub.projectId || !pub.source.jobId) fail('QUALITY_UNAVAILABLE', 'A checagem funciona com as exportações do Creative Studio; este vídeo veio de um arquivo avulso.', 409, { field: 'source' });
+  if (!qualityJobs.has(id)) {
+    const signature = `${pub.source.bytes}:${pub.source.mtimeMs}`;
+    const store = quality => { try { mutate('sistema', st => { const cur = st.publications.find(x => x.id === id); if (cur) cur.quality = quality; return {}; }, { quiet: true }); } catch { /* a publicação pode ter sido removida */ } };
+    const job = (async () => {
+      try {
+        await null; // o registro "checando" abaixo é gravado antes de qualquer resultado
+        const report = await require('./qa-service').qaService.analyzeExport(pub.projectId, { jobId: pub.source.jobId, frames: 3 });
+        // só o que é do arquivo: os achados da timeline atual não descrevem o que vai ser enviado
+        const issues = (report.issues || []).filter(i => /^EXPORT_/.test(String(i.code)) && i.severity !== 'info');
+        store({ status: 'done', signature, checkedAt: iso(), errors: issues.filter(i => i.severity === 'error').length, warnings: issues.filter(i => i.severity === 'warning').length,
+          issues: issues.slice(0, 12).map(i => ({ severity: i.severity, code: i.code, message: String(i.message).slice(0, 240), at: Number.isFinite(i.timeRange?.[0]) && i.timeRange[1] > i.timeRange[0] ? i.timeRange[0] : null })),
+          loudness: report.exportAudio?.integratedLufs ?? null, truePeak: report.exportAudio?.truePeakDbfs ?? null });
+      } catch {
+        store({ status: 'failed', signature, checkedAt: iso(), message: 'Não foi possível checar o arquivo.' });
+      } finally { qualityJobs.delete(id); }
+    })();
+    qualityJobs.set(id, job);
+    try { mutate('sistema', st => { const cur = findPub(st, id); cur.quality = { status: 'running', signature, startedAt: iso() }; return {}; }, { quiet: true }); } catch (err) { qualityJobs.delete(id); throw err; }
+  }
+  if (wait) await qualityJobs.get(id);
+  return { publication: getPublication(id, { full: isHuman(actor) }) };
+}
+
+/* ══════════════ Acompanhar em segundo plano ══════════════ */
+
+let background = null;
+/**
+ * Enquanto o programa está aberto: quando a data de um vídeo agendado passa, confirma na rede que ele foi ao ar
+ * (uma consulta barata, no máximo a cada 5 minutos por vídeo). É isso que move o cartão e dispara o aviso.
+ */
+function startBackground() {
+  if (background) return;
+  const tick = async () => {
+    try {
+      const now = Date.now();
+      if (readState().publications.some(pub => pub.state === 'scheduled' && pub.mode === 'api' && pub.remote?.publishAt && Date.parse(pub.remote.publishAt) <= now)) await refresh({}, { kind: 'system', name: 'sistema' });
+    } catch { /* tenta de novo no próximo minuto */ }
+  };
+  background = setInterval(tick, 60 * 1000);
+  background.unref?.();
+  setTimeout(tick, 5000).unref?.();
+}
+function stopBackground() { clearInterval(background); background = null; }
 
 /** Miniatura escolhida para a publicação (para a interface mostrar). */
 function thumbnailFile(id) {
@@ -1033,13 +1366,21 @@ function recoverInterrupted() {
   return { recovered: stuck.length };
 }
 
-/** Só para os testes: espera os envios deste processo terminarem. */
-const idle = async () => { while (uploads.size) await Promise.allSettled([...uploads.values()].map(j => j.promise)); };
+/** Só para os testes: espera os envios e as checagens deste processo terminarem. */
+const idle = async () => {
+  while (uploads.size || qualityJobs.size) await Promise.allSettled([...[...uploads.values()].map(j => j.promise), ...qualityJobs.values()]);
+};
+
+/* ══════════════ Desempenho (métricas do canal e retenção) ══════════════ */
+
+const analytics = require('./publishing-analytics')({ rootDir: ROOT_DIR, readState, findAccount, provider, tokenFor, fail, atomicWriteJsonSync });
 
 module.exports = {
   HUMAN, STATES, STATE_LABEL, ROOT_DIR, PROVIDERS, PublishError,
   overview, listAccounts, listSources, listPublications, getPublication, agenda, revision,
   saveClient, removeClient, startConnect, connectStatus, cancelConnect, disconnect,
-  defaultsFor, prepare, update, approve, reject, cancel, reschedule, refresh, markPublished, remove,
-  avatarFile, thumbnailFile, recoverInterrupted, fingerprintOf, idle
+  setAccountDefaults, listPlaylists, setSettings,
+  defaultsFor, prepare, update, approve, reject, cancel, reschedule, refresh, markPublished, remove, checkQuality,
+  channelPerformance: analytics.channelPerformance, videoPerformance: analytics.videoPerformance, retentionFor: analytics.retentionFor, PERIODS: analytics.PERIODS,
+  avatarFile, thumbnailFile, recoverInterrupted, startBackground, stopBackground, fingerprintOf, idle
 };

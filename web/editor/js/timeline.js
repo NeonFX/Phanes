@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import * as A from './actions.js';
 import { pause } from './player.js';
+import { openVideoInsights } from './publishing-insights.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -20,6 +21,8 @@ function loadHeadWidth() {
 const RULER_H = 24;
 const LANE_H = { video: 54, overlay: 46, text: 30, caption: 30, audio: 44 };
 const KF_ROW_H = 20;
+const RET_H = 40;
+const TL_RET_KEY = 'cs-editor-tl-retention';
 const KF_LABELS = { x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotation: 'Rotação', opacity: 'Opacidade', volume: 'Volume', 'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara L', 'mask.h': 'Máscara A', 'mask.feather': 'Suavização' };
 const TR_LETTER = { dissolve: 'D', fade: 'F', slideleft: 'S', slideright: 'S', slideup: 'S', slidedown: 'S', wipeleft: 'W', wiperight: 'W', wipeup: 'W', wipedown: 'W', zoom: 'Z', flash: 'L' };
 
@@ -27,6 +30,9 @@ let scrollEl, contentEl, headsInner, rulerCanvas, rulerEl, lanesEl, playheadEl, 
 const waveCache = new Map();
 const stripCache = new Map();
 let activeKf = null; // { clipId, prop, index }
+// retenção real do vídeo publicado a partir deste projeto (YouTube Analytics), quando a conta permite
+let retention = null, retentionProject = null, retentionAt = 0, retCanvas = null;
+let showRetention = (() => { try { return localStorage.getItem(TL_RET_KEY) !== '0'; } catch { return true; } })();
 let dragItem = null; // item arrastado da biblioteca
 export const setDragItem = item => { dragItem = item; };
 
@@ -195,6 +201,7 @@ function drawRuler() {
     g.fillStyle = '#eeb879';
     beats.forEach((t, i) => { if ((first + i) % every === 0) g.fillRect(Math.round(px(t) - scrollEl.scrollLeft), RULER_H - 4, 1, 4); }); // todas iguais: a grade não sabe qual batida abre o compasso
   }
+  drawRetention();
 }
 
 function clipElement(clip, track) {
@@ -236,6 +243,95 @@ function clipElement(clip, track) {
   return el;
 }
 
+/* ---------- Retenção do público (vídeo publicado) ---------- */
+
+const clock = t => { t = Math.max(0, t); return `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`; };
+const cssVar = (name, fallback) => { try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback; } catch { return fallback; } };
+const withAlpha = (color, a) => { const m = /^#([0-9a-f]{6})$/i.exec(color); if (!m) return color; const n = parseInt(m[1], 16); return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`; };
+
+/** Busca a curva do último vídeo enviado deste projeto. Sem vídeo, sem conta ou sem permissão: a faixa simplesmente não aparece. */
+async function loadRetention() {
+  const pid = state.projectId;
+  if (!pid) return;
+  retentionProject = pid; retentionAt = Date.now();
+  let next = null;
+  try { const r = await api('/publishing', { json: { action: 'retention', projectId: pid } }); next = r?.available && r.points?.length ? r : null; }
+  catch { next = null; }
+  if (pid !== state.projectId) return;
+  const changed = Boolean(next) !== Boolean(retention) || (next && (next.fetchedAt !== retention?.fetchedAt || next.timelineChanged !== retention?.timelineChanged));
+  retention = next;
+  if (changed) render(); else updateBar();
+}
+
+const retentionNear = t => retention.points.reduce((best, p) => (Math.abs(p.t - t) < Math.abs(best.t - t) ? p : best), retention.points[0]);
+const retentionBand = t => [...(retention.insights?.drops || []).map(d => ({ ...d, kind: 'drop' })), ...(retention.insights?.peaks || []).map(d => ({ ...d, kind: 'peak' }))].find(b => t >= b.at - 0.3 && t <= b.until + 0.3) || null;
+
+function retentionText(t) {
+  const p = retentionNear(t), band = retentionBand(t);
+  const parts = [clock(p.t), `${Math.round(p.watch * 100)}% assistindo`];
+  if (Number.isFinite(p.relative)) parts.push(p.relative >= 0.6 ? 'acima do típico' : p.relative <= 0.4 ? 'abaixo do típico' : 'na média');
+  if (band) parts.push(`${band.kind === 'drop' ? 'queda' : 'volta'} de ${Math.round(Math.abs(band.change) * 100)} pts${band.spoken ? ` · “${band.spoken}”` : ''}`);
+  return { p, text: parts.join(' · ') };
+}
+
+function retentionRow() {
+  const r = retention, changed = r.timelineChanged === true;
+  const avg = Number.isFinite(r.averageViewPercentage) ? ` · média de ${Math.round(r.averageViewPercentage)}% assistido` : '';
+  const title = `Retenção do vídeo publicado (${r.views || 0} visualizações${avg}): quanto do público ainda assiste em cada instante. Vermelho: onde saíram; verde: onde voltaram. Clique para ir ao ponto.${changed ? ' A timeline mudou depois do envio: os instantes podem não bater com o que está aqui.' : ''}`;
+  const head = h('div', { class: `th ret-h${changed ? ' changed' : ''}`, style: { height: `${RET_H}px` }, title },
+    h('span', { class: 'dot', style: { background: 'var(--cs-chart-1)' } }),
+    h('span', { class: 'nm' }, 'Retenção'),
+    changed ? h('span', { class: 'ret-warn', 'aria-label': 'A timeline mudou depois do envio', html: icon('alert', 12) }) : null,
+    r.accountId && r.videoId ? h('button', { class: 'ib', title: 'Desempenho do vídeo', 'aria-label': 'Desempenho do vídeo', html: icon('insight'), onclick: () => openVideoInsights({ accountId: r.accountId, videoId: r.videoId, title: r.title }) }) : null,
+    h('button', { class: 'ib', title: 'Ocultar a retenção', 'aria-label': 'Ocultar a retenção', html: icon('eyeoff'), onclick: () => toggleRetention(false) }));
+  retCanvas = h('canvas', { class: 'ret-canvas' });
+  const read = h('div', { class: 'ret-read', hidden: true });
+  const cursor = h('div', { class: 'ret-cursor', hidden: true });
+  const lane = h('div', { class: 'lane ret-lane', style: { height: `${RET_H}px` }, 'aria-label': 'Retenção do público' }, retCanvas, cursor, read);
+  lane.addEventListener('pointermove', ev => {
+    const { p, text } = retentionText(timeAt(ev.clientX));
+    read.textContent = text; read.hidden = false; cursor.hidden = false;
+    const x = px(p.t);
+    cursor.style.transform = `translateX(${x}px)`;
+    const room = scrollEl.scrollLeft + scrollEl.clientWidth - x;
+    read.style.left = `${x}px`;
+    read.classList.toggle('flip', room < read.offsetWidth + 24);
+  });
+  lane.addEventListener('pointerleave', () => { read.hidden = true; cursor.hidden = true; });
+  return [head, lane];
+}
+
+function drawRetention() {
+  if (!retention || !retCanvas?.isConnected) return;
+  const w = scrollEl.clientWidth, hgt = RET_H - 1, dpr = window.devicePixelRatio || 1;
+  retCanvas.width = w * dpr; retCanvas.height = hgt * dpr;
+  retCanvas.style.width = `${w}px`; retCanvas.style.height = `${hgt}px`; retCanvas.style.left = `${scrollEl.scrollLeft}px`;
+  const g = retCanvas.getContext('2d');
+  g.scale(dpr, dpr);
+  g.clearRect(0, 0, w, hgt);
+  const x0 = scrollEl.scrollLeft, X = t => px(t) - x0;
+  const pts = retention.points, top = Math.max(1, ...pts.map(p => p.watch));
+  const Y = v => hgt - 2 - (v / top) * (hgt - 6);
+  const series = cssVar('--cs-chart-1', '#3987e5');
+  for (const [list, color] of [[retention.insights?.drops, cssVar('--cs-danger', '#ec6b5f')], [retention.insights?.peaks, cssVar('--cs-ok', '#62c48b')]]) {
+    g.fillStyle = withAlpha(color, 0.16);
+    for (const b of list || []) g.fillRect(Math.round(X(b.at)), 0, Math.max(2, Math.round(X(b.until) - X(b.at))), hgt);
+  }
+  g.beginPath();
+  pts.forEach((p, i) => (i ? g.lineTo(X(p.t), Y(p.watch)) : g.moveTo(X(p.t), Y(p.watch))));
+  g.lineJoin = 'round'; g.lineCap = 'round'; g.lineWidth = 2; g.strokeStyle = series;
+  g.stroke();
+  g.lineTo(X(pts[pts.length - 1].t), hgt); g.lineTo(X(pts[0].t), hgt); g.closePath();
+  g.fillStyle = withAlpha(series, 0.18);
+  g.fill();
+}
+
+function toggleRetention(on = !showRetention) {
+  showRetention = on;
+  try { localStorage.setItem(TL_RET_KEY, on ? '1' : '0'); } catch {}
+  render();
+}
+
 function render() {
   const tl = state.timeline;
   if (!tl || !scrollEl) return;
@@ -243,6 +339,8 @@ function render() {
   contentEl.style.width = `${totalWidth()}px`;
   headsInner.replaceChildren();
   lanesEl.replaceChildren();
+  retCanvas = null;
+  if (retention && showRetention) { const [head, lane] = retentionRow(); headsInner.append(head); lanesEl.append(lane); }
 
   for (const track of tracks) {
     const hgt = laneHeight(track);
@@ -321,6 +419,7 @@ function updateBar() {
   const has = state.selection.size > 0;
   for (const k of ['del', 'ripple', 'dup']) barEls[k].disabled = !has;
   barEls.snap.classList.toggle('on', state.snap);
+  if (barEls.ret) { barEls.ret.hidden = !retention; barEls.ret.classList.toggle('on', showRetention); }
   barEls.kf.classList.toggle('on', Boolean(state.showKf));
   barEls.zoom.value = Math.log(state.zoom);
 }
@@ -394,6 +493,14 @@ function bindPointer() {
         drag = { type: 'scrub' };
         setPlayhead(snapFrame(tNow), { scrub: true });
       }
+      scrollEl.setPointerCapture(ev.pointerId);
+      return;
+    }
+
+    if (target.closest('.ret-lane')) { // a faixa de retenção funciona como a régua: clique leva o playhead ao ponto
+      pause();
+      drag = { type: 'scrub' };
+      setPlayhead(snapFrame(tNow), { scrub: true });
       scrollEl.setPointerCapture(ev.pointerId);
       return;
     }
@@ -874,11 +981,13 @@ export function mountTimeline(root) {
   barEls.kf = ib('keyframe', 'Mostrar/ocultar trilhas de keyframes do clipe selecionado', () => { state.showKf = !state.showKf; render(); });
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
   barEls.marker = ib('marker', 'Adicionar marcador (M)', A.addMarker);
+  barEls.ret = ib('insight', 'Retenção do público do vídeo publicado', () => toggleRetention());
+  barEls.ret.hidden = true;
   barEls.zoom = h('input', { type: 'range', class: 'zoom', min: Math.log(4), max: Math.log(600), step: 0.01, title: 'Zoom da timeline (Ctrl+roda do mouse)', oninput: e => setZoom(Math.exp(+e.target.value)) });
   const bar = h('div', { class: 'tl-bar' },
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, h('span', { class: 'sep' }),
-    barEls.kf, barEls.marker, barEls.snap,
+    barEls.kf, barEls.marker, barEls.snap, barEls.ret,
     h('span', { class: 'sp' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
@@ -953,7 +1062,10 @@ export function mountTimeline(root) {
   on('livechange', () => {});
   // ajusta o zoom ao abrir o projeto e quando a primeira mídia entra na timeline
   let hadMedia = false;
-  on('project', () => { waveCache.clear(); stripCache.clear(); state.zoom = 60; scrollEl.scrollLeft = 0; hadMedia = false; });
+  on('project', () => { waveCache.clear(); stripCache.clear(); state.zoom = 60; scrollEl.scrollLeft = 0; hadMedia = false; retention = null; retentionProject = null; });
+  // a curva muda devagar (a rede fecha os dias com atraso): busca ao abrir o projeto e ao voltar ao app depois de um tempo
+  on('timeline', () => { if (state.projectId && retentionProject !== state.projectId) loadRetention(); });
+  window.addEventListener('focus', () => { if (state.projectId && Date.now() - retentionAt > 20 * 60 * 1000) loadRetention(); });
   on('timeline', () => {
     const has = state.timeline.clips.some(c => c.mediaName);
     if (has && !hadMedia) setTimeout(zoomFit, 60);

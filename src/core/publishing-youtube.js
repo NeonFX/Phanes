@@ -5,7 +5,10 @@
  *   - OAuth 2.0 de app instalado: navegador do sistema, retorno em http://127.0.0.1:<porta> e PKCE (S256);
  *   - videos.insert com upload retomável (blocos múltiplos de 256 KB, retomada em 500/502/503/504, sessão expirada = 404);
  *   - agendamento nativo: status.publishAt com privacyStatus=private (o vídeo vira público sozinho na data);
- *   - thumbnails.set para a miniatura; videos.list para consultar; videos.update para tirar ou mudar o agendamento.
+ *   - thumbnails.set para a miniatura; videos.list para consultar; videos.update para tirar ou mudar o agendamento;
+ *   - captions.insert para a faixa de legendas (SRT), playlists.list e playlistItems.insert para as playlists;
+ *   - YouTube Analytics API (reports.query) para as métricas do canal e a curva de retenção de cada vídeo
+ *     (lida em 2026-11-18: não existem métricas de impressões nem de taxa de cliques da miniatura nessa API).
  *
  * Este módulo só fala com a rede. Quem guarda tokens, registra publicações e exige a aprovação é src/core/publishing.js.
  * Nenhum segredo sai daqui em mensagem de erro: todo texto vindo da rede passa por redact().
@@ -13,6 +16,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
 
 const ID = 'youtube';
 const CHUNK_UNIT = 256 * 1024;
@@ -26,7 +30,8 @@ const SCOPE = {
   upload: 'https://www.googleapis.com/auth/youtube.upload',
   readonly: 'https://www.googleapis.com/auth/youtube.readonly',
   manage: 'https://www.googleapis.com/auth/youtube.force-ssl',
-  full: 'https://www.googleapis.com/auth/youtube'
+  full: 'https://www.googleapis.com/auth/youtube',
+  analytics: 'https://www.googleapis.com/auth/yt-analytics.readonly'
 };
 
 const PRODUCTION = Object.freeze({
@@ -34,8 +39,12 @@ const PRODUCTION = Object.freeze({
   token: 'https://oauth2.googleapis.com/token',
   revoke: 'https://oauth2.googleapis.com/revoke',
   api: 'https://www.googleapis.com/youtube/v3',
-  upload: 'https://www.googleapis.com/upload/youtube/v3'
+  upload: 'https://www.googleapis.com/upload/youtube/v3',
+  analytics: 'https://youtubeanalytics.googleapis.com/v2'
 });
+/** Endereços sem os quais o servidor de teste não vale; os demais, se faltarem, apontam para lugar nenhum (nunca para o Google). */
+const SANDBOX_REQUIRED = ['auth', 'token', 'revoke', 'api', 'upload'];
+const NOWHERE = 'http://127.0.0.1:9/sem-endereco';
 
 const isLoopbackUrl = value => { try { const u = new URL(value); return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname); } catch { return false; } };
 
@@ -48,11 +57,11 @@ function settings() {
   if (raw) {
     try {
       const parsed = JSON.parse(raw), mine = parsed?.[ID];
-      if (mine && Object.keys(PRODUCTION).every(k => isLoopbackUrl(mine[k]))) {
+      if (mine && SANDBOX_REQUIRED.every(k => isLoopbackUrl(mine[k]))) {
         const t = parsed.tuning || {};
         const chunk = Number(t.chunkBytes);
         return {
-          endpoints: Object.fromEntries(Object.keys(PRODUCTION).map(k => [k, String(mine[k]).replace(/\/+$/, '')])),
+          endpoints: Object.fromEntries(Object.keys(PRODUCTION).map(k => [k, isLoopbackUrl(mine[k]) ? String(mine[k]).replace(/\/+$/, '') : NOWHERE])),
           sandbox: true,
           chunkBytes: Number.isFinite(chunk) && chunk >= CHUNK_UNIT && chunk % CHUNK_UNIT === 0 ? chunk : DEFAULT_CHUNK,
           retryBaseMs: Number.isFinite(Number(t.retryBaseMs)) ? Math.max(1, Number(t.retryBaseMs)) : 800
@@ -130,7 +139,7 @@ const FIELD_OF = { invalidTitle: 'title', invalidDescription: 'description', inv
 const FIELD_TEXT = { title: 'o título', description: 'a descrição', tags: 'as tags', categoryId: 'a categoria', publishAt: 'a data de publicação', metadata: 'os dados do vídeo' };
 
 /** Traduz uma resposta de erro da API em um erro com código estável e mensagem para o usuário. */
-function apiError(res, context = 'O YouTube') {
+function apiError(res, context = 'O YouTube', { analytics = false } = {}) {
   const err = res.json?.error;
   const first = Array.isArray(err?.errors) ? err.errors[0] : null;
   const reason = first?.reason || (typeof err === 'string' ? err : err?.status) || '';
@@ -144,9 +153,11 @@ function apiError(res, context = 'O YouTube') {
   if (reason === 'youtubeSignupRequired') return new PublishError('NO_CHANNEL', 'Esta conta Google ainda não tem um canal no YouTube. Crie o canal e conecte de novo.', { status: 409, reason });
   if (status === 401 || reason === 'authError' || reason === 'UNAUTHENTICATED') return new PublishError('TOKEN_EXPIRED', 'A conexão com o YouTube expirou ou foi revogada. Conecte a conta de novo.', { status: 401, reason });
   if (reason === 'forbiddenPrivacySetting') return new PublishError('INVALID_METADATA', 'O YouTube não aceitou essa visibilidade para este canal.', { field: 'privacy', reason });
-  if (reason === 'insufficientPermissions' || reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT') return new PublishError('PERMISSION_DENIED', 'A conta não deu a permissão necessária para isso. Conecte de novo e aceite todas as permissões pedidas.', { status: 403, reason });
+  if (reason === 'insufficientPermissions' || reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT') return new PublishError('PERMISSION_DENIED', analytics ? 'A conta não deu a permissão de ver as métricas do canal. Conecte de novo com “Ver o desempenho do canal” marcado.' : 'A conta não deu a permissão necessária para isso. Conecte de novo e aceite todas as permissões pedidas.', { status: 403, reason });
+  if (reason === 'playlistNotFound') return new PublishError('PLAYLIST_NOT_FOUND', 'A playlist não existe mais no canal.', { status: 404, reason });
   if (reason === 'videoNotFound' || status === 404) return new PublishError('REMOTE_NOT_FOUND', 'O vídeo não existe mais no YouTube.', { status: 404, reason });
-  if (reason === 'accessNotConfigured' || reason === 'SERVICE_DISABLED') return new PublishError('API_DISABLED', 'A YouTube Data API v3 não está ativada no seu projeto do Google Cloud. Ative em APIs e serviços › Biblioteca.', { status: 403, reason });
+  if (reason === 'accessNotConfigured' || reason === 'SERVICE_DISABLED') return new PublishError('API_DISABLED', `A ${analytics ? 'YouTube Analytics API' : 'YouTube Data API v3'} não está ativada no seu projeto do Google Cloud. Ative em APIs e serviços › Biblioteca.`, { status: 403, reason });
+  if (analytics && status === 403) return new PublishError('PERMISSION_DENIED', 'A conta não deu a permissão de ver as métricas do canal. Conecte de novo com “Ver o desempenho do canal” marcado.', { status: 403, reason });
   if (status === 403) return new PublishError('PERMISSION_DENIED', `${context} recusou a operação para esta conta${reason ? ` (${redact(reason)})` : ''}.`, { status: 403, reason });
   if (status >= 500) return new PublishError('PROVIDER_UNAVAILABLE', 'O YouTube está fora do ar ou instável. Tente de novo em alguns minutos.', { status: 503, retryable: true, reason });
   return new PublishError('PROVIDER_ERROR', `${context} recusou o pedido${reason ? ` (${redact(reason)})` : ` (HTTP ${status})`}.`, { status: 502, reason });
@@ -168,8 +179,8 @@ const form = data => new URLSearchParams(Object.entries(data).filter(([, v]) => 
 /* ══════════════ OAuth ══════════════ */
 
 const oauth = {
-  /** Permissões pedidas: enviar sempre; com manage, também alterar o agendamento pelo programa. */
-  scopes: ({ manage = true } = {}) => (manage ? [SCOPE.upload, SCOPE.manage] : [SCOPE.upload, SCOPE.readonly]),
+  /** Permissões pedidas: enviar sempre; com manage, também alterar o vídeo (data, legendas, playlists); com analytics, ler as métricas. */
+  scopes: ({ manage = true, analytics = true } = {}) => [SCOPE.upload, manage ? SCOPE.manage : SCOPE.readonly, ...(analytics ? [SCOPE.analytics] : [])],
   validateClient({ clientId }) {
     const id = String(clientId || '').trim();
     if (!id) throw new PublishError('CLIENT_INVALID', 'Informe o Client ID do seu cliente OAuth do Google.', { field: 'clientId' });
@@ -212,7 +223,7 @@ function tokenSet(json) {
 const capabilitiesOf = scopes => {
   const has = s => (scopes || []).includes(s);
   const all = has(SCOPE.manage) || has(SCOPE.full);
-  return { upload: all || has(SCOPE.upload), read: all || has(SCOPE.readonly), manage: all };
+  return { upload: all || has(SCOPE.upload), read: all || has(SCOPE.readonly), manage: all, analytics: has(SCOPE.analytics) };
 };
 
 /* ══════════════ Chamadas autenticadas ══════════════ */
@@ -313,9 +324,12 @@ function validate(pub, account) {
     else if (Number(m.thumbnail.bytes) > LIMITS.thumbnailBytes) err('THUMBNAIL_TOO_LARGE', 'thumbnail', 'A miniatura passa de 50 MB.');
     else if (Number(m.thumbnail.bytes) > LIMITS.thumbnailAdvisedBytes) warn('THUMBNAIL_HEAVY', 'thumbnail', 'O YouTube recomenda miniatura de até 2 MB.');
   }
+  if (m.captions?.enabled && !(Number(m.captions.cues) > 0)) err('CAPTIONS_EMPTY', 'captions', 'Não há legendas para enviar: o projeto não tem legendas nem transcrição. Desligue “Enviar legendas” ou escolha um arquivo SRT.');
   if (account) {
     const caps = capabilitiesOf(account.scopes);
     if (!caps.upload) err('PERMISSION_MISSING', 'account', 'Esta conta não deu permissão para enviar vídeos. Conecte de novo e aceite a permissão de envio.');
+    if (!caps.manage && (m.playlistIds || []).length) err('PERMISSION_MISSING', 'playlists', 'Esta conta foi conectada sem a permissão de alterar vídeos, e sem ela o programa não põe o vídeo em playlists. Conecte de novo ou tire as playlists.');
+    if (!caps.manage && m.captions?.enabled) err('PERMISSION_MISSING', 'captions', 'Esta conta foi conectada sem a permissão de alterar vídeos, e sem ela o programa não envia legendas. Conecte de novo ou desligue “Enviar legendas”.');
   }
   return { errors, warnings };
 }
@@ -477,23 +491,104 @@ async function send(pub, ctx) {
     warnings.push({ code: 'PRIVACY_OVERRIDDEN', field: 'privacy', message: remote.privacy === 'private' ? 'O YouTube manteve o vídeo como privado. Confira a visibilidade no YouTube Studio.' : `O YouTube definiu a visibilidade como “${remote.privacy}”.` });
   }
   if (pub.metadata.publishAt && !remote.publishAt) warnings.push({ code: 'SCHEDULE_MISSING', field: 'publishAt', message: 'O YouTube não confirmou a data agendada. Confira no YouTube Studio.' });
+  // Daqui em diante o vídeo já existe na rede: os complementos não obedecem mais ao "cancelar" (interromper agora deixaria
+  // um vídeo enviado marcado como cancelado) e a falha de um deles vira aviso, nunca falha do envio.
+  const after = { ...ctx, signal: undefined };
   if (pub.metadata.thumbnail?.path) {
-    try { await setThumbnail(ctx, remote.id, pub.metadata.thumbnail.path); remote.thumbnailSet = true; }
+    try { await setThumbnail(after, remote.id, pub.metadata.thumbnail.path); remote.thumbnailSet = true; }
     catch (err) {
-      if (err.code === 'CANCELED') throw err;
       warnings.push({ code: 'THUMBNAIL_FAILED', field: 'thumbnail', message: err.code === 'PERMISSION_DENIED' ? 'O vídeo foi enviado, mas o canal não pode usar miniatura personalizada (exige canal verificado).' : `O vídeo foi enviado, mas a miniatura não: ${err.message}` });
     }
   }
+  if (ctx.captions?.srt) {
+    try { await uploadCaption(after, remote.id, ctx.captions); remote.captionsSet = true; }
+    catch (err) { warnings.push({ code: 'CAPTIONS_FAILED', field: 'captions', message: `O vídeo foi enviado, mas as legendas não: ${err.message}` }); }
+  }
+  const added = [];
+  for (const playlistId of pub.metadata.playlistIds || []) {
+    try { await addToPlaylist(after, playlistId, remote.id); added.push(playlistId); }
+    catch (err) { warnings.push({ code: 'PLAYLIST_FAILED', field: 'playlists', message: `O vídeo foi enviado, mas não entrou em uma das playlists: ${err.message}` }); }
+  }
+  if (added.length) remote.playlistsAdded = added;
   return { remote, warnings };
 }
 
-/** Consulta o vídeo no YouTube. */
+const count = value => (Number.isFinite(Number(value)) ? Number(value) : null);
+/** Duração ISO 8601 da API (PT1H2M3S) em segundos. */
+const isoDuration = value => { const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(String(value || '')); return m ? (Number(m[1]) || 0) * 86400 + (Number(m[2]) || 0) * 3600 + (Number(m[3]) || 0) * 60 + (Number(m[4]) || 0) : null; };
+
+/** Consulta o vídeo no YouTube (estado e, de quebra, os números públicos). */
 async function check(pub, ctx) {
-  const res = await authed(ctx, `${settings().endpoints.api}/videos?${form({ part: 'status,processingDetails', id: pub.remote.id })}`, { timeoutMs: 30000 });
+  const res = await authed(ctx, `${settings().endpoints.api}/videos?${form({ part: 'status,processingDetails,statistics', id: pub.remote.id })}`, { timeoutMs: 30000 });
   if (res.status !== 200) throw apiError(res);
   const video = res.json?.items?.[0];
   if (!video) return { remote: { ...pub.remote, missing: true, checkedAt: new Date().toISOString() } };
-  return { remote: { ...pub.remote, ...remoteOf(video), thumbnailSet: pub.remote.thumbnailSet } };
+  const stats = video.statistics ? { views: count(video.statistics.viewCount), likes: count(video.statistics.likeCount), comments: count(video.statistics.commentCount) } : pub.remote.stats;
+  return { remote: { ...pub.remote, ...remoteOf(video), ...(stats ? { stats } : {}) } };
+}
+
+/* ══════════════ Legendas e playlists ══════════════ */
+
+/** Envia o SRT como faixa de legendas do vídeo (captions.insert, envio em duas partes: dados + arquivo). */
+async function uploadCaption(ctx, videoId, { srt, language, name = '' }) {
+  const boundary = `cs-${crypto.randomBytes(12).toString('hex')}`;
+  const meta = JSON.stringify({ snippet: { videoId, language, name, isDraft: false } });
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`, 'utf8'),
+    Buffer.from(String(srt), 'utf8'),
+    Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
+  ]);
+  const res = await authed(ctx, `${settings().endpoints.upload}/captions?${form({ uploadType: 'multipart', part: 'snippet' })}`, { method: 'POST', headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body, timeoutMs: 120000 });
+  if (res.status === 409) return { existed: true }; // uma nova tentativa de envio encontra a faixa que a anterior já criou
+  if (res.status !== 200 && res.status !== 201) throw apiError(res);
+  return { id: res.json?.id || null };
+}
+
+/** Playlists do canal (até 200), para o usuário escolher onde o vídeo entra. */
+async function listPlaylists(ctx) {
+  const out = [];
+  let pageToken;
+  for (let page = 0; page < 4; page++) {
+    const res = await authed(ctx, `${settings().endpoints.api}/playlists?${form({ part: 'snippet,status,contentDetails', mine: 'true', maxResults: 50, pageToken })}`, { timeoutMs: 30000 });
+    if (res.status !== 200) throw apiError(res);
+    for (const item of res.json?.items || []) out.push({ id: String(item.id), title: String(item.snippet?.title || 'Playlist').slice(0, 150), privacy: item.status?.privacyStatus || null, count: Number(item.contentDetails?.itemCount) || 0 });
+    pageToken = res.json?.nextPageToken;
+    if (!pageToken) break;
+  }
+  return out;
+}
+
+async function addToPlaylist(ctx, playlistId, videoId) {
+  const res = await authed(ctx, `${settings().endpoints.api}/playlistItems?${form({ part: 'snippet' })}`, { method: 'POST', headers: { 'content-type': 'application/json; charset=UTF-8' },
+    body: JSON.stringify({ snippet: { playlistId, resourceId: { kind: 'youtube#video', videoId } } }), timeoutMs: 30000 });
+  if (res.status !== 200 && res.status !== 201) throw apiError(res);
+}
+
+/* ══════════════ Métricas ══════════════ */
+
+/** Título, data, duração e números públicos de vários vídeos de uma vez (Map por id). */
+async function videoDetails(ctx, ids) {
+  const out = new Map(), list = [...new Set((ids || []).map(String).filter(Boolean))];
+  for (let i = 0; i < list.length; i += 50) {
+    const res = await authed(ctx, `${settings().endpoints.api}/videos?${form({ part: 'snippet,contentDetails,statistics,status', id: list.slice(i, i + 50).join(','), maxResults: 50 })}`, { timeoutMs: 30000 });
+    if (res.status !== 200) throw apiError(res);
+    for (const v of res.json?.items || []) {
+      out.set(String(v.id), { id: String(v.id), title: String(v.snippet?.title || '').slice(0, 200), publishedAt: v.snippet?.publishedAt || null, durationSeconds: isoDuration(v.contentDetails?.duration), privacy: v.status?.privacyStatus || null,
+        views: count(v.statistics?.viewCount), likes: count(v.statistics?.likeCount), comments: count(v.statistics?.commentCount) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Um relatório do YouTube Analytics (reports.query) do canal da conta. Devolve as linhas como objetos { coluna: valor }.
+ * metrics é lista; dimensions, filters e sort seguem a sintaxe da API (ex.: filters "video==ID").
+ */
+async function analyticsReport(ctx, { startDate, endDate, metrics, dimensions, filters, sort, maxResults } = {}) {
+  const res = await authed(ctx, `${settings().endpoints.analytics}/reports?${form({ ids: 'channel==MINE', startDate, endDate, metrics: (metrics || []).join(','), dimensions, filters, sort, maxResults })}`, { timeoutMs: 30000 });
+  if (res.status !== 200) throw apiError(res, 'O YouTube Analytics', { analytics: true });
+  const names = (res.json?.columnHeaders || []).map(h => String(h.name));
+  return (res.json?.rows || []).map(row => Object.fromEntries(names.map((name, i) => [name, row[i]])));
 }
 
 /**
@@ -512,7 +607,7 @@ async function setSchedule(pub, ctx, publishAt) {
   if (publishAt) status.publishAt = new Date(publishAt).toISOString();
   const res = await authed(ctx, `${s.endpoints.api}/videos?${form({ part: 'status' })}`, { method: 'PUT', headers: { 'content-type': 'application/json; charset=UTF-8' }, body: JSON.stringify({ id: pub.remote.id, status }), timeoutMs: 30000 });
   if (res.status !== 200) throw apiError(res);
-  return { remote: { ...pub.remote, ...remoteOf(res.json?.id ? res.json : { id: pub.remote.id, status }), thumbnailSet: pub.remote.thumbnailSet } };
+  return { remote: { ...pub.remote, ...remoteOf(res.json?.id ? res.json : { id: pub.remote.id, status }) } };
 }
 
 module.exports = {
@@ -527,9 +622,11 @@ module.exports = {
   categories: [['1', 'Filmes e animação'], ['2', 'Automóveis'], ['10', 'Música'], ['15', 'Animais'], ['17', 'Esportes'], ['19', 'Viagens e eventos'], ['20', 'Jogos'], ['22', 'Pessoas e blogs'], ['23', 'Comédia'], ['24', 'Entretenimento'], ['25', 'Notícias e política'], ['26', 'Instruções e estilo'], ['27', 'Educação'], ['28', 'Ciência e tecnologia'], ['29', 'Sem fins lucrativos e ativismo']],
   setup: {
     console: 'https://console.cloud.google.com/apis/credentials',
-    steps: ['Crie um projeto no Google Cloud e ative a YouTube Data API v3.', 'Configure a tela de consentimento OAuth (tipo Externo) e adicione sua conta como usuário de teste.', 'Crie uma credencial “ID do cliente OAuth” do tipo “App para computador”.', 'Cole aqui o Client ID e a chave do cliente que o Google mostra junto com ele.'],
-    notes: ['Em modo Teste, a autorização vale 7 dias; publique o app (Em produção) para não reconectar toda semana.', 'Cota padrão: 100 envios por dia.']
+    steps: ['Crie um projeto no Google Cloud e ative a YouTube Data API v3 e a YouTube Analytics API.', 'Configure a tela de consentimento OAuth (tipo Externo) e adicione sua conta como usuário de teste.', 'Crie uma credencial “ID do cliente OAuth” do tipo “App para computador”.', 'Cole aqui o Client ID e a chave do cliente que o Google mostra junto com ele.'],
+    notes: ['Em modo Teste, a autorização vale 7 dias; publique o app (Em produção) para não reconectar toda semana.', 'Cota padrão: 100 envios por dia. Cada faixa de legendas gasta 400 das 10.000 unidades diárias das outras chamadas.']
   },
+  /** Idiomas oferecidos para a faixa de legendas (códigos BCP-47 que o YouTube aceita). */
+  captionLanguages: [['pt-BR', 'Português (Brasil)'], ['pt-PT', 'Português (Portugal)'], ['en', 'Inglês'], ['es', 'Espanhol'], ['fr', 'Francês'], ['de', 'Alemão'], ['it', 'Italiano'], ['ja', 'Japonês'], ['ko', 'Coreano'], ['zh-Hans', 'Chinês simplificado'], ['hi', 'Hindi'], ['ar', 'Árabe'], ['ru', 'Russo']],
   /** Textos para copiar quando o envio é manual (sem conta conectada). */
   texts: pub => [
     { id: 'title', label: 'Título', value: String(pub.metadata?.title || '') },
@@ -537,5 +634,6 @@ module.exports = {
     { id: 'tags', label: 'Tags', value: (pub.metadata?.tags || []).join(', ') }
   ].filter(t => t.value),
   oauth, capabilitiesOf, describeAccount, fetchAvatar, validate, send, check, setSchedule,
+  listPlaylists, videoDetails, analyticsReport, SCOPE,
   settings, redact, PublishError, nextQuotaReset, chaptersInDescription, tagsLength
 };

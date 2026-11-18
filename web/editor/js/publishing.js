@@ -1,10 +1,11 @@
 // Publicação: contas das redes, publicações e o diálogo "Publicar". Tudo passa por /api/publishing, a rota do usuário:
 // é só por ela que se conecta uma conta e se aprova um envio. O agente usa a ferramenta MCP "publishing", que propõe e
 // consulta; o que ele propõe aparece aqui em poucos segundos, esperando a aprovação.
-import { h, put, api, apiUrl, toast, cleanUiErrorMessage, copyText, fmtBytes, fmtDur, desktopOpenExternal, desktopOpenPath, desktopPickPath } from './store.js';
+import { h, put, api, apiUrl, toast, cleanUiErrorMessage, copyText, fmtBytes, fmtDur, desktopOpenExternal, desktopOpenPath, desktopPickPath, isTauriDesktop, tauriInvoke } from './store.js';
 import { icon } from './icons.js';
-import { openModal, openMenu, hint, pillBar, iconEl, chip, ago } from './ui.js';
+import { openModal, openMenu, hint, pillBar, iconEl, chip, ago, moreButton } from './ui.js';
 import { openConfirmModal } from './home.js';
+import { insightsView, openVideoInsights, fmtCount } from './publishing-insights.js';
 
 const call = (action, args = {}) => api('/publishing', { json: { action, ...args } });
 export const loadPublishing = () => api('/publishing');
@@ -59,6 +60,32 @@ export const publishingAttention = data => (data?.publications || []).filter(p =
 /** Resumo da última mudança quando ela veio de um agente e ainda não foi mostrada (seenAt = a última já vista). */
 export const agentChange = (data, seenAt) => { const c = data?.lastChange; return c && isAgent(c.by) && c.summary && c.at !== seenAt ? c.summary : null; };
 
+/**
+ * Avisos do Windows: com o app em segundo plano (minimizado ou atrás de outra janela), em qualquer tela — inclusive no
+ * editor —, o que mudou nas publicações sem o usuário (um agente propôs, um agendado entrou no ar, um envio falhou)
+ * vira uma notificação do sistema. Desligável em Publicação › Preferências. Com o app em foco, só acompanha o estado,
+ * para não avisar depois o que o usuário já viu.
+ */
+const appAway = () => document.hidden || !document.hasFocus();
+(function desktopNotices() {
+  if (!isTauriDesktop()) return;
+  let seen = null, enabled = true;
+  const tick = async () => {
+    try {
+      const rev = await api('/organizer/revision');
+      if (!seen || rev.publishing !== seen.revision) {
+        const data = await loadPublishing();
+        enabled = data.settings?.notify !== false;
+        const note = seen ? agentChange(data, seen.at) : null;
+        if (note && enabled && appAway()) tauriInvoke('notify_user', { title: 'Publicação', body: note }).catch(() => {});
+        seen = { revision: data.revision, at: data.lastChange?.at };
+      }
+    } catch { /* servidor iniciando ou reiniciando: tenta de novo */ }
+    setTimeout(tick, document.hidden ? 8000 : 4000);
+  };
+  setTimeout(tick, 3000);
+})();
+
 /** Avisa quando as publicações mudam fora desta tela (agente pelo MCP, envio andando). Para sozinho ao sair da página. */
 function watcher(el, onChange) {
   let timer = null;
@@ -82,7 +109,7 @@ const setupHelp = network => () => h('div', { class: 'pb-steps' },
  * esta janela espera a volta. Nada aqui passa pelo agente.
  */
 export function openConnectDialog(network, { onDone, onChange } = {}) {
-  let step = 'client', connect = null, timer = null, closed = false, error = null, busy = false, manage = true;
+  let step = 'client', connect = null, timer = null, closed = false, error = null, busy = false, manage = true, metrics = true;
   const body = h('div', { class: 'pb' }), footer = h('div', { class: 'row', style: { width: '100%' } });
   const dlg = openModal({ title: `Conectar ${network.label}`, width: 'min(500px, 94vw)', body, footer, onClose: () => {
     closed = true; clearTimeout(timer);
@@ -106,7 +133,7 @@ export function openConnectDialog(network, { onDone, onChange } = {}) {
         network = { ...network, client: r.client };
         secretInput.value = '';
       }
-      connect = await call('connect-start', { provider: network.id, manage });
+      connect = await call('connect-start', { provider: network.id, manage, analytics: metrics });
       step = 'waiting'; busy = false; draw();
       desktopOpenExternal(connect.authUrl);
       poll();
@@ -149,8 +176,11 @@ export function openConnectDialog(network, { onDone, onChange } = {}) {
     put(body,
       h('label', { class: 'pn-field' }, h('span', { class: 'pb-label' }, 'Client ID', network.setup ? hint(setupHelp(network), 'Onde consigo isso') : null), idInput),
       h('label', { class: 'pn-field' }, h('span', {}, 'Chave do cliente'), secretInput),
-      h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: manage, onchange: e => { manage = e.target.checked; } }), h('span', {}, 'Cancelar e reagendar por aqui'),
-        hint('Com esta permissão o programa também tira ou muda a data de um vídeo que ele agendou. Sem ela, só envia; o resto fica no site da rede.', 'Permissão de gerenciar')),
+      h('div', { class: 'pb-checks' },
+        h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: manage, onchange: e => { manage = e.target.checked; } }), h('span', {}, 'Gerenciar os vídeos por aqui'),
+          hint('Com esta permissão o programa também envia as legendas, coloca o vídeo nas playlists e tira ou muda a data de um vídeo que ele agendou. Sem ela, só envia o vídeo; o resto fica no site da rede.', 'Permissão de gerenciar')),
+        h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: metrics, onchange: e => { metrics = e.target.checked; } }), h('span', {}, 'Ver o desempenho do canal'),
+          hint('Leitura das visualizações, do tempo assistido e da retenção dos seus vídeos, para a aba Desempenho e para a curva de retenção na timeline. Só leitura; os números ficam neste computador.', 'Permissão de métricas'))),
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error)) : null);
     put(footer, network.setup?.console ? btn('Google Cloud', () => desktopOpenExternal(network.setup.console), { cls: 'ghost', ic: 'external' }) : null,
       network.client?.configured && !network.connected ? btn('Esquecer', forget, { cls: 'ghost', ic: 'trash', disabled: busy }) : null, h('span', { class: 'sp' }),
@@ -159,6 +189,75 @@ export function openConnectDialog(network, { onDone, onChange } = {}) {
   draw();
   // o primeiro foco do diálogo cairia no "?" da ajuda; quem abre para conectar quer digitar
   setTimeout(() => { if (!closed && step === 'client') (idInput.value ? secretInput : idInput).focus(); }, 60);
+  return dlg;
+}
+
+/* ══════════════ Padrões do canal ══════════════ */
+
+/** Menu de playlists com marcação: fica aberto enquanto se escolhe (reabre no mesmo lugar a cada clique). */
+function openPlaylistMenu(x, y, { lists, chosen, toggle, refresh }) {
+  const all = lists();
+  openMenu(x, y, [
+    ...all.map(pl => ({ label: pl.title, icon: chosen().includes(pl.id) ? 'check' : '', kbd: pl.privacy && pl.privacy !== 'public' ? (PRIVACY[pl.privacy] || '').toLowerCase() : null,
+      action: () => { toggle(pl.id); openPlaylistMenu(x, y, { lists, chosen, toggle, refresh }); } })),
+    all.length ? '-' : { label: 'O canal ainda não tem playlists', disabled: true },
+    { label: 'Atualizar lista', icon: 'refresh', action: async () => { await refresh(); openPlaylistMenu(x, y, { lists, chosen, toggle, refresh }); } }
+  ]);
+}
+const playlistNames = (ids, lists) => ids.map(id => lists.find(pl => pl.id === id)?.title || 'Playlist');
+const langLabel = (network, code) => (network.captionLanguages || []).find(([id]) => id === code)?.[1] || code;
+
+/**
+ * O que entra sozinho em toda publicação nova desta conta (do usuário ou proposta por um agente): rodapé da descrição,
+ * tags fixas, categoria, visibilidade, horário, playlists e legendas. Sempre dá para mudar antes de enviar.
+ */
+export function openChannelDefaults(account, network, { onDone, onReconnect } = {}) {
+  const d = account.defaults || {}, manage = account.capabilities?.manage === true;
+  const form = { descriptionFooter: d.descriptionFooter || '', tags: (d.tags || []).join(', '), categoryId: d.categoryId || '', privacy: d.privacy || '', time: d.time || '',
+    playlistIds: [...(d.playlistIds || [])], captions: d.captions === true, captionLanguage: d.captionLanguage || '', notifySubscribers: d.notifySubscribers !== false };
+  let lists = account.playlists || [], busy = false, error = null, closed = false;
+  const body = h('div', { class: 'pb' }), footer = h('div', { class: 'row', style: { width: '100%' } });
+  const dlg = openModal({ title: 'Padrões do canal', width: 'min(560px, 94vw)', body, footer, onClose: () => { closed = true; } });
+  dlg.modal.classList.add('pb-modal');
+  const loadLists = async (refresh = false) => { try { const r = await call('playlists', { accountId: account.id, refresh }); lists = r.playlists || []; } catch (err) { fail(err); } if (!closed) draw(); };
+  const save = async () => {
+    if (busy) return;
+    busy = true; error = null; draw();
+    try {
+      const r = await call('account-defaults', { accountId: account.id, descriptionFooter: form.descriptionFooter, tags: splitTags(form.tags), categoryId: form.categoryId || null, privacy: form.privacy || null, time: form.time || null,
+        notifySubscribers: form.notifySubscribers, captionLanguage: form.captionLanguage || null, ...(manage ? { playlistIds: form.playlistIds, captions: form.captions } : {}) });
+      toast('Padrões do canal salvos'); dlg.close(); onDone?.(r.account);
+    } catch (err) { busy = false; error = { message: cleanUiErrorMessage(err), field: err.data?.field || null }; draw(); }
+  };
+  const select = (key, options, empty) => h('select', { class: 'field', onchange: e => { form[key] = e.target.value; } }, h('option', { value: '', selected: !form[key] }, empty), options.map(([value, label]) => h('option', { value, selected: value === form[key] }, label)));
+  function draw() {
+    if (closed) return;
+    const names = playlistNames(form.playlistIds, lists);
+    const pick = e => { const r = e.currentTarget.getBoundingClientRect(); openPlaylistMenu(r.left, r.bottom + 4, { lists: () => lists, chosen: () => form.playlistIds, refresh: () => loadLists(true),
+      toggle: pid => { form.playlistIds = form.playlistIds.includes(pid) ? form.playlistIds.filter(x => x !== pid) : [...form.playlistIds, pid]; draw(); } }); };
+    put(body,
+      h('div', { class: 'pb-head' }, netBadge(network.id), h('div', { class: 'grow' }, h('b', {}, account.title), h('span', {}, [account.handle, network.label].filter(Boolean).join(' · '))),
+        hint('Entram sozinhos em toda publicação nova desta conta, sua ou proposta por um agente. Dá para mudar em cada vídeo antes de enviar.', 'Padrões do canal')),
+      h('label', { class: `pn-field${error?.field === 'descriptionFooter' ? ' bad' : ''}` }, h('span', {}, 'Rodapé da descrição'),
+        h('textarea', { class: 'field', rows: 3, maxLength: 2000, value: form.descriptionFooter, placeholder: 'Links, redes e créditos que vão no fim de toda descrição', oninput: e => { form.descriptionFooter = e.target.value; } })),
+      h('label', { class: 'pn-field' }, h('span', {}, 'Tags fixas'), h('input', { type: 'text', class: 'field', value: form.tags, placeholder: 'separadas por vírgula', oninput: e => { form.tags = e.target.value; } })),
+      h('div', { class: 'pb-grid2' },
+        h('label', { class: 'pn-field' }, h('span', {}, 'Categoria'), select('categoryId', network.categories || [], 'Sem padrão')),
+        h('label', { class: 'pn-field' }, h('span', {}, 'Visibilidade'), select('privacy', network.privacyOptions.map(p => [p, PRIVACY[p] || p]), 'A última usada')),
+        h('label', { class: `pn-field${error?.field === 'time' ? ' bad' : ''}` }, h('span', {}, 'Horário de publicação'), h('input', { type: 'time', class: 'field', value: form.time, onchange: e => { form.time = e.target.value; } })),
+        h('label', { class: 'pn-field' }, h('span', {}, 'Idioma das legendas'), select('captionLanguage', network.captionLanguages || [], (network.captionLanguages || [])[0]?.[1] || 'Padrão'))),
+      manage ? h('div', { class: `pn-field${error?.field === 'playlists' ? ' bad' : ''}` }, h('span', {}, 'Playlists'),
+        h('div', { class: 'pb-picks' }, names.map(name => chip(name, '', { plain: true })), btn(names.length ? 'Mudar' : 'Escolher', pick, { cls: 'sm', ic: names.length ? null : 'plus' }))) : null,
+      h('div', { class: 'pb-checks' },
+        manage ? h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: form.captions, onchange: e => { form.captions = e.target.checked; } }), h('span', {}, 'Enviar as legendas do projeto'),
+          hint('Quando o projeto tem legendas, elas vão junto como faixa de legendas do vídeo (as que o espectador liga e desliga, e que a busca da rede lê).', 'Legendas')) : null,
+        h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: form.notifySubscribers, onchange: e => { form.notifySubscribers = e.target.checked; } }), h('span', {}, 'Notificar inscritos'))),
+      manage ? null : h('div', { class: 'pn-banner inline' }, h('span', { class: 'grow' }, 'Playlists e legendas pedem a permissão de gerenciar.'), onReconnect ? btn('Conectar de novo', () => { dlg.close(); onReconnect(); }, { cls: 'sm' }) : null),
+      error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error.message)) : null);
+    put(footer, h('span', { class: 'sp' }), btn('Cancelar', () => dlg.close(), { disabled: busy }), btn(busy ? 'Salvando…' : 'Salvar', save, { cls: 'primary', disabled: busy }));
+  }
+  draw();
+  if (manage && !account.playlistsAt) loadLists();
   return dlg;
 }
 
@@ -182,12 +281,24 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
   const account = () => over.accounts.find(a => a.id === form.accountId) || null;
   const tags = () => splitTags(form.tags);
   const publishAt = () => { if (!form.schedule || !form.date || !form.time) return null; const d = new Date(`${form.date}T${form.time}`); return Number.isNaN(d.getTime()) ? null : d.toISOString(); };
+  /** Legendas e playlists só existem no envio por uma conta conectada com a permissão de gerenciar. */
+  const canManage = () => account()?.capabilities?.manage === true && account()?.status !== 'expired';
+  /** De onde saem as legendas e quantas falas há: o arquivo que o usuário escolheu ou as do projeto. */
+  const capInfo = () => {
+    const kept = pub?.metadata.captions, d = defaults?.captions;
+    if (form.captionsPath) return { source: 'file', fileName: String(form.captionsPath).split(/[\\/]/).pop(), cues: null, available: true };
+    if (form.captionsPath !== null && kept?.source === 'file' && kept.fileName) return { source: 'file', fileName: kept.fileName, cues: kept.cues, available: true };
+    const cues = d?.cues ?? (kept?.source !== 'file' ? kept?.cues : 0) ?? 0;
+    return { source: 'project', cues, available: cues > 0 };
+  };
   const payload = () => {
-    const net = network();
+    const net = network(), manage = canManage();
     return { title: form.title, description: form.description, tags: tags(), categoryId: form.categoryId || null,
       ...(net.privacyOptions.includes(form.privacy) ? { privacy: form.schedule && net.privacyOptions.includes('public') ? 'public' : form.privacy } : {}),
       publishAt: publishAt(), madeForKids: form.madeForKids, syntheticMedia: form.syntheticMedia, notifySubscribers: form.notifySubscribers, cardId: form.cardId || null,
-      ...(form.thumbnailPath !== undefined ? { thumbnailPath: form.thumbnailPath } : {}) };
+      ...(form.thumbnailPath !== undefined ? { thumbnailPath: form.thumbnailPath } : {}),
+      ...(net.captionLanguages ? { playlistIds: manage ? form.playlistIds : [], captions: manage && form.captions && capInfo().available, ...(form.captionLanguage ? { captionLanguage: form.captionLanguage } : {}),
+        ...(manage && form.captionsPath !== undefined ? { captionsPath: form.captionsPath } : {}) } : {}) };
   };
   const sourceArgs = () => (form.filePath ? { filePath: form.filePath, ...(form.projectId ? { projectId: form.projectId } : {}) } : form.jobId ? { jobId: form.jobId } : form.projectId ? { projectId: form.projectId } : {});
   const snapshot = () => JSON.stringify([form.provider, form.accountId, form.jobId, form.filePath, payload()]);
@@ -200,8 +311,10 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
     return { provider: p.provider, accountId: p.account?.id || null, source: p.source, jobId: p.source?.jobId || null, filePath: null, projectId: p.projectId, cardId: p.cardId,
       title: p.metadata.title, description: p.metadata.description, tags: p.metadata.tags.join(', '), categoryId: p.metadata.categoryId || '', privacy: p.metadata.privacy || 'private',
       schedule: Boolean(at), date: at ? dayKey(at) : (p.suggestedDate || ''), time: at ? timeKey(at) : defaultTime(), fromCard: !at && Boolean(p.suggestedDate),
-      madeForKids: p.metadata.madeForKids, syntheticMedia: p.metadata.syntheticMedia, notifySubscribers: p.metadata.notifySubscribers, thumbnail: p.metadata.thumbnail, thumbnailPath: undefined };
+      madeForKids: p.metadata.madeForKids, syntheticMedia: p.metadata.syntheticMedia, notifySubscribers: p.metadata.notifySubscribers, thumbnail: p.metadata.thumbnail, thumbnailPath: undefined,
+      playlistIds: [...(p.metadata.playlistIds || [])], captions: p.metadata.captions?.enabled === true, captionLanguage: p.metadata.captions?.language || null, captionsPath: undefined };
   }
+  const defaultsArgs = (pid = form?.projectId, aid = form?.accountId) => ({ ...(pid ? { projectId: pid } : {}), ...(aid ? { accountId: aid } : {}) });
   /** Hora sugerida: a última que o usuário usou; sem histórico, a próxima hora cheia. */
   function defaultTime() {
     const last = lsGet('cs.publish.time', '');
@@ -212,8 +325,39 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
   function adopt(next, { keepForm = false } = {}) {
     pub = next;
     if (!keepForm || !form) form = formFrom(next);
-    else { form.source = next.source; form.thumbnail = next.metadata.thumbnail; form.thumbnailPath = undefined; form.filePath = null; form.jobId = next.source?.jobId || null; form.cardId = next.cardId; form.projectId = next.projectId; }
+    else { form.source = next.source; form.thumbnail = next.metadata.thumbnail; form.thumbnailPath = undefined; form.captionsPath = undefined; form.filePath = null; form.jobId = next.source?.jobId || null; form.cardId = next.cardId; form.projectId = next.projectId; }
     saved = snapshot();
+  }
+  /** A lista de playlists fica guardada com a conta; na primeira vez ela é lida da rede. */
+  async function loadPlaylists(refresh = false) {
+    const acc = account();
+    if (!acc || acc.capabilities?.manage !== true || (acc.playlistsAt && !refresh)) return;
+    try { const r = await call('playlists', { accountId: acc.id, refresh }); acc.playlists = r.playlists || []; acc.playlistsAt = r.fetchedAt || new Date().toISOString(); if (!closed) paintExtras(); }
+    catch (err) { if (refresh) fail(err); }
+  }
+  /** Trocou a conta (ou a rede): os padrões do canal acompanham, sem atropelar o que o usuário já escreveu. */
+  async function switchAccount(nextId) {
+    const before = defaults;
+    form.accountId = nextId || null;
+    form.playlistIds = []; // playlists são de cada canal
+    const next = await call('defaults', defaultsArgs()).catch(() => null);
+    if (next) {
+      if (!form.description.trim() || form.description === (before?.description || '')) form.description = next.description;
+      if (!form.tags.trim() || form.tags === (before?.tags || []).join(', ')) form.tags = (next.tags || []).join(', ');
+      form.playlistIds = [...(next.playlistIds || [])];
+      if (!pub) {
+        form.categoryId = next.categoryId || '';
+        if (next.privacy && network().privacyOptions.includes(next.privacy)) form.privacy = next.privacy;
+        if (next.time) form.time = next.time;
+        form.notifySubscribers = next.notifySubscribers !== false;
+        form.captions = next.captions?.enabled === true;
+        form.captionLanguage = next.captions?.language || null;
+      }
+      defaults = next;
+    }
+    if (closed) return;
+    render();
+    loadPlaylists();
   }
 
   async function init() {
@@ -223,20 +367,28 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       if (id) {
         const r = await call('get', { id });
         adopt(r.publication);
+        // o que o projeto tem para enviar como legenda (a publicação só guarda o que já foi escolhido)
+        if (EDITABLE.includes(pub.state) && !pub.remote?.id) defaults = await call('defaults', defaultsArgs()).catch(() => null);
       } else {
-        const [src, def] = await Promise.all([call('sources', projectId ? { projectId } : {}).catch(() => ({ sources: [] })), projectId ? call('defaults', { projectId }).catch(() => null) : null]);
+        const net = over.networks.find(n => n.mode === 'api' && accountsOf(n.id).length) || over.networks[0];
+        const accountId = accountsOf(net.id)[0]?.id || null;
+        const src = await call('sources', projectId ? { projectId } : {}).catch(() => ({ sources: [] }));
         sources = src.sources || [];
         const picked = sources.find(s => s.jobId === jobId) || (jobId ? null : sources[0]) || null;
-        if (!projectId && picked) defaults = await call('defaults', { projectId: picked.projectId }).catch(() => null); else defaults = def;
-        const net = over.networks.find(n => n.mode === 'api' && accountsOf(n.id).length) || over.networks[0];
+        const pid = picked?.projectId || projectId || null;
+        // textos do projeto com os padrões do canal por cima (rodapé, tags fixas, categoria, visibilidade, horário, playlists, legendas)
+        defaults = pid || accountId ? await call('defaults', defaultsArgs(pid, accountId)).catch(() => null) : null;
         const day = date || defaults?.card?.due || '', future = day && day >= dayKey(new Date());
-        form = { provider: net.id, accountId: accountsOf(net.id)[0]?.id || null, source: picked || (jobId ? { jobId, fileName: 'Exportação concluída', bytes: 0 } : null), jobId: picked?.jobId || jobId || null, filePath: null, projectId: picked?.projectId || projectId || null, cardId: cardId || defaults?.card?.id || null,
-          title: defaults?.title || '', description: defaults?.description || '', tags: (defaults?.tags || []).join(', '), categoryId: '', privacy: lsGet('cs.publish.privacy', 'private'),
-          schedule: Boolean(future), date: future ? day : '', time: defaultTime(), fromCard: Boolean(future),
-          madeForKids: false, syntheticMedia: false, notifySubscribers: true, thumbnail: null, thumbnailPath: undefined };
+        form = { provider: net.id, accountId, source: picked || (jobId ? { jobId, fileName: 'Exportação concluída', bytes: 0 } : null), jobId: picked?.jobId || jobId || null, filePath: null, projectId: pid, cardId: cardId || defaults?.card?.id || null,
+          title: defaults?.title || '', description: defaults?.description || '', tags: (defaults?.tags || []).join(', '), categoryId: defaults?.categoryId || '',
+          privacy: defaults?.privacy && net.privacyOptions.includes(defaults.privacy) ? defaults.privacy : lsGet('cs.publish.privacy', 'private'),
+          schedule: Boolean(future), date: future ? day : '', time: defaults?.time || defaultTime(), fromCard: Boolean(future),
+          madeForKids: false, syntheticMedia: false, notifySubscribers: defaults ? defaults.notifySubscribers !== false : true, thumbnail: null, thumbnailPath: undefined,
+          playlistIds: [...(defaults?.playlistIds || [])], captions: defaults?.captions?.enabled === true, captionLanguage: defaults?.captions?.language || null, captionsPath: undefined };
       }
       render();
       tick();
+      loadPlaylists();
     } catch (err) {
       put(body, h('div', { class: 'pg-empty' }, h('span', {}, cleanUiErrorMessage(err)), btn('Fechar', () => dlg.close(), { cls: 'sm' })));
     }
@@ -259,12 +411,16 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
             if (changed && !busy) {
               const typing = EDITABLE.includes(fresh.publication.state) && dirty();
               if (!typing) { adopt(fresh.publication); render(); }
+            } else if (!busy && JSON.stringify(fresh.publication.quality) !== JSON.stringify(pub.quality)) {
+              // a checagem terminou: só a linha dela muda, sem mexer no que está sendo digitado
+              pub.quality = fresh.publication.quality;
+              paintExtras();
             }
           }
         }
       } catch { /* servidor ocupado: tenta de novo */ }
       tick();
-    }, pub?.state === 'uploading' ? 1000 : 2500);
+    }, pub?.state === 'uploading' || pub?.quality?.status === 'running' ? 1000 : 2500);
   }
 
   async function persist() {
@@ -302,6 +458,14 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
     tick();
   });
   const act = (name, fn, done) => run(name, async () => { const r = await fn(); if (r?.publication) { seenRevision = r.revision ?? seenRevision; adopt(r.publication); } if (done) toast(typeof done === 'function' ? done(r) : done); });
+  /** Checa o arquivo que vai ser enviado. O resultado fica guardado na publicação; a tela acompanha até terminar. */
+  const checkQuality = () => run('quality', async () => {
+    if (dirty()) await persist();
+    const r = await call('quality', { id: pub.id });
+    pub.quality = r.publication.quality;
+    tick();
+  });
+  let paintExtras = () => {};
 
   /* ── partes do formulário ── */
   function sourceStrip({ readOnly = false } = {}) {
@@ -319,15 +483,16 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       form.jobId = src.jobId; form.filePath = null; form.source = src; form.projectId = src.projectId;
       if (otherProject) {
         // outro projeto: os textos sugeridos acompanham, mas só nos campos que o usuário ainda não mexeu
-        const before = defaults, next = await call('defaults', { projectId: src.projectId }).catch(() => null);
+        const before = defaults, next = await call('defaults', defaultsArgs(src.projectId)).catch(() => null);
         if (next) {
           if (!form.title || form.title === (before?.title || '')) form.title = next.title;
           if (!form.description || form.description === (before?.description || '')) form.description = next.description;
           if (!form.tags || form.tags === (before?.tags || []).join(', ')) form.tags = (next.tags || []).join(', ');
-          if (!pub) form.cardId = next.card?.id || null;
+          if (!pub) { form.cardId = next.card?.id || null; form.captions = next.captions?.enabled === true; }
           defaults = next;
         }
       }
+      if (form.captionsPath === undefined && !capInfo().available) form.captions = false;
       render();
     };
     const change = async e => {
@@ -365,16 +530,15 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
 
     // onde
     const netPick = h('div', { class: 'seg pb-nets', role: 'group', 'aria-label': 'Rede' }, over.networks.map(n => h('button', { type: 'button', class: `seg-btn${n.id === form.provider ? ' on' : ''}`, 'aria-pressed': String(n.id === form.provider),
-      onclick: () => { if (n.id === form.provider) return; form.provider = n.id; form.accountId = accountsOf(n.id)[0]?.id || null; form.categoryId = ''; if (!n.privacyOptions.includes(form.privacy)) form.privacy = n.privacyOptions[0]; render(); } }, netBadge(n.id, true), n.label)));
+      onclick: () => { if (n.id === form.provider) return; form.provider = n.id; form.categoryId = ''; if (!n.privacyOptions.includes(form.privacy)) form.privacy = n.privacyOptions[0]; switchAccount(accountsOf(n.id)[0]?.id || null); } }, netBadge(n.id, true), n.label)));
     const list = accountsOf(net.id);
+    const reconnect = () => openConnectDialog(net, { onDone: async a => { over = await loadPublishing(); switchAccount(a.id); } });
     let who;
     if (net.mode !== 'api') who = h('div', { class: 'pb-who' }, chip('Envio manual', '', { plain: true }), net.note ? hint(net.note, net.label) : null);
-    else if (acc?.status === 'expired') who = h('div', { class: 'pb-who' }, chip(`${acc.title} · expirada`, 'warn'),
-      btn('Reconectar', () => openConnectDialog(net, { onDone: async a => { over = await loadPublishing(); form.accountId = a.id; render(); } }), { cls: 'sm' }));
-    else if (!list.length) who = h('div', { class: 'pb-who' }, chip('Sem conta · envio manual', '', { plain: true }),
-      btn('Conectar', () => openConnectDialog(net, { onDone: async a => { over = await loadPublishing(); form.accountId = a.id; render(); } }), { cls: 'sm' }));
+    else if (acc?.status === 'expired') who = h('div', { class: 'pb-who' }, chip(`${acc.title} · expirada`, 'warn'), btn('Reconectar', reconnect, { cls: 'sm' }));
+    else if (!list.length) who = h('div', { class: 'pb-who' }, chip('Sem conta · envio manual', '', { plain: true }), btn('Conectar', reconnect, { cls: 'sm' }));
     else who = h('div', { class: 'pb-who' },
-      h('select', { class: 'field', 'aria-label': 'Conta', onchange: e => { form.accountId = e.target.value || null; render(); } },
+      h('select', { class: 'field', 'aria-label': 'Conta', onchange: e => switchAccount(e.target.value || null) },
         list.map(a => h('option', { value: a.id, selected: a.id === form.accountId }, a.handle ? `${a.title} · ${a.handle}` : a.title)),
         h('option', { value: '', selected: !form.accountId }, 'Sem conta · envio manual')));
 
@@ -402,6 +566,62 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
         h('div', { class: 'grow' }, h('b', {}, thumbName || 'Automática'), h('span', {}, thumbName ? 'JPG ou PNG' : 'O YouTube escolhe um quadro')),
         thumbName ? btn('', () => { form.thumbnailPath = null; form.thumbnail = null; render(); }, { cls: 'icon ghost', ic: 'x', title: 'Remover a miniatura' }) : btn('Escolher', pickThumb, { cls: 'sm' }))) : null;
 
+    // o que vai junto com o vídeo (playlists e legendas, pela conta) e a checagem do arquivo
+    const extraRow = (ic, label, status, actions, { cls = '', below = null } = {}) => h('div', { class: `row-item pb-extra${cls ? ` ${cls}` : ''}` },
+      h('span', { class: 'pb-extra-ic', html: icon(ic, 15) }), h('div', { class: 'grow' }, h('b', {}, label), h('span', {}, status), below), actions);
+    const repaint = () => { paintExtras(); paintFooter(); };
+    const playlistRow = () => {
+      const names = playlistNames(form.playlistIds, account()?.playlists || []);
+      const pick = e => { const r = e.currentTarget.getBoundingClientRect(); openPlaylistMenu(r.left, r.bottom + 4, { lists: () => account()?.playlists || [], chosen: () => form.playlistIds, refresh: () => loadPlaylists(true),
+        toggle: pid => { form.playlistIds = form.playlistIds.includes(pid) ? form.playlistIds.filter(x => x !== pid) : [...form.playlistIds, pid]; repaint(); } }); };
+      return extraRow('layers', 'Playlists', names.length ? names.join(', ') : 'Nenhuma', btn(names.length ? 'Mudar' : 'Escolher', pick, { cls: 'ghost sm' }), { cls: error?.field === 'playlists' ? 'bad' : '' });
+    };
+    const captionRow = () => {
+      const info = capInfo(), on = form.captions && info.available, lang = form.captionLanguage || net.captionLanguages[0][0];
+      const what = info.source === 'file' ? info.fileName : info.available ? `${info.cues} ${info.cues === 1 ? 'fala' : 'falas'} do projeto` : 'O projeto não tem legendas';
+      const pickFile = async () => {
+        const chosen = await desktopPickPath({ mode: 'file', title: 'Escolher o arquivo de legendas', filters: [['Legendas', ['srt']]] }).catch(() => null);
+        if (!chosen) return;
+        form.captionsPath = chosen; form.captions = true; repaint();
+      };
+      const menu = () => [
+        ...net.captionLanguages.map(([code, name]) => ({ label: name, icon: code === lang ? 'check' : '', action: () => { form.captionLanguage = code; repaint(); } })),
+        '-',
+        { label: 'Usar um arquivo SRT…', icon: 'folder', action: pickFile },
+        info.source === 'file' ? { label: 'Voltar às legendas do projeto', icon: 'reset', action: () => { form.captionsPath = null; if (!capInfo().available) form.captions = false; repaint(); } } : null
+      ];
+      return extraRow('captions', 'Legendas', on ? `${what} · ${langLabel(net, lang)}` : what,
+        [h('input', { type: 'checkbox', class: 'pb-switch', role: 'switch', 'aria-label': 'Enviar legendas', title: 'Enviar legendas', checked: on, disabled: !info.available, onchange: e => { form.captions = e.target.checked; repaint(); } }),
+          moreButton(menu, { label: 'Idioma e arquivo das legendas' })],
+        { cls: error?.field === 'captions' ? 'bad' : '' });
+    };
+    const qualityRow = () => {
+      if (!form.jobId || form.filePath) return null; // arquivo avulso: não há exportação do programa para conferir
+      const q = pub && (pub.source?.jobId || null) === form.jobId ? pub.quality : null;
+      const running = busy === 'quality' || q?.status === 'running';
+      let status = 'Volume, silêncios, tela preta e duração', tone = '', below = null;
+      if (running) status = 'Checando o arquivo…';
+      else if (q?.status === 'failed') { status = q.message || 'Não foi possível checar o arquivo.'; tone = 'warn'; }
+      else if (q?.status === 'done') {
+        const count = (n, one, many) => (n ? `${n} ${n === 1 ? one : many}` : null);
+        const found = [count(q.errors, 'problema', 'problemas'), count(q.warnings, 'aviso', 'avisos')].filter(Boolean);
+        status = found.length ? found.join(' · ') : ['Sem problemas', Number.isFinite(q.loudness) ? `${q.loudness.toFixed(1).replace('.', ',')} LUFS` : null].filter(Boolean).join(' · ');
+        tone = q.errors ? 'danger' : q.warnings ? 'warn' : 'ok';
+        below = found.length ? h('ul', { class: 'pb-findings' }, q.issues.map(i => h('li', { class: i.severity }, Number.isFinite(i.at) ? h('code', {}, fmtDur(i.at)) : null, h('span', {}, i.message)))) : null;
+      }
+      return extraRow('checklist', 'Checagem', status, btn(running ? 'Checando…' : q?.status === 'done' ? 'Checar de novo' : 'Checar', checkQuality, { cls: 'ghost sm', disabled: Boolean(busy) || running }), { cls: tone, below });
+    };
+    const extras = h('div', { class: 'row-list dense pb-extras' });
+    paintExtras = () => {
+      if (!extras.isConnected && extras.childElementCount) return; // o formulário foi redesenhado: esta lista já não está na tela
+      const manage = canManage(), viaAccount = Boolean(account()) && Boolean(net.captionLanguages);
+      const rows = [viaAccount && manage ? playlistRow() : null, viaAccount && manage ? captionRow() : null,
+        viaAccount && !manage ? extraRow('lock', 'Playlists e legendas', 'Pedem a permissão de gerenciar', btn('Conectar de novo', reconnect, { cls: 'ghost sm' })) : null, qualityRow()].filter(Boolean);
+      put(extras, rows);
+      extras.hidden = !rows.length;
+    };
+    paintExtras();
+
     // quando
     const scheduling = net.nativeScheduling && direct;
     const whenSeg = h('div', { class: 'seg pb-when', role: 'group', 'aria-label': 'Quando' },
@@ -428,7 +648,8 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
           toggle('madeForKids', 'Feito para crianças', 'A rede exige esta declaração. Marque só se o vídeo for dirigido a crianças: comentários e outros recursos ficam desligados.'),
           toggle('syntheticMedia', 'Conteúdo alterado ou sintético', 'Declare quando o vídeo mostra, de forma realista, algo que não aconteceu (voz ou imagem geradas ou alteradas).')))) : null;
 
-    const issues = [...(error ? [{ tone: 'danger', message: error.message }] : check.errors.map(e => ({ tone: 'danger', message: e.message }))), ...check.warnings.map(w => ({ tone: 'warn', message: w.message }))];
+    // o que a checagem achou já está na linha dela
+    const issues = [...(error ? [{ tone: 'danger', message: error.message }] : check.errors.map(e => ({ tone: 'danger', message: e.message }))), ...check.warnings.filter(w => w.code !== 'QUALITY_ERRORS').map(w => ({ tone: 'warn', message: w.message }))];
     put(body,
       agent ? h('div', { class: 'pn-banner inline pb-proposal' }, iconEl('agent', 15), h('span', { class: 'grow' }, h('b', {}, pub.approval.requestedBy), ` propôs esta publicação · ${ago(pub.approval.requestedAt)}`)) : null,
       pub?.state === 'failed' && pub.error && !error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, pub.error.message,
@@ -439,6 +660,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       labeled(net.mode === 'api' ? 'Descrição' : 'Legenda', description, { count: descCount, field: 'description' }),
       labeled(net.mode === 'api' ? 'Tags' : 'Hashtags', tagInput, { count: tagCount, field: 'tags' }),
       thumb,
+      extras,
       h('div', { class: 'pn-field' }, h('span', {}, 'Quando'), h('div', { class: 'pb-when-row' }, whenSeg, whenFields)),
       more,
       issues.length ? h('div', { class: 'pb-issues' }, issues.map(i => h('div', { class: `pn-banner ${i.tone}`, role: i.tone === 'danger' ? 'alert' : null }, h('div', { class: 'grow' }, i.message)))) : null);
@@ -491,7 +713,13 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
     const links = h('div', { class: 'row pb-links' },
       remote.url ? btn(`Abrir no ${pub.providerLabel}`, () => desktopOpenExternal(remote.url), { ic: 'external' }) : null,
       remote.studioUrl ? btn('Abrir no Studio', () => desktopOpenExternal(remote.studioUrl), { ic: 'external' }) : null,
+      remote.id && acc?.capabilities?.analytics && pub.state === 'published' && !pub.unconfirmed ? btn('Desempenho', () => openVideoInsights({ accountId: acc.id, videoId: remote.id, title: pubTitle(pub) }), { ic: 'insight' }) : null,
       remote.url ? btn('Copiar link', () => copyText(remote.url, 'Link copiado'), { cls: 'ghost', ic: 'copy' }) : null);
+    // o que foi junto com o vídeo e, depois de publicado, os números que a rede informa
+    const plural = (n, one, many) => `${fmtCount(n)} ${n === 1 ? one : many}`;
+    const facts = [remote.stats && Number.isFinite(remote.stats.views) && pub.state === 'published' ? plural(remote.stats.views, 'visualização', 'visualizações') : null,
+      remote.stats && Number.isFinite(remote.stats.likes) && remote.stats.likes > 0 ? plural(remote.stats.likes, 'curtida', 'curtidas') : null,
+      remote.thumbnailSet ? 'miniatura enviada' : null, remote.captionsSet ? 'legendas enviadas' : null, remote.playlistsAdded ? plural(remote.playlistsAdded, 'playlist', 'playlists') : null].filter(Boolean);
     let main = null;
     if (pub.state === 'uploading') {
       const up = pub.upload || { percent: 0, bytesSent: 0, bytesTotal: pub.source?.bytes || 0 };
@@ -514,7 +742,9 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
     }
     put(body,
       h('div', { class: 'pb-head' }, netBadge(pub.provider), h('div', { class: 'grow' }, h('b', {}, pubTitle(pub)), h('span', {}, [pub.providerLabel, pub.account?.title, pub.cardTitle ? `cartão “${pub.cardTitle}”` : null].filter(Boolean).join(' · '))), stateChip(pub)),
-      main, links,
+      main,
+      facts.length ? h('div', { class: 'pb-facts' }, facts.map(f => chip(f, '', { plain: true }))) : null,
+      links,
       (pub.warnings || []).map(w => h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, w.message))),
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error.message)) : null);
     const cancelIt = pub.state === 'uploading'
@@ -555,15 +785,39 @@ const FILTERS = [
 
 export function publishingPage({ go, onAttention } = {}) {
   let data = null, loadError = null, filter = lsGet('cs.publish.filter', 'all'), revision = -1, synced = false;
+  let view = lsGet('cs.publish.view', 'list') === 'insights' ? 'insights' : 'list';
   const notices = h('div', { class: 'pg-notices' });
   const accountsHost = h('div', {}), connectHost = h('span', {}), listHost = h('div', {}), pillsHost = h('div', { class: 'pg-filter' });
+  const insights = insightsView({ onConnect: net => connect(net) });
+  const viewBtn = (id, ic, label) => h('button', { type: 'button', class: 'seg-btn', dataset: { view: id }, onclick: () => { if (view === id) return; view = id; lsSet('cs.publish.view', id); paintView(); } }, iconEl(ic, 13), label);
+  const viewSeg = h('div', { class: 'seg kb-view', role: 'group', 'aria-label': 'O que ver' }, viewBtn('list', 'send', 'Publicações'), viewBtn('insights', 'insight', 'Desempenho'));
+  const prefsBtn = h('button', { type: 'button', class: 'btn icon ghost', title: 'Preferências', 'aria-label': 'Preferências da publicação', html: icon('gear', 15), onclick: e => openPrefs(e.currentTarget) });
+  const listBody = h('div', { class: 'pg-body' },
+    h('section', { class: 'pg-sec' }, h('div', { class: 'pg-sec-head' }, h('h2', {}, 'Contas'), h('span', { class: 'sp' }), connectHost), accountsHost),
+    h('section', { class: 'pg-sec' }, h('div', { class: 'pg-sec-head' }, h('h2', {}, 'Publicações')), pillsHost, listHost));
+  insights.el.classList.add('pg-body');
   const el = h('div', { class: 'pg pg-publish' },
-    h('header', { class: 'pg-head' }, h('h1', {}, 'Publicação'), hint(HELP, 'Publicação'), h('span', { class: 'sp' }),
-      h('div', { class: 'pg-tools' }, btn('Publicar vídeo', () => openPublishDialog({ onChange: load }), { cls: 'primary', ic: 'send' }))),
-    notices,
-    h('div', { class: 'pg-body' },
-      h('section', { class: 'pg-sec' }, h('div', { class: 'pg-sec-head' }, h('h2', {}, 'Contas'), h('span', { class: 'sp' }), connectHost), accountsHost),
-      h('section', { class: 'pg-sec' }, h('div', { class: 'pg-sec-head' }, h('h2', {}, 'Publicações')), pillsHost, listHost)));
+    h('header', { class: 'pg-head' }, h('h1', {}, 'Publicação'), hint(HELP, 'Publicação'), viewSeg, h('span', { class: 'sp' }),
+      h('div', { class: 'pg-tools' }, prefsBtn, btn('Publicar vídeo', () => openPublishDialog({ onChange: load }), { cls: 'primary', ic: 'send' }))),
+    notices, listBody, insights.el);
+
+  function paintView() {
+    for (const b of viewSeg.querySelectorAll('.seg-btn')) { const on = b.dataset.view === view; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+    listBody.hidden = view !== 'list';
+    insights.el.hidden = view !== 'insights';
+    if (view === 'insights' && data) insights.setData(data);
+  }
+  paintView();
+
+  /** Preferências da área: o cartão do Quadro segue a data da publicação; avisos do Windows quando o app está em segundo plano. */
+  function openPrefs(anchor) {
+    const s = data?.settings || {}, r = anchor.getBoundingClientRect();
+    const set = async (patch, done) => { try { await call('settings', patch); toast(done); load(); } catch (err) { fail(err); } };
+    openMenu(r.left, r.bottom + 4, [
+      { label: 'Cartão acompanha a publicação', icon: s.followCard !== false ? 'check' : '', action: () => set({ followCard: s.followCard === false }, s.followCard === false ? 'O cartão vai seguir a data e o estado da publicação' : 'O cartão fica como está') },
+      isTauriDesktop() ? { label: 'Avisos do Windows', icon: s.notify !== false ? 'check' : '', action: () => set({ notify: s.notify === false }, s.notify === false ? 'Avisos do Windows ligados' : 'Avisos do Windows desligados') } : null
+    ]);
+  }
 
   const connect = net => openConnectDialog(net, { onDone: load, onChange: () => load() });
   const disconnect = a => openConfirmModal({ title: `Desconectar “${a.title}”?`, message: `O acesso é revogado no ${a.providerLabel} e apagado deste computador. Os vídeos já enviados continuam na conta.`, danger: true, confirmLabel: 'Desconectar',
@@ -583,12 +837,14 @@ export function publishingPage({ go, onAttention } = {}) {
         const avatar = a.hasAvatar ? h('img', { class: 'pb-avatar', alt: '', src: `${apiUrl(`/publishing/avatar?account=${encodeURIComponent(a.id)}`)}&v=${encodeURIComponent(a.connectedAt || '')}` }) : h('span', { class: 'pb-avatar' }, (a.title || '?').charAt(0).toUpperCase());
         rows.push(h('div', { class: 'row-item' }, h('span', { class: 'pb-avatar-wrap' }, avatar, netBadge(net.id, true)),
           h('div', { class: 'grow' }, h('b', {}, a.title, chip(expired ? 'Reconectar' : 'Conectada', expired ? 'warn' : 'ok')),
-            h('span', {}, expired ? (a.problem || 'A conexão expirou') : [a.handle, net.label, a.longVideos === false ? 'vídeos de até 15 min' : null, a.capabilities?.manage ? null : 'só envio'].filter(Boolean).join(' · '))),
+            h('span', {}, expired ? (a.problem || 'A conexão expirou') : [a.handle, net.label, a.longVideos === false ? 'vídeos de até 15 min' : null, a.capabilities?.manage === false ? 'só envio' : null, a.capabilities?.analytics === false ? 'sem métricas' : null].filter(Boolean).join(' · '))),
           expired ? btn('Reconectar', () => connect(net), { cls: 'sm' }) : null,
           h('button', { type: 'button', class: 'btn icon sm', 'aria-label': `Ações de ${a.title}`, title: 'Mais ações', html: icon('more', 14), onclick: e => {
             const r = e.currentTarget.getBoundingClientRect();
             openMenu(r.left, r.bottom + 4, [
               a.url ? { label: 'Abrir o canal', icon: 'external', action: () => desktopOpenExternal(a.url) } : null,
+              !expired ? { label: 'Padrões do canal…', icon: 'gear', action: () => openChannelDefaults(a, net, { onDone: load, onReconnect: () => connect(net) }) } : null,
+              !expired && a.capabilities?.analytics ? { label: 'Ver o desempenho', icon: 'insight', action: () => { view = 'insights'; lsSet('cs.publish.view', view); insights.showAccount(a.id); paintView(); } } : null,
               { label: 'Conectar de novo', icon: 'refresh', action: () => connect(net) },
               '-',
               { label: 'Desconectar…', icon: 'trash', action: () => disconnect(a) }
@@ -663,6 +919,7 @@ export function publishingPage({ go, onAttention } = {}) {
     try { data = await loadPublishing(); revision = data.revision; loadError = null; }
     catch (err) { loadError = cleanUiErrorMessage(err); }
     render();
+    if (view === 'insights' && data) insights.setData(data);
     onAttention?.(publishingAttention(data));
     watch.start();
     if (typeof arg === 'string' && arg && data?.publications.some(p => p.id === arg)) openPublishDialog({ id: arg, onChange: load });
