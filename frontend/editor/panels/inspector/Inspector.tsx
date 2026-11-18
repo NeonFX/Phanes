@@ -11,6 +11,8 @@ import { useTick } from './edit';
 import { LegacySlot } from './LegacySlot';
 import { CompositionSection } from './CompositionSection';
 import { ProjectPanel } from './ProjectPanel';
+import { TreatmentSection } from './TreatmentSection';
+import { MotionSection, LookSection, StabilizeSection } from './ProSections';
 import {
   KIND_LABEL, TransformSection, CropSection, AudioSection, ColorSection, FadeSection, TransitionSection,
   AnimationSection, EffectsSection, MaskSection, ChromaSection, KeyframesSection, TextSections, OriginSection, isLocked
@@ -90,6 +92,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     {depthLayer}
     <LegacySlot name="graphic" clip={clip} version={v} />
     <TransformSection {...common} kind={kind} />
+    <MotionSection {...common} />
     <EffectsSection {...common} />
     <KeyframesSection {...common} />
     {tracking}
@@ -98,6 +101,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
   if (kind === 'audio' || kind === 'music') return <>
     {depthLayer}
     <AudioSection {...common} kind={kind} />
+    {kind === 'audio' && clip.mediaName && <TreatmentSection {...common} />}
     <LegacySlot name="speed" clip={clip} version={v} />
     <KeyframesSection {...common} />
     <OriginSection clip={clip} kind={kind} />
@@ -106,6 +110,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     {depthLayer}
     <TextSections {...common} kind={kind} />
     <TransformSection {...common} kind={kind} />
+    {kind === 'text' && <MotionSection {...common} />}
     <AnimationSection {...common} />
     {kind === 'text' && <TransitionSection {...common} />}
     <EffectsSection {...common} />
@@ -119,11 +124,15 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     {depthLayer}
     {clip.compositionId && <CompositionSection clip={clip} />}
     <TransformSection {...common} kind={kind} />
+    <MotionSection {...common} />
     <CropSection {...common} />
+    {kind === 'video' && clip.mediaName && <StabilizeSection {...common} />}
     {kind === 'video' && <LegacySlot name="speed" clip={clip} version={v} />}
     {kind === 'video' && <LegacySlot name="depth-source" clip={clip} version={v} />}
     {kind === 'video' && media?.audio !== false && <AudioSection {...common} kind={kind} />}
+    {kind === 'video' && media?.audio !== false && clip.mediaName && <TreatmentSection {...common} />}
     <ColorSection {...common} />
+    {clip.mediaName && <LookSection {...common} />}
     <FadeSection {...common} />
     <TransitionSection {...common} />
     <AnimationSection {...common} />

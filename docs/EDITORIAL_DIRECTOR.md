@@ -1,6 +1,6 @@
 # Editorial Director, cenas narrativas e revisão criativa
 
-Esta camada decide **o que** mostrar e **quando**, a partir do sentido da fala. A meta é que o Creative Studio monte sozinho um vídeo explicativo com cenas progressivas, identidade visual consistente e revisão crítica.
+Esta camada decide **o que** mostrar e **quando**, a partir do sentido da fala. A meta é que o Phanes monte sozinho um vídeo explicativo com cenas progressivas, identidade visual consistente e revisão crítica.
 
 O nível de qualidade buscado é o do vídeo de referência analisado em `docs/CREATIVE_STUDIO_BENCHMARK_EDITING.md`. Ele não foi copiado e não entra no Git nem no instalador.
 
@@ -75,7 +75,7 @@ O script é `scripts/verify-editorial-pilot.js`, com as fases `build` e depois `
 
 ### Material
 
-Uma gravação de tela **real** de 81,4 s do editor do Creative Studio, com narração em português.
+Uma gravação de tela **real** de 81,4 s do editor do Phanes, com narração em português.
 
 - Narração: TTS local do Windows (Microsoft Maria), com pausas reais, uma pausa longa e uma retomada ("Depois, usa essa." seguido da frase completa).
 - Roteiro: 11 frases, todas verdadeiras sobre o produto. O "14 de 14 verificações" corresponde ao cenário de apresentador verificado no repositório.
@@ -101,7 +101,7 @@ Uma gravação de tela **real** de 81,4 s do editor do Creative Studio, com narr
 | Cena | Trecho | Tipo | Por quê | Alternativa rejeitada |
 |---|---|---|---|---|
 | s1 | 0–6,5 s | `statement` "Da gravação bruta a um vídeo que **prende**" | A abertura formula o problema e dá o eixo do vídeo. | Plano base: o início sem tese demora a prender. |
-| — | 6,5–9,1 s | Plano base | "É isso que o Creative Studio tenta resolver" se sustenta sozinha. | — |
+| — | 6,5–9,1 s | Plano base | "É isso que o Phanes tenta resolver" se sustenta sozinha. | — |
 | s2 | 9,1–28,0 s | `flow` Transcrição → Cortes → Planejamento → Revisão | A fala descreve 4 etapas encadeadas. Cada nó entra quando a etapa é dita e o conjunto recentraliza. | Lista (não mostra dependência) e statement (só resumiria). |
 | s3 | 29,6–37,0 s | `evidence` | "Veja na tela do editor": gravação real do editor em janela, com zoom 2x na transcrição citada. | Diagrama abstrato onde existe material real. |
 | s4 | 37,0–50,9 s | `comparison` Antes/Agora | Contraste explícito na fala. O lado "Antes" esmaece; o segundo ponto ("fala forte, imagem limpa") entra quando é dito. | Statement perderia um lado. |

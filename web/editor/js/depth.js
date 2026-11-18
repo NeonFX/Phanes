@@ -61,7 +61,7 @@ export function depthSourceSection(clip, section, rerender) {
   if (status && !status.ready) {
     children.push(note(status.note || 'Modelos de segmentação ainda não instalados.', true));
     children.push(btn('Instalar modelos (~16 MB)', () => {
-      if (!confirm('Baixar os modelos MediaPipe (Apache-2.0, ~16 MB, verificados por sha256) para a pasta de dados do Creative Studio?')) return;
+      if (!confirm('Baixar os modelos MediaPipe (Apache-2.0, ~16 MB, verificados por sha256) para a pasta de dados do Phanes?')) return;
       run('Baixando modelos', async () => { await call('presenter_depth', { action: 'install-models', confirm: true }); status = null; statusFor = null; }, rerender);
     }, { primary: true }));
   }

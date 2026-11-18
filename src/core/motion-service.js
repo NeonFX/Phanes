@@ -148,7 +148,7 @@ class MotionService {
     } else if (spec.template === 'system-architecture-3d') {
       const nodes = Array.isArray(spec.nodes) && spec.nodes.length
         ? spec.nodes
-        : ['Cliente MCP Externo', 'Creative Studio MCP Server', 'Timeline & Motion Core', 'Renderizador FFmpeg / GPU'];
+        : ['Cliente MCP Externo', 'Phanes MCP Server', 'Timeline & Motion Core', 'Renderizador FFmpeg / GPU'];
       innerBody = `
         <div class="arch-stage">
           <div class="eyebrow">${eyebrow}</div>

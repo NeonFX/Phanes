@@ -1,4 +1,4 @@
-# Creative Studio — Direção criativa autônoma e edição profissional (16/11/2026)
+# Phanes — Direção criativa autônoma e edição profissional (16/11/2026)
 
 Objetivo: aproximar a edição feita por agentes do nível de `references/benchmark-editing.mp4`
 (estudo prévio em [CREATIVE_STUDIO_BENCHMARK_EDITING.md](CREATIVE_STUDIO_BENCHMARK_EDITING.md)),

@@ -12,7 +12,7 @@ const STAGES = ['inspect', 'transcribe', 'speech-plan', 'cut-review', 'rough-cut
 const GATES = new Set(['cut-review', 'story-review', 'visual-review', 'delivery-review']);
 const RENDER = new Set(['build', 'review', 'export', 'verify']);
 const active = new Set();
-const provenance = { source: 'https://github.com/nateherkai/herk-edit-kit', version: '2.0.0 snapshot', license: 'MIT + pipeline use permission', references: ['edit-video', 'short-form-edit', 'video-storytelling', 'docs/WORKFLOW.md', 'docs/EDITING-PLAYBOOK.md'], changes: 'Existing Creative Studio operations, canonical EDL, scoped preferences, evidence checkpoints; house style is not a universal rule.' };
+const provenance = { source: 'https://github.com/nateherkai/herk-edit-kit', version: '2.0.0 snapshot', license: 'MIT + pipeline use permission', references: ['edit-video', 'short-form-edit', 'video-storytelling', 'docs/WORKFLOW.md', 'docs/EDITING-PLAYBOOK.md'], changes: 'Existing Phanes operations, canonical EDL, scoped preferences, evidence checkpoints; house style is not a universal rule.' };
 const CONTRACT_ROWS = [
   ['professional-talking-head', 'Professional Talking Head Edit', ['talking-head', 'screen-with-narration'], 'Preserve speech intent, cut reviewed retakes, support the argument and deliver a measured mix.'],
   ['narrative-explainer', 'Narrative Explainer', ['narration', 'talking-head', 'screen-with-narration'], 'Show a concept transforming through persistent visual states synchronized to the actual words.'],

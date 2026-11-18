@@ -1,4 +1,4 @@
-# Creative Studio — Retenção, estrutura e acabamento visual
+# Phanes — Retenção, estrutura e acabamento visual
 
 **Metas estudadas:** `references/benchmark-editing.mp4` (15:27, explicação longa de YouTube com apresentador e inserts) e um anúncio motion de 32 s publicado no X, feito por agente de IA.
 **Pergunta:** o que ainda falta no MCP e na ferramenta para um agente chegar a esse resultado sozinho — sem copiar cenas, textos, estilo ou assets.

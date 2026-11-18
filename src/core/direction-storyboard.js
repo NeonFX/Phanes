@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Direção adaptativa por cena (storyboard executável) — implementação ORIGINAL do Creative Studio.
+ * Direção adaptativa por cena (storyboard executável) — implementação ORIGINAL do Phanes.
  *
  * Fluxo: palavras da timeline editada (reviewEvidence.editedWords) → cenas (pausas/pontuação) →
  * intenção da frase (heurística PT/EN) → importância → técnica escolhida conforme o MODO de

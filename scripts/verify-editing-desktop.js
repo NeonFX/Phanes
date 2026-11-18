@@ -13,7 +13,7 @@ async function main(){
   verifyEditorModules(path.join(BUILD,'runtime/backend'));
   const appdata=path.join(OUT,'desktop-appdata');fs.mkdirSync(appdata,{recursive:true});
   const env={...process.env,PATH:'C:\\Windows\\System32;C:\\Windows',Path:'C:\\Windows\\System32;C:\\Windows',CREATIVE_STUDIO_APPDATA_DIR:appdata,CREATIVE_STUDIO_STORAGE:path.join(OUT,'desktop-workspace'),CREATIVE_STUDIO_LEGACY_WORKSPACE:path.join(OUT,'empty-legacy')};
-  const smoke=spawnSync(path.join(BUILD,'Creative Studio.exe'),['--smoke-test'],{env,windowsHide:true,encoding:'utf8',timeout:120000});
+  const smoke=spawnSync(path.join(BUILD,'Phanes.exe'),['--smoke-test'],{env,windowsHide:true,encoding:'utf8',timeout:120000});
   assert.equal(smoke.status,0,smoke.stderr||smoke.stdout);const summary=JSON.parse(smoke.stdout.trim().split(/\r?\n/).at(-1));assert(summary.ok&&summary.bundledMode);assert(summary.nodePath.toLowerCase().includes('build-runtime'));
   const client=new Client({name:'editing-desktop-qa',version:'1.0.0'},{capabilities:{}});
   const transport=new StdioClientTransport({command:path.join(BUILD,'creative-studio-mcp.exe'),args:[],env});
@@ -24,7 +24,7 @@ async function main(){
   const fixtures=[['portable-full.zip','QA Desktop Edicao'],['fractional-project.zip','QA Desktop Fracionario']].map(([name,title])=>packages.importProjectPackage(path.join(OUT,name),{conflictPolicy:'new_project',customTitle:title}).project);
   const legacy=path.join(ROOT,'.qa/capability-audit/b/pacote-b.zip');
   if(fs.existsSync(legacy))fixtures.push(packages.importProjectPackage(legacy,{conflictPolicy:'new_project',customTitle:'QA Desktop Projeto Antigo'}).project);
-  const result={ok:true,fixtures,packagedHashes:hashes,smoke:summary,mcpToolCount:tools.tools.length,mcpRationalProject:created,installer:fs.existsSync(path.join(ROOT,'dist/Creative Studio Setup.exe'))?{file:path.join(ROOT,'dist/Creative Studio Setup.exe'),bytes:fs.statSync(path.join(ROOT,'dist/Creative Studio Setup.exe')).size,sha256:sha(path.join(ROOT,'dist/Creative Studio Setup.exe'))}:null};
+  const result={ok:true,fixtures,packagedHashes:hashes,smoke:summary,mcpToolCount:tools.tools.length,mcpRationalProject:created,installer:fs.existsSync(path.join(ROOT,'dist/Phanes Setup.exe'))?{file:path.join(ROOT,'dist/Phanes Setup.exe'),bytes:fs.statSync(path.join(ROOT,'dist/Phanes Setup.exe')).size,sha256:sha(path.join(ROOT,'dist/Phanes Setup.exe'))}:null};
   fs.writeFileSync(path.join(OUT,'desktop-report.json'),JSON.stringify(result,null,2));console.log(JSON.stringify({ok:true,files:hashes.length,smoke:summary,mcpToolCount:tools.tools.length,installer:result.installer},null,2));
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

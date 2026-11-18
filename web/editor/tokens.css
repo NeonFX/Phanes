@@ -1,4 +1,4 @@
-/* Creative Studio — design tokens (fonte única para a interface legada e para os componentes React).
+/* Phanes — design tokens (fonte única para a interface legada e para os componentes React).
    Carregado antes de editor.css; os componentes React usam somente estas variáveis. */
 :root {
   color-scheme: dark;

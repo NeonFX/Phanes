@@ -1,5 +1,5 @@
 /*
- * Creative Studio — Componentes gráficos nativos (navegador + Node).
+ * Phanes — Componentes gráficos nativos (navegador + Node).
  *
  * Biblioteca enxuta de componentes premium desenhados em canvas pelo MESMO compositor
  * do preview e da exportação. Cada componente é um clipe "graphic" editável na timeline:

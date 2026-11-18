@@ -32,7 +32,7 @@ const MAX_COMPRESSION_RATIO_METADATA = 200; // Guard against zip bombs on deflat
 
 const ALREADY_COMPRESSED_RE = /\.(mp4|mov|m4v|mkv|webm|avi|mp3|m4a|aac|ogg|flac|png|jpg|jpeg|webp|gif|woff2|woff|zip)$/i;
 const FORBIDDEN_EXT_RE = /\.(exe|dll|sys|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msi|msp|scr|com|cpl|hta|jar|sh|bash|zsh|py|rb|php|pl|lnk|reg|inf)$/i;
-const ALLOWED_ARCHIVE_TOP_LEVEL = new Set(['timeline', 'analysis', 'compositions', 'raw', 'media', 'fonts', 'plans', 'production']);
+const ALLOWED_ARCHIVE_TOP_LEVEL = new Set(['timeline', 'analysis', 'compositions', 'raw', 'media', 'fonts', 'plans', 'production', 'luts']);
 const ALLOWED_ARCHIVE_ROOT_FILES = new Set(['manifest.json', 'project.json']);
 
 function toDosTimeDate(date = new Date()) {
@@ -944,6 +944,22 @@ class ProjectPackageService {
       }
     }
 
+    // LUTs de cor do projeto (.cube em luts/, texto): vão junto para o projeto abrir com a mesma cor
+    const lutEntries = [];
+    let lutsBytes = 0;
+    const lutsDir = path.join(paths.base, 'luts');
+    if (fs.existsSync(lutsDir)) {
+      for (const f of fs.readdirSync(lutsDir)) {
+        if (!/^[\w .()+-]{1,80}\.cube$/i.test(f) || f.startsWith('.')) continue;
+        try {
+          const st = fs.statSync(path.join(lutsDir, f));
+          if (!st.isFile() || st.size > MAX_SINGLE_METADATA_BYTES) continue;
+          lutsBytes += st.size;
+          lutEntries.push({ archivePath: `luts/${f}`, category: 'luts', filePath: path.join(lutsDir, f) });
+        } catch {}
+      }
+    }
+
     const projectJsonBuf = Buffer.from(JSON.stringify(portableMetadata(sanitizedProject), null, 2), 'utf8');
     const timelineJsonBuf = Buffer.from(JSON.stringify(portableMetadata(timeline), null, 2), 'utf8');
     const mediaIndexBuf = Buffer.from(JSON.stringify(portableMediaIndex, null, 2), 'utf8');
@@ -956,10 +972,11 @@ class ProjectPackageService {
       ...analysisEntries,
       ...compEntries,
       ...fontEntries,
+      ...lutEntries,
       ...mediaEntries
     ];
 
-    const totalUncompressedBytes = metadataBytes + analysisBytes + compositionsBytes + fontsBytes + mediaBytes;
+    const totalUncompressedBytes = metadataBytes + analysisBytes + compositionsBytes + fontsBytes + lutsBytes + mediaBytes;
 
     return {
       project: sanitizedProject,
@@ -976,6 +993,7 @@ class ProjectPackageService {
         compositions: compositionsCount,
         analysisFiles: analysisEntries.length + 1,
         fonts: customFontsMeta.length,
+        luts: lutEntries.length,
         missingMedia: missingMediaItems.length
       },
       breakdown: {
@@ -1256,7 +1274,7 @@ class ProjectPackageService {
     }
 
     if (manifest?.packageFormat !== PACKAGE_FORMAT || !Number.isInteger(manifest?.schemaVersion) || manifest.schemaVersion > PACKAGE_SCHEMA_VERSION) {
-      throw Object.assign(new Error('Formato ou versão de manifesto incompatível com Creative Studio.'), {
+      throw Object.assign(new Error('Formato ou versão de manifesto incompatível com Phanes.'), {
         statusCode: 400,
         code: 'UNSUPPORTED_PACKAGE_FORMAT'
       });
@@ -1519,6 +1537,7 @@ class ProjectPackageService {
       moveFolderContents(path.join(stagingDir, 'analysis'), dstPaths.analysis);
       moveFolderContents(path.join(stagingDir, 'compositions'), dstPaths.compositions);
       moveFolderContents(path.join(stagingDir, 'fonts'), path.join(dstPaths.base, 'fonts'));
+      moveFolderContents(path.join(stagingDir, 'luts'), path.join(dstPaths.base, 'luts'));
       for (const dir of ['plans', 'production']) moveFolderContents(path.join(stagingDir, dir), path.join(dstPaths.base, dir));
 
       // Reconstruct internal references in timeline.json

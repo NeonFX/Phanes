@@ -212,6 +212,7 @@ class RenderService {
 
   /** Renderiza um quadro único da timeline com o compositor (para capas, QA e agentes MCP). */
   async renderStill(projectId, time, options = {}) {
+    await mediaService.ensureGeometry(projectId); // itens antigos: dimensões de exibição antes de ler a timeline
     const timeline = timelineEngine.getTimeline(projectId);
     return frameExporter.renderStill(projectId, timeline, time, options);
   }
@@ -504,7 +505,7 @@ class RenderService {
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<title>Creative Studio HyperFrames Composition — ${escapeHtml(projectId)}</title>
+<title>Phanes HyperFrames Composition — ${escapeHtml(projectId)}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { background: #0a0a09; color: #fff; font-family: Inter, Arial, sans-serif; }
@@ -639,6 +640,9 @@ class RenderService {
         // onde o tempo foi (decodificar, compor, ler a GPU, esperar o encoder): diagnóstico de velocidade
         if (info.phaseMs) job.phaseMs = info.phaseMs;
         if (info.decoders) job.decoders = info.decoders;
+        // exportação em trechos paralelos: quantos e onde foi o tempo (partida, trechos, áudio, junção)
+        job.workers = info.workers || 1;
+        if (info.timings) job.timings = info.timings;
       }
 
       if (signal?.aborted || job.status === 'cancelled') {

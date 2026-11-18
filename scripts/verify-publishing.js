@@ -1219,7 +1219,7 @@ if (MAIN) (async () => {
       assert.ok(guide.SERVER_INSTRUCTIONS.length < 4500);
       assert.match(guide.TIER_S_GUIDE, /## 9\. Publicação/);
       const def = TOOL_DEFINITIONS.find(t => t.name === 'publishing');
-      assert.deepStrictEqual(def.inputSchema.properties.action.enum, ['accounts', 'sources', 'playlists', 'prepare', 'update', 'schedule', 'check', 'list', 'status', 'cancel', 'performance', 'retention']);
+      assert.deepStrictEqual(def.inputSchema.properties.action.enum, ['accounts', 'sources', 'playlists', 'prepare', 'update', 'schedule', 'check', 'list', 'status', 'cancel', 'performance', 'retention', 'variants', 'test-start', 'test-result', 'test-history']);
       assert.ok(!('captionsPath' in def.inputSchema.properties) && !('filePath' in def.inputSchema.properties), 'arquivo do computador é escolha do usuário, não do agente');
       assert.match(guide.TIER_S_GUIDE, /retention/);
       assert.strictEqual(def.inputSchema.additionalProperties, false);

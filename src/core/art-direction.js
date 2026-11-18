@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Direção de arte por projeto — sistema visual ORIGINAL do Creative Studio.
+ * Direção de arte por projeto — sistema visual ORIGINAL do Phanes.
  *
  * Um projeto tem UMA direção de arte (analysis/direction/art-direction.json) que todas as cenas
  * narrativas, títulos e callouts consomem: paleta, tipografia (apenas fontes OFL embarcadas),

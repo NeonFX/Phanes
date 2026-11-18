@@ -7,7 +7,8 @@ declare module 'legacy:store' {
     | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
     | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs'
-    | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text';
+    | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
+    | 'clean-audio' | 'audio-bypass' | 'stabilize';
 
   export interface MediaItem {
     id?: string;
@@ -163,7 +164,28 @@ declare module 'legacy:timeline' {
 
 declare module 'legacy:player' {
   export function requestRender(): void;
+  export function play(): void;
+  export function pause(): void;
+  export function togglePlay(): void;
   export function startPick(mode: 'color' | 'region', hint: string, done: (v: any) => void): void;
+}
+
+declare module 'legacy:clean-audio' {
+  export interface CleanState { status: 'off' | 'unknown' | 'missing' | 'queued' | 'rendering' | 'ready' | 'failed' | string; key?: string; progress?: number | null; error?: string; url?: string }
+  export function cleanupActive(spec: unknown): boolean;
+  export function cleanState(mediaName: string, spec: unknown): CleanState;
+  export function cleanSource(clip: import('legacy:store').Clip): string | null;
+  export function retryClean(mediaName: string, spec: unknown): CleanState;
+  export function audioBypassed(): boolean;
+  export function setAudioBypass(v: boolean): void;
+}
+
+declare module 'legacy:stabilize' {
+  export interface StabState { status: 'off' | 'unknown' | 'missing' | 'queued' | 'rendering' | 'ready' | 'failed' | string; key?: string; offset?: number; end?: number; progress?: number | null; error?: string; url?: string }
+  export function stabilizeActive(clip: import('legacy:store').Clip): boolean;
+  export function stabState(clip: import('legacy:store').Clip): StabState;
+  export function stabSource(clip: import('legacy:store').Clip): { url: string; offset: number; end: number } | null;
+  export function retryStabilize(clip: import('legacy:store').Clip): StabState;
 }
 
 declare module 'legacy:inspector' {

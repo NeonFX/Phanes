@@ -8,6 +8,7 @@ const timebase = require('./timebase');
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const compositor = require('./compositor');
@@ -21,20 +22,26 @@ function loadCanvas() {
     canvasLib = require('@napi-rs/canvas');
     require('./fonts').registerBundledFonts(canvasLib);
   } catch (err) {
-    throw new Error('Dependência "@napi-rs/canvas" ausente. Execute "npm install" na pasta do Creative Studio.');
+    throw new Error('Dependência "@napi-rs/canvas" ausente. Execute "npm install" na pasta do Phanes.');
   }
   return canvasLib;
 }
 
 const IMAGE_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
+// composições do motor criativo e mattes: VP9 com alfa (decodificados pelo libvpx para manter a transparência)
+const ALPHA_FILE_RE = /^(creative|matte)_.*\.webm$/i;
+// codecs sem canal alfa (ProRes 4444, PNG, QuickTime RLE etc. podem ter): só estes entram na janela recortada em RGB
+const OPAQUE_CODECS = /^(h264|hevc|av1|mpeg4|mpeg[12]video|vp8|vp9|mjpeg|vc1|wmv[123]|h263|theora|dvvideo|msmpeg4v\d)$/;
 const even = n => Math.max(2, Math.round(n / 2) * 2);
 
+// Threads de cada decodificador (0 = o FFmpeg decide). Os trechos em paralelo ajustam isto no processo de cada trecho.
+let DECODE_THREADS = Math.max(0, Math.min(16, Number(process.env.CREATIVE_STUDIO_EXPORT_DECODE_THREADS) || 0));
 // Quadros decodificados que cada processo FFmpeg pode adiantar antes da contrapressão.
 const READ_AHEAD = Math.max(2, Math.min(16, Number(process.env.CREATIVE_STUDIO_EXPORT_READAHEAD) || 3));
 
 /** Lê quadros RGBA crus de um processo FFmpeg com contrapressão. */
 class RawVideoDecoder {
-  constructor({ file, startSource, fps, width, height }) {
+  constructor({ file, startSource, fps, width, height, crop = null, lut = null }) {
     this.file = file;
     this.startSource = Math.max(0, startSource);
     this.fps = fps;
@@ -52,13 +59,22 @@ class RawVideoDecoder {
     this.hasFrame = false;
     const ffmpeg = getToolCapabilities().ffmpeg.path;
     this.proc = spawn(ffmpeg, [
-      '-hide_banner', '-loglevel', 'error', '-ss', this.startSource.toFixed(9),
+      '-hide_banner', '-loglevel', 'error', ...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), '-ss', this.startSource.toFixed(9),
       // FFmpeg's native VP9 decoder discards alpha. Browser and export must both
       // preserve the transparent frames produced by Open Creative Engine.
-      ...(/^(creative|matte)_.*\.webm$/i.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
+      ...(ALPHA_FILE_RE.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
       '-i', file, '-an', '-sn',
-      '-vf', `fps=${fps},scale=${width}:${height}:flags=bilinear,setsar=1`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      // com crop: recorta a janela visível (posição e medida pares, na grade do croma: ímpar desalinhava a cor do
+      // brilho) e a amplia no tamanho de tela numa passada só do 4:2:0 para RGBA, com a cúbica de Mitchell, a mesma
+      // do 'high' do Skia. Sai a ~45 dB do caminho antigo em gravação real; a diferença é o croma interpolado em vez
+      // de repetido. Converter para RGB planar antes dava ~50 dB, mas 2,5× a CPU do decodificador (fora do SIMD).
+      // LUT de cor (color.lut): lut3d trilinear depois do scale, a mesma interpolação da textura 3D do preview; o .cube
+      // assado é lido pelo nome com cwd na pasta dele (nenhum caminho do usuário entra no filtro)
+      '-vf', (crop
+        ? `fps=${fps},crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}:exact=1,scale=${width}:${height}:flags=bicubic:param0=0.3333:param1=0.3333`
+        : `fps=${fps},scale=${width}:${height}:flags=bilinear`) + (lut ? `,format=rgba,${lut.filter}` : '') + ',setsar=1',
+      '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...(lut?.cwd ? { cwd: lut.cwd } : {}) });
     this.proc.stdout.on('data', chunk => {
       this.chunks.push(chunk);
       this.buffered += chunk.length;
@@ -80,7 +96,8 @@ class RawVideoDecoder {
       if (this.ended) return null;
       await new Promise(resolve => { this.waiter = resolve; });
     }
-    const out = Buffer.allocUnsafe(this.frameSize);
+    // um buffer só, reaproveitado: seekTo usa apenas o último quadro lido (8 MB novos por quadro custavam faltas de página)
+    const out = this.frameBuf || (this.frameBuf = Buffer.allocUnsafeSlow(this.frameSize));
     let filled = 0;
     while (filled < this.frameSize) {
       const head = this.chunks[0];
@@ -134,10 +151,15 @@ class RawVideoDecoder {
 
 /** Fornece os quadros de origem (vídeo/imagem) que o compositor pede. */
 class FrameSource {
-  constructor(projectId, timeline, { width, height, fps, prefetch }) {
+  constructor(projectId, timeline, { width, height, fps, prefetch, media = null, region = false, stabilized = null }) {
     this.projectId = projectId;
     this.timeline = timeline;
-    this.out = { width, height, fps, prefetch };
+    this.out = { width, height, fps, prefetch, region: region && process.env.CREATIVE_STUDIO_EXPORT_REGION !== '0' };
+    this.media = media; // { nome: { file, width, height, rotation, sar } } — já resolvido pelo processo principal
+    // clipe → { file, offset } do vídeo estabilizado. A exportação já garantiu os derivados (prepareTimeline); fora dela
+    // (render_frame, verificadores), null = usa o derivado só se já estiver pronto
+    this.stabilized = stabilized;
+    this.specs = new Map(); // clipe → como decodificar (decodeSpec)
     this.decoders = new Map();
     this.images = new Map();
     this.current = new Map();
@@ -162,8 +184,8 @@ class FrameSource {
       if (!this.visualTracks.has(clip.trackId) || IMAGE_RE.test(clip.mediaName) || this.decoders.has(clip.id)) continue;
       const file = this.resolve(clip.mediaName);
       if (!file) continue;
-      const st = compositor.sourceTime(clip, 0);
-      this.decoders.set(clip.id, new RawVideoDecoder({ file, startSource: st, fps: this.out.fps, ...this.decodeSize(clip) }));
+      const at = this.decodeAt(clip, file, compositor.sourceTime(clip, 0));
+      this.decoders.set(clip.id, new RawVideoDecoder({ ...this.decodeSpec(clip), file: at.file, startSource: at.t, fps: this.out.fps }));
       this.upcoming.add(clip.id);
       this.started++;
       this.prefetched++;
@@ -173,14 +195,16 @@ class FrameSource {
   resolve(mediaName) {
     if (!this.files.has(mediaName)) {
       let file = null;
-      try { file = mediaService.resolveMediaFile(this.projectId, mediaName); } catch {}
+      if (this.media) file = this.media[mediaName]?.file || null;
+      else try { file = mediaService.resolveMediaFile(this.projectId, mediaName); } catch {}
       this.files.set(mediaName, file);
     }
     return this.files.get(mediaName);
   }
 
+  /** Tamanho do quadro decodificado. width/height da mídia são as de exibição (o FFmpeg gira o celular em pé antes do scale). */
   decodeSize(clip) {
-    const info = mediaService.lookupMediaSync(this.projectId, clip.mediaName) || {};
+    const info = (this.media ? this.media[clip.mediaName] : mediaService.lookupMediaSync(this.projectId, clip.mediaName)) || {};
     const sw = info.width || clip.mediaWidth || this.out.width;
     const sh = info.height || clip.mediaHeight || this.out.height;
     let maxScale = Number(clip.transform?.scale) || 1;
@@ -193,6 +217,142 @@ class FrameSource {
     return { width: even(sw * f), height: even(sh * f) };
   }
 
+  /**
+   * Como decodificar o clipe. Na exportação (region), quando a mídia aparece ampliada, reduzida ou só em parte
+   * (corte 9:16 de um vídeo 16:9, picture-in-picture), o FFmpeg recorta a janela da mídia que chega a aparecer e
+   * já a entrega no tamanho de tela, e o compositor a copia 1:1. Antes o quadro inteiro era decodificado e o Skia o
+   * reamostrava a cada quadro (cerca de 26 ms por quadro num corte 9:16 de 1080p). Fica no caminho antigo o que lê
+   * a mídia inteira ou não mapeia 1:1 (sujeito recortado, chroma key, inclinação, giro, "fill", escala que varia),
+   * a mídia que pode ter alfa (a janela sai em RGB) e a de pixel não quadrado (o recorte cairia errado). A girada só
+   * nos metadados (celular em pé) entra: o FFmpeg gira antes do crop, então a janela é medida em pé, nas dimensões
+   * de exibição. CREATIVE_STUDIO_EXPORT_REGION=0 volta ao quadro inteiro.
+   */
+  decodeSpec(clip) {
+    let spec = this.specs.get(clip.id);
+    if (!spec) {
+      const base = this.decodeSize(clip);
+      spec = base;
+      if (this.out.region) { try { spec = this.regionSpec(clip, base) || base; } catch { spec = base; } }
+      const lut = clip.color?.lut?.name ? require('./color-grade').decodeFilter(this.projectId, clip) : null;
+      if (lut) spec = { ...spec, lut };
+      const stab = this.stabFor(clip);
+      if (stab) spec = { ...spec, stab };
+      this.specs.set(clip.id, spec);
+    }
+    return spec;
+  }
+
+  /** Vídeo estabilizado do clipe: o derivado (mesmas dimensões de exibição) começa em `offset` s da mídia. */
+  stabFor(clip) {
+    if (!clip.video?.stabilize) return null;
+    if (this.stabilized) return this.stabilized[clip.id] || null;
+    try { return require('./stabilize').readySync(this.projectId, clip); } catch { return null; }
+  }
+
+  /** Arquivo e instante a decodificar para o instante `st` da mídia original. */
+  decodeAt(clip, file, st) {
+    const s = this.decodeSpec(clip).stab;
+    return s ? { file: s.file, t: Math.max(0, st - s.offset) } : { file, t: st };
+  }
+
+  regionSpec(clip, base) {
+    const tl = this.timeline;
+    const tr = clip.transform || {};
+    if (clip.subject || clip.chromaKey?.enabled || tr.fit === 'fill' || clip.compositionId) return null;
+    // a janela sai em RGB sem alfa: mídia que pode ter transparência fica no caminho antigo (que preserva o alfa)
+    if (ALPHA_FILE_RE.test(path.basename(this.resolve(clip.mediaName) || ''))) return null;
+    // o recorte de sujeito desenha a mídia-fonte inteira com o mesmo mapeamento da máscara
+    for (const c of tl.clips || []) {
+      if (!c.subject) continue;
+      const src = (tl.clips || []).find(o => o.id === c.subject.sourceClipId);
+      if (src && (src.id === clip.id || src.mediaName === clip.mediaName)) return null;
+    }
+    const info = (this.media ? this.media[clip.mediaName] : mediaService.lookupMediaSync(this.projectId, clip.mediaName)) || {};
+    const mw = Number(info.width), mh = Number(info.height);
+    // dimensões de exibição (já em pé); o recorte do FFmpeg cai depois do giro. Item antigo que não chegou a ganhar
+    // as de exibição (sem codedWidth: a sondagem de ensureGeometry falhou) e pixel não quadrado ficam no caminho antigo
+    if (!(mw > 0 && mh > 0) || info.sar || !(info.codedWidth > 0)) return null;
+    if (info.videoCodec && !OPAQUE_CODECS.test(info.videoCodec)) return null;
+    const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
+    const lim = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    const W = tl.settings.width, H = tl.settings.height, OW = this.out.width, OH = this.out.height;
+    const vp = compositor.viewport(tl, { width: OW, height: OH });
+    const { bw, bh } = compositor.mediaBox(clip, { width: mw, height: mh }, W, H);
+    const cl = lim(num(tr.cropLeft), 0, 0.95), cr = lim(num(tr.cropRight), 0, 0.95 - cl);
+    const ct = lim(num(tr.cropTop), 0, 0.95), cb = lim(num(tr.cropBottom), 0, 0.95 - ct);
+    let fxBlur = 0;
+    for (const f of clip.effects || []) if (f.enabled !== false && f.type === 'blur') fxBlur += num(f.amount, 50) / 100 * 30;
+    // cada quadro em que o clipe aparece, inclusive a cauda das transições sobrepostas (desenhada além do fim dele)
+    const fps = this.out.fps || 30;
+    let end = clip.start + clip.duration;
+    for (const c of tl.clips || []) {
+      if (c !== clip && c.trackId === clip.trackId && Math.abs(c.start - end) < 0.05 && num(c.transitionIn?.duration) > 0) end = Math.max(end, c.start + num(c.transitionIn.duration));
+    }
+    const i0 = Math.floor(clip.start * fps), i1 = Math.ceil(end * fps);
+    if (i1 - i0 > 216000) return null; // mais de 2 h num clipe só: não vale a varredura
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity, n = 0;
+    const scales = new Map();
+    // com desfoque de movimento, as amostras do obturador aberto também precisam caber na janela
+    const mb = clip.motionBlur ? require('./motion').normalizeBlur(clip.motionBlur) : null;
+    const half = mb ? mb.shutter / 720 / fps : 0;
+    const offsets = half ? [0, -half, half] : [0];
+    for (let i = i0; i <= i1; i++) {
+      for (const layer of offsets.flatMap(o => compositor.collectLayers(tl, i / fps + o))) {
+        if (layer.clip.id !== clip.id) continue;
+        const st = compositor.evalState(tl, layer);
+        if (st.alpha <= 0.001) continue;
+        if (Math.abs(st.rotation) >= 0.01 || Math.abs(compositor.prop(clip, 'tiltX', layer.localT)) > 0.05 || Math.abs(compositor.prop(clip, 'tiltY', layer.localT)) > 0.05) return null;
+        const D = vp.S * Math.max(0.001, st.scale * st.sm); // pixels de tela por unidade da caixa
+        const L = vp.ox + vp.S * (W / 2 + st.x + st.dx) - D * bw / 2;
+        const T = vp.oy + vp.S * (H / 2 + st.y + st.dy) - D * bh / 2;
+        const k = Math.round(D * bw / mw * 1e4) / 1e4; // pixels de tela por pixel da mídia
+        scales.set(k, (scales.get(k) || 0) + 1);
+        n++;
+        // parte da caixa (já com o recorte do clipe) que cai na tela, com folga para o desfoque e o arredondamento
+        const m = 3 * (st.blur + fxBlur) * vp.S + 3;
+        const x0 = Math.max(L + cl * D * bw, -m), x1 = Math.min(L + (1 - cr) * D * bw, OW + m);
+        const y0 = Math.max(T + ct * D * bh, -m), y1 = Math.min(T + (1 - cb) * D * bh, OH + m);
+        if (x1 <= x0 || y1 <= y0) continue;
+        u0 = Math.min(u0, (x0 - L) / (D * bw)); u1 = Math.max(u1, (x1 - L) / (D * bw));
+        v0 = Math.min(v0, (y0 - T) / (D * bh)); v1 = Math.max(v1, (y1 - T) / (D * bh));
+      }
+    }
+    if (!n || !(u1 > u0) || !(v1 > v0)) return null;
+    let k = 0, most = 0;
+    for (const [s, c] of scales) if (c > most) { most = c; k = s; }
+    if (most < n / 2) return null; // escala que muda o tempo todo: quase nenhum quadro sairia 1:1
+    u0 = Math.max(0, u0); v0 = Math.max(0, v0); u1 = Math.min(1, u1); v1 = Math.min(1, v1);
+    // o caminho antigo já copia 1:1 e quase a mídia inteira aparece: nada a ganhar
+    if (Math.abs(k * mw / base.width - 1) < 0.002 && (u1 - u0) * (v1 - v0) > 0.9) return null;
+    // janela em pixels inteiros da mídia, em posição e medida pares (na grade do croma 4:2:0; ímpar desalinharia a
+    // cor do brilho), cuja medida × k dá (quase) um inteiro: a cópia 1:1 não acumula erro na borda
+    const span = (a, b, size) => {
+      const step = size % 2 ? 1 : 2;
+      let p = Math.max(0, Math.floor(a * size));
+      p -= p % step;
+      let need = Math.min(size, Math.ceil(b * size)) - p;
+      need += need % step;
+      let len = Math.min(need, size), err = Infinity;
+      for (let c = len; c <= Math.min(size, need + 16); c += step) {
+        const e = Math.abs(c * k - Math.round(c * k));
+        if (e < err - 1e-9) { err = e; len = c; }
+      }
+      p = Math.min(p, size - len);
+      p -= p % step;
+      return { p, len, px: Math.max(2, Math.round(len * k)) };
+    };
+    const sx = span(u0, u1, mw), sy = span(v0, v1, mh);
+    // reamostrar custa por pixel de saída (~12 ms/MP no Skia) e copiar a janela maior, ~1,5 ms/MP: ainda compensa
+    // com a janela até 3× a tela (transições que deslizam ou afastam a mídia alargam a união das janelas)
+    if (sx.px * sy.px > 3 * OW * OH) return null;
+    return {
+      width: sx.px, height: sy.px,
+      crop: { x: sx.p, y: sy.p, w: sx.len, h: sy.len },
+      region: { x: sx.p / mw, y: sy.p / mh, w: sx.len / mw, h: sy.len / mh },
+      natural: { width: mw, height: mh }
+    };
+  }
+
   async prepare(layers, t = null) {
     this.current.clear();
     if (t !== null && this.out.prefetch !== false) this.prefetch(t);
@@ -203,28 +363,35 @@ class FrameSource {
       const file = this.resolve(clip.mediaName);
       if (!file) throw new Error(`Mídia não encontrada no clipe ${clip.id}: ${clip.mediaName}`);
       if (IMAGE_RE.test(clip.mediaName)) {
-        if (!this.images.has(clip.mediaName)) {
+        const ref = clip.color?.lut?.name ? clip.color.lut : null;
+        const key = ref ? `${clip.mediaName}|${ref.name}|${ref.intensity ?? 1}` : clip.mediaName;
+        if (!this.images.has(key)) {
           try {
             const img = await loadCanvas().loadImage(file);
-            this.images.set(clip.mediaName, { image: img, width: img.width, height: img.height });
-          } catch { this.images.set(clip.mediaName, null); }
+            this.images.set(key, ref ? lutImage(this.projectId, img, ref) : { image: img, width: img.width, height: img.height });
+          } catch { this.images.set(key, null); }
         }
-        const im = this.images.get(clip.mediaName);
+        const im = this.images.get(key);
         if (im) this.current.set(clip.id, im);
         continue;
       }
       needed.add(clip.id);
-      const st = compositor.sourceTime(clip, layer.localT);
+      const spec = this.decodeSpec(clip);
+      const at = this.decodeAt(clip, file, compositor.sourceTime(clip, layer.localT));
+      const st = at.t;
       let dec = this.decoders.get(clip.id);
       if (dec && dec.isBehind(st)) { dec.close(); dec = null; }
       if (!dec) {
-        const size = this.decodeSize(clip);
-        dec = new RawVideoDecoder({ file, startSource: st, fps: this.out.fps, ...size });
+        dec = new RawVideoDecoder({ ...spec, file: at.file, startSource: st, fps: this.out.fps });
         this.decoders.set(clip.id, dec);
         this.started++;
       }
       this.upcoming.delete(clip.id);
-      if (await dec.seekTo(st)) this.current.set(clip.id, { image: dec.canvas, width: dec.width, height: dec.height });
+      if (await dec.seekTo(st)) {
+        this.current.set(clip.id, spec.region
+          ? { image: dec.canvas, width: spec.natural.width, height: spec.natural.height, region: spec.region }
+          : { image: dec.canvas, width: dec.width, height: dec.height });
+      }
       else if (clip.compositionId) throw new Error(`Não foi possível decodificar a composição no clipe ${clip.id}`);
     }
     for (const [id, dec] of this.decoders) {
@@ -238,8 +405,19 @@ class FrameSource {
     }
   }
 
-  getFrame(clip) {
-    return this.current.get(clip.id) || null;
+  getFrame(clip, _sourceTime, layer) {
+    const f = this.current.get(clip.id) || null;
+    if (!f || !f.region || !layer) return f;
+    // posição e escala paradas em volta deste instante: a cópia 1:1 cai no pixel inteiro. Em movimento fica a
+    // posição fracionária (bilinear), senão um movimento lento andaria em degraus de 1 px.
+    const lt = layer.localT, dt = 1 / (this.out.fps || 30);
+    let snap = true;
+    for (const name of ['x', 'y', 'scale']) {
+      if (!(clip.keyframes?.[name]?.length > 1)) continue;
+      const v = compositor.prop(clip, name, lt);
+      if (Math.abs(compositor.prop(clip, name, lt - dt) - v) > 1e-3 || Math.abs(compositor.prop(clip, name, lt + dt) - v) > 1e-3) { snap = false; break; }
+    }
+    return { ...f, snap };
   }
 
   close() {
@@ -248,13 +426,28 @@ class FrameSource {
   }
 }
 
+/** Imagem parada com a LUT (uma vez por imagem e LUT): a mesma tabela trilinear da exportação de vídeo. */
+function lutImage(projectId, img, ref) {
+  const L = require('./color-lut');
+  const { createCanvas } = loadCanvas();
+  const cv = createCanvas(img.width, img.height), cx = cv.getContext('2d');
+  cx.drawImage(img, 0, 0);
+  try {
+    const lut = L.bake(require('./color-grade').read(projectId, ref.name), ref.intensity ?? 1);
+    const data = cx.getImageData(0, 0, img.width, img.height);
+    L.applyToRGBA(data.data, lut);
+    cx.putImageData(data, 0, 0);
+  } catch { /* LUT ausente: a imagem sai sem ela */ }
+  return { image: cv, width: img.width, height: img.height };
+}
+
 function makeEnv(source, width, height) {
   const { createCanvas } = loadCanvas();
   const scratch = {};
   return {
     width,
     height,
-    getFrame: clip => source.getFrame(clip),
+    getFrame: (clip, sourceTime, layer) => source.getFrame(clip, sourceTime, layer),
     createCanvas: (w, h) => createCanvas(w, h),
     scratch: (name, w = width, h = height) => {
       const key = w === width && h === height ? name : `${name}:${w}x${h}`;
@@ -276,18 +469,35 @@ function atempoChain(speed, preservePitch = true, sampleRate = 48000) {
   return parts;
 }
 
+/**
+ * Volume por keyframes como expressão do FFmpeg em função de t (tempo local do clipe): linear e hold exatos; as
+ * outras curvas (ease, spring, bezier...) viram trechos lineares a cada ~1/40 s, a mesma curva que o preview toca
+ * (compositor.prop). Orçamento de 400 trechos para a expressão não crescer demais.
+ */
 function volumeExpr(list, scale) {
-  // expressão por partes (linear / hold) em função de t (tempo local do clipe)
+  const motion = require('./motion');
   const f = v => (v * scale).toFixed(4);
-  let expr = f(list[list.length - 1].v);
-  for (let i = list.length - 2; i >= 0; i--) {
-    const a = list[i];
-    const b = list[i + 1];
+  const pts = [];
+  let budget = 400;
+  for (let i = 0; i < list.length - 1; i++) {
+    const a = list[i], b = list[i + 1];
     const span = Math.max(0.001, b.t - a.t);
-    const seg = a.e === 'hold' ? f(a.v) : `(${f(a.v)}+(${f(b.v - a.v)})*(t-${a.t.toFixed(3)})/${span.toFixed(3)})`;
-    expr = `if(lt(t,${b.t.toFixed(3)}),${seg},${expr})`;
+    if (a.e === 'hold') { pts.push({ t: a.t, v: a.v, hold: true }); continue; }
+    if (!a.e || a.e === 'linear') { pts.push({ t: a.t, v: a.v }); continue; }
+    const n = Math.max(2, Math.min(48, Math.ceil(span * 40), budget));
+    budget = Math.max(2, budget - n);
+    for (let k = 0; k < n; k++) pts.push({ t: a.t + (span * k) / n, v: a.v + (b.v - a.v) * motion.ease(a.e, k / n) });
   }
-  return `if(lt(t,${list[0].t.toFixed(3)}),${f(list[0].v)},${expr})`;
+  const last = list[list.length - 1];
+  pts.push({ t: last.t, v: last.v });
+  let expr = f(last.v);
+  for (let i = pts.length - 2; i >= 0; i--) {
+    const a = pts[i], b = pts[i + 1];
+    const span = Math.max(0.0001, b.t - a.t);
+    const seg = a.hold ? f(a.v) : `(${f(a.v)}+(${f(b.v - a.v)})*(t-${a.t.toFixed(4)})/${span.toFixed(4)})`;
+    expr = `if(lt(t,${b.t.toFixed(4)}),${seg},${expr})`;
+  }
+  return `if(lt(t,${list[0].t.toFixed(4)}),${f(list[0].v)},${expr})`;
 }
 
 function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {}) {
@@ -309,6 +519,8 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     if (info && !info.audio) continue;
     let file;
     try { file = mediaService.resolveMediaFile(projectId, clip.mediaName); } catch { continue; }
+    // áudio limpo (derivado da mesma faixa, mesmo início e duração): troca só a origem do som
+    if (opts.cleanFiles?.has(clip.id)) file = opts.cleanFiles.get(clip.id);
     const trackVol = Number(track.volume ?? 1);
     const baseVol = Number(clip.audio?.volume ?? 1);
     const kf = clip.keyframes?.volume;
@@ -515,15 +727,199 @@ function removeFileWithRetries(filePath) {
   }
 }
 
+/** Argumentos do codificador de vídeo pela qualidade e pelo bitrate pedidos. */
+function videoEncoderArgs(opts, caps, width, height) {
+  const quality = normalizeQuality(opts.quality);
+  const vBitrate = parseVideoBitrate(opts.videoBitrate);
+  const encoder = resolveVideoEncoder(opts.encoder, caps, width, height);
+  let args;
+  if (encoder === 'h264_nvenc') {
+    const nvPreset = { draft: 'p4', standard: 'p5', high: 'p5', max: 'p6' }[quality];
+    if (vBitrate) args = ['-c:v', 'h264_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize];
+    else args = ['-c:v', 'h264_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-cq', { draft: '29', standard: '24', high: '19', max: '15' }[quality], '-b:v', '0'];
+  } else {
+    const x264Preset = { draft: 'veryfast', standard: 'veryfast', high: 'medium', max: 'slow' }[quality];
+    if (vBitrate) args = ['-c:v', 'libx264', '-preset', x264Preset, '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize];
+    else args = ['-c:v', 'libx264', '-preset', x264Preset, '-crf', { draft: '27', standard: '22', high: '18', max: '15' }[quality]];
+  }
+  return { encoder, args };
+}
+
+/**
+ * Plano do áudio da exportação: entradas e grafo de filtros. base = índice da entrada de silêncio (dá a duração
+ * e o formato); as mídias vêm depois dela. A limpeza (ruído, zumbido, estalos) usa o mesmo arquivo do preview.
+ */
+async function audioPlan(projectId, timeline, t0, t1, opts, base) {
+  const audioSampleRate = Number(opts.audioSampleRate) === 44100 ? 44100 : 48000;
+  const audioBitrate = /^(96|128|160|192|256|320)k$/i.test(String(opts.audioBitrate || ''))
+    ? String(opts.audioBitrate).toLowerCase()
+    : (String(opts.quality || '').toLowerCase() === 'low' ? '128k' : '192k');
+  const audioNormalize = opts.audioNormalize !== undefined ? Boolean(opts.audioNormalize) : Boolean(timeline.settings?.audioNormalize);
+  const clippingProtection = opts.clippingProtection !== undefined ? Boolean(opts.clippingProtection) : (timeline.settings?.clippingProtection !== false);
+  const cleanup = await require('./audio-cleanup').prepareTimeline(projectId, timeline, { signal: opts.signal, onProgress: f => opts.onStage?.('audio-cleanup', f) });
+  if (cleanup.failed.length) opts.log?.(`Limpeza de áudio indisponível em ${cleanup.failed.length} clipe(s); saem com o áudio original: ${cleanup.failed.map(f => `${f.mediaName} (${f.error})`).join('; ').slice(0, 400)}`);
+  const audio = buildAudioGraph(projectId, timeline, timeline.duration, base + 1, { sampleRate: audioSampleRate, cleanFiles: cleanup.files });
+  const filterParts = [...audio.filters];
+  const all = [`[${base}:a]`, ...audio.finals];
+  let masterSuffix = '';
+  if (audioNormalize) {
+    const lt = Number.isFinite(Number(timeline.settings?.loudnessTarget)) ? Number(timeline.settings.loudnessTarget) : require('./audio-levels').DEFAULT_MASTER_LUFS;
+    const tp = Number.isFinite(Number(timeline.settings?.truePeakMax)) ? Number(timeline.settings.truePeakMax) : -1.5;
+    masterSuffix = `,loudnorm=I=${lt}:TP=${tp}:LRA=11`;
+  }
+  // limitador no teto do perfil (0,3 dB de folga para o AAC); mesma especificação que o monitor do preview usa
+  const lim = clippingProtection ? compositor.masterLimiter({ ...timeline.settings, audioNormalize, clippingProtection }) : null;
+  if (lim) masterSuffix += `,alimiter=limit=${audioNormalize ? lim.ceiling.toFixed(3) : String(lim.ceiling)}:attack=${lim.attackMs}:release=${lim.releaseMs}:level=disabled`;
+  filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
+  return {
+    inputs: ['-f', 'lavfi', '-i', `anullsrc=r=${audioSampleRate}:cl=stereo:d=${Math.max(1, timeline.duration + 1).toFixed(3)}`, ...audio.inputs],
+    filter: filterParts.join(';'),
+    codec: ['-c:a', 'aac', '-b:a', audioBitrate, '-ar', String(audioSampleRate)],
+    label: `${audioBitrate}/${audioSampleRate}Hz`
+  };
+}
+
+/** Codificador: FFmpeg lendo RGBA cru pelo stdin. */
+function openEncoder(ffmpegPath, args) {
+  const proc = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
+  const enc = { proc, closed: false, done: null };
+  let err = '';
+  proc.stderr.on('data', d => { err = (err + d.toString('utf8')).slice(-4000); });
+  enc.done = new Promise((resolve, reject) => {
+    proc.on('error', reject);
+    proc.on('close', code => { enc.closed = true; code === 0 ? resolve() : reject(new Error(`FFmpeg finalizou com código ${code}: ${err.slice(-900)}`)); });
+  });
+  enc.done.catch(() => {});
+  proc.stdin.on('error', () => {});
+  return enc;
+}
+
+/** Roda um FFmpeg até o fim (áudio à parte, junção dos trechos). */
+function runFfmpeg(ffmpegPath, args, procs) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    procs?.add(p);
+    let err = '';
+    p.stderr.on('data', d => { err = (err + d.toString('utf8')).slice(-3000); });
+    p.on('error', e => { procs?.delete(p); reject(e); });
+    p.on('close', code => { procs?.delete(p); code === 0 ? resolve() : reject(new Error(`FFmpeg finalizou com código ${code}: ${err.slice(-900)}`)); });
+  });
+}
+
+/**
+ * Compõe os quadros [from, to) e os entrega ao codificador. Os índices são globais (t = t0 + i/fps), então um
+ * trecho renderizado à parte dá exatamente os quadros que a exportação inteira daria. Devolve o tempo por etapa
+ * (espera de quadros de origem, composição, leitura de pixels e espera do codificador).
+ */
+async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, to, enc, signal, prefetch, media, stabilized = null, onFrame }) {
+  const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch, media, region: true, stabilized });
+  const { createCanvas } = loadCanvas();
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  const env = makeEnv(source, width, height);
+  const abort = () => { source.close(); killProcessTree(enc.proc); };
+  if (signal) signal.addEventListener('abort', abort, { once: true });
+  const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 };
+  let mark = performance.now();
+  const lap = key => { const now = performance.now(); phases[key] += now - mark; mark = now; };
+  try {
+    for (let i = from; i < to; i++) {
+      if (signal?.aborted) throw new Error('Exportação cancelada');
+      if (enc.closed) break;
+      const t = t0 + i / fps;
+      mark = performance.now();
+      await source.prepare(compositor.collectLayers(timeline, t), t);
+      lap('decode');
+      if (signal?.aborted) throw new Error('Exportação cancelada');
+      compositor.renderFrame(ctx, timeline, t, env);
+      lap('compose');
+      const buf = readPixels(canvas, ctx, width, height);
+      lap('readback');
+      if (!enc.proc.stdin.write(buf)) await Promise.race([new Promise(res => enc.proc.stdin.once('drain', res)), enc.done.catch(() => {})]);
+      lap('encodeWait');
+      onFrame?.(i - from + 1);
+    }
+  } finally {
+    source.close();
+    if (signal) signal.removeEventListener('abort', abort);
+  }
+  return { phases, decoders: { started: source.started, prefetched: source.prefetched } };
+}
+
+/**
+ * Pixels do quadro composto para o codificador. canvas.data() é uma cópia direta da superfície (pré-multiplicada,
+ * igual à não multiplicada porque o quadro de exportação é opaco: renderFrame pinta o fundo antes das camadas),
+ * cerca de metade do custo de getImageData. CREATIVE_STUDIO_EXPORT_READBACK=imagedata volta ao caminho antigo.
+ */
+let fastReadback = null; // confere uma vez que data() sai em RGBA (a ordem depende da superfície)
+function canReadFast() {
+  if (fastReadback !== null) return fastReadback;
+  fastReadback = false;
+  if (process.env.CREATIVE_STUDIO_EXPORT_READBACK === 'imagedata') return false;
+  try {
+    const c = loadCanvas().createCanvas(2, 2), x = c.getContext('2d');
+    x.fillStyle = 'rgb(10, 20, 200)'; x.fillRect(0, 0, 2, 2);
+    const d = typeof c.data === 'function' ? c.data() : null;
+    fastReadback = Boolean(d && d.length === 16 && d[0] === 10 && d[1] === 20 && d[2] === 200 && d[3] === 255);
+  } catch {}
+  return fastReadback;
+}
+function readPixels(canvas, ctx, width, height) {
+  if (canReadFast()) return canvas.data();
+  const data = ctx.getImageData(0, 0, width, height).data;
+  return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+}
+
+const roundPhases = phases => Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, Math.round(v)]));
+
+/** Telemetria de progresso (quadros, velocidade, tempo restante) para onProgress. */
+function progressReporter(opts, totalFrames, started, encoder) {
+  let last = 0;
+  return rendered => {
+    // a cada 3 quadros (na exportação em trechos o total chega somado, em saltos)
+    if (rendered === last || (rendered !== 1 && rendered < totalFrames && rendered - last < 3)) return;
+    last = rendered;
+    const elapsedSeconds = Math.max(0.01, (Date.now() - started) / 1000);
+    const renderFps = rendered / elapsedSeconds;
+    const etaSeconds = renderFps > 0.05 ? Math.round((Math.max(0, totalFrames - rendered) / renderFps) * 10) / 10 : null;
+    const fraction = rendered / totalFrames;
+    opts.onProgress?.(fraction, renderFps, { renderedFrames: rendered, totalFrames, fraction, renderFps: Math.round(renderFps * 10) / 10, elapsedSeconds: Math.round(elapsedSeconds * 10) / 10, etaSeconds, encoder });
+  };
+}
+
+/**
+ * Quantos trechos em paralelo. A composição de cada quadro (Skia na CPU) e a leitura dos pixels rodam numa linha
+ * só; trechos em processos separados usam os outros núcleos (cada um com seus decodificadores e seu codificador).
+ * Trechos curtos não compensam a partida dos processos. CREATIVE_STUDIO_EXPORT_WORKERS fixa o número (1 desliga).
+ */
+function exportWorkers(opts, totalFrames) {
+  const fromEnv = Number(process.env.CREATIVE_STUDIO_EXPORT_WORKERS);
+  const fixed = Number.isFinite(Number(opts.workers)) && Number(opts.workers) > 0 ? Number(opts.workers) : Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : null;
+  // pedido explícito: respeitado, só sem trechos menores que 1 s de quadros
+  if (fixed !== null) return Math.max(1, Math.min(6, Math.floor(fixed), Math.floor(totalFrames / 30)));
+  const cores = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+  // medido num 6 núcleos/12 threads: 3 trechos = 1,6–1,9× num corte 9:16 (composição pesada), ~1,2× num 16:9 simples;
+  // 4 trechos já perde (memória e cópias de 8 MB por quadro disputadas). Sessões de NVENC também são limitadas.
+  let n = cores >= 8 ? 3 : cores >= 4 ? 2 : 1;
+  // cada trecho paga a partida do Node e de dois FFmpeg (~1 s cada no Windows) e a junção custa ~1 s: só divide
+  // quando há trabalho para isso — ~300 quadros de 1080p por trecho (≈ 6 s de composição), pela área do quadro
+  const work = totalFrames * ((Number(opts.width) || 1920) * (Number(opts.height) || 1080)) / (1920 * 1080);
+  n = Math.min(n, Math.floor(work / 300));
+  return Math.max(1, Math.min(6, n));
+}
+
 /**
  * Renderiza [range.start, range.end] da timeline em outPath (MP4 H.264 + AAC).
- * opts: { width, height, fps, quality, videoBitrate, encoder, includeAudio, audioNormalize, clippingProtection, audioBitrate, audioSampleRate, range, signal, onStart, onProgress(fraction, fpsSpeed, telemetry), log }
+ * opts: { width, height, fps, quality, videoBitrate, encoder, includeAudio, audioNormalize, clippingProtection, audioBitrate, audioSampleRate, range, signal, onStart, onProgress(fraction, fpsSpeed, telemetry), log, workers }
+ * Com mais de um núcleo livre, a timeline vira trechos de quadros renderizados em paralelo (processos separados),
+ * o áudio sai num processo à parte e tudo é juntado sem recodificar; se o caminho paralelo falhar, refaz em sequência.
  */
 async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   if (opts.signal?.aborted) throw new Error('Exportação cancelada');
   loadCanvas();
   const caps = getToolCapabilities();
   if (!caps.ffmpeg.available) throw new Error('FFmpeg não encontrado no sistema local');
+  await mediaService.ensureGeometry(projectId, mediaNamesOf(timeline));
   const width = even(opts.width);
   const height = even(opts.height);
   const fpsRate = timebase.rate(opts.fpsRate ?? opts.fps ?? timeline.settings.fpsRate ?? timeline.settings.fps ?? 30);
@@ -533,159 +929,196 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   const t1 = Math.min(timeline.duration, Number(opts.range?.end) > t0 ? Number(opts.range.end) : timeline.duration);
   const total = Math.max(1 / fps, t1 - t0);
   const totalFrames = Math.max(1, Math.ceil(total * fps - 1e-7));
+  const video = videoEncoderArgs(opts, caps, width, height);
+  // vídeo estabilizado: o mesmo derivado que o preview toca (gera agora o que faltar; o que falhar sai sem estabilizar)
+  const stab = await require('./stabilize').prepareTimeline(projectId, timeline, { signal: opts.signal, onProgress: f => opts.onStage?.('stabilize', f) });
+  if (stab.failed.length) opts.log?.(`Estabilização indisponível em ${stab.failed.length} clipe(s); saem sem estabilizar: ${stab.failed.map(f => `${f.mediaName} (${f.error})`).join('; ').slice(0, 400)}`);
+  const job = { opts, caps, width, height, fpsRate, fps, fpsArg, t0, t1, total, totalFrames, video, includeAudio: opts.includeAudio !== false, stabilized: stab.map };
+  const workers = exportWorkers({ ...opts, width, height }, totalFrames);
+  if (workers > 1) {
+    try { return await exportParallel(projectId, timeline, outPath, { ...job, workers }); }
+    catch (err) {
+      if (opts.signal?.aborted || /cancelad/i.test(String(err?.message))) throw err;
+      opts.log?.(`Exportação em ${workers} trechos falhou (${String(err?.message || err).slice(0, 300)}); refazendo em sequência.`);
+    }
+  }
+  return exportSequential(projectId, timeline, outPath, job);
+}
+
+async function exportSequential(projectId, timeline, outPath, job) {
+  const { opts, caps, width, height, fps, fpsArg, t0, t1, total, totalFrames, video, stabilized } = job;
   const signal = opts.signal;
-
-  const quality = normalizeQuality(opts.quality);
-  const vBitrate = parseVideoBitrate(opts.videoBitrate);
-  const resolvedEncoder = resolveVideoEncoder(opts.encoder, caps, width, height);
-  const useNvenc = resolvedEncoder === 'h264_nvenc';
-
-  let videoArgs;
-  if (useNvenc) {
-    const nvPreset = { draft: 'p4', standard: 'p5', high: 'p5', max: 'p6' }[quality];
-    if (vBitrate) {
-      videoArgs = ['-c:v', 'h264_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize];
-    } else {
-      const cq = { draft: '29', standard: '24', high: '19', max: '15' }[quality];
-      videoArgs = ['-c:v', 'h264_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-cq', cq, '-b:v', '0'];
-    }
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0'];
+  let audioLabel = 'desativado';
+  if (job.includeAudio) {
+    const a = await audioPlan(projectId, timeline, t0, t1, opts, 1);
+    audioLabel = a.label;
+    args.push(...a.inputs, '-filter_complex', a.filter, '-map', '0:v', '-map', '[aout]', ...video.args, '-pix_fmt', 'yuv420p', '-r', fpsArg,
+      ...a.codec, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath);
   } else {
-    const x264Preset = { draft: 'veryfast', standard: 'veryfast', high: 'medium', max: 'slow' }[quality];
-    if (vBitrate) {
-      videoArgs = ['-c:v', 'libx264', '-preset', x264Preset, '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize];
-    } else {
-      const crf = { draft: '27', standard: '22', high: '18', max: '15' }[quality];
-      videoArgs = ['-c:v', 'libx264', '-preset', x264Preset, '-crf', crf];
-    }
+    args.push('-map', '0:v', '-an', ...video.args, '-pix_fmt', 'yuv420p', '-r', fpsArg, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath);
   }
-
-  const includeAudio = opts.includeAudio !== false;
-  const audioSampleRate = Number(opts.audioSampleRate) === 44100 ? 44100 : 48000;
-  const audioBitrate = /^(96|128|160|192|256|320)k$/i.test(String(opts.audioBitrate || ''))
-    ? String(opts.audioBitrate).toLowerCase()
-    : (String(opts.quality || '').toLowerCase() === 'low' ? '128k' : '192k');
-  const audioNormalize = opts.audioNormalize !== undefined ? Boolean(opts.audioNormalize) : Boolean(timeline.settings?.audioNormalize);
-  const clippingProtection = opts.clippingProtection !== undefined ? Boolean(opts.clippingProtection) : (timeline.settings?.clippingProtection !== false);
-
-  const args = [
-    '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0'
-  ];
-
-  if (includeAudio) {
-    const audio = buildAudioGraph(projectId, timeline, timeline.duration, 2, { sampleRate: audioSampleRate });
-    const filterParts = [...audio.filters];
-    const all = ['[1:a]', ...audio.finals];
-    let masterSuffix = '';
-    if (audioNormalize) {
-      const lt = Number.isFinite(Number(timeline.settings?.loudnessTarget)) ? Number(timeline.settings.loudnessTarget) : require('./audio-levels').DEFAULT_MASTER_LUFS;
-      const tp = Number.isFinite(Number(timeline.settings?.truePeakMax)) ? Number(timeline.settings.truePeakMax) : -1.5;
-      masterSuffix = `,loudnorm=I=${lt}:TP=${tp}:LRA=11`;
-    }
-    // limitador no teto do perfil (0,3 dB de folga para o AAC); mesma especificação que o monitor do preview usa
-    const lim = clippingProtection ? compositor.masterLimiter({ ...timeline.settings, audioNormalize, clippingProtection }) : null;
-    if (lim) masterSuffix += `,alimiter=limit=${audioNormalize ? lim.ceiling.toFixed(3) : String(lim.ceiling)}:attack=${lim.attackMs}:release=${lim.releaseMs}:level=disabled`;
-    filterParts.push(`${all.join('')}amix=inputs=${all.length}:duration=first:dropout_transition=0:normalize=0,atrim=start=${t0.toFixed(3)}:end=${t1.toFixed(3)},asetpts=PTS-STARTPTS${masterSuffix}[aout]`);
-    args.push(
-      '-f', 'lavfi', '-i', `anullsrc=r=${audioSampleRate}:cl=stereo:d=${Math.max(1, timeline.duration + 1).toFixed(3)}`,
-      ...audio.inputs,
-      '-filter_complex', filterParts.join(';'),
-      '-map', '0:v', '-map', '[aout]',
-      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg,
-      '-c:a', 'aac', '-b:a', audioBitrate, '-ar', String(audioSampleRate),
-      '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
-    );
-  } else {
-    args.push(
-      '-map', '0:v', '-an',
-      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg,
-      '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
-    );
-  }
-
-  opts.log?.(`Codificador: ${useNvenc ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${includeAudio ? `${audioBitrate}/${audioSampleRate}Hz` : 'desativado'}`);
-  opts.onStart?.({ totalFrames, encoder: resolvedEncoder, width, height, fps, duration: total });
-
+  opts.log?.(`Codificador: ${video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
+  opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: 1 });
   if (signal?.aborted) throw new Error('Exportação cancelada');
-  const encoder = spawn(caps.ffmpeg.path, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] });
-  let encErr = '';
-  encoder.stderr.on('data', d => { encErr = (encErr + d.toString('utf8')).slice(-4000); });
-  let encoderClosed = false;
-  const encoderDone = new Promise((resolve, reject) => {
-    encoder.on('error', reject);
-    encoder.on('close', code => { encoderClosed = true; code === 0 ? resolve() : reject(new Error(`FFmpeg finalizou com código ${code}: ${encErr.slice(-900)}`)); });
-  });
-  encoderDone.catch(() => {});
-  encoder.stdin.on('error', () => {});
-
-  const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch: opts.prefetch });
-  const { createCanvas } = loadCanvas();
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-  const env = makeEnv(source, width, height);
-  const abort = () => { source.close(); killProcessTree(encoder); };
-  if (signal) signal.addEventListener('abort', abort, { once: true });
-
+  const enc = openEncoder(caps.ffmpeg.path, args);
   const started = Date.now();
-  // tempo por etapa (ms): espera de quadros de origem, composição, leitura de pixels e espera do codificador
-  const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 };
-  let mark = performance.now();
-  const lap = key => { const now = performance.now(); phases[key] += now - mark; mark = now; };
+  let res;
   try {
-    for (let i = 0; i < totalFrames; i++) {
-      if (signal?.aborted) throw new Error('Exportação cancelada');
-      if (encoderClosed) break;
-      const t = t0 + i / fps;
-      mark = performance.now();
-      await source.prepare(compositor.collectLayers(timeline, t), t);
-      lap('decode');
-      if (signal?.aborted) throw new Error('Exportação cancelada');
-      compositor.renderFrame(ctx, timeline, t, env);
-      lap('compose');
-      const data = ctx.getImageData(0, 0, width, height).data;
-      const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      lap('readback');
-      if (!encoder.stdin.write(buf)) await Promise.race([new Promise(res => encoder.stdin.once('drain', res)), encoderDone.catch(() => {})]);
-      lap('encodeWait');
-      const rendered = i + 1;
-      if (i === 0 || i % 3 === 0 || rendered === totalFrames) {
-        const elapsedSeconds = Math.max(0.01, (Date.now() - started) / 1000);
-        const renderFps = rendered / elapsedSeconds;
-        const remainingFrames = Math.max(0, totalFrames - rendered);
-        const etaSeconds = renderFps > 0.05 ? Math.round((remainingFrames / renderFps) * 10) / 10 : null;
-        const fraction = rendered / totalFrames;
-        opts.onProgress?.(fraction, renderFps, {
-          renderedFrames: rendered,
-          totalFrames,
-          fraction,
-          renderFps: Math.round(renderFps * 10) / 10,
-          elapsedSeconds: Math.round(elapsedSeconds * 10) / 10,
-          etaSeconds,
-          encoder: resolvedEncoder
-        });
-      }
-    }
+    res = await pumpFrames({ projectId, timeline, width, height, fps, t0, from: 0, to: totalFrames, enc, signal, prefetch: opts.prefetch, stabilized, onFrame: progressReporter(opts, totalFrames, started, video.encoder) });
     if (signal?.aborted) throw new Error('Exportação cancelada');
-    encoder.stdin.end();
-    await encoderDone;
+    enc.proc.stdin.end();
+    await enc.done;
     if (signal?.aborted) throw new Error('Exportação cancelada');
   } catch (err) {
-    if (encoderClosed && !signal?.aborted) { try { await encoderDone; } catch (e) { err = e; } }
-    abort();
-    await Promise.race([encoderDone.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
+    if (enc.closed && !signal?.aborted) { try { await enc.done; } catch (e) { err = e; } }
+    killProcessTree(enc.proc);
+    await Promise.race([enc.done.catch(() => {}), new Promise(r => setTimeout(r, 1500))]);
     removeFileWithRetries(outPath);
     throw err;
-  } finally {
-    source.close();
-    if (signal) signal.removeEventListener('abort', abort);
   }
-  const phaseMs = Object.fromEntries(Object.entries(phases).map(([k, v]) => [k, Math.round(v)]));
-  return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: resolvedEncoder, seconds: (Date.now() - started) / 1000, phaseMs, decoders: { started: source.started, prefetched: source.prefetched } };
+  return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: video.encoder, seconds: (Date.now() - started) / 1000, phaseMs: roundPhases(res.phases), decoders: res.decoders, workers: 1 };
+}
+
+const mediaNamesOf = timeline => [...new Set((timeline.clips || []).map(c => c.mediaName).filter(Boolean))];
+
+/** Caminhos e tamanhos das mídias da timeline, resolvidos aqui: o processo de cada trecho não abre o banco. */
+function mediaTable(projectId, timeline) {
+  const out = {};
+  for (const clip of timeline.clips || []) {
+    const name = clip.mediaName;
+    if (!name || out[name]) continue;
+    let file = null, info = null;
+    try { file = mediaService.resolveMediaFile(projectId, name); } catch {}
+    try { info = mediaService.lookupMediaSync(projectId, name); } catch {}
+    out[name] = { file, width: info?.width || null, height: info?.height || null, codedWidth: info?.codedWidth || null, rotation: info?.rotation || 0, sar: info?.sar || null, videoCodec: info?.videoCodec || null };
+  }
+  return out;
+}
+
+function runSegmentWorker(req, seg, kids, onTick) {
+  return new Promise((resolve, reject) => {
+    const { fork } = require('node:child_process');
+    const child = fork(path.join(__dirname, 'frame-export-worker.js'), [], {
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'], windowsHide: true, execArgv: [],
+      env: { ...process.env, CREATIVE_STUDIO_DISABLE_SESSION_LOCK: '1' }
+    });
+    kids.add(child);
+    child.exited = new Promise(r => child.once('exit', r)); // quem limpa a pasta espera a saída
+    let err = '', result = null, failure = null;
+    child.stderr.on('data', d => { err = (err + d.toString('utf8')).slice(-3000); });
+    child.on('message', m => {
+      if (m?.type === 'progress') { seg.rendered = m.rendered; onTick(); }
+      else if (m?.type === 'done') result = m;
+      else if (m?.type === 'error') failure = m.message;
+    });
+    child.on('error', e => { failure = failure || e.message; });
+    child.on('exit', code => {
+      kids.delete(child);
+      if (code === 0 && result) resolve(result);
+      else reject(new Error(failure || `Trecho ${seg.k + 1} da exportação parou (código ${code}). ${err.slice(-500)}`));
+    });
+    child.send({ type: 'start', req: { ...req, from: seg.from, to: seg.to, outPath: seg.file } });
+  });
+}
+
+async function exportParallel(projectId, timeline, outPath, job) {
+  const { opts, caps, width, height, fpsRate, fps, t0, t1, total, totalFrames, video, workers } = job;
+  const signal = opts.signal;
+  const dir = fs.mkdtempSync(path.join(require('./storage').storage.projectPaths(projectId).temp, 'export-'));
+  const kids = new Set(), procs = new Set();
+  // a árvore inteira: o processo do trecho tem decodificadores e codificador FFmpeg filhos
+  const killAll = () => { for (const k of kids) killProcessTree(k); for (const p of procs) killProcessTree(p); };
+  const settle = () => Promise.race([Promise.allSettled([...kids].map(k => k.exited)), new Promise(r => setTimeout(r, 5000))]);
+  if (signal) signal.addEventListener('abort', killAll, { once: true });
+  const started = Date.now();
+  const timings = { firstFrame: null, segments: null, audio: null, merge: null }; // s desde o início
+  try {
+    const timelineFile = path.join(dir, 'timeline.json');
+    fs.writeFileSync(timelineFile, JSON.stringify(timeline));
+    // áudio num processo à parte, ao mesmo tempo que os quadros
+    let audioFile = null, audioDone = Promise.resolve(), audioLabel = 'desativado';
+    if (job.includeAudio) {
+      const a = await audioPlan(projectId, timeline, t0, t1, opts, 0);
+      if (signal?.aborted) throw new Error('Exportação cancelada');
+      audioLabel = a.label;
+      audioFile = path.join(dir, 'audio.m4a');
+      audioDone = runFfmpeg(caps.ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', ...a.inputs, '-filter_complex', a.filter, '-map', '[aout]', ...a.codec, '-t', total.toFixed(3), '-f', 'mp4', audioFile], procs)
+        .then(() => { timings.audio = (Date.now() - started) / 1000; });
+      audioDone.catch(() => {});
+    }
+    const segs = [];
+    for (let k = 0; k < workers; k++) {
+      const from = Math.round((k * totalFrames) / workers), to = Math.round(((k + 1) * totalFrames) / workers);
+      if (to > from) segs.push({ k, from, to, file: path.join(dir, `seg-${k}.mp4`), rendered: 0 });
+    }
+    opts.log?.(`Codificador: ${video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros em ${segs.length} trechos paralelos · áudio=${audioLabel}`);
+    opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: segs.length });
+    const report = progressReporter(opts, totalFrames, started, video.encoder);
+    const req = { projectId, timelineFile, width, height, fpsRate, t0, videoArgs: video.args, ffmpegPath: caps.ffmpeg.path, prefetch: opts.prefetch, media: mediaTable(projectId, timeline), stabilized: job.stabilized || {} };
+    const results = await Promise.all(segs.map(seg => runSegmentWorker(req, seg, kids, () => {
+      if (timings.firstFrame === null) timings.firstFrame = (Date.now() - started) / 1000;
+      report(segs.reduce((s, x) => s + x.rendered, 0));
+    })));
+    timings.segments = (Date.now() - started) / 1000;
+    if (signal?.aborted) throw new Error('Exportação cancelada');
+    await audioDone;
+    // junta os trechos (e o áudio) sem recodificar
+    const list = path.join(dir, 'list.txt');
+    fs.writeFileSync(list, segs.map(s => `file '${path.basename(s.file)}'`).join('\n') + '\n');
+    opts.onStage?.('merge', 0);
+    await runFfmpeg(caps.ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list,
+      ...(audioFile ? ['-i', audioFile, '-map', '0:v', '-map', '1:a'] : ['-map', '0:v']), '-c', 'copy', '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath], procs);
+    timings.merge = (Date.now() - started) / 1000;
+    opts.log?.(`Trechos prontos em ${timings.segments.toFixed(1)} s (primeiro quadro em ${(timings.firstFrame ?? 0).toFixed(1)} s)${timings.audio !== null ? ` · áudio em ${timings.audio.toFixed(1)} s` : ''} · junção em ${timings.merge.toFixed(1)} s`);
+    if (signal?.aborted) throw new Error('Exportação cancelada');
+    // tempo por etapa somado nos trechos (cada trecho num núcleo)
+    const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 }, decoders = { started: 0, prefetched: 0 };
+    for (const r of results) {
+      for (const key of Object.keys(phases)) phases[key] += Number(r.phaseMs?.[key]) || 0;
+      decoders.started += r.decoders?.started || 0; decoders.prefetched += r.decoders?.prefetched || 0;
+    }
+    return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: video.encoder, seconds: (Date.now() - started) / 1000, phaseMs: roundPhases(phases), decoders, workers: segs.length, timings };
+  } catch (err) {
+    killAll();
+    await settle(); // os outros trechos ainda podem estar escrevendo na pasta
+    removeFileWithRetries(outPath);
+    if (signal?.aborted) throw new Error('Exportação cancelada'); // os trechos mortos pelo cancelamento não são a causa
+    throw err;
+  } finally {
+    if (signal) signal.removeEventListener('abort', killAll);
+    // no Windows um arquivo recém-fechado pode ficar preso por alguns ms (EBUSY/EPERM): novas tentativas
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
+}
+
+/** Um trecho da exportação em paralelo (chamado pelo processo frame-export-worker.js): só o vídeo, quadros [from, to). */
+async function renderSegment(req, onFrame) {
+  // gancho do verificador (verify-parallel-export): um trecho que falha tem de levar à exportação em sequência
+  if (process.env.CREATIVE_STUDIO_EXPORT_TEST_FAIL_SEGMENT && Number(process.env.CREATIVE_STUDIO_EXPORT_TEST_FAIL_SEGMENT) === req.from) throw new Error('falha simulada do trecho');
+  loadCanvas();
+  const timeline = JSON.parse(fs.readFileSync(req.timelineFile, 'utf8'));
+  const fpsRate = timebase.rate(req.fpsRate);
+  const fps = timebase.value(fpsRate), fpsArg = timebase.ffmpeg(fpsRate);
+  const { width, height } = req;
+  const n = req.to - req.from;
+  const enc = openEncoder(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0',
+    '-map', '0:v', '-an', ...req.videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg, '-frames:v', String(n), '-f', 'mp4', req.outPath]);
+  try {
+    const res = await pumpFrames({ projectId: req.projectId, timeline, width, height, fps, t0: req.t0, from: req.from, to: req.to, enc, prefetch: req.prefetch, media: req.media, stabilized: req.stabilized || null, onFrame });
+    enc.proc.stdin.end();
+    await enc.done;
+    return { phaseMs: roundPhases(res.phases), decoders: res.decoders };
+  } catch (err) {
+    killProcessTree(enc.proc);
+    throw err;
+  }
 }
 
 /** Renderiza um único quadro da timeline (PNG/JPEG) — útil para QA, capas e agentes MCP. */
 async function renderStill(projectId, timeline, time, opts = {}) {
   const { createCanvas } = loadCanvas();
+  await mediaService.ensureGeometry(projectId, mediaNamesOf(timeline));
   const maxW = Math.max(160, Math.min(3840, Number(opts.width) || 960));
   const k = Math.min(1, maxW / timeline.settings.width);
   const width = even(timeline.settings.width * k);
@@ -704,4 +1137,4 @@ async function renderStill(projectId, timeline, time, opts = {}) {
   }
 }
 
-module.exports = { exportTimelineToFile, renderStill, buildAudioGraph, FrameSource };
+module.exports = { exportTimelineToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers };

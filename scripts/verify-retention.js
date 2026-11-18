@@ -248,10 +248,12 @@ ok('MCP: tool retention exposta, ações de edição protegidas, guia e catálog
   const { DEPTH_EDIT_ACTIONS } = req('src/mcp/schemas/depth.js');
   const { executeDepthTool, depthActionScope } = req('src/mcp/tools/depth.js');
   const def = TOOL_DEFINITIONS.find(t => t.name === 'retention');
-  assert.deepEqual(def.inputSchema.properties.action.enum, ['audit', 'reframe', 'blueprint', 'script-check', 'visual', 'targets']);
+  assert.deepEqual(def.inputSchema.properties.action.enum, ['audit', 'reframe', 'blueprint', 'script-check', 'visual', 'targets', 'emphasis', 'hook']);
   assert.deepEqual(DEPTH_EDIT_ACTIONS.retention, ['reframe']);
   assert.equal(depthActionScope('retention', 'audit'), 'read');
   assert.equal(depthActionScope('retention', 'reframe'), 'edit');
+  assert.equal(depthActionScope('retention', 'emphasis'), 'read');
+  assert.equal(depthActionScope('retention', 'hook'), 'read');
   const bp = await executeDepthTool('retention', { action: 'blueprint', format: 'short', duration: 40 });
   assert.equal(bp.format, 'short');
   const tg = await executeDepthTool('retention', { action: 'targets' });

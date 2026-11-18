@@ -1,4 +1,4 @@
-# Creative Studio — Auditoria de Capacidades e Endurecimento de Produção
+# Phanes — Auditoria de Capacidades e Endurecimento de Produção
 
 Data: 2026-11-14. Escopo: Desktop (Tauri 2 + Rust), backend Node, timeline canônica, FFmpeg/NVENC, Faster-Whisper, servidor MCP (134 ferramentas), AI Director, Creative Engine e catálogo Herk/HyperFrames (863 registros), projetos, backups e portabilidade.
 
@@ -134,7 +134,7 @@ Prioridade: P0 bloqueia produção · P1 compromete qualidade ou confiança · P
 
 Licença: MIT + "Pipeline Use Permission". Nenhuma skill foi "incorporada integralmente"; abaixo está o que foi de fato reaproveitado.
 
-| Skill | O que faz (scripts) | Equivalente no Creative Studio | Situação |
+| Skill | O que faz (scripts) | Equivalente no Phanes | Situação |
 |---|---|---|---|
 | edit-video | Orquestra transcrição → silêncios → erros → storytelling → motion → render | `production_*` + `creative_plan_*` + prompts MCP | Coberto por arquitetura própria; heurísticas do EDITING-PLAYBOOK refletidas nos avisos de plano |
 | cut-silences | `cut-silences.mjs`: corta pausas por transcrição com margens | `trimPauses` + `snapToPhrases` | Equivalente; adicionado critério de ≥80% de silêncio |

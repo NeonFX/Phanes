@@ -1,6 +1,6 @@
-# Creative Studio — Paridade de produto em edição profissional (16/11/2026)
+# Phanes — Paridade de produto em edição profissional (16/11/2026)
 
-Objetivo desta etapa: aproximar o Creative Studio da maturidade funcional de editores comerciais (CapCut Desktop, Descript, Premiere/DaVinci) nos fluxos de **YouTube, gravação de tela, talking head e Shorts**. O foco são fundamentos de produto (fidelidade, velocidade, estabilidade, editabilidade e operação por agente), e não efeitos isolados, vídeos de demonstração ou número de tools.
+Objetivo desta etapa: aproximar o Phanes da maturidade funcional de editores comerciais (CapCut Desktop, Descript, Premiere/DaVinci) nos fluxos de **YouTube, gravação de tela, talking head e Shorts**. O foco são fundamentos de produto (fidelidade, velocidade, estabilidade, editabilidade e operação por agente), e não efeitos isolados, vídeos de demonstração ou número de tools.
 
 Restrições respeitadas: mesma arquitetura (timeline canônica, compositor compartilhado, MCP), nenhuma biblioteca nova, nenhum template como solução, nada condicionado a projeto/arquivo/tema, projetos reais intocados (todo teste em `CREATIVE_STUDIO_STORAGE` isolado em `.qa/product-parity`), sem branch/commit/push.
 
@@ -17,7 +17,7 @@ Classificação: **Competitiva** (funcional e competitiva) · **Limitada** (func
 | Importar → analisar → primeiro corte de talking head (pausas, retomadas, legendas) | Descript, CapCut "remove fillers" | **Quebrado**: `creative_plan_validate/apply` falhava sempre (bug de `const`, §3.1) | Limitada (homologado na suíte, §4) | Decisão de retomada é do agente; UI sem "apagar palavra = cortar" |
 | Demonstração de software / gravação de tela | Camtasia, Screen Studio, CapCut | Parcial: seek de 230 ms em fontes com GOP longo; índice sem noção de "tela" | Limitada | Sem dados de cursor/clique; zoom automático depende do agente |
 | Narração + imagens reais (voice-over) | CapCut, Premiere | **Inexistente via plano**: item só-áudio era recusado (`needVisual`) | Limitada (homologado) | Seleção de B-roll sem reconhecimento semântico de objetos/ações |
-| Shorts 9:16 a partir de 16:9 | CapCut auto-reframe, Opus Clip | Parcial | Parcial | Reenquadramento por rosto existe (layout/framing), sem rastreamento contínuo |
+| Shorts 9:16 a partir de 16:9 | CapCut auto-reframe, Opus Clip | Parcial | Parcial → **Limitada** (18/11/2026) | Reenquadramento contínuo pelo rosto e cortes no Calendário (`vertical_cuts`, `CREATIVE_STUDIO_FINISHING.md`); um rosto por vez, sem tela dividida |
 | Revisão e ajuste manual pós-agente | todos | Competitiva (timeline canônica, IDs estáveis, undo) | Competitiva | — |
 | Exportar com confiança (preview = export) | todos | Limitada: voz tratada e limitador só no export; preview escuro em fonte de faixa completa | Competitiva na fidelidade (SSIM 0,95–0,975; voz ≤ 1,1 dB), Limitada na velocidade (§4.2) | 0,94–1,37× tempo real em 1080p |
 
@@ -32,14 +32,14 @@ Classificação: **Competitiva** (funcional e competitiva) · **Limitada** (func
 | Timeline | Keyframes, transformações, máscaras, chroma, blend, rampas de velocidade | Limitada | Existem no motor; UI menos profunda que Premiere |
 | Timeline | Multicâmera | Inexistente | — |
 | Fala | Transcrição local com tempo por palavra (Faster-Whisper) | Competitiva | Português ok; confiança 0,92 no material de teste |
-| Fala | Edição baseada em texto (apagar palavra corta o vídeo) | Parcial | Agente faz via `removeRanges`/`removeDisfluencies`; UI só corrige texto |
+| Fala | Edição baseada em texto (apagar palavra corta o vídeo) | Parcial → **Competitiva** (18/11/2026) | Painel Transcrição: selecionar e `Delete` corta todas as faixas com bordas na fala; MCP `transcript_edit` |
 | Fala | Remoção de pausas | Competitiva (homologado) | Pausas classificadas, bordas em silêncio (`snapToPhrases`) |
 | Fala | Remoção de vícios/retomadas | Limitada | Candidatos com confiança e `phraseSafe`; decisão explícita do agente |
 | Fala | Diarização (quem fala) | Inexistente | — |
 | Legendas | Da transcrição, estilos, âncora por palavra | Competitiva | Reancoragem automática após cortes (`syncLinks`) |
 | Áudio | Cadeia de voz medida (HPF, EQ, compressor, de-esser, presença, ar) | **Limitada → Competitiva** | Preview agora ouve a mesma cadeia (§3.3) |
 | Áudio | Ducking, barramentos, loudnorm, limitador | Limitada | Loudnorm só no export (preview aproxima com limitador) |
-| Áudio | Redução de ruído | Inexistente | Nenhum `afftdn/arnndn`; maior lacuna para gravações caseiras |
+| Áudio | Redução de ruído | Inexistente → **Limitada** (18/11/2026) | Limpeza medida (ruído com perfil, zumbido, estalos, saturação, fundo entre frases) em arquivo derivado ouvido igual no preview e no export; não tira reverberação |
 | Áudio | Classificação de eventos sonoros (risos, aplausos, cliques) | Inexistente | Só picos/batidas/loudness |
 | Imagem | Correção de cor por clipe | Limitada | Sem LUT (`.cube`) |
 | Imagem | Estabilização | Inexistente | — |
@@ -51,7 +51,7 @@ Classificação: **Competitiva** (funcional e competitiva) · **Limitada** (func
 | Agente | Voice-over no plano | **Inexistente → Limitada** | §3.6 |
 | Preview | Seek/scrub | **Limitada → Competitiva** | 230 ms → 10 ms com proxy automático (§3.4) |
 | Export | Fidelidade ao preview (mesmo compositor) | Competitiva no vídeo, agora também na voz | §4.3 |
-| Export | Velocidade | Limitada | 1,03× → 1,18× tempo real (1080p, NVENC) com prefetch (§3.7) |
+| Export | Velocidade | Limitada | 1,03× → 1,18× tempo real (1080p, NVENC) com prefetch (§3.7); em 18/11/2026, trechos em paralelo: 16:9 1080p 30 s em 14,1 s (2,1×); corte 9:16 31,7 s em 15–17 s (1,9–2,1×) com a janela visível decodificada no tamanho de tela, sem reamostrar no Skia |
 | Persistência | Escrita atômica, revisões, recuperação | Competitiva | Snapshots compactos (§3.2) |
 
 ### 1.3 Priorização das lacunas
@@ -64,8 +64,8 @@ Ordenadas por impacto × frequência ÷ custo, respeitando dependências:
 4. **Custo quadrático de operações em lote** (agente e projetos longos). Corrigido.
 5. **Voice-over impossível no plano** (vídeos narrados são uma das três classes-alvo). Corrigido.
 6. **Índice sem semântica visual** (B-roll e decisões de enquadramento às cegas). Primeira versão implementada.
-7. **Velocidade de exportação** (cada iteração custa ~1× a duração). Ganho parcial; o resto é transporte de quadros (§5).
-8. Redução de ruído, edição por texto na UI, diarização, LUT, estabilização, multicâmera: próximos bloqueadores (§5).
+7. **Velocidade de exportação** (cada iteração custa ~1× a duração). Ganho parcial; o resto é transporte de quadros (§5). Em 18/11/2026: exportação em trechos paralelos (`CREATIVE_STUDIO_FINISHING.md` §5).
+8. Redução de ruído, edição por texto na UI, diarização, LUT, estabilização, multicâmera: próximos bloqueadores (§5). Em 18/11/2026: redução de ruído e edição por texto na UI entregues (`CREATIVE_STUDIO_FINISHING.md`).
 
 ---
 
@@ -291,15 +291,15 @@ Dois erros de medição da própria suíte também foram corrigidos e documentad
 
 Em ordem de impacto no uso competitivo:
 
-1. **Velocidade de exportação com várias fontes**. Talking head e demonstração exportam a 1,2–1,6× tempo real em 1080p, mas o narrado com B-roll 1080p de alta taxa cai abaixo do tempo real. A decodificação por processo FFmpeg com pipe `rawvideo` e cópias em JS domina (`phaseMs.decode` ≈ metade do tempo). Caminhos sem mexer na arquitetura:
+1. **Velocidade de exportação com várias fontes** (tratado em 18/11/2026: exportação em trechos paralelos com áudio à parte e junção sem recodificar; ver `CREATIVE_STUDIO_FINISHING.md` §5). Talking head e demonstração exportam a 1,2–1,6× tempo real em 1080p, mas o narrado com B-roll 1080p de alta taxa cai abaixo do tempo real. A decodificação por processo FFmpeg com pipe `rawvideo` e cópias em JS domina (`phaseMs.decode` ≈ metade do tempo). Caminhos sem mexer na arquitetura:
    - exportação por segmentos em paralelo com concatenação sem recodificar o áudio;
    - decodificação em `worker_threads` com buffers transferidos;
    - decodificação por hardware (`-hwaccel`) com download só do quadro usado.
-2. **Redução de ruído na voz**. É a lacuna mais sentida em gravação caseira (CapCut/Descript têm "enhance voice"). FFmpeg já oferece `afftdn`/`arnndn` sem dependência nova. Falta medir o ruído de fundo na análise e incluir o estágio na mesma especificação compartilhada (`voiceChain`), para o preview ouvir igual.
-3. **Edição por texto na interface**. O agente já corta por palavra (`removeRanges`, candidatos de retomada); na UI, a transcrição só corrige texto. Selecionar palavras e apagar deveria gerar a mesma operação de corte com bordas em silêncio. A peça que falta é só de UI; o motor existe.
+2. **Redução de ruído na voz** (tratado em 18/11/2026: `audio_treatment` e o painel Tratamento; a limpeza virou arquivo derivado em vez de estágio do `voiceChain`, porque o WebAudio não tem esses filtros; ver `CREATIVE_STUDIO_FINISHING.md` §1). É a lacuna mais sentida em gravação caseira (CapCut/Descript têm "enhance voice"). FFmpeg já oferece `afftdn`/`arnndn` sem dependência nova. Falta medir o ruído de fundo na análise e incluir o estágio na mesma especificação compartilhada (`voiceChain`), para o preview ouvir igual.
+3. **Edição por texto na interface** (tratado em 18/11/2026: painel Transcrição e `transcript_edit`; ver `CREATIVE_STUDIO_FINISHING.md` §2). O agente já corta por palavra (`removeRanges`, candidatos de retomada); na UI, a transcrição só corrige texto. Selecionar palavras e apagar deveria gerar a mesma operação de corte com bordas em silêncio. A peça que falta é só de UI; o motor existe.
 4. **Persistência incremental**. Uma operação isolada custa ~65 ms em 2000 clipes porque o JSON inteiro é lido, versionado e gravado. Em projetos longos isso aparece como atraso em cada arrasto. Próximo passo: diário de operações + snapshot periódico.
 5. **Semântica visual por modelo** (tratado em 16/11/2026: leitura de cenas por provedor de visão independente, busca, casamento narração → imagem e rastreio; ver `CREATIVE_STUDIO_VISUAL_INTELLIGENCE.md`). O índice agora sabe tela/câmera, pessoas, enquadramento, texto e qualidade técnica, mas não "o que" aparece (objetos, ações, lugares). Para B-roll por significado falta um modelo local de visão-linguagem/embeddings rodando no mesmo worker de visão, com a mesma amostragem e cache.
-6. **Reenquadramento contínuo para Shorts**. Hoje é por layout/rosto estático por trecho; falta rastrear o rosto ao longo do tempo e suavizar a câmera virtual.
+6. **Reenquadramento contínuo para Shorts** (tratado em 18/11/2026: `vertical_cuts` segue o rosto a 4 amostras/s com zona morta e movimentos suaves; ver `CREATIVE_STUDIO_FINISHING.md` §4). Hoje é por layout/rosto estático por trecho; falta rastrear o rosto ao longo do tempo e suavizar a câmera virtual.
 7. **Paridade restante de áudio no preview**. Loudnorm e dinâmica do de-esser só no export (o preview aproxima com limitador e prateleira medida). Diferença medida ≤ 0,5 LU.
 8. Diarização, LUT, estabilização, multicâmera: ausentes. Relevantes para entrevistas e vlogs, menos para os quatro fluxos-alvo.
 
@@ -318,8 +318,8 @@ Em ordem de impacto no uso competitivo:
 **O que ainda bloqueia o uso competitivo**:
 
 1. **Velocidade**: exportar com várias fontes 1080p fica abaixo do tempo real, e tratar a voz ainda custa ~40 s por mídia. Num ciclo editar → exportar → revisar, isso pesa mais que qualquer efeito.
-2. **Áudio de gravação caseira**: sem redução de ruído, o tratamento melhora tonalidade e dinâmica, mas não limpa o ambiente. É a primeira coisa que um usuário de CapCut/Descript nota.
-3. **Edição por texto na UI**: o motor corta por palavra, mas o usuário não consegue apagar uma palavra na transcrição para cortar. O fluxo Descript só existe para o agente.
+2. **Áudio de gravação caseira** (atualizado em 18/11/2026: há limpeza de ruído, zumbido, estalos e saturação; continua sem tirar reverberação): sem redução de ruído, o tratamento melhora tonalidade e dinâmica, mas não limpa o ambiente. É a primeira coisa que um usuário de CapCut/Descript nota.
+3. **Edição por texto na UI** (atualizado em 18/11/2026: apagar palavras no painel Transcrição corta o vídeo): o motor corta por palavra, mas o usuário não consegue apagar uma palavra na transcrição para cortar. O fluxo Descript só existe para o agente.
 4. **Julgamento editorial ainda depende do agente**: o motor propõe retomadas e marca pontos de decisão (gaguejo mantido, densidade de transições), mas não decide. Isso é intencional (sem regras rígidas), e a qualidade final depende de o modelo olhar a evidência.
 5. **Semântica visual** (atualizado em 16/11/2026: `media_semantics` lê o que aparece e casa frases com cenas; ver `CREATIVE_STUDIO_VISUAL_INTELLIGENCE.md`): o B-roll era escolhido por tipo e qualidade de imagem, não por significado. Para "mostre o que a narração diz", falta um modelo de visão-linguagem local.
 

@@ -9,6 +9,7 @@ import { startPick } from 'legacy:player';
 import { pasteKeyframeAtPlayhead } from 'legacy:timeline';
 import { AnimRow, PlainRow, NumRow, Row, SelectRow, Seg, ToggleRow, ColorRow, Actions, Note } from './controls';
 import { liveRender, send, setClip, num } from './edit';
+import { EasingButton } from './ProSections';
 
 export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico' };
 const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
@@ -273,9 +274,7 @@ export function KeyframesSection({ clip, locked }: { clip: Clip; locked: boolean
                   onCommit={v => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, newT: v }, 'Mover keyframe')} />
                 <KfNumber label="Valor" value={num(k.v, 2)} step={PROP_STEP[prop] || 1} disabled={locked}
                   onCommit={v => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, value: v }, 'Editar keyframe')} />
-                <select aria-label="Interpolação" value={k.e || 'linear'} disabled={locked} onChange={e => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, easing: e.target.value }, 'Interpolação do keyframe')}>
-                  <option value="linear">Linear</option><option value="ease">Suave</option><option value="hold">Manter</option>
-                </select>
+                <EasingButton value={k.e || 'linear'} disabled={locked} onPick={e => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, easing: e }, 'Interpolação do keyframe')} />
                 <span className="cs-kftable__actions">
                   <IconButton icon="copy" size="sm" label="Copiar keyframe" onClick={() => { state.activeKf = { clipId: clip.id, prop, t: k.t }; state.kfClipboard = { prop, v: k.v, e: k.e || 'linear' }; state.lastCopyKind = 'kf'; toast(`Keyframe ${PROP_LABELS[prop] || prop} copiado`); }} />
                   <IconButton icon="x" size="sm" label="Remover keyframe" disabled={locked} onClick={() => void commit({ type: 'removeKeyframe', clipId: clip.id, property: prop, index: idx }, 'Remover keyframe')} />

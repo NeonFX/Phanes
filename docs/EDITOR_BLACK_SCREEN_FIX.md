@@ -35,7 +35,7 @@ Escopo: validação funcional breve dos painéis e da edição. Não foi executa
 
 ## Instalador e evidências
 
-- Instalador: `dist/Creative Studio Setup.exe` — 332358817 bytes (316,96 MiB).
+- Instalador: `dist/Phanes Setup.exe` — 332358817 bytes (316,96 MiB).
 - SHA-256: `6e21fa3664bb72e6e6e5d0a44f0dafeebc5907b0b02c9d78a3c970625d0d3b8f`.
 - Diagnóstico original: `.qa/editor-black-screen/webview-events.jsonl`.
 - Captura após instalação: `.qa/editor-black-screen/installed-runtime.jsonl`.

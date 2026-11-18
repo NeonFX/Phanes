@@ -1,4 +1,4 @@
-// Ícones lineares próprios do Creative Studio (24x24, stroke).
+// Ícones lineares próprios do Phanes (24x24, stroke).
 const P = {
   back: '<path d="M15 5l-7 7 7 7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -6,6 +6,8 @@ const P = {
   audio: '<path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
   text: '<path d="M5 6V4h14v2M12 4v16M9 20h6"/>',
   captions: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 14h4M13 14h4M7 10.5h10"/>',
+  transcript: '<path d="M4 6h16M4 10.5h16M4 15h8"/><path d="M17 13v7M15.3 13h3.4M15.3 20h3.4"/>',
+  sparkle: '<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2 2 .7-2 .8-.8 2-.7-2-2-.8 2-.7z"/>',
   transition: '<path d="M3 5h8v14H3zM13 5h8v14h-8z"/><path d="M11 12h2"/>',
   effects: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z"/>',
   play: '<path d="M7 4.5v15l12-7.5z"/>',
@@ -41,6 +43,7 @@ const P = {
   detach: '<path d="M4 6h16M4 18h6M14 18l2 2 4-4"/><path d="M8 6v6M12 6v4M16 6v6"/>',
   picker: '<path d="M14 6l4 4M4 20l1-4 9-9 3 3-9 9z"/><path d="M16 4l4 4"/>',
   target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+  vertical: '<rect x="7" y="2.5" width="10" height="19" rx="2.4"/><path d="M3.5 9v6M20.5 9v6M11 18.6h2"/>',
   film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/>',
   reset: '<path d="M4 4v5h5"/><path d="M4.5 9A8 8 0 1112 20"/>',

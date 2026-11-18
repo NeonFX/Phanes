@@ -19,11 +19,12 @@ const PUBLISHING_TOOL_DEFINITIONS = [{
     'cancel desiste de uma proposta; em envio em andamento ou vídeo já agendado exige confirm=true (o vídeo agendado perde a data e fica privado na rede; nada é apagado). ' +
     'performance traz os números reais do canal no período (days: 7, 28, 90 ou 365): visualizações, tempo assistido, duração e porcentagem médias, inscritos, comparação com o período anterior, vídeos mais vistos e fontes de tráfego; com publication ou videoId, os números de um vídeo e a curva de retenção. ' +
     'retention (projectId ou publication) devolve a retenção real do vídeo publicado em segundos do vídeo, com as maiores quedas, os trechos revistos e o que se fala em cada ponto: use para aprender o que segurou ou perdeu o público antes de editar o próximo. A API não informa impressões nem taxa de cliques da miniatura. Sem a permissão de métricas, a resposta diz que o usuário precisa conectar de novo. ' +
+    'Teste A/B de título e miniatura (YouTube): variants grava de 2 a 3 versões ({ title, thumbnailPath, note }; A é a principal, a que vai na proposta e no envio; primary troca); cada versão testa UMA ideia diferente (outro ângulo, número contra pergunta, rosto contra objeto), nunca a mesma frase reescrita. test-start, com o vídeo já na rede, devolve os passos do "Testar e comparar" do Studio (sem API: o usuário inicia lá) e marca em teste; o YouTube escolhe pela maior fatia do tempo de exibição. test-result registra a vencedora (winner, shares em %) e vira uma preferência proposta no aprendizado editorial; test-history mostra o que as vencedoras deste canal tinham em comum: leia antes de escrever títulos novos. ' +
     'cardId liga a publicação a um cartão do quadro (suggestedDate é a data do cartão); quando o vídeo vai ao ar o cartão vai sozinho para a etapa final. Só proponha publicação quando o usuário pedir.',
   inputSchema: {
     type: 'object', required: ['action'], additionalProperties: false,
     properties: {
-      action: { type: 'string', enum: ['accounts', 'sources', 'playlists', 'prepare', 'update', 'schedule', 'check', 'list', 'status', 'cancel', 'performance', 'retention'] },
+      action: { type: 'string', enum: ['accounts', 'sources', 'playlists', 'prepare', 'update', 'schedule', 'check', 'list', 'status', 'cancel', 'performance', 'retention', 'variants', 'test-start', 'test-result', 'test-history'] },
       publication: { ...S, description: 'id da publicação (update, schedule, check, status, cancel; em performance e retention aponta o vídeo que ela enviou)' },
       provider: { ...S, description: 'Rede: youtube (padrão), instagram ou tiktok. accounts lista as disponíveis' },
       accountId: { type: ['string', 'null'], description: 'Conta conectada (de accounts). Com uma só conta da rede, ela é usada sozinha; null = modo assistido' },
@@ -52,6 +53,10 @@ const PUBLISHING_TOOL_DEFINITIONS = [{
       days: { type: 'integer', enum: [7, 28, 90, 365], description: 'performance: tamanho do período (padrão 28). O período termina dois dias atrás, quando a rede já fechou os números' },
       videoId: { ...S, maxLength: 32, description: 'performance: id do vídeo na rede (de performance videos[]), quando não há publicação local' },
       refresh: { ...B, description: 'status: consulta a rede antes de responder; playlists, performance e retention: busca de novo em vez de usar o que está guardado' },
+      variants: { type: ['array', 'null'], maxItems: 3, items: { type: 'object', additionalProperties: false, properties: { title: { ...S, maxLength: 300 }, thumbnailPath: { type: ['string', 'null'], description: 'JPG/PNG dentro da pasta do projeto' }, note: { ...S, maxLength: 300, description: 'a ideia que esta versão testa' } } }, description: 'variants: versões A, B, C na ordem; null apaga' },
+      primary: { ...S, enum: ['A', 'B', 'C'], description: 'variants: versão que vai na proposta e no envio (padrão A)' },
+      winner: { ...S, enum: ['A', 'B', 'C'], description: 'test-result: versão vencedora no Studio' },
+      shares: { type: 'object', additionalProperties: { type: 'number', minimum: 0, maximum: 100 }, description: 'test-result: % do tempo de exibição de cada versão, ex. { "A": 46.2, "B": 53.8 }' },
       confirm: B
     }
   }

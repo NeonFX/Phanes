@@ -1,4 +1,4 @@
-// Estado central do editor e ponte com o Creative Studio Core (REST).
+// Estado central do editor e ponte com o Phanes Core (REST).
 // Toda edição vira operações do modelo canônico de timeline — as mesmas usadas via MCP.
 export const C = window.CSCompositor;
 

@@ -17,7 +17,7 @@ const PROVIDERS = [
 ];
 const searchCache = new Map();
 async function getJson(url, headers = {}) {
-  const response = await fetch(url, { headers: { 'User-Agent': 'CreativeStudio/1.0 (local media editor)', ...headers }, signal: AbortSignal.timeout(15000), redirect: 'error' });
+  const response = await fetch(url, { headers: { 'User-Agent': 'Phanes/1.0 (local media editor)', ...headers }, signal: AbortSignal.timeout(15000), redirect: 'error' });
   if (!response.ok) fail('PROVIDER_ERROR', `Provider returned HTTP ${response.status}`, 502);
   const length = Number(response.headers.get('content-length') || 0);
   if (length > 4 * 1024 * 1024) fail('PROVIDER_LIMIT', 'Provider response too large');
@@ -93,7 +93,7 @@ class CreativeAssets {
   }
   generation(pid, input) {
     if (input.authorized !== true || !(+input.maxCost >= 0) || !input.currency || !input.provider || !input.prompt) fail('COST_AUTHORIZATION_REQUIRED', 'Generation requires an explicit provider, prompt, currency and authorized maximum cost');
-    const data = this.load(pid), request = { id: uid('gen'), state: 'pending-external-agent', provider: String(input.provider).slice(0, 80), kind: input.kind, prompt: String(input.prompt).slice(0, 8000), maxCost: +input.maxCost, currency: String(input.currency).slice(0, 8), authorizedAt: new Date().toISOString(), note: 'No external request or charge is made by Creative Studio. The authorized external agent must enforce this budget and import the result with provenance.' }; data.generationRequests.push(request); this.save(pid, data); return { ok: true, request };
+    const data = this.load(pid), request = { id: uid('gen'), state: 'pending-external-agent', provider: String(input.provider).slice(0, 80), kind: input.kind, prompt: String(input.prompt).slice(0, 8000), maxCost: +input.maxCost, currency: String(input.currency).slice(0, 8), authorizedAt: new Date().toISOString(), note: 'No external request or charge is made by Phanes. The authorized external agent must enforce this budget and import the result with provenance.' }; data.generationRequests.push(request); this.save(pid, data); return { ok: true, request };
   }
 }
 module.exports = { creativeAssets: new CreativeAssets() };

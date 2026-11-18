@@ -1,4 +1,4 @@
-# Creative Studio — Inteligência visual, direção de arte adaptativa e edição multiestilo (16/11/2026)
+# Phanes — Inteligência visual, direção de arte adaptativa e edição multiestilo (16/11/2026)
 
 Esta etapa dá ao agente uma leitura real do que aparece no material e separa três coisas que antes vinham juntas: a transcrição da fala, as legendas visíveis e a tipografia editorial. O trabalho foi feito sobre o estado atual do projeto e reaproveita o índice de mídia, a timeline canônica, o Creative Engine, o Creative Kit 2 e o ciclo de takes e revisão. Nada foi reescrito.
 

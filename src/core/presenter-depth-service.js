@@ -137,6 +137,7 @@ class PresenterDepthService {
   async detect(pid, { clipIds } = {}) {
     const av = this.availability();
     if (!av.face || !av.browser || !av.runtime.available) fail('DEPTH_UNAVAILABLE', 'Detector de rosto, runtime MediaPipe ou navegador indisponível. Veja presenter_depth action=status.');
+    await mediaService.ensureGeometry(pid); // o vision-worker decodifica no tamanho de exibição (celular em pé)
     const timeline = timelineEngine.getTimeline(pid);
     const clips = timeline.clips.filter(c => c.mediaName && c.mediaKind === 'video' && c.type !== 'audio' && !c.subject && !/^(matte|creative)_/i.test(c.mediaName) && (!clipIds || clipIds.includes(c.id)));
     const cacheFile = path.join(this.dir(pid), 'presence.json');
@@ -202,6 +203,7 @@ class PresenterDepthService {
 
   /** Prepara matte (+ mãos) para a janela [start,end] da timeline sobre o clipe. Reaproveita cache. */
   async prepare(pid, { clipId, start, end, quality = 'final', hands = false, dryRun = false } = {}) {
+    await mediaService.ensureGeometry(pid);
     const timeline = timelineEngine.getTimeline(pid);
     const clip = this.baseClip(timeline, clipId);
     const q = QUALITY[quality] ? quality : 'final';

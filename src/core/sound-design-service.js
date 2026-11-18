@@ -4,7 +4,7 @@
  * Intelligent Sound Design: liga EVENTOS VISUAIS da timeline a efeitos sonoros, alinhando o
  * ponto de impacto do som (não o início do arquivo) ao instante visual.
  *
- * Fontes de som (nenhuma é redistribuída pelo Creative Studio):
+ * Fontes de som (nenhuma é redistribuída pelo Phanes):
  *   builtin  — biblioteca sintetizada localmente (sound-library.js), original, sem restrição;
  *   project  — áudios curtos que o usuário importou no projeto;
  *   local    — bibliotecas autorizadas na máquina do usuário (pasta + catalog.json opcional),
@@ -322,7 +322,7 @@ class SoundDesignService {
 
   /** Registra uma biblioteca local AUTORIZADA (arquivos ficam onde estão; nada é copiado agora). */
   registerLibrary({ dir, name, license, licenseUrl, sourceUrl, sourceId, aiTraining, redistribution = false, confirmRights, catalog, deferIndex } = {}) {
-    if (!confirmRights) fail('RIGHTS_CONFIRMATION_REQUIRED', 'Confirme (confirmRights=true) que você tem licença para usar estes sons nas suas produções. Os arquivos não serão redistribuídos pelo Creative Studio.');
+    if (!confirmRights) fail('RIGHTS_CONFIRMATION_REQUIRED', 'Confirme (confirmRights=true) que você tem licença para usar estes sons nas suas produções. Os arquivos não serão redistribuídos pelo Phanes.');
     const abs = path.resolve(String(dir || ''));
     if (!dir || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) fail('LIBRARY_DIR_INVALID', `Pasta inexistente: ${dir}`);
     const id = crypto.createHash('sha1').update(abs.toLowerCase()).digest('hex').slice(0, 8);

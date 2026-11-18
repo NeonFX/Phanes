@@ -2,18 +2,18 @@
 'use strict';
 
 /**
- * End-to-end QA verifier for Creative Studio Desktop Windows installer.
+ * End-to-end QA verifier for Phanes Windows installer.
  *
  * Exercises:
- *   1. Silent installation (`Creative Studio Setup.exe /S /D=<tempInstallDir>`)
+ *   1. Silent installation (`Phanes Setup.exe /S /D=<tempInstallDir>`)
  *   2. Installed binary/runtime/license/manifest/shortcut/ARP registry checks
- *   3. `Creative Studio.exe --smoke-test` under stripped PATH (`C:\Windows\System32;C:\Windows`)
+ *   3. `Phanes.exe --smoke-test` under stripped PATH (`C:\Windows\System32;C:\Windows`)
  *   4. Bundled backend startup, legacy migration check, `/api/system/dependencies` + `/diagnose`
  *   5. Whisper model (`small`) detection + real Faster-Whisper transcription via bundled Python
  *   6. Project creation, media import, timeline edit, preview frame render, 1080p MP4 export + ffprobe
  *   7. Headless `creative-studio-mcp.exe` via MCP stdio (104 tools + project create/get)
  *   8. Persistence across backend restart + zero orphan processes on shutdown
- *   9. Silent uninstall (`Uninstall Creative Studio.exe /S`) + user data preservation
+ *   9. Silent uninstall (`Uninstall Phanes.exe /S`) + user data preservation
  */
 
 const fs = require('node:fs');
@@ -28,7 +28,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const INSTALLER_PATH = path.join(ROOT, 'dist', 'Creative Studio Setup.exe');
+const INSTALLER_PATH = path.join(ROOT, 'dist', 'Phanes Setup.exe');
 const REPORT_PATH = path.join(ROOT, 'dist', 'verify-desktop-report.json');
 const STRIPPED_WIN_PATH = 'C:\\Windows\\System32;C:\\Windows';
 const KEEP_TEMP = process.argv.includes('--keep-temp');
@@ -347,7 +347,7 @@ function generateSpeechWav(destWav) {
     Add-Type -AssemblyName System.Speech
     $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
     $s.SetOutputToWaveFile('${esc}')
-    $s.Speak('Creative Studio desktop installer verification test.')
+    $s.Speak('Phanes desktop installer verification test.')
     $s.Dispose()
   `);
 }
@@ -407,7 +407,7 @@ async function main() {
   fs.mkdirSync(sampleDir, { recursive: true });
   fs.mkdirSync(appDataDir, { recursive: true });
 
-  console.log(`\n=== Creative Studio Desktop Installer QA ===`);
+  console.log(`\n=== Phanes Installer QA ===`);
   console.log(`Installer: ${INSTALLER_PATH}`);
   console.log(`Temp root: ${tempRoot}\n`);
 
@@ -484,9 +484,9 @@ async function main() {
     // 4. Verify installed files, manifest & shortcuts
     console.log('\n[2/8] Checking installed files, manifest, shortcuts & registry...');
     const expectedFiles = [
-      'Creative Studio.exe',
+      'Phanes.exe',
       'creative-studio-mcp.exe',
-      'Uninstall Creative Studio.exe',
+      'Uninstall Phanes.exe',
       'runtime/node/node.exe',
       'runtime/ffmpeg/ffmpeg.exe',
       'runtime/ffmpeg/ffprobe.exe',
@@ -511,11 +511,11 @@ async function main() {
     );
 
     const folders = getShellFolders();
-    const smAppLnk = path.join(folders.programs, 'Creative Studio', 'Creative Studio.lnk');
-    const smUninstLnk = path.join(folders.programs, 'Creative Studio', 'Desinstalar Creative Studio.lnk');
-    const deskLnk = path.join(folders.desktop, 'Creative Studio.lnk');
-    const smTargetOk = fs.existsSync(smAppLnk) && resolveShortcutTarget(smAppLnk).toLowerCase() === path.join(installDir, 'Creative Studio.exe').toLowerCase();
-    const deskTargetOk = fs.existsSync(deskLnk) && resolveShortcutTarget(deskLnk).toLowerCase() === path.join(installDir, 'Creative Studio.exe').toLowerCase();
+    const smAppLnk = path.join(folders.programs, 'Phanes', 'Phanes.lnk');
+    const smUninstLnk = path.join(folders.programs, 'Phanes', 'Desinstalar Phanes.lnk');
+    const deskLnk = path.join(folders.desktop, 'Phanes.lnk');
+    const smTargetOk = fs.existsSync(smAppLnk) && resolveShortcutTarget(smAppLnk).toLowerCase() === path.join(installDir, 'Phanes.exe').toLowerCase();
+    const deskTargetOk = fs.existsSync(deskLnk) && resolveShortcutTarget(deskLnk).toLowerCase() === path.join(installDir, 'Phanes.exe').toLowerCase();
     record(
       'Start Menu and Desktop shortcuts created & targeted',
       smTargetOk && fs.existsSync(smUninstLnk) && deskTargetOk,
@@ -529,9 +529,9 @@ async function main() {
       arp ? `${arp.DisplayName} ${arp.DisplayVersion}` : 'missing'
     );
 
-    // 5. Test Creative Studio.exe --smoke-test under stripped PATH
-    console.log('\n[3/8] Running Creative Studio.exe --smoke-test under stripped PATH...');
-    const guiExe = path.join(installDir, 'Creative Studio.exe');
+    // 5. Test Phanes.exe --smoke-test under stripped PATH
+    console.log('\n[3/8] Running Phanes.exe --smoke-test under stripped PATH...');
+    const guiExe = path.join(installDir, 'Phanes.exe');
     const smokeRes = spawnSync(guiExe, ['--smoke-test'], {
       cwd: installDir,
       env: buildStrippedEnv({
@@ -548,7 +548,7 @@ async function main() {
       if (line) smokeJson = JSON.parse(line);
     } catch {}
     record(
-      'Creative Studio.exe --smoke-test succeeded under stripped PATH',
+      'Phanes.exe --smoke-test succeeded under stripped PATH',
       smokeRes.status === 0 && Boolean(smokeJson?.ok),
       smokeJson ? `port=${smokeJson.port}, pid=${smokeJson.pid}` : `exit=${smokeRes.status} stdout=${smokeRes.stdout} stderr=${smokeRes.stderr}`
     );
@@ -978,12 +978,12 @@ async function main() {
     record('Zero orphan processes after second shutdown', orphansAfterStop2.length === 0, `${orphansAfterStop2.length} running`);
 
     // 11. Silent uninstall & user data preservation
-    const uninstExe = path.join(installDir, 'Uninstall Creative Studio.exe');
+    const uninstExe = path.join(installDir, 'Uninstall Phanes.exe');
     spawnSync(uninstExe, ['/S'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
     const uninstDeadline = Date.now() + 25000;
     while (Date.now() < uninstDeadline) {
       if (
-        !fs.existsSync(path.join(installDir, 'Creative Studio.exe')) &&
+        !fs.existsSync(path.join(installDir, 'Phanes.exe')) &&
         !fs.existsSync(path.join(installDir, 'runtime')) &&
         !fs.existsSync(uninstExe) &&
         readUninstallRegistry() === null
@@ -994,7 +994,7 @@ async function main() {
     }
 
     const binsRemoved =
-      !fs.existsSync(path.join(installDir, 'Creative Studio.exe')) &&
+      !fs.existsSync(path.join(installDir, 'Phanes.exe')) &&
       !fs.existsSync(path.join(installDir, 'creative-studio-mcp.exe')) &&
       !fs.existsSync(path.join(installDir, 'runtime')) &&
       !fs.existsSync(uninstExe);

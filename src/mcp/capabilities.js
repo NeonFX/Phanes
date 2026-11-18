@@ -7,10 +7,22 @@ function getStudioCapabilities(forceRefresh = false) {
   const state = storage.getState();
 
   return {
-    product: 'Creative Studio MCP-First',
+    product: 'Phanes MCP-First',
     voiceStudio: { provider: 'Qwen3-TTS · Chatterbox Multilingual pt-BR', providers: Object.keys(require('../core/tts-model-manager').PROVIDERS), optional: true, tools: ['voice_models', 'voice_library', 'voice_narration'], models: require('../core/tts-model-manager').status(), supportsScriptWithoutRecording: true },
     creativeEngine: require('../core/creative-engine').creativeEngine.capabilities(),
     organizer: { tools: ['kanban_board', 'script_documents'], board: 'Quadro kanban do usuário (colunas e cartões com prazo, ligados a projetos e roteiros) e agenda por período', scripts: 'Roteiros de texto do usuário em pastas, com tempo estimado de fala, histórico e corte pelo roteiro (takes/rough-cut)', liveInInterface: true },
+    finishing: {
+      audioTreatment: { tool: 'audio_treatment', cleanup: 'ruído (perfil medido), zumbido 50/60 Hz, estalos, saturação, fundo entre frases — arquivo derivado alinhado ao original, igual no preview e na exportação', voice: 'graves, abafado, compressão, sibilância, presença, brilho — predefinições ou derivado pela medida', liveInInterface: 'Inspetor → Tratamento (A/B com o original)' },
+      textEditing: { tool: 'transcript_edit', get: 'palavras no tempo da timeline, parágrafos, junções e hesitações marcadas', delete: 'por índices, intervalos ou trecho citado — corta vídeo, voz, legendas, trilha e marcadores juntos, borda ajustada à pausa', fillers: 'tira hesitações (recommended|high)', liveInInterface: 'Aba Transcrição: selecione palavras e aperte Delete' },
+      thumbnails: { tool: 'thumbnail_studio', frames: 'quadros medidos (nitidez, exposição, cor, rostos, pausa da fala) com folha de contato', propose: '2–3 candidatas 1280×720 com o kit do projeto: lado a lado, quadro cheio, plano fechado ou recorte com contorno', choice: 'a pessoa escolhe no diálogo Publicar → Miniatura → Criar' },
+      verticalCuts: { tool: 'vertical_cuts', propose: 'trechos que fecham sozinhos (frase depois de pausa até fim de frase), gancho e pontuação declarada', create: 'projeto 9:16 derivado por hardlink, câmera segue o rosto (keyframes de x), legendas verticais, cartão com data no Calendário', liveInInterface: 'Editor → Cortes (ou menu do projeto → Cortes verticais…)' },
+      motion: { tool: 'timeline_set_motion', easing: 'famílias (sine, quad, cubic, quart, quint, expo, circ, back, elastic, bounce) × in/out/in-out, spring(), steps(n), cubic-bezier com antecipação', blur: 'motion blur por obturador, só onde a camada anda', path: 'caminho suave pelos pontos de x/y com orientação', liveInInterface: 'Inspetor → Keyframes (editor de curva) e Movimento' },
+      color: { tool: 'color_grade', luts: 'LUT .cube da biblioteca e do projeto, com looks iniciais originais; intensidade; mesma tabela no preview (WebGL) e na exportação (lut3d)', match: 'iguala planos a uma referência e grava a LUT, com distância de look antes/depois', liveInInterface: 'Inspetor → Look' },
+      stabilization: { tool: 'stabilize', analyze: 'tremida medida e recomendação', apply: 'derivado vid.stab do trecho usado, tripé ou suave, zoom fixo ou adaptável — igual no preview e na exportação', liveInInterface: 'Inspetor → Estabilização' },
+      emphasisAndHook: { tool: 'retention', emphasis: 'palavras onde a fala pesa (volume, altura, pausa, alongamento + peso da palavra) para decidir punch-ins', hook: 'abertura atual, frases que abrem frio e histórico das aberturas publicadas' },
+      abTests: { tool: 'publishing', actions: ['variants', 'test-start', 'test-result', 'test-history'], note: 'até 3 versões de título + miniatura; o teste roda no YouTube Studio ("Testar e comparar"); a vencedora vira preferência editorial proposta', liveInInterface: 'Publicar → Teste A/B' },
+      recipes: { tool: 'recipes', journal: 'passos que mudaram o projeto', capture: 'passos viram receita com seletores portáveis', run: 'aplica em outro projeto (dryRun, startAt, params)', liveInInterface: 'Barra superior → Receitas' }
+    },
     architecture: '4-layer-mcp-native',
     aiIndependence: {
       internalLlmOrchestrator: false,

@@ -25,6 +25,25 @@ function keyframeIntervalOf(times) {
 // medido ~250 ms por seek em 1080p com GOP de 8,3 s contra ~11 ms no proxy (scripts/bench-seek.js).
 const PROXY_GOP_SECONDS = 4;
 
+/**
+ * Dimensões da faixa de vídeo como ela aparece. width/height são as de EXIBIÇÃO: o celular em pé grava o quadro
+ * deitado (1920×1080) com giro de ±90° nos metadados, e tanto o FFmpeg (decodificação e filtros: crop, scale) quanto
+ * o navegador (videoWidth) giram antes de tudo. Quem dimensiona, recorta ou mapeia a mídia trabalha então em pé
+ * (1080×1920), igual no preview e na exportação. codedWidth/codedHeight são as gravadas no arquivo e marcam o item
+ * do índice como sondado assim. Imagem não troca (o giro do EXIF não é aplicado em lugar nenhum); o SAR (pixel não
+ * quadrado) fica registrado, ainda sem esticar.
+ */
+function geometryOf(vStream, isImage = false) {
+  if (!vStream) return { width: null, height: null, codedWidth: null, codedHeight: null, rotation: 0, sar: null };
+  const cw = vStream.width || null, ch = vStream.height || null;
+  const rotation = Number(vStream.side_data_list?.find(s => s.rotation !== undefined)?.rotation ?? vStream.tags?.rotate) || 0;
+  const turned = !isImage && Math.abs(rotation) % 180 === 90;
+  return {
+    width: turned ? ch : cw, height: turned ? cw : ch, codedWidth: cw, codedHeight: ch, rotation,
+    sar: /^\d+:\d+$/.test(vStream.sample_aspect_ratio || '') && !/^(1:1|0:1)$/.test(vStream.sample_aspect_ratio) ? vStream.sample_aspect_ratio : null
+  };
+}
+
 const FULL_HASH_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MB
 
 function computeQuickFingerprintSync(filePath) {
@@ -175,7 +194,7 @@ class MediaService {
     try {
       const { stdout } = await runExecutable(
         'ffprobe',
-        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,width,height,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
+        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,width,height,sample_aspect_ratio,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:stream_tags=rotate:stream_side_data=rotation:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
         { timeout: 25000 }
       );
       const parsed = JSON.parse(stdout);
@@ -190,6 +209,7 @@ class MediaService {
       const keyframeInterval = vStream && !IMAGE_EXT_RE.test(filePath) ? keyframeIntervalOf((parsed.packets || []).filter(pk => pk.stream_index === vStream.index && String(pk.flags || '').includes('K')).map(pk => +pk.pts_time)) : null;
 
       return {
+        ...geometryOf(vStream, IMAGE_EXT_RE.test(filePath)),
         keyframeInterval,
         duration: Math.round((+parsed.format?.duration || 0) * 1000) / 1000,
         bitRate: +parsed.format?.bit_rate || null,
@@ -199,8 +219,6 @@ class MediaService {
         // faixa completa (yuvj*/pc): navegadores leem como faixa limitada e escurecem o preview
         fullRange: vStream ? (vStream.color_range === 'pc' || /^yuvj/.test(vStream.pix_fmt || '')) : false,
         audioCodec: aStream?.codec_name || null,
-        width: vStream?.width || null,
-        height: vStream?.height || null,
         fps, fpsRate, sourceTimebase: vStream?.time_base || null, nominalFrameRate: vStream?.r_frame_rate || null,
         sampleRate: aStream?.sample_rate ? +aStream.sample_rate : null,
         channels: aStream?.channels ? +aStream.channels : null
@@ -318,6 +336,11 @@ class MediaService {
             cached.fingerprint = fp.fingerprint;
             dirtyIndex = true;
           } catch {}
+        }
+        // sondado antes das dimensões de exibição (celular em pé ficava deitado): só a geometria, uma vez
+        if (cached.video && !cached.isImage && cached.codedWidth === undefined) {
+          const g = await this.probeGeometry(fullPath);
+          if (g) { Object.assign(cached, g); dirtyIndex = true; }
         }
 
         const waveformFile = path.join(paths.proxies, `${name}.waveform.json`);
@@ -831,6 +854,61 @@ class MediaService {
     return index[mediaName] || null;
   }
 
+  /** Só a geometria da faixa de vídeo (geometryOf): uma chamada leve do ffprobe, sem ler pacotes. */
+  async probeGeometry(filePath) {
+    if (!getToolCapabilities().ffprobe.available) return null;
+    try {
+      const { stdout } = await runExecutable('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', filePath], { timeout: 15000 });
+      const st = JSON.parse(stdout).streams?.[0];
+      return st ? geometryOf(st, IMAGE_EXT_RE.test(filePath)) : null;
+    } catch { return null; }
+  }
+
+  /**
+   * Itens do índice sondados antes das dimensões de exibição (sem codedWidth): sonda a geometria uma vez por item e
+   * grava. Roda ao listar a mídia (abertura do projeto) e antes de exportar ou renderizar um quadro; os quadros em si
+   * nunca sondam. mediaNames limita aos nomes pedidos. Devolve os nomes atualizados.
+   */
+  async ensureGeometry(projectId, mediaNames = null) {
+    const index = this.loadIndex(projectId);
+    const names = (mediaNames ? [...new Set(mediaNames)] : Object.keys(index)).filter(n => {
+      const e = index[n];
+      return e && e.video && !e.isImage && e.codedWidth === undefined;
+    });
+    if (!names.length) return [];
+    const found = [];
+    for (const name of names) {
+      let file; try { file = this.resolveMediaFile(projectId, name); } catch { continue; }
+      const g = await this.probeGeometry(file);
+      if (g) found.push([name, g]);
+    }
+    if (!found.length) return [];
+    const fresh = this.loadIndex(projectId); // relê: o índice pode ter sido gravado durante as sondagens
+    for (const [name, g] of found) if (fresh[name]) Object.assign(fresh[name], g);
+    this.saveIndex(projectId, fresh);
+    return found.map(f => f[0]);
+  }
+
+  /**
+   * Mídias cujas dimensões de exibição trocam as do arquivo (giro de 90°), em cache pela data do índice. O
+   * getTimeline corrige com isto os clipes inseridos antes (mediaWidth/mediaHeight com as dimensões do arquivo).
+   */
+  turnedMedia(projectId) {
+    let st; try { st = fs.statSync(this.getIndexFilePath(projectId)); } catch { return new Map(); }
+    const key = `${st.mtimeMs}:${st.size}`;
+    const hit = this._turned?.get(projectId);
+    if (hit?.key === key) return hit.map;
+    const map = new Map();
+    for (const [name, e] of Object.entries(this.loadIndex(projectId))) {
+      if (e && e.codedWidth > 0 && e.codedHeight > 0 && e.codedWidth !== e.codedHeight && e.width === e.codedHeight && e.height === e.codedWidth) {
+        map.set(name, { width: e.width, height: e.height, codedWidth: e.codedWidth, codedHeight: e.codedHeight });
+      }
+    }
+    if (!this._turned) this._turned = new Map();
+    this._turned.set(projectId, { key, map });
+    return map;
+  }
+
   thumbsDir(projectId) {
     const dir = path.join(storage.projectPaths(projectId).proxies, 'thumbs');
     fs.mkdirSync(dir, { recursive: true });
@@ -909,7 +987,8 @@ class MediaService {
   needsProxy(info) {
     if (!info || !info.video || info.isImage) return false;
     if (/^(creative|matte)_.*\.webm$/i.test(info.name || '')) return false;
-    if ((info.height || 0) > 1080 || (info.width || 0) > 1920) return true;
+    // pelas dimensões do arquivo (as de exibição trocam no celular em pé, que não precisava de proxy por isso)
+    if ((info.codedHeight ?? info.height ?? 0) > 1080 || (info.codedWidth ?? info.width ?? 0) > 1920) return true;
     if ((info.bitRate || 0) > 16_000_000) return true;
     // GOP longo: seek/scrub lento no preview (ver probeKeyframeInterval)
     if ((info.keyframeInterval || 0) > PROXY_GOP_SECONDS) return true;

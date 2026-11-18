@@ -1,4 +1,4 @@
-# Creative Studio — Avaliação "Tier S" e reformulação do MCP
+# Phanes — Avaliação "Tier S" e reformulação do MCP
 
 **Metas estudadas:** `references/benchmark-editing.mp4` (15:27, explicação longa com apresentador e inserts motion) e o anúncio de 32 s do X (motion design publicitário com locução).
 **Objetivo:** o MCP deve **guiar** um agente até esse nível de edição — sem cenas, textos, estilos ou assets copiados e sem regras hardcoded por vídeo.

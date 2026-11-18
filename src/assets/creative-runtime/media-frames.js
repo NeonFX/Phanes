@@ -1,4 +1,4 @@
-// Creative Studio — quadros de mídia pré-decodificados (lado do sandbox).
+// Phanes — quadros de mídia pré-decodificados (lado do sandbox).
 // O worker confiável decodifica sequencialmente (FFmpeg) os quadros que cada <video> precisa no bloco e
 // os entrega como imagens do próprio servidor de assets; aqui eles substituem o <video> em todos os
 // caminhos de desenho (Canvas 2D, OffscreenCanvas, createPattern, createImageBitmap, WebGL), sem seek.

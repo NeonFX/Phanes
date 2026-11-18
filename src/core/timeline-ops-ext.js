@@ -11,6 +11,7 @@ const { uid, safeId } = require('./storage');
 const compositor = require('./compositor');
 const graphicsLib = require('./graphics');
 const direction = require('./motion-direction');
+const motionLib = require('./motion');
 
 const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
@@ -39,11 +40,24 @@ function normAnimation(input = {}, prev = {}) {
   return { in: side(input.in, prev.in), out: side(input.out, prev.out) };
 }
 
+// LUT de cor 3D (.cube na pasta luts/ do projeto): { name, intensity 0..1 }; null remove
+const LUT_NAME = /^[\w .()+-]{1,80}\.cube$/i;
+function normLut(v) {
+  if (v === null || v === false) return null;
+  if (typeof v === 'string') v = { name: v };
+  if (!v || typeof v !== 'object') return undefined;
+  const name = String(v.name || '').trim();
+  if (!LUT_NAME.test(name) || name.startsWith('.')) throw new Error(`Nome de LUT inválido: "${name}" (use o nome do arquivo .cube listado em color_grade luts)`);
+  return { name, intensity: Math.round(clamp(fin(v.intensity, 1), 0, 1) * 1000) / 1000 };
+}
+
 function normColor(input = {}, prev = {}) {
   const out = {};
   for (const k of ['brightness', 'contrast', 'saturation', 'temperature', 'exposure']) {
     out[k] = clamp(Math.round(fin(input[k] ?? prev[k], 0)), -100, 100);
   }
+  const lut = input.lut !== undefined ? normLut(input.lut) : prev.lut ? normLut(prev.lut) : undefined;
+  if (lut) out.lut = lut;
   return out;
 }
 
@@ -150,11 +164,17 @@ function normChromaKey(input, prev = {}) {
   };
 }
 
+// rampas de velocidade aceitam qualquer curva que não passe de 0..1 (overshoot daria velocidade fora da faixa)
+function rampEasing(e) {
+  const key = motionLib.normalize(e, 'ease');
+  return motionLib.overshoots(key) ? 'ease' : key;
+}
+
 function normSpeedRamp(input) {
   const pts = input && Array.isArray(input.points) ? input.points : null;
   if (!pts || pts.length < 2) { if (input) throw new Error('Rampa exige ao menos dois pontos'); return null; }
   const points = pts
-    .map(p => ({ t: clamp(fin(p.t), 0, 1), speed: clamp(fin(p.speed, 1), 0.1, 8), e: ['linear', 'ease', 'hold'].includes(p.e) ? p.e : 'ease' }))
+    .map(p => ({ t: clamp(fin(p.t), 0, 1), speed: clamp(fin(p.speed, 1), 0.1, 8), e: rampEasing(p.e ?? p.easing) }))
     .sort((a, b) => a.t - b.t)
     .slice(0, 16);
   points[0].t = 0;
@@ -186,7 +206,7 @@ function normKeyframeList(list, prop, duration) {
   for (const k of list) {
     const t = round(clamp(fin(k.t ?? k.time), 0, duration));
     const v = clamp(fin(k.v ?? k.value), lo, hi);
-    const e = ['linear', 'ease', 'hold'].includes(k.e || k.easing) ? (k.e || k.easing) : 'linear';
+    const e = motionLib.normalize(k.e ?? k.easing, 'linear');
     const existing = out.find(o => Math.abs(o.t - t) < 0.0005);
     if (existing) { existing.v = v; existing.e = e; } else out.push({ t, v: Math.round(v * 10000) / 10000, e });
   }
@@ -294,12 +314,14 @@ function applyClipPatch(clip, p = {}) {
     if (a.muteOnSpeedRamp !== undefined) clip.audio.muteOnSpeedRamp = Boolean(a.muteOnSpeedRamp);
     for (const k of ['preservePitch', 'loop', 'fitToVideo', 'levelLocked']) if (a[k] !== undefined) clip.audio[k] = Boolean(a[k]);
     if (a.voice !== undefined) { const v = require('./voice-processing').normalize(a.voice); if (v) clip.audio.voice = v; }
+    if (a.cleanup !== undefined) { const v = require('./audio-cleanup').normalize(a.cleanup); if (v) clip.audio.cleanup = v; }
     mark('audio');
   }
   if (p.video) {
     const v = { ...clip.video, ...p.video };
     clip.video = { fadeIn: clamp(fin(v.fadeIn), 0, 30), fadeOut: clamp(fin(v.fadeOut), 0, 30), borderWidth: clamp(fin(v.borderWidth), 0, 40), borderColor: color(v.borderColor, '#ffffff'), radius: clamp(fin(v.radius), 0, 300), shadow: clamp(fin(v.shadow), 0, 100) };
     if (v.outline && fin(v.outline.width) > 0) clip.video.outline = { width: clamp(fin(v.outline.width), 0, 60), color: color(v.outline.color, '#ffffff') };
+    if (v.stabilize !== undefined) { const s = require('./stabilize').normalize(v.stabilize); if (s && s.enabled !== false) clip.video.stabilize = s; }
     mark('video');
   }
   if (p.color) { clip.color = normColor(p.color, clip.color); mark('color'); }
@@ -320,6 +342,9 @@ function applyClipPatch(clip, p = {}) {
   if (p.depth !== undefined) { if (p.depth === null) delete clip.depth; else clip.depth = clamp(fin(p.depth), -10, 10); mark('depth'); }
   if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
   if (p.backdrop !== undefined) { const bd = normBackdrop(p.backdrop); if (bd) clip.backdrop = bd; else delete clip.backdrop; mark('backdrop'); }
+  // desfoque de movimento por obturador e trajetória curva (src/core/motion.js); null/false remove
+  if (p.motionBlur !== undefined) { const mb = motionLib.normalizeBlur(p.motionBlur); if (mb) clip.motionBlur = mb; else delete clip.motionBlur; mark('motionBlur'); }
+  if (p.motionPath !== undefined) { const mp = motionLib.normalizePath(p.motionPath); if (mp) clip.motionPath = mp; else delete clip.motionPath; mark('motionPath'); }
   if (p.subject !== undefined) {
     if (p.subject === null) delete clip.subject;
     else { const m = normMeta(p.subject, 1200); if (!m?.sourceClipId) throw new Error('subject.sourceClipId é obrigatório'); clip.subject = m; }
@@ -1124,6 +1149,80 @@ function executeExtendedOperation(engine, timeline, op) {
         timeline.clips.push(JSON.parse(JSON.stringify(raw)));
       }
       return `${clips.length} clipe(s) restaurado(s), ${remove.size} substituído(s)`;
+    }
+
+    case 'removeTimeRanges': {
+      // Corte por tempo em TODAS as faixas (edição pela transcrição): o que fala e o que se vê no mesmo
+      // instante sai junto e tudo depois anda para trás — a sincronia entre faixas é preservada.
+      // Vídeo e voz são divididos nas bordas e o meio sai; o que acompanha o tempo (trilha, efeitos,
+      // textos, gráficos, imagens) só encolhe; legendas perdem as palavras cortadas.
+      let ranges = (Array.isArray(op.ranges) ? op.ranges : []).slice(0, 2000)
+        .map(r => ({ start: round(fin(r?.start, NaN)), end: round(fin(r?.end, NaN)) }))
+        .filter(r => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end - r.start >= 0.01)
+        .sort((a, b) => a.start - b.start);
+      if (!ranges.length) throw new Error('removeTimeRanges exige "ranges": [{ start, end }] com pelo menos 10 ms');
+      ranges = ranges.reduce((out, r) => { const last = out[out.length - 1]; if (last && r.start <= last.end + 0.005) last.end = Math.max(last.end, r.end); else out.push({ ...r }); return out; }, []);
+      const tracks = new Map(timeline.tracks.map(t => [t.id, t]));
+      const locked = timeline.tracks.filter(t => t.locked && timeline.clips.some(c => c.trackId === t.id && c.start + c.duration > ranges[0].start + 1e-6));
+      if (locked.length) throw new Error(`Faixa bloqueada: ${locked.map(t => t.name || t.id).join(', ')}. Desbloqueie para cortar sem perder a sincronia.`);
+      const eps = 1e-6;
+      const splits = c => {
+        const tr = tracks.get(c.trackId);
+        return Boolean(c.mediaName) && c.mediaKind !== 'image' && !c.freeze && c.type !== 'caption' && c.type !== 'text' && c.type !== 'graphic'
+          && (tr?.type === 'video' || (tr?.type === 'audio' && compositor.audioBus(tr, timeline.settings?.audioDucking) === 'voice'));
+      };
+      const drop = ids => { const set = new Set(ids); timeline.clips = timeline.clips.filter(c => !set.has(c.id) && !(c.linkedTo && set.has(c.linkedTo))); };
+      // âncoras das legendas saem: este corte já ajusta o texto; bindCaptions refaz as âncoras no fim
+      for (const c of timeline.clips) if (c.type === 'caption') delete c.sourceAnchor;
+      const moveT = (t, r) => (t <= r.start ? t : t >= r.end ? t - (r.end - r.start) : r.start);
+      let cut = 0, shrunk = 0, removed = 0, captions = 0;
+      for (const r of [...ranges].reverse()) {
+        const len = r.end - r.start;
+        // 1) divide vídeo e voz nas bordas (o áudio destacado é dividido junto pelo splitClipAt)
+        for (const edge of [r.start, r.end]) {
+          for (const c of [...timeline.clips]) {
+            if (c.linkedTo || !splits(c) || !(c.start < edge - eps && c.start + c.duration > edge + eps)) continue;
+            const second = splitClipAt(timeline, c, edge, uid('clip'));
+            // emenda sem estalo: 12 ms de fade nas bordas do corte
+            if (edge === r.start && c.audio) c.audio = { ...c.audio, fadeOut: Math.max(fin(c.audio.fadeOut), 0.012) };
+            if (edge === r.end && second.audio) second.audio = { ...second.audio, fadeIn: Math.max(fin(second.audio.fadeIn), 0.012) };
+            cut++;
+          }
+        }
+        // 2) o que está dentro do trecho sai; o que atravessa encolhe; legendas perdem palavras
+        const gone = [];
+        for (const c of timeline.clips) {
+          const s = c.start, e = c.start + c.duration;
+          if (e <= r.start + eps || s >= r.end - eps || c.linkedTo) continue;
+          if (s >= r.start - eps && e <= r.end + eps) { gone.push(c.id); continue; }
+          if (c.type === 'caption' && Array.isArray(c.words) && c.words.length) {
+            const ns = moveT(s, r), ne = moveT(e, r);
+            const words = c.words.filter(w => { const mid = s + w.t + w.d / 2; return mid < r.start || mid > r.end; })
+              .map(w => ({ ...w, t: round(Math.max(0, moveT(s + w.t, r) - ns)) }));
+            if (!words.length || ne - ns < 0.05) { gone.push(c.id); continue; }
+            c.start = round(ns); c.duration = round(ne - ns); c.words = words.map(w => ({ ...w, d: round(Math.min(w.d, Math.max(0.04, c.duration - w.t))) }));
+            c.text = words.map(w => w.w).join(' ');
+            captions++;
+            continue;
+          }
+          // trilha, efeitos, textos, imagens: encolhe (a trilha continua do mesmo ponto, sem pulo)
+          const ns = s < r.start ? s : r.start;
+          const nd = round(Math.max(1 / 240, c.duration - (Math.min(e, r.end) - Math.max(s, r.start))));
+          c.start = round(ns); c.duration = nd; // começa no corte: toca do mesmo ponto da origem, na emenda
+          if (c.keyframes) for (const [k, list] of Object.entries(c.keyframes)) { c.keyframes[k] = list.filter(kf => kf.t <= nd + 0.001); if (!c.keyframes[k].length) delete c.keyframes[k]; }
+          shrunk++;
+        }
+        removed += gone.length;
+        drop(gone);
+        // 3) tudo depois do trecho anda para trás
+        for (const c of timeline.clips) if (c.start >= r.end - eps) c.start = round(c.start - len);
+        if (Array.isArray(timeline.markers)) {
+          timeline.markers = timeline.markers.filter(m => !(m.time > r.start + eps && m.time < r.end - eps));
+          for (const m of timeline.markers) if (m.time >= r.end - eps) m.time = round(m.time - len);
+        }
+      }
+      const total = ranges.reduce((n, r) => n + r.end - r.start, 0);
+      return `${ranges.length} trecho(s) removido(s) (${Math.round(total * 100) / 100}s): ${cut} corte(s), ${removed} clipe(s) fora, ${shrunk} encolhido(s), ${captions} legenda(s) ajustada(s)`;
     }
 
     case 'shiftClips': {

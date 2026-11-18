@@ -250,7 +250,7 @@ function drawSources() {
         help(h('div', {}, h('p', { class: 'muted' }, (s.highlights || []).join(' · ')), h('ul', { class: 'snd-src-lic' }, ...(s.license?.summary || []).map(x => h('li', {}, x))), h('p', { class: 'muted' }, 'Os sons ficam só neste computador: não entram no Git, no instalador nem em pacotes de projeto. Vídeos finalizados podem ser publicados normalmente.')), 'O que vem no pacote e resumo da licença'),
         h('div', { class: 'snd-src-steps' },
           h('div', {}, h('i', { class: 'n' }, '1'), ' Baixe os ', h('b', {}, `${s.parts} zips`), ' na página oficial (é gratuito; o navegador salva em Downloads).'),
-          h('div', {}, h('i', { class: 'n' }, '2'), ' Volte aqui e importe: os arquivos são extraídos para a pasta do Creative Studio e cada som é medido.')),
+          h('div', {}, h('i', { class: 'n' }, '2'), ' Volte aqui e importe: os arquivos são extraídos para a pasta do Phanes e cada som é medido.')),
         h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap', marginTop: '6px' } },
           h('button', { class: 'btn sm primary', onclick: () => desktopOpenExternal(s.pageUrl) }, 'Abrir página oficial ↗'),
           h('button', { class: 'btn sm ghost', onclick: () => desktopOpenExternal(s.license?.url) }, 'Ler a licença ↗'),
