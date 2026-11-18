@@ -1,4 +1,4 @@
-"""Offline transcript generator for DeepCore Creator Studio.
+"""Offline transcript generator for Creative Studio.
 Requires: pip install faster-whisper
 Usage: python transcribe.py <media_dir> <project_dir>
 """

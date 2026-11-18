@@ -12,8 +12,9 @@
 .cs-btn:active:not(:disabled) { transform: translateY(.5px); }
 .cs-btn:disabled { opacity: .45; cursor: default; }
 .cs-btn--sm { height: var(--cs-control-sm); padding: 0 8px; font-size: var(--cs-fs-sm); gap: 5px; }
-.cs-btn--primary { background: var(--cs-accent); border-color: var(--cs-accent); color: var(--cs-text-on-accent); font-weight: 600; }
-.cs-btn--primary:hover:not(:disabled) { background: var(--cs-accent-hover); border-color: var(--cs-accent-hover); }
+.cs-btn--primary { background: var(--cs-sheen) var(--cs-accent); border-color: var(--cs-accent); color: var(--cs-text-on-accent); font-weight: 600; box-shadow: var(--cs-shadow-accent); }
+.cs-btn--primary:hover:not(:disabled) { background: var(--cs-sheen) var(--cs-accent-hover); border-color: var(--cs-accent-hover); }
+.cs-btn--primary:disabled { background: var(--cs-accent); box-shadow: none; }
 .cs-btn--ghost { background: transparent; border-color: transparent; color: var(--cs-text-2); }
 .cs-btn--ghost:hover:not(:disabled) { background: var(--cs-surface-2); border-color: transparent; color: var(--cs-text); }
 .cs-btn--subtle { background: var(--cs-accent-subtle); border-color: var(--cs-accent-border); color: var(--cs-accent); }
@@ -209,7 +210,6 @@
 /* Barra superior */
 .cs-topbar.topbar { gap: 6px; height: 42px; padding: 0 8px 0 6px; background: var(--cs-surface-1); border-bottom: 1px solid var(--cs-border); font-family: var(--cs-font); }
 .cs-topbar__nav { display: flex; align-items: center; gap: 0; }
-.cs-topbar__crumb { color: var(--cs-text-3); padding: 0 1px; }
 .cs-topbar__divider { width: 1px; height: 18px; background: var(--cs-border-strong); margin: 0 4px; flex: none; }
 .cs-topbar__title { width: clamp(140px, 22vw, 300px); height: 26px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--cs-radius-sm); background: transparent;
   color: var(--cs-text); font: 600 var(--cs-fs-lg) var(--cs-font); letter-spacing: -.01em; outline: none; text-overflow: ellipsis; }

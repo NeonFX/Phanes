@@ -11,6 +11,8 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-sound-grammar-'));
+// a pasta temporária some também quando a verificação falha (antes só sumia no sucesso e as sobras se acumulavam em %TEMP%); --keep preserva
+process.on('exit', () => { if (!process.argv.includes('--keep')) try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} });
 process.env.CREATIVE_STUDIO_STORAGE = path.join(TMP, 'storage');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(TMP, 'appdata');
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';

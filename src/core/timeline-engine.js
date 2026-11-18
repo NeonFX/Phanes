@@ -511,6 +511,13 @@ class TimelineEngine {
         if (op.backgroundColor) {
           timeline.settings.backgroundColor = String(op.backgroundColor).slice(0, 20);
         }
+        if (op.beatGrid !== undefined) {
+          // grade de batidas da trilha (montage): bpm + fase no tempo da timeline; null remove
+          const g = op.beatGrid;
+          if (g === null) delete timeline.settings.beatGrid;
+          else if (Number(g.bpm) >= 40 && Number(g.bpm) <= 240) timeline.settings.beatGrid = { ...(() => { /* andamento variável: a grade é a lista de batidas (s, crescente) */ if (!Array.isArray(g.times)) return {}; const ts = g.times.map(Number).filter(Number.isFinite).map(t => Math.round(t * 1000) / 1000); if (ts.length < 4 || ts.length > 4000 || ts.some((t, i) => i && t <= ts[i - 1])) throw new Error('beatGrid.times deve ter de 4 a 4000 instantes crescentes'); return { times: ts }; })(), bpm: Math.round(Number(g.bpm) * 100) / 100, offset: Math.round((Number(g.offset) || 0) * 1000) / 1000, mediaName: g.mediaName ? String(g.mediaName).slice(0, 200) : null, source: g.source ? String(g.source).slice(0, 60) : null, confidence: Number.isFinite(Number(g.confidence)) ? Number(g.confidence) : null };
+          else throw new Error('beatGrid.bpm deve estar entre 40 e 240');
+        }
         if (op.audioNormalize !== undefined) {
           timeline.settings.audioNormalize = Boolean(op.audioNormalize);
         }
@@ -659,7 +666,7 @@ class TimelineEngine {
         if (op.pass) clip.pass = String(op.pass).slice(0, 20);
         const extra = {};
         if (info?.syntheticVoice && !op.syntheticVoice) extra.syntheticVoice = info.syntheticVoice;
-        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze']) if (op[k] !== undefined) extra[k] = op[k];
+        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop']) if (op[k] !== undefined) extra[k] = op[k];
         if (op.transform && (op.transform.tiltX || op.transform.tiltY)) extra.transform = { tiltX: op.transform.tiltX, tiltY: op.transform.tiltY };
         if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
         if (clip.mediaKind && clip.mediaKind !== 'image') {

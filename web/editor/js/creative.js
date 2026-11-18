@@ -1,5 +1,5 @@
 import { state, h, api, apiUrl, toast, refreshMedias, reloadTimeline, snapFrame, mediaUrl, on, emit } from './store.js';
-import { openModal } from './ui.js';
+import { openModal, openMenu, chip, hint, searchBox, glyph, moreButton, iconEl } from './ui.js';
 
 let projectId = null, panel = 'catalog', query = '', provider = '', category = '', availability = '', offset = 0;
 let catalog = null, compositions = [], selected = null, busy = false, mount;
@@ -168,25 +168,52 @@ function compositionEditor(comp = null) {
     }), true)
   );
 }
+// "vox-explainer.t1.section.circle" → "Section · circle": o id completo fica na dica do cartão
+const prettyName = name => { const t = String(name || '').split('.').slice(-2).join(' · ').replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : String(name || ''); };
+const pretty = v => { const t = String(v || '').replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : ''; };
+const NL = String.fromCharCode(10);
+const ORIGIN_LABEL = { herk: 'Herk Edit Kit', hyperframes: 'HyperFrames', 'studio-professional': 'Creative Studio' };
+const MODE_LABEL = { code: 'Código', library: 'Da biblioteca', modular: 'Camadas' };
+// O catálogo não traz prévia renderizada: a miniatura mostra o TIPO de composição (título, gráfico, lower-third…).
+const CAT_GLYPH = [[/section|title|chapter|intro|outro|brand|logo|heading/, 'title'], [/stat|data|chart|counter|number|metric/, 'bars'], [/lower-third/, 'lower'], [/label|callout|annotation|caption|quote|badge/, 'tag'],
+  [/overview|diagram|process|flow|timeline|map|step/, 'process'], [/transition|flash|freeze/, 'panes'], [/carousel|showcase|gallery|slide/, 'cards'], [/mock-ui|social|app|chat|phone/, 'ui'], [/code|terminal/, 'code'],
+  [/3d|webgl|webgpu|canvas/, 'cube'], [/camera|camcorder/, 'camera'], [/handwritten|sketch|draw/, 'hand'], [/effect|glass|particle|light/, 'spark']];
+const catGlyph = c => (CAT_GLYPH.find(([re]) => re.test(String(c || '').toLowerCase())) || [null, 'frame'])[1];
+const BOILERPLATE = /^adapted source; visual review required$/i; // descrição padrão do importador: não diz nada sobre o modelo
+const AVAIL_CHIP = { ready: ['Pronto', 'ok'], experimental: ['Experimental', 'warn'], 'missing-dependency': ['Falta instalar', 'danger'], 'blocked-license': ['Bloqueado', 'danger'], unavailable: ['Indisponível', 'danger'] };
 function catalogPanel() {
   const go = () => { offset = 0; selected = null; return work(load); };
-  const search = h('input', { class: 'field', placeholder: 'Buscar título, gráfico, legenda, 3D…', value: query, onkeydown: e => { if (e.key === 'Enter') { query = e.target.value; go(); } } });
+  const submit = e => { if (e.target.value === query) return; query = e.target.value; go(); };
+  const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar no catálogo', value: query, onkeydown: e => { if (e.key === 'Enter') submit(e); }, onsearch: submit });
   const cats = Object.entries(catalog?.facets?.category || {}).filter(([k]) => k.startsWith('creative-component:')).map(([k, n]) => [k.split(':').slice(1).join(':'), n]).sort((a, b) => b[1] - a[1]);
   const av = catalog?.availabilityLegend || {};
   const health = catalog?.health?.['creative-component'];
-  return [h('div', { class: 'row' }, search, button('Buscar', () => { query = search.value; return go(); })),
-    h('div', { class: 'row cr-filters' },
-      h('select', { class: 'field', 'aria-label': 'Biblioteca', onchange: e => { provider = e.target.value; go(); } }, [['', 'Todas as bibliotecas'], ['herk', 'Herk Edit Kit'], ['hyperframes', 'HyperFrames'], ['studio-professional', 'Creative Studio']].map(([v, label]) => h('option', { value: v, selected: provider === v }, label))),
-      h('select', { class: 'field', 'aria-label': 'Tipo', onchange: e => { category = e.target.value; go(); } }, [h('option', { value: '' }, 'Todos os tipos'), ...cats.map(([c, n]) => h('option', { value: c, selected: category === c }, `${c} (${n})`))]),
-      h('select', { class: 'field', 'aria-label': 'Disponibilidade', onchange: e => { availability = e.target.value; go(); } }, [h('option', { value: '' }, 'Qualquer estado'), ...Object.entries(av).map(([k, label]) => h('option', { value: k, selected: availability === k }, label.split(' — ')[0]))])),
-    health?.errors?.length ? h('div', { class: 'note err' }, health.errors.join(' · ')) : null,
-    note(catalog ? `${catalog.total} componentes${query || category || provider || availability ? ' nesta busca' : ''} · ${catalog.facets?.availability?.ready || 0} prontos, ${catalog.facets?.availability?.compatible || 0} compatíveis a revisar` : 'Carregando catálogo…'),
-    selected?.sourceFile ? h('div', {}, button('← Voltar ao catálogo', () => { selected = null; render(); }), compositionEditor()) : h('div', { class: 'creative-catalog' }, (catalog?.items || []).map(item => {
+  if (selected?.sourceFile) return [h('div', { class: 'pn-actions' }, button('← Voltar ao catálogo', () => { selected = null; render(); })), compositionEditor()];
+  const items = catalog?.items || [];
+  return [search,
+    h('div', { class: 'cr-filters' },
+      h('select', { 'aria-label': 'Biblioteca', onchange: e => { provider = e.target.value; go(); } }, [['', 'Biblioteca'], ...Object.entries(ORIGIN_LABEL)].map(([v, label]) => h('option', { value: v, selected: provider === v }, label))),
+      h('select', { 'aria-label': 'Tipo', onchange: e => { category = e.target.value; go(); } }, [h('option', { value: '' }, 'Tipo'), ...cats.map(([c, n]) => h('option', { value: c, selected: category === c }, `${pretty(c)} (${n})`))]),
+      h('select', { 'aria-label': 'Disponibilidade', onchange: e => { availability = e.target.value; go(); } }, [h('option', { value: '' }, 'Estado'), ...Object.entries(av).map(([k, label]) => h('option', { value: k, selected: availability === k }, label.split(' — ')[0]))])),
+    health?.errors?.length ? h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, h('b', {}, 'Parte do catálogo não carregou'), health.errors.join(' · '))) : null,
+    !catalog ? h('div', { class: 'pn-empty' }, h('b', {}, 'Carregando catálogo…'), '') : null,
+    h('div', { class: 'cr-list' }, items.map(item => {
       const usable = !['blocked-license', 'unavailable', 'missing-dependency'].includes(item.availability);
-      return h('button', { class: 'creative-card', disabled: !usable, title: item.reason || item.description, onclick: () => { selected = item; render(); } }, h('b', {}, item.name), h('span', {}, `${item.origin} · ${item.category} · ${item.duration ? `${item.duration.min}–${item.duration.max}s` : ''}`), h('small', { class: `cr-av ${AVAIL_CLASS[item.availability] || ''}` }, item.availabilityLabel.split(' — ')[0]), item.reason ? h('small', {}, item.reason) : null, h('small', {}, `${item.license || ''}`));
+      const isId = /^[a-z0-9]+(?:[._-][a-z0-9]+)+$/i.test(item.name) && item.name.includes('.');
+      const desc = item.description && !BOILERPLATE.test(item.description) ? item.description : null;
+      const meta = [ORIGIN_LABEL[item.origin] || item.origin, isId ? pretty(item.name.split('.')[0]) : pretty(item.category), item.duration ? `${item.duration.min}–${item.duration.max} s` : null].filter(Boolean).join(' · ');
+      const mark = AVAIL_CHIP[item.availability];
+      return h('button', { type: 'button', class: 'cr-item', disabled: !usable, title: [desc, isId ? item.name : null, item.availabilityLabel, item.reason, item.license ? `Licença: ${item.license}` : null].filter(Boolean).join(NL), onclick: () => { selected = item; render(); } },
+        h('span', { class: 'cr-thumb', html: glyph(catGlyph(item.category)) }),
+        h('span', { class: 'cr-item-main' },
+          h('span', { class: 'cr-item-top' }, h('b', {}, isId ? prettyName(item.name) : item.name), mark ? chip(mark[0], mark[1], { plain: true }) : null),
+          h('small', {}, meta)));
     })),
-    catalog && !catalog.items.length ? note(catalog.total === 0 && !query && !category ? 'Catálogo vazio nesta instalação.' : 'Nenhum componente corresponde aos filtros.') : null,
-    h('div', { class: 'row' }, button('Anterior', () => { offset = Math.max(0, offset - 24); selected = null; return work(load); }), button('Próxima', () => { if (catalog?.nextOffset != null) { offset = catalog.nextOffset; selected = null; return work(load); } }))];
+    catalog && !items.length ? h('div', { class: 'pn-empty' }, h('b', {}, catalog.total === 0 && !query && !category ? 'Catálogo vazio' : 'Nenhum modelo encontrado')) : null,
+    catalog && items.length ? h('div', { class: 'cr-pager' },
+      h('button', { class: 'btn sm', disabled: offset === 0, onclick: () => { offset = Math.max(0, offset - 24); selected = null; work(load); } }, 'Anterior'),
+      h('span', {}, `${offset + 1}–${offset + items.length} de ${catalog.total}`),
+      h('button', { class: 'btn sm', disabled: catalog.nextOffset == null, onclick: () => { if (catalog?.nextOffset != null) { offset = catalog.nextOffset; selected = null; work(load); } } }, 'Próxima')) : null];
 }
 const assetNote = list => list?.length ? h('div', { class: 'note err' }, `Asset substituído desde a aprovação (${list.join(', ')}): renderize e revise de novo antes de inserir ou atualizar clipes.`) : null;
 const mediaLabel = name => state.medias.find(m => m.name === name)?.displayName || name;
@@ -200,18 +227,28 @@ async function resync(c) { await call('creative_composition', { action: 'resync'
 async function refreshClips(c) { await call('creative_composition', { action: 'refresh', compositionId: c.id, expectedRevision: state.timeline.revision }); await Promise.all([refreshMedias(), reloadTimeline(true)]); emit('creative-changed', { compositionId: c.id }); toast('Clipes atualizados. Cortes e keyframes preservados.'); }
 async function openEditor(c) { const r = await call('creative_composition', { action: 'get', compositionId: c.id }); selected = { ...r.composition, html: r.html }; panel = 'project'; render(); }
 function projectPanel() {
-  if (selected?.html !== undefined) return [button('← Voltar', () => { selected = null; render(); }), compositionEditor(selected)];
-  return [note('Composições do projeto — criadas aqui ou pelo agente. Fontes, parâmetros, revisões e sincronia são os mesmos que o MCP lê.'), ...compositions.map(c => h('div', { class: 'creative-project-item' }, h('b', {}, c.name), h('span', {}, `${c.mode} · ${c.duration}s · ${c.review?.approved ? 'Revisada' : 'A revisar'}${c.syncState ? (c.syncState.stale ? ' · Sincronia desatualizada' : ' · Sincronizada') : ''}${author(c)}`), syncNote(c.syncState), assetNote(c.assetsChanged), jobView(c.id),
-    !jobs.has(c.id) && c.lastJob && ['failed', 'interrupted', 'cancelled'].includes(c.lastJob.status) ? note(`Último render ${({ failed: 'falhou', interrupted: 'foi interrompido', cancelled: 'foi cancelado' })[c.lastJob.status]}${c.lastJob.cachedChunks ? ` (${c.lastJob.cachedChunks} blocos no cache)` : ''}. "Renderizar" retoma do cache.`) : null,
-    h('div', { class: 'row' },
-    canResync(c.syncState) ? button('Ressincronizar', () => work(() => resync(c)), true) : null,
-    button('Editar', () => work(() => openEditor(c))),
-    button('Rascunho rápido', () => startRender(c, 'draft')),
-    button('Renderizar e revisar', () => startRender(c, 'final')),
-    button('Versões', () => versionsOf(c)),
-    button('Atualizar clipes', () => work(() => refreshClips(c))),
-    button('+ Timeline', () => work(async () => { await call('creative_composition', { action: 'attach', compositionId: c.id, start: snapFrame(state.playhead), expectedRevision: state.timeline.revision }); await Promise.all([refreshMedias(), reloadTimeline(true)]); toast('Composição inserida.'); }), true)
-  ))), compositions.length ? null : note('Nenhuma composição ainda. Crie uma a partir da Biblioteca ou de código original.')];
+  if (selected?.html !== undefined) return [h('div', { class: 'pn-actions' }, button('← Voltar', () => { selected = null; render(); })), compositionEditor(selected)];
+  const attach = c => work(async () => { await call('creative_composition', { action: 'attach', compositionId: c.id, start: snapFrame(state.playhead), expectedRevision: state.timeline.revision }); await Promise.all([refreshMedias(), reloadTimeline(true)]); toast('Composição inserida.'); });
+  return [...compositions.map(c => h('div', { class: 'creative-project-item' },
+    h('div', { class: 'pn-row' }, h('b', { class: 'pn-name grow' }, c.name),
+      c.syncState ? chip(c.syncState.stale ? 'Fora de sincronia' : 'Sincronizada', c.syncState.stale ? 'warn' : '', { plain: true }) : null,
+      chip(c.review?.approved ? 'Revisada' : 'A revisar', c.review?.approved ? 'ok' : 'warn', { plain: true })),
+    h('span', {}, `${MODE_LABEL[c.mode] || c.mode} · ${c.duration} s${author(c)}`),
+    syncNote(c.syncState), assetNote(c.assetsChanged), jobView(c.id),
+    !jobs.has(c.id) && c.lastJob && ['failed', 'interrupted', 'cancelled'].includes(c.lastJob.status) ? note(`Último render ${({ failed: 'falhou', interrupted: 'foi interrompido', cancelled: 'foi cancelado' })[c.lastJob.status]}${c.lastJob.cachedChunks ? ` (${c.lastJob.cachedChunks} blocos no cache)` : ''}. "Renderizar e revisar" retoma do cache.`) : null,
+    h('div', { class: 'pn-actions' },
+      canResync(c.syncState) ? button('Ressincronizar', () => work(() => resync(c)), true) : null,
+      button('Inserir na timeline', () => attach(c), !canResync(c.syncState)),
+      button('Renderizar e revisar', () => startRender(c, 'final')),
+      h('span', { class: 'spacer' }),
+      moreButton([
+        { label: 'Editar', icon: 'edit', action: () => work(() => openEditor(c)) },
+        { label: 'Rascunho rápido', icon: 'play', action: () => startRender(c, 'draft').catch(e => toast(e.message, true)) },
+        { label: 'Versões', icon: 'reset', action: () => versionsOf(c) },
+        { label: 'Atualizar clipes na timeline', icon: 'refresh', action: () => work(() => refreshClips(c)) }
+      ])))),
+    compositions.length ? null : h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhuma composição ainda'),
+      h('div', { class: 'pn-actions', style: { justifyContent: 'center', marginTop: '8px' } }, h('button', { class: 'btn sm', onclick: () => { panel = 'catalog'; selected = null; render(); } }, 'Abrir a Biblioteca')))];
 }
 
 /* ------------------------------------------------------------------ inspetor: clipe de composição */
@@ -271,7 +308,7 @@ async function fillInspector(box, clip) {
 function assetsPanel() {
   const q = h('input', { class: 'field', placeholder: 'Assunto ou tags do recurso' }), results = h('div');
   const search = async () => { const r = await call('creative_assets', { action: 'search', query: q.value }); results.replaceChildren(...r.items.map(m => h('div', { class: 'creative-project-item' }, h('b', {}, m.displayName || m.name), h('span', {}, `${m.kind} · ${m.width || '—'}×${m.height || '—'} · ${m.duration?.toFixed(1) || '—'}s`), note(m.provenance.license || 'Licença ainda não registrada'), button('Registrar origem e licença', () => provenance(m))))); };
-  return [h('div', { class: 'row' }, q, button('Pesquisar mídia local', search)), note('Use Mídia para importar arquivos. Assets externos exigem origem e licença por arquivo. Provedores opcionais também estão disponíveis ao agente pelo MCP.'), results, button('Ver provedores', async () => { const r = await call('creative_assets', { action: 'providers' }); openModal({ title: 'Fontes de assets', body: h('div', {}, r.providers.map(p => note(`${p.id}: ${p.available ? 'disponível' : p.reason || `configure ${p.keyEnv}`} `))) }); })];
+  return [h('div', { class: 'row' }, q, button('Pesquisar mídia local', search)), note('Recursos externos precisam de origem e licença registradas por arquivo.'), results, button('Ver provedores', async () => { const r = await call('creative_assets', { action: 'providers' }); openModal({ title: 'Fontes de assets', body: h('div', {}, r.providers.map(p => note(`${p.id}: ${p.available ? 'disponível' : p.reason || `configure ${p.keyEnv}`} `))) }); })];
 }
 function provenance(m) {
   const license = h('input', { class: 'field', placeholder: 'Licença e titular dos direitos' }), url = h('input', { class: 'field', placeholder: 'URL de origem (opcional para arquivo próprio)' }), desc = h('textarea', { class: 'field', placeholder: 'Descrição e relação com o assunto' });
@@ -286,19 +323,28 @@ function referencePanel() {
 function preferencePanel() {
   const feedback = h('textarea', { class: 'field', rows: 3, placeholder: 'Ex.: prefiro títulos discretos e a trilha mais baixa.' }), entries = h('div');
   const refresh = async () => { const r = await call('creative_preferences', { action: 'get' }); entries.replaceChildren(...r.entries.map(e => h('div', { class: 'creative-project-item' }, h('b', {}, e.feedback), h('span', {}, e.state), h('div', { class: 'row' }, button('Ativar', async () => { await call('creative_preferences', { action: 'activate', preferenceId: e.id, expectedRevision: r.revision }); await refresh(); }), button('Retirar', async () => { await call('creative_preferences', { action: 'retire', preferenceId: e.id, expectedRevision: r.revision }); await refresh(); })))), ...r.history.slice(-5).reverse().map(e => h('div', { class: 'row' }, note(`${e.action} · ${e.at.slice(0, 16)}`), button('Desfazer', async () => { await call('creative_preferences', { action: 'undo', historyId: e.id, expectedRevision: r.revision }); await refresh(); })))); };
-  return [note('Preferências por workspace. Cada observação começa como proposta; ativação e retirada ficam no histórico.'), feedback, button('Guardar proposta', async () => { await call('creative_preferences', { action: 'propose', feedback: feedback.value }); feedback.value = ''; await refresh(); }), button('Ver preferências e histórico', refresh), entries];
+  return [note('Cada observação começa como proposta; ative para o agente seguir.'), feedback, button('Guardar proposta', async () => { await call('creative_preferences', { action: 'propose', feedback: feedback.value }); feedback.value = ''; await refresh(); }), button('Ver preferências e histórico', refresh), entries];
 }
+const MAIN_PANELS = [['catalog', 'Biblioteca'], ['project', 'Projeto'], ['code', 'Código']];
+const MORE_PANELS = [['modular', 'Camadas'], ['assets', 'Recursos'], ['reference', 'Referências'], ['preferences', 'Preferências']];
 function render() {
   if (!mount) return;
-  const labels = [['catalog', 'Biblioteca'], ['code', 'Código'], ['modular', 'Camadas'], ['project', `Projeto${compositions.length ? ` ${compositions.length}` : ''}`], ['assets', 'Recursos'], ['reference', 'Referências'], ['preferences', 'Preferências']];
-  const nav = h('div', { class: 'creative-nav' }, labels.map(([key, label]) => h('button', { class: `btn sm${panel === key ? ' on' : ''}`, onclick: () => { panel = key; selected = null; render(); } }, label)));
+  const go = key => { panel = key; selected = null; render(); };
+  const more = MORE_PANELS.find(([k]) => k === panel);
+  const nav = h('div', { class: 'pn-tabs creative-nav', role: 'tablist' },
+    MAIN_PANELS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(panel === key), class: `pn-tab${panel === key ? ' on' : ''}`, onclick: () => go(key) }, label, key === 'project' && compositions.length ? h('i', {}, String(compositions.length)) : null)),
+    h('button', { type: 'button', class: `pn-tab${more ? ' on' : ''}`, 'aria-haspopup': 'menu', title: 'Camadas, recursos, referências e preferências',
+      onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, MORE_PANELS.map(([key, label]) => ({ label, icon: panel === key ? 'check' : '', action: () => go(key) }))); } }, more ? more[1] : 'Mais', iconEl('chevron', 11)));
   const stale = compositions.filter(c => c.syncState?.stale).length;
   const running = [...jobs.values()].filter(j => j.active).length;
   const content = panel === 'catalog' ? catalogPanel() : panel === 'project' ? projectPanel() : panel === 'assets' ? assetsPanel() : panel === 'reference' ? referencePanel() : panel === 'preferences' ? preferencePanel() : [compositionEditor()];
-  mount.replaceChildren(...[h('div', { class: 'lib-head' }, h('b', {}, 'Creative Engine'), busy ? h('span', { class: 'muted' }, 'Aguarde…') : running ? h('span', { class: 'muted' }, `${running} render(s) em andamento`) : null), nav,
-    stale && panel !== 'project' ? h('button', { class: 'note cr-stale-banner', onclick: () => { panel = 'project'; render(); } }, `${stale} composição(ões) com sincronia desatualizada — abrir Projeto`) : null,
+  mount.replaceChildren(...[h('div', { class: 'pn-head' }, h('b', {}, 'Creative'), busy ? chip('Aguarde…', '', { busy: true }) : running ? chip(`${running} render${running > 1 ? 's' : ''}`, 'accent', { busy: true }) : catalog && panel === 'catalog' ? h('span', { class: 'pn-count' }, `${catalog.total} modelos`) : null,
+      panel === 'project' ? hint('Composições criadas aqui ou pelo agente. Renderize e revise antes de inserir: fontes, parâmetros, revisões e sincronia são os mesmos que o agente lê pelo MCP.')
+        : panel === 'catalog' ? hint(() => `Modelos de composição: escolha um, preencha os campos e crie. ${catalog?.facets?.availability?.ready || 0} têm o selo “Pronto”; os demais funcionam, mas peça um render e revise antes de inserir na timeline. Passe o mouse num modelo para ver a descrição.`) : null), nav,
+    stale && panel !== 'project' ? h('button', { type: 'button', class: 'pn-banner warn cr-stale-banner', onclick: () => go('project') }, h('span', { class: 'grow' }, h('b', {}, `${stale} ${stale > 1 ? 'composições fora' : 'composição fora'} de sincronia`), 'Abrir Projeto para ressincronizar')) : null,
     ...content].filter(node => node != null && node !== false));
 }
+
 // Indicadores de sincronia acompanham a timeline: trims, splits, ripple, movimentos e correções de transcrição
 // disparam 'timeline'; o recálculo é adiado (sem trabalho por movimento do mouse) e o motor tem caminho rápido.
 let syncTimer = null, lastRev = null;

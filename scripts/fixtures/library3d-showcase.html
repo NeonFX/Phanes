@@ -1,0 +1,66 @@
+<!-- Composição de prova da biblioteca visual embutida (autoral; modelos CC0 da Kenney, HDRI CC0 do Poly Haven).
+     Exercita: loadModel (objetos e personagens animados), environment (reflexos), liveScreen no laptop,
+     cameraRig, enter e headline. Usada por scripts/verify-retention-render.js. -->
+<div id="hl" style="position:absolute;left:0;right:0;top:64px;text-align:center;font:800 78px Inter,system-ui,sans-serif;letter-spacing:-.02em;z-index:3"></div>
+<script type="module">
+import { createStage, loadModel, environment, liveScreen, laptop as laptopProp, disk, enter, rest, cameraRig, headline, win, ease } from 'creative/stage';
+import { rollDigits, roundRectPath } from 'creative/kit';
+
+const W = 1920, H = 1080, GREEN = '#17a673';
+const stage = createStage({ width: W, height: H, palette: 'paper', fov: 26 });
+await environment(stage, 'polyhaven-hdri/studio_small_08', { intensity: .45 });
+
+// tela viva do laptop: pedidos entrando
+const screen = liveScreen((c, t, w, h) => {
+  c.fillStyle = '#0d141b'; c.fillRect(0, 0, w, h);
+  c.fillStyle = 'rgba(255,255,255,.6)'; c.font = '700 44px Inter'; c.textAlign = 'left'; c.fillText('PEDIDOS HOJE', 60, 104);
+  rollDigits(c, '1.284', t, 1.6, { x: 54, y: 130, size: 250, weight: 800, color: t >= 2.9 ? '#3ddc97' : '#fff', dur: 1.1 });
+  [.3, .42, .38, .58, .7, .95].forEach((v, i) => { const k = win(t, 2.2 + i * .08, .5, ease.outBack), bh = 330 * v * k; c.beginPath(); roundRectPath(c, [640 + i * 54, 560 - bh, 40, Math.max(0, bh), 10]); c.fillStyle = i === 5 ? '#3ddc97' : 'rgba(255,255,255,.24)'; c.fill(); });
+}, { w: 1000, h: 614, bg: '#0d141b' });
+
+// mundo: mesa de trabalho, personagens e a entrega saindo
+const [desk, chair, plant, owner, client, van, coin] = await Promise.all([
+  loadModel('kenney-furniture-kit/desk', { parent: stage.scene, height: 1.05, pos: [0, 0, 0], tint: '#c8ad8c' }),
+  loadModel('kenney-furniture-kit/chairDesk', { parent: stage.scene, height: 1.25, pos: [-.15, 0, -1.0], rotY: .2, tint: '#8fa3b5' }),
+  loadModel('kenney-furniture-kit/pottedPlant', { parent: stage.scene, height: 1.5, pos: [-1.9, 0, -.5], tint: '#b9d8c2' }),
+  loadModel('kenney-mini-characters/character-female-a', { parent: stage.scene, height: 1.5, pos: [1.6, 0, .3], rotY: -.45 }),
+  loadModel('kenney-mini-characters/character-male-d', { parent: stage.scene, height: 1.5, pos: [-3.0, 0, 1.5], rotY: 1.25 }),
+  loadModel('kenney-car-kit/delivery', { parent: stage.scene, height: 1.5, pos: [3.5, 0, -1.5], rotY: -1.2 }),
+  loadModel('kenney-platformer-kit/coin-gold', { parent: stage.scene, height: .34, pos: [-.72, 1.05, .22] })
+]);
+// aparelho-herói: primitiva do kit com tela viva; os modelos da biblioteca compõem o cenário
+const laptop = laptopProp({ parent: stage.scene, pos: [0, 1.05, .12], body: '#5d6873' }); laptop.scale.setScalar(.34);
+laptop.userData.screen.material = screen.material;
+const pad = disk({ r: 3.3, h: .06, color: '#e3ded4', parent: stage.scene, pos: [0, 0, -.2] });
+[desk, laptop, chair, plant, owner, client, van, coin, pad].forEach(rest);
+
+const rig = cameraRig(stage.camera, [
+  { t: 0, pos: [.5, 2.1, 6.8], look: [.3, 1.2, 0], fov: 24 },
+  { t: 1.5, pos: [.2, 1.78, 3.7], look: [-.08, 1.36, 0], fov: 24 },   // empurra até o aparelho enquanto o número rola
+  { t: 3.6, pos: [.32, 1.8, 3.45], look: [-.08, 1.36, 0], fov: 24 },
+  { t: 5.0, pos: [-1.0, 3.2, 10.6], look: [.2, 1.2, 0], fov: 26 },
+  { t: 8, pos: [.5, 2.8, 9.6], look: [.4, 1.2, 0], fov: 26 }
+], { drift: .04 });
+const title = headline(document.getElementById('hl'), [
+  { text: 'A', at: .3 }, { text: 'loja', at: .45 }, { text: 'vende.', at: .75 }, { text: 'Você', at: 4.2 }, { text: 'só', at: 4.45 }, { text: 'acompanha.', at: 4.7, accent: true }
+], { ink: stage.palette.ink, accent: GREEN, enter: .2 });
+
+window.__creativeRender = t => {
+  screen.update(t);
+  enter(pad, t, -.8, { kind: 'pop', dur: .5 });
+  enter(desk, t, -.7, { kind: 'drop', dur: .7, height: 3 });
+  enter(laptop, t, -.45, { kind: 'drop', dur: .7, height: 3 });
+  enter(chair, t, -.2, { kind: 'rise', dur: .6 }); enter(plant, t, .15, { kind: 'rise', dur: .6 });
+  // dona da loja: parada, comemora quando o número assenta
+  enter(owner, t, .35, { kind: 'pop', dur: .45 });
+  owner.userData.animate(t, 'idle', { to: 'emote-yes', mix: win(t, 4.6, .25, ease.outCubic) * (1 - win(t, 6.2, .3, ease.inOutCubic)) });
+  // cliente chega andando e para
+  const walk = win(t, 4.8, 1.7, ease.inOutSine);
+  client.visible = t >= 4.7; client.position.x = -4.6 + 2.4 * walk; client.position.z = 1.7 - .3 * walk;
+  client.userData.animate(t, 'walk', { speed: 1.2, to: 'idle', mix: win(t, 6.3, .3, ease.outCubic) });
+  // moeda sobe do laptop no assentamento; a entrega parte
+  enter(coin, t, 2.9, { kind: 'pop', dur: .4 }); coin.rotation.y = t * 3.2;
+  enter(van, t, 5.6, { kind: 'fly', dur: .9, from: [5, 0, 0] });
+  rig(t); title(t); stage.render();
+};
+</script>

@@ -2,6 +2,8 @@
 // de componentes, perfil de estilo, passagens da produção e evidência de revisão. Tudo chama as mesmas
 // operações e tools usadas pelos agentes MCP — a interface não tem chat nem modelo próprio.
 import { state, h, toast, api, commit, snapFrame, select, desktopOpenExternal } from './store.js';
+import { help, hint, searchBox, pillBar } from './ui.js';
+import { icon } from './icons.js';
 import { requestRender } from './player.js';
 import { setDragItem } from './timeline.js';
 
@@ -39,50 +41,50 @@ function drawPreview(canvas, compId, theme, t = null) {
 
 export function graphicsTab() {
   const lib = G();
-  if (!lib) return h('div', { class: 'note' }, 'Biblioteca de componentes indisponível.');
+  if (!lib) return h('div', { class: 'pn-empty' }, h('b', {}, 'Gráficos indisponíveis'), 'A biblioteca de componentes não carregou nesta instalação.');
   ensureFonts().then(() => { for (const c of document.querySelectorAll('.gfx-card canvas[data-comp]')) drawPreview(c, c.dataset.comp); });
-  const cats = ['all', ...new Set(Object.values(lib.COMPONENTS).map(c => c.category))];
-  const list = Object.values(lib.COMPONENTS).filter(c => ui.gfxCat === 'all' || c.category === ui.gfxCat);
+  const all = Object.values(lib.COMPONENTS);
+  const cats = ['all', ...new Set(all.map(c => c.category))];
+  const list = all.filter(c => ui.gfxCat === 'all' || c.category === ui.gfxCat);
+  const fold = v => String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const insert = (comp, at = {}) => {
     const start = at.start ?? snapFrame(state.playhead);
     const clipId = `gfx-${comp.id}-${Date.now().toString(36)}`;
     commit({ type: 'addGraphic', clipId, component: comp.id, start, duration: comp.defaultDuration, ...(at.trackId ? { trackId: at.trackId } : {}) }, `Componente "${comp.label}" inserido`);
     setTimeout(() => select(clipId), 250);
   };
-  return [
-    h('div', { class: 'lib-head' }, h('b', {}, 'Componentes gráficos')),
-    h('div', { class: 'note', style: { marginBottom: '8px' } }, 'Desenhados pelo mesmo compositor do preview e da exportação. Continuam editáveis: selecione o clipe para mudar textos, números e cores. Composições programáveis (Herk, HyperFrames, código) ficam na aba Creative.'),
-    h('input', { class: 'field', type: 'search', placeholder: 'Buscar componente…', 'aria-label': 'Buscar componente', value: ui.gfxQuery, style: { width: '100%', marginBottom: '6px' }, oninput: e => {
+  return h('div', { class: 'pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Gráficos'), hint('Clique para inserir no playhead ou arraste para a timeline. Passe o mouse para ver o movimento e a descrição de cada modelo.')),
+    searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar componente', value: ui.gfxQuery, oninput: e => {
       ui.gfxQuery = e.target.value;
-      const t = e.target.value.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      const t = fold(e.target.value);
       for (const card of document.querySelectorAll('.gfx-card[data-search]')) card.hidden = Boolean(t) && !card.dataset.search.includes(t);
     } }),
-    h('div', { class: 'gfx-cats' }, cats.map(c => h('button', { class: `btn sm${ui.gfxCat === c ? ' primary' : ' ghost'}`, onclick: () => { ui.gfxCat = c; document.dispatchEvent(new CustomEvent('cs-director-render')); } }, c === 'all' ? 'Todos' : CAT_LABEL[c] || c))),
+    pillBar(cats.map(c => ({ id: c, label: c === 'all' ? 'Todos' : CAT_LABEL[c] || c, count: c === 'all' ? all.length : all.filter(x => x.category === c).length })), ui.gfxCat, c => { ui.gfxCat = c; document.dispatchEvent(new CustomEvent('cs-director-render')); }),
     h('div', { class: 'gfx-grid' }, list.map(comp => {
       const cv = h('canvas', { dataset: { comp: comp.id } });
       drawPreview(cv, comp.id);
       let raf = null;
-      const anim = () => {
+      const play = () => {
+        cancelAnimationFrame(raf);
         const t0 = performance.now();
         const step = now => { drawPreview(cv, comp.id, null, ((now - t0) / 1000) % comp.defaultDuration); raf = requestAnimationFrame(step); };
         raf = requestAnimationFrame(step);
       };
-      cv.addEventListener('pointerenter', anim);
-      cv.addEventListener('pointerleave', () => { cancelAnimationFrame(raf); drawPreview(cv, comp.id); });
-      const hay = `${comp.id} ${comp.label} ${comp.description} ${CAT_LABEL[comp.category] || comp.category}`.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
-      const q = (ui.gfxQuery || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
-      // arrastar para uma faixa visual também insere (mesma operação do botão)
-      return h('div', { class: 'gfx-card', title: comp.description, draggable: 'true', hidden: Boolean(q) && !hay.includes(q), dataset: { search: hay },
+      const stop = () => { cancelAnimationFrame(raf); raf = null; drawPreview(cv, comp.id); };
+      const hay = fold(`${comp.id} ${comp.label} ${comp.description} ${CAT_LABEL[comp.category] || comp.category}`);
+      const q = fold(ui.gfxQuery);
+      // clicar insere no playhead; arrastar para uma faixa visual também insere (mesma operação)
+      return h('div', { class: 'gfx-card', role: 'button', tabindex: 0, title: comp.description, draggable: 'true', hidden: Boolean(q) && !hay.includes(q), dataset: { search: hay },
+        onclick: () => insert(comp),
+        onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); insert(comp); } },
+        onpointerenter: play, onpointerleave: stop,
         ondragstart: ev => { setDragItem({ kind: 'graphic', duration: comp.defaultDuration, accepts: tr => tr.type !== 'audio' && tr.type !== 'caption', place: at => insert(comp, at) }); ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'graphic'); },
         ondragend: () => setDragItem(null) },
-        cv,
-        h('div', { class: 'nm' }, comp.label),
-        h('div', { class: 'ds' }, comp.description),
-        h('div', { class: 'act' }, h('button', { class: 'btn sm', style: { flex: 1 }, onclick: () => insert(comp) }, '+ No playhead')));
-    }))
-  ];
+        h('div', { class: 'gfx-stage' }, cv, h('span', { class: 'tile-add', html: icon('plus', 12) })),
+        h('div', { class: 'nm' }, comp.label));
+    })));
 }
-
 /* ------------------------------------------------------------------ biblioteca sonora */
 
 export function soundsTab() {
@@ -96,7 +98,7 @@ export function soundsTab() {
 
 const SND_GROUPS = [
   ['impact', 'Impactos'], ['whoosh', 'Whoosh'], ['riser', 'Risers'], ['click', 'Cliques'], ['tap', 'Toques'], ['tick', 'Ticks'], ['pop', 'Pops'],
-  ['ui', 'Interface'], ['glitch', 'Glitch'], ['chime', 'Chimes'], ['paper', 'Papel'], ['jingle', 'Jingles (vinhetas curtas)'], ['music', 'Trilhas de fundo'], ['ambience', 'Ambiente']
+  ['ui', 'Interface'], ['glitch', 'Glitch'], ['chime', 'Chimes'], ['paper', 'Papel'], ['jingle', 'Vinhetas'], ['music', 'Trilhas'], ['ambience', 'Ambiente']
 ];
 const sndLabel = c => (SND_GROUPS.find(g => g[0] === c) || [c, SND_LABEL[c] || c])[1];
 
@@ -110,42 +112,49 @@ async function loadSounds() {
 }
 
 function buildSoundPanel() {
-  const volOut = h('span', { class: 'muted' }, `${ui.sndLevel > 0 ? '+' : ''}${ui.sndLevel} dB`);
-  const search = h('input', { class: 'field', type: 'search', placeholder: 'Buscar som (nome, uso, pacote)…', 'aria-label': 'Buscar som', oninput: e => { ui.sndQuery = e.target.value; ui.sndShow = 120; clearTimeout(ui.sndT); ui.sndT = setTimeout(drawSoundList, 120); } });
-  const vol = h('input', { type: 'range', min: -12, max: 6, step: 1, value: ui.sndLevel, 'aria-label': 'Nível relativo ao inserir', title: 'O volume é automático: cada som é medido e fica abaixo da voz conforme o papel (impacto, transição, clique…). Ajuste aqui só se quiser mais ou menos presença.', oninput: e => { ui.sndLevel = +e.target.value; volOut.textContent = `${ui.sndLevel > 0 ? '+' : ''}${ui.sndLevel} dB`; } });
-  ui.sndCats = h('div', { class: 'gfx-cats' });
-  ui.sndInfo = h('div', { class: 'note', style: { margin: '6px 0' } });
+  const fmtLevel = () => `${ui.sndLevel > 0 ? '+' : ''}${ui.sndLevel} dB`;
+  const volOut = h('span', {}, fmtLevel());
+  const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar som', oninput: e => { ui.sndQuery = e.target.value; ui.sndShow = 120; clearTimeout(ui.sndT); ui.sndT = setTimeout(drawSoundList, 120); } });
+  const vol = h('input', { type: 'range', min: -12, max: 6, step: 1, value: ui.sndLevel, 'aria-label': 'Volume ao inserir', title: 'O volume é automático: cada som é medido e fica abaixo da voz conforme o papel (impacto, transição, clique…). Ajuste aqui só se quiser mais ou menos presença.', oninput: e => { ui.sndLevel = +e.target.value; volOut.textContent = fmtLevel(); } });
+  ui.sndCount = h('span', { class: 'pn-count' });
+  ui.sndCats = h('div', {});
+  ui.sndInfo = h('div', {});
   ui.sndList = h('div', { class: 'snd-list' });
   ui.srcEl = h('div', { class: 'snd-sources' });
   loadSources();
-  return h('div', { class: 'snd-panel' },
-    h('div', { class: 'lib-head' }, h('b', {}, 'Biblioteca sonora')),
-    ui.srcEl,
+  return h('div', { class: 'snd-panel pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Sons'), ui.sndCount, hint(() => ui.sndHelp || 'Clique em + para inserir no playhead, ou arraste o som para uma faixa de áudio.')),
     search,
-    h('div', { class: 'snd-vol' }, h('label', {}, 'Nível (auto)'), vol, volOut),
-    ui.sndCats, ui.sndInfo, ui.sndList);
+    ui.sndCats,
+    h('div', { class: 'snd-vol' }, h('label', { title: vol.title }, 'Volume'), vol, volOut),
+    ui.sndList, ui.srcEl, ui.sndInfo);
 }
-
 function drawSoundList() {
   if (!ui.sndEl) return;
-  if (ui.sndLoading) { ui.sndList.replaceChildren(h('div', { class: 'note' }, 'Carregando biblioteca sonora…')); return; }
-  if (ui.sndError) { ui.sndList.replaceChildren(h('div', { class: 'note err' }, `Falha ao carregar a biblioteca: ${ui.sndError}`), h('button', { class: 'btn sm', onclick: loadSounds }, 'Tentar de novo')); return; }
+  const empty = (title, text, action = null) => h('div', { class: 'pn-empty' }, h('b', {}, title), text, action);
+  if (ui.sndLoading) { ui.sndList.replaceChildren(empty('Carregando sons…', '')); return; }
+  if (ui.sndError) { ui.sndList.replaceChildren(empty('Não foi possível carregar os sons', ui.sndError, h('div', { class: 'pn-actions', style: { justifyContent: 'center', marginTop: '10px' } }, h('button', { class: 'btn sm', onclick: loadSounds }, 'Tentar de novo')))); return; }
   const all = ui.sounds || [];
   const counts = {};
   for (const s of all) counts[s.category] = (counts[s.category] || 0) + 1;
   const cats = SND_GROUPS.map(g => g[0]).filter(c => counts[c]).concat(Object.keys(counts).filter(c => !SND_GROUPS.some(g => g[0] === c)));
-  ui.sndCats.replaceChildren(...['all', ...cats].map(c => h('button', { class: `btn sm${ui.sndCat === c ? ' primary' : ' ghost'}`, onclick: () => { ui.sndCat = c; ui.sndShow = 120; drawSoundList(); } }, c === 'all' ? `Todos ${all.length}` : `${sndLabel(c)} ${counts[c]}`)));
+  // filtros numa linha só: entram as categorias com mais sons que couberem (e a escolhida); o resto abre em "Mais"
+  const byCount = [...cats].sort((a, b) => counts[b] - counts[a]);
+  ui.sndCats.replaceChildren(pillBar(['all', ...byCount].map(c => ({ id: c, label: c === 'all' ? 'Todos' : sndLabel(c), count: c === 'all' ? all.length : counts[c] })), ui.sndCat, c => { ui.sndCat = c; ui.sndShow = 120; drawSoundList(); }));
   const norm = v => String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const terms = norm(ui.sndQuery).split(/\s+/).filter(Boolean);
   const list = all.filter(s => (ui.sndCat === 'all' || s.category === ui.sndCat) && terms.every(t => norm(`${s.id} ${s.description} ${s.origin} ${s.category} ${sndLabel(s.category)}`).includes(t)));
   const packs = all.filter(s => s.source === 'pack').length;
-  const health = ui.sndHealth?.errors?.length ? ` · Atenção: ${ui.sndHealth.errors.join('; ')}` : '';
   const locals = all.filter(s => s.source === 'local').length;
-  ui.sndInfo.textContent = `${list.length} de ${all.length} sons · ${locals ? `${locals} de bibliotecas profissionais importadas + ` : ''}${packs} gravações CC0 (Kenney) + ${all.length - packs - locals} sintetizados localmente${health}. O nível é automático: cada som é medido e fica abaixo da voz conforme o papel. Efeitos entram no playhead (ou na faixa de áudio selecionada); trilhas entram na faixa de música com ducking. Arraste para a timeline para escolher o ponto.`;
-  if (!all.length) { ui.sndList.replaceChildren(h('div', { class: 'note' }, 'Biblioteca vazia nesta instalação.')); return; }
-  if (!list.length) { ui.sndList.replaceChildren(h('div', { class: 'note' }, 'Nenhum som corresponde à busca.')); return; }
+  if (ui.sndCount) ui.sndCount.textContent = list.length === all.length ? '' : `${list.length} de ${all.length}`;
+  ui.sndHelp = `Clique em + para inserir no playhead, ou arraste o som para uma faixa de áudio. O volume é automático: cada som é medido e fica abaixo da voz; trilhas entram na faixa de música e abaixam quando há fala. Aqui há ${locals ? `${locals} sons de bibliotecas importadas, ` : ''}${packs} gravações CC0 (Kenney) e ${all.length - packs - locals} sintetizados neste computador.`;
+  ui.sndInfo.replaceChildren(...[
+    ui.sndHealth?.errors?.length ? h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, h('b', {}, 'Parte da biblioteca não carregou'), ui.sndHealth.errors.join('; '))) : null
+  ].filter(Boolean));
+  if (!all.length) { ui.sndList.replaceChildren(empty('Biblioteca vazia', '')); return; }
+  if (!list.length) { ui.sndList.replaceChildren(empty('Nenhum som encontrado', '')); return; }
   const shown = list.slice(0, ui.sndShow);
-  ui.sndList.replaceChildren(...shown.map(soundRow), ...(list.length > shown.length ? [h('button', { class: 'btn sm ghost', style: { width: '100%' }, onclick: () => { ui.sndShow += 120; drawSoundList(); } }, `Mostrar mais (${list.length - shown.length})`)] : []));
+  ui.sndList.replaceChildren(...shown.map(soundRow), ...(list.length > shown.length ? [h('button', { class: 'btn sm block', style: { marginTop: '6px' }, onclick: () => { ui.sndShow += 120; drawSoundList(); } }, `Mostrar mais ${Math.min(120, list.length - shown.length)} de ${list.length - shown.length}`)] : []));
 }
 
 const isAudioTrack = tr => Boolean(tr && tr.type === 'audio');
@@ -222,7 +231,7 @@ function drawSources() {
   if (!list.length) { ui.srcEl.replaceChildren(); return; }
   const fmt = n => n.toLocaleString('pt-BR');
   ui.srcEl.replaceChildren(...list.filter(s => s.recommended || s.installed || s.downloads?.found?.length).map(s => {
-    const open = ui.srcOpen === s.id || (ui.srcOpen === null && s.recommended && !s.installed);
+    const open = ui.srcOpen === s.id;
     const job = s.job, found = s.downloads?.found || [];
     let status;
     if (job?.state === 'running') status = job.phase === 'extract' ? `Extraindo ${job.partsDone}/${job.parts} zip(s)…` : `Medindo sons ${fmt(job.indexed)}/${fmt(job.total || 0)}…`;
@@ -231,15 +240,14 @@ function drawSources() {
     else if (found.length) status = `${found.length} de ${s.parts} zip(s) encontrados em Downloads`;
     else status = `${s.sizeLabel} · não baixada`;
     const head = h('button', { class: 'snd-src-head', 'aria-expanded': String(open), onclick: () => { ui.srcOpen = open ? '' : s.id; drawSources(); } },
-      h('b', {}, s.name), h('span', { class: `snd-src-status${s.installed ? ' ok' : job?.state === 'failed' ? ' err' : ''}` }, status));
+      h('b', {}, s.installed ? s.name : `Mais sons grátis: ${s.name}`), h('span', { class: `snd-src-status${s.installed ? ' ok' : job?.state === 'failed' ? ' err' : ''}` }, status));
     if (!open) return h('div', { class: 'snd-src' }, head);
     const accept = Boolean(ui.srcAccept[s.id]);
     const canImport = found.length && job?.state !== 'running';
     return h('div', { class: 'snd-src open' }, head,
       h('div', { class: 'snd-src-body' },
         h('p', {}, s.goodFor),
-        h('p', { class: 'muted' }, `Destaques: ${(s.highlights || []).join(' · ')}`),
-        h('ul', { class: 'snd-src-lic' }, ...(s.license?.summary || []).map(x => h('li', {}, x))),
+        help(h('div', {}, h('p', { class: 'muted' }, (s.highlights || []).join(' · ')), h('ul', { class: 'snd-src-lic' }, ...(s.license?.summary || []).map(x => h('li', {}, x))), h('p', { class: 'muted' }, 'Os sons ficam só neste computador: não entram no Git, no instalador nem em pacotes de projeto. Vídeos finalizados podem ser publicados normalmente.')), 'O que vem no pacote e resumo da licença'),
         h('div', { class: 'snd-src-steps' },
           h('div', {}, h('i', { class: 'n' }, '1'), ' Baixe os ', h('b', {}, `${s.parts} zips`), ' na página oficial (é gratuito; o navegador salva em Downloads).'),
           h('div', {}, h('i', { class: 'n' }, '2'), ' Volte aqui e importe: os arquivos são extraídos para a pasta do Creative Studio e cada som é medido.')),
@@ -249,8 +257,7 @@ function drawSources() {
           h('button', { class: 'btn sm ghost', onclick: loadSources }, 'Procurar downloads')),
         found.length ? h('div', { class: 'note', style: { marginTop: '6px' } }, `Encontrados: parte(s) ${found.join(', ')}${s.downloads.missing.length ? ` · faltam ${s.downloads.missing.join(', ')}` : ' · completo'}`) : null,
         h('label', { class: 'snd-src-accept' }, h('input', { type: 'checkbox', checked: accept, onchange: e => { ui.srcAccept[s.id] = e.target.checked; drawSources(); } }), ' Baixei da página oficial e aceito a licença (uso nos meus vídeos; não redistribuir os sons nem treinar IA).'),
-        h('button', { class: 'btn sm', disabled: !canImport || !accept, onclick: () => importSource(s) }, found.length && s.downloads.missing.length ? `Importar ${found.length} de ${s.parts} zip(s)` : 'Importar'),
-        h('p', { class: 'muted', style: { marginTop: '6px' } }, 'Os sons ficam só neste computador: não entram no Git, no instalador nem em pacotes de projeto. Vídeos finalizados podem ser publicados normalmente.')));
+        h('button', { class: 'btn sm primary', disabled: !canImport || !accept, onclick: () => importSource(s) }, found.length && s.downloads.missing.length ? `Importar ${found.length} de ${s.parts} zip(s)` : 'Importar')));
   }));
 }
 
@@ -262,18 +269,21 @@ async function importSource(s) {
   loadSources();
 }
 
+// "whoosh-soft" → "Whoosh soft": os sons do app têm só o identificador; o nome legível sai dele
+const soundName = s => { if (s.source === 'local') return s.name; const t = String(s.name || s.id).replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : s.id; };
 function soundRow(s) {
   const bg = s.placement === 'background';
   const playing = previewId === s.id;
-  const row = h('div', { class: `snd-row${playing ? ' playing' : ''}`, draggable: 'true', dataset: { sound: s.id }, title: `${s.license}${s.sourceUrl ? `\n${s.sourceUrl}` : ''}` },
-    h('button', { class: `btn sm${playing ? ' primary' : ' ghost'}`, 'aria-label': playing ? 'Parar prévia' : 'Ouvir prévia', onclick: () => togglePreview(s) }, playing ? '■' : '▶'),
+  const meta = [sndLabel(s.category), s.variableDuration ? 'duração ajustável' : `${(+s.duration).toFixed(2).replace('.', ',')} s`, s.bpm ? `${s.bpm} BPM` : null].filter(Boolean).join(' · ');
+  const tip = [s.description, s.mood, s.source === 'pack' ? `${s.origin} · CC0` : s.source === 'local' ? `${s.origin} · ${s.license} · só nesta máquina` : 'Sintetizado neste computador · original', s.sourceUrl].filter(Boolean).join(String.fromCharCode(10));
+  const addLabel = bg ? 'Usar como trilha de fundo' : 'Adicionar no playhead';
+  const row = h('div', { class: `snd-row${playing ? ' playing' : ''}`, draggable: 'true', dataset: { sound: s.id }, title: tip },
+    h('button', { type: 'button', class: 'snd-play', 'aria-label': playing ? 'Parar prévia' : 'Ouvir prévia', title: playing ? 'Parar' : 'Ouvir', html: icon(playing ? 'pause' : 'play', 12), onclick: () => togglePreview(s) }),
     h('div', { class: 'snd-meta' },
-      h('b', {}, s.source === 'local' ? s.name : s.id),
-      h('span', {}, `${sndLabel(s.category)} · ${s.variableDuration ? 'duração ajustável' : `${(+s.duration).toFixed(2)} s`}${s.bpm ? ` · ${s.bpm} BPM` : ''}${s.mood ? ` · ${s.mood}` : ''}`),
-      h('span', { class: 'muted' }, s.description),
-      h('span', { class: 'muted snd-lic' }, s.source === 'pack' ? `${s.origin} · CC0` : s.source === 'local' ? `${s.origin} · ${s.license} · só nesta máquina` : 'Sintetizado localmente · original'),
+      h('b', {}, soundName(s)),
+      h('span', {}, meta),
       waveCache.has(s.id) ? (() => { const cv = h('canvas', { class: 'snd-wave' }); drawWave(cv, s); return cv; })() : null),
-    h('button', { class: 'btn sm', disabled: ui.busy, onclick: () => placeSound(s) }, bg ? '+ Fundo' : '+ Playhead'));
+    h('button', { type: 'button', class: 'btn sm icon snd-add', disabled: ui.busy, title: addLabel, 'aria-label': addLabel, html: icon('plus', 14), onclick: () => placeSound(s) }));
   // arrastar: a timeline aceita faixas de áudio e chama a mesma operação de inserção dos botões
   row.addEventListener('dragstart', ev => { setDragItem({ kind: 'sound', duration: s.variableDuration ? 8 : Math.max(0.2, +s.duration), accepts: isAudioTrack, place: at => placeSound(s, at) }); ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'sound'); });
   row.addEventListener('dragend', () => setDragItem(null));
@@ -319,8 +329,7 @@ export function graphicSections(clip, section) {
   const theme = clip.theme || {};
   return [
     section('graphic', comp.label, [
-      h('div', { class: 'note', style: { marginBottom: '6px' } }, comp.description),
-      h('div', { class: 'gfx-params' }, Object.entries(comp.params).map(([k, spec]) => paramControl(clip, k, spec, params[k]))),
+      h('div', { class: 'gfx-params', title: comp.description }, Object.entries(comp.params).map(([k, spec]) => paramControl(clip, k, spec, params[k]))),
       h('div', { class: 'ctl2' }, h('label', {}, 'Trocar por'), h('div', { class: 'row' },
         h('select', { class: 'field', onchange: e => commit({ type: 'updateGraphic', clipId: clip.id, component: e.target.value }, 'Componente trocado') },
           Object.values(lib.COMPONENTS).map(c => h('option', { value: c.id, selected: c.id === clip.component }, c.label)))))
@@ -377,14 +386,14 @@ export function directorPanel(production) {
     h('div', { class: 'lib-head' }, h('b', {}, 'Direção')),
     dir
       ? h('dl', { class: 'dir-kv' }, ...kv('Estilo', (ui.styles || []).find(s => s.id === dir.styleProfile)?.name || dir.styleProfile), ...kv('Objetivo', dir.goal || plan.objective), ...kv('Público', dir.audience), ...kv('Ritmo', dir.pace))
-      : h('div', { class: 'note' }, plan ? 'O plano ativo não define direção (estilo, público, objetivo).' : 'Nenhum plano criado ainda. Um agente MCP cria o plano com direção e estrutura.'),
+      : h('div', { class: 'note' }, plan ? 'O plano ativo não define direção.' : 'Nenhum plano ainda.'),
     passes.length ? h('div', { class: 'dir-passes' }, passes.map(p => h('div', { class: `dir-pass${p.done ? ' done' : ''}`, title: p.at ? `Aplicada em ${new Date(p.at).toLocaleString('pt-BR')}` : 'Pendente' }, h('b', {}, p.id), p.label))) : null,
     h('div', { class: 'lib-head' }, h('b', {}, 'Perfil de estilo')),
     h('div', { class: 'row', style: { gap: '6px', marginBottom: '10px' } },
       h('select', { class: 'field', style: { flex: 1 }, onchange: e => { chosen = e.target.value; ui.chosenStyle = chosen; } },
         (ui.styles || []).map(s => h('option', { value: s.id, selected: s.id === chosen, title: s.description }, `${s.name}${s.source === 'workspace' ? ' (workspace)' : ''}`))),
       h('button', { class: 'btn sm', title: 'Restiliza legendas, componentes e cor da timeline atual', onclick: applyStyle }, 'Aplicar')),
-    h('div', { class: 'lib-head' }, h('b', {}, 'Evidência da revisão'), h('button', { class: 'btn sm ghost', disabled: ui.busy, onclick: loadEvidence }, ui.busy ? 'Medindo…' : ev ? 'Atualizar' : 'Medir')),
+    h('div', { class: 'lib-head' }, h('b', {}, 'Medições da timeline'), h('button', { class: 'btn sm', disabled: ui.busy, title: 'Mede cortes, ritmo, silêncios, repetições, densidade de gráficos e efeitos, e a música contra a voz', onclick: loadEvidence }, ui.busy ? 'Medindo…' : ev ? 'Atualizar' : 'Medir')),
     ev ? h('div', {},
       h('dl', { class: 'dir-kv' },
         ...kv('Cortes', ev.editorial?.cutCount),
@@ -397,8 +406,8 @@ export function directorPanel(production) {
         ...kv('Efeitos', ev.audio ? `${ev.audio.sfx.length} (${ev.audio.sfxPerMinute}/min)` : null)),
       ev.issues.length
         ? ev.issues.slice(0, 12).map(i => h('div', { class: `dir-issue ${i.severity}`, style: { cursor: i.timeRange ? 'pointer' : 'default' }, onclick: async () => { if (!i.timeRange) return; const { setPlayhead } = await import('./store.js'); setPlayhead(Array.isArray(i.timeRange) ? i.timeRange[0] : i.timeRange.start); } }, i.message))
-        : h('div', { class: 'note' }, 'Nenhum desvio mensurável encontrado. A avaliação subjetiva continua sendo do editor/agente.'))
-      : h('div', { class: 'note' }, 'Medições objetivas da timeline atual: cortes, ritmo, silêncios, repetições, densidade de gráficos e efeitos, música contra a voz.'));
+        : h('div', { class: 'note' }, 'Nenhum desvio mensurável.'))
+      : null);
 }
 
 export function onDirectorRender(fn) { document.addEventListener('cs-director-render', fn); }

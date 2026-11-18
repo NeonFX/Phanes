@@ -2,7 +2,7 @@
 import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, mediaUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
 import { openRelinkModal } from './home.js';
 import { icon } from './icons.js';
-import { openModal, openMenu } from './ui.js';
+import { openModal, openMenu, field, hint, chip, tile, glyph, moreButton } from './ui.js';
 import * as A from './actions.js';
 import { setDragItem } from './timeline.js';
 import { requestRender } from './player.js';
@@ -11,30 +11,31 @@ import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
 import { creativeTab } from './creative.js';
 import { directionTab } from './direction.js';
 import { voicesTab } from './voices.js';
+import { scriptTab } from './script-tab.js';
 import { hasIsland, islandHost } from './islands.js';
 
 const TABS = [
-  ['media', 'media', 'Mídia'], ['audio', 'audio', 'Áudio'], ['voices', 'audio', 'Vozes IA'], ['text', 'text', 'Texto'],
-  ['captions', 'captions', 'Legendas'], ['graphics', 'motion', 'Gráficos'], ['sounds', 'vol', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
-  ['direction', 'agent', 'Direção'], ['creative', 'motion', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
+  ['media', 'media', 'Mídia'], ['script', 'doc', 'Roteiro'], ['audio', 'audio', 'Áudio'], ['voices', 'mic', 'Vozes IA'], ['text', 'text', 'Texto'],
+  ['captions', 'captions', 'Legendas'], ['graphics', 'shapes', 'Gráficos'], ['sounds', 'wave', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
+  ['direction', 'clapper', 'Direção'], ['creative', 'layers', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
 ];
 const MOTION_TEMPLATES = [
-  { id: 'cinematic-title', name: 'Título Cinematográfico 3D', category: '3D / Títulos', defaultDuration: 4.0 },
-  { id: 'system-architecture-3d', name: 'Arquitetura 3D (Nodes)', category: '3D / Explicativo', defaultDuration: 6.0 },
-  { id: 'animated-bar-chart', name: 'Gráfico de Barras Animado', category: '2D / Dados', defaultDuration: 5.0 },
-  { id: 'before-after-comparison', name: 'Comparativo Antes vs Depois', category: '2D / Comparação', defaultDuration: 4.5 },
-  { id: 'lower-third-minimal', name: 'Lower-Third Editorial', category: '2D / Overlay', defaultDuration: 3.5 },
-  { id: 'chapter-card', name: 'Cartão de Capítulo', category: '2D / Estrutura', defaultDuration: 3.0 }
+  { id: 'cinematic-title', glyph: 'title', name: 'Título cinematográfico 3D', category: '3D · Títulos', defaultDuration: 4.0 },
+  { id: 'system-architecture-3d', glyph: 'nodes', name: 'Arquitetura 3D em nós', category: '3D · Explicativo', defaultDuration: 6.0 },
+  { id: 'animated-bar-chart', glyph: 'bars', name: 'Gráfico de barras animado', category: '2D · Dados', defaultDuration: 5.0 },
+  { id: 'before-after-comparison', glyph: 'compare', name: 'Antes e depois', category: '2D · Comparação', defaultDuration: 4.5 },
+  { id: 'lower-third-minimal', glyph: 'lower', name: 'Lower-third editorial', category: '2D · Sobreposição', defaultDuration: 3.5 },
+  { id: 'chapter-card', glyph: 'chapter', name: 'Cartão de capítulo', category: '2D · Estrutura', defaultDuration: 3.0 }
 ];
 const MOTION_PALETTES = [
-  ['warm-dark', 'Warm Dark'],
-  ['cyber-blue', 'Cyber Blue'],
-  ['emerald-tech', 'Emerald Tech'],
-  ['crimson-boss', 'Crimson']
+  ['warm-dark', 'Dourado', '#241b13', '#eeb879'],
+  ['cyber-blue', 'Azul', '#132238', '#68b5ff'],
+  ['emerald-tech', 'Verde', '#14291e', '#8fd694'],
+  ['crimson-boss', 'Vermelho', '#2e1212', '#f08c7a']
 ];
 const TRANSITIONS = [
-  ['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'],
-  ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['zoom', 'Zoom'], ['flash', 'Flash']
+  ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'],
+  ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']
 ];
 const EFFECTS = [['blur', 'Desfoque', 30], ['grayscale', 'Preto e branco', 100], ['sepia', 'Sépia', 80], ['invert', 'Inverter', 100], ['hue', 'Matiz', 40], ['vignette', 'Vinheta', 60]];
 const ANIMS = [['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
@@ -271,21 +272,28 @@ function presetPreview(p) {
   return h('span', { style: {
     fontFamily: s.fontFamily || 'Segoe UI', fontWeight: s.bold ? 700 : 400, fontStyle: s.italic ? 'italic' : 'normal', color: s.color || '#fff',
     textTransform: s.uppercase ? 'uppercase' : 'none', letterSpacing: s.letterSpacing ? `${Math.min(3, s.letterSpacing / 4)}px` : '0',
-    fontSize: '13px', lineHeight: 1.15, padding: s.bgOpacity > 0 ? '3px 7px' : 0, borderRadius: '3px',
+    fontSize: '14px', lineHeight: 1.15, padding: s.bgOpacity > 0 ? '3px 7px' : 0, borderRadius: '3px',
     background: s.bgOpacity > 0 ? s.bgColor || '#000' : 'transparent', borderLeft: s.accentBar ? `3px solid ${s.accentColor || '#eeb879'}` : 'none',
     textShadow: s.strokeWidth ? '0 0 2px #000, 0 0 2px #000' : s.shadowOpacity ? '0 1px 3px #000' : 'none', whiteSpace: 'pre-line'
   } }, (p.text || p.label).split('\n').slice(0, 2).join('\n'));
 }
 
+/** Linha "em que clipe isto vai agir": nome do clipe selecionado (ou o que fazer quando não há seleção). */
+function targetLine(clip, emptyText, extra = null) {
+  return clip
+    ? h('div', { class: 'pn-target' }, h('span', { class: 'grow' }, h('b', {}, clip.label || clip.mediaName || 'Clipe selecionado')), extra)
+    : h('div', { class: 'pn-target is-empty' }, h('span', { class: 'grow' }, emptyText));
+}
+
 function textTab() {
   const presets = Object.entries(C.TEXT_PRESETS).filter(([k]) => k !== 'caption');
-  return [
-    head('Texto', h('button', { class: 'btn sm primary', onclick: () => A.addText('minimal') }, 'Adicionar texto')),
-    h('div', { class: 'preset-grid' }, presets.map(([key, p]) => draggable(
-      h('button', { class: 'preset', title: 'Clique para adicionar no playhead ou arraste para a timeline', onclick: () => A.addText(key) },
-        h('div', { class: 'pv' }, presetPreview(p)), h('div', { class: 'nm' }, p.label)), { kind: 'text', preset: key }))),
-    h('div', { class: 'note' }, 'Depois de adicionar, edite o conteúdo, a fonte, as cores e a animação no painel de propriedades — ou arraste o texto diretamente no player.')
-  ];
+  return h('div', { class: 'pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Texto'),
+      hint('Clique num estilo para adicionar no playhead, ou arraste para a timeline. Depois, mude o conteúdo, a fonte, as cores e a animação nas propriedades — ou direto no player.'),
+      h('button', { class: 'btn sm icon', title: 'Adicionar texto no playhead', 'aria-label': 'Adicionar texto no playhead', html: icon('plus', 14), onclick: () => A.addText('minimal') })),
+    h('div', { class: 'tile-grid' }, presets.map(([key, p]) => draggable(
+      tile({ stage: h('span', { class: `tx-sample${p.style?.accentBar ? ' low' : ''}` }, presetPreview(p)), name: p.label, onclick: () => A.addText(key) }),
+      { kind: 'text', preset: key }))));
 }
 
 /* ---------- Legendas ---------- */
@@ -341,37 +349,51 @@ function importSrt() {
   input.click();
 }
 
+const CAP_LANGS = [['auto', 'Detectar sozinho'], ['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol']];
+const CAP_MODELS = [['small', 'Equilibrado'], ['tiny', 'Mais rápido'], ['base', 'Rápido'], ['medium', 'Mais preciso'], ['large-v3-turbo', 'Máxima precisão']];
+const CAP_STYLES = [['caption', 'Padrão'], ['highlight', 'Destacada'], ['minimal', 'Minimalista']];
+// escolhas do gerador: ficam entre um desenho e outro do painel (antes voltavam ao padrão a cada atualização)
+const capOpts = { language: 'auto', model: 'small', stylePreset: 'caption', onlySelected: false };
+
 function captionsTab() {
   const caps = state.timeline.clips.filter(c => c.type === 'caption').sort((a, b) => a.start - b.start);
   if (whisper === null) { whisper = false; api(`/projects/${state.projectId}/captions/status`).then(s => { whisper = s; if (state.libraryTab === 'captions') render(); }).catch(() => { whisper = { available: false }; }); }
-  const opts = { language: 'auto', model: 'small', stylePreset: 'caption', onlySelected: false };
-  const sel = (key, options) => h('select', { class: 'field', onchange: e => { opts[key] = e.target.value; } }, options.map(([v, l]) => h('option', { value: v }, l)));
-  const out = [head('Legendas',
-    h('button', { class: 'btn sm', onclick: importSrt }, 'Importar SRT'),
-    caps.length ? h('a', { class: 'btn sm', href: apiUrl(`/projects/${encodeURIComponent(state.projectId)}/captions/export`), download: 'legendas.srt' }, 'Exportar') : null)];
+  const sel = (key, options) => h('select', { onchange: e => { capOpts[key] = e.target.value; } }, options.map(([v, l]) => h('option', { value: v, selected: capOpts[key] === v }, l)));
+  const addManual = () => commit({ type: 'addText', asCaption: true, preset: 'caption', text: 'Nova legenda', start: state.playhead, duration: 3 }, 'Adicionar legenda');
+  const exportSrt = () => { const a = h('a', { href: apiUrl(`/projects/${encodeURIComponent(state.projectId)}/captions/export`), download: 'legendas.srt' }); document.body.append(a); a.click(); a.remove(); };
+  const clearAll = () => { if (confirm('Remover todas as legendas?')) commit({ type: 'deleteClips', clipIds: caps.map(c => c.id) }, 'Remover legendas'); };
+  const menu = () => [
+    { label: 'Importar arquivo SRT', icon: 'download', action: importSrt },
+    { label: 'Exportar SRT', icon: 'export', disabled: !caps.length, action: exportSrt },
+    '-',
+    { label: 'Remover todas as legendas', icon: 'trash', disabled: !caps.length, action: clearAll }
+  ];
+  const out = [h('div', { class: 'pn-head' }, h('b', {}, 'Legendas'),
+    hint('A transcrição roda neste computador sobre a fala da timeline; faixas de música são ignoradas, e “Mais preciso” demora mais. Para mudar o estilo de todas, selecione uma legenda e use “Aplicar a todas as legendas” nas propriedades.'),
+    h('button', { class: 'btn sm icon', title: 'Adicionar legenda no playhead', 'aria-label': 'Adicionar legenda no playhead', html: icon('plus', 14), onclick: addManual }),
+    moreButton(menu))];
 
   if (capJob) {
-    out.push(h('div', { class: 'stack' },
-      h('div', { class: 'note job-step' }, `${capJob.step} — ${capJob.progress}%`),
-      h('div', { class: 'progress' }, h('i', { style: { width: `${capJob.progress}%` } })),
-      h('button', { class: 'btn sm', onclick: () => api(`/projects/${state.projectId}/captions/jobs/${capJob.id}`, { method: 'DELETE' }).catch(() => {}) }, 'Cancelar')));
+    out.push(h('div', { class: 'pn-banner' }, h('div', { class: 'grow' },
+      h('b', { class: 'job-step' }, `${capJob.step} — ${capJob.progress}%`),
+      h('div', { class: 'pn-progress progress' }, h('i', { style: { width: `${capJob.progress}%` } })),
+      h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', onclick: () => api(`/projects/${state.projectId}/captions/jobs/${capJob.id}`, { method: 'DELETE' }).catch(() => {}) }, 'Cancelar')))));
   } else {
-    out.push(h('div', { class: 'stack' },
-      h('div', { class: 'row' }, h('div', { class: 'grow' }, sel('language', [['auto', 'Idioma: automático'], ['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol']])),
-        h('div', { class: 'grow' }, sel('model', [['small', 'Modelo: small'], ['tiny', 'tiny (ultra rápido)'], ['base', 'base (rápido)'], ['medium', 'medium (preciso)'], ['large-v3-turbo', 'large-v3-turbo']]))),
-      h('div', { class: 'row' }, h('div', { class: 'grow' }, sel('stylePreset', [['caption', 'Estilo: padrão'], ['highlight', 'Destacada'], ['minimal', 'Minimalista']])),
-        h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', onchange: e => { opts.onlySelected = e.target.checked; } }), 'Só seleção')),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn primary grow', disabled: !whisper?.available, onclick: () => generateCaptions(opts) }, 'Gerar legendas automáticas'),
-        h('button', { class: 'btn sm', title: 'Gerenciar modelos Whisper', onclick: () => openDesktopSettings('whisper'), html: desktopIcon('settings', 13) })),
-      whisper && !whisper.available ? h('div', { class: 'note' }, 'Faster-Whisper não está pronto neste computador. Abra Configurações → Modelos Whisper para verificar ou baixar o modelo local, ou importe um arquivo SRT.')
-        : h('div', { class: 'note' }, 'A transcrição roda localmente com Faster-Whisper sobre a fala usada na timeline (faixas de música são ignoradas).')));
+    const ready = Boolean(whisper?.available);
+    out.push(h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Gerar da fala'),
+      h('div', { class: 'pn-card' },
+        h('div', { class: 'pn-grid2' }, field('Idioma', sel('language', CAP_LANGS)), field('Transcrição', sel('model', CAP_MODELS))),
+        field('Estilo', sel('stylePreset', CAP_STYLES)),
+        h('label', { class: 'pn-check' }, h('input', { type: 'checkbox', checked: capOpts.onlySelected, onchange: e => { capOpts.onlySelected = e.target.checked; } }), 'Só os clipes selecionados'),
+        whisper && !ready ? h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, h('b', {}, 'Transcrição ainda não instalada'),
+          h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', onclick: () => openDesktopSettings('whisper') }, 'Abrir configurações')))) : null,
+        h('div', { class: 'pn-row' },
+          h('button', { class: 'btn primary grow', disabled: !ready, onclick: () => generateCaptions(capOpts) }, 'Gerar legendas'),
+          h('button', { class: 'btn icon', title: 'Modelos de transcrição', 'aria-label': 'Modelos de transcrição', onclick: () => openDesktopSettings('whisper'), html: icon('gear', 14) })))));
   }
 
   if (caps.length) {
-    out.push(h('div', { class: 'lib-head', style: { marginTop: '12px' } }, h('b', {}, `${caps.length} legendas`),
-      h('button', { class: 'btn sm danger', onclick: () => { if (confirm('Remover todas as legendas?')) commit({ type: 'deleteClips', clipIds: caps.map(c => c.id) }, 'Remover legendas'); } }, 'Limpar')));
-    const list = h('div', {});
+    const list = h('div', { class: 'cap-list' });
     for (const c of caps) {
       const active = state.playhead >= c.start && state.playhead < c.start + c.duration;
       const setTimes = (startStr, endStr) => {
@@ -379,63 +401,71 @@ function captionsTab() {
         if (s === null || e === null || e <= s) return toast('Tempo inválido (use m:ss.cc)', true);
         commit([{ type: 'moveClip', clipId: c.id, start: s }, { type: 'setClip', clipId: c.id, duration: Math.round((e - s) * 1000) / 1000 }], 'Ajustar tempo da legenda');
       };
-      const inS = h('input', { class: 'field', value: showTime(c.start), onchange: () => setTimes(inS.value, inE.value) });
-      const inE = h('input', { class: 'field', value: showTime(c.start + c.duration), onchange: () => setTimes(inS.value, inE.value) });
+      const inS = h('input', { 'aria-label': 'Início', value: showTime(c.start), onchange: () => setTimes(inS.value, inE.value) });
+      const inE = h('input', { 'aria-label': 'Fim', value: showTime(c.start + c.duration), onchange: () => setTimes(inS.value, inE.value) });
       list.append(h('div', { class: `cap-row${active ? ' on' : ''}`, dataset: { cap: c.id } },
         h('div', { class: 'tm' }, inS, '→', inE, h('span', { style: { flex: 1 } }),
-          h('button', { class: 'ib', style: { width: '20px', height: '20px' }, title: 'Ir para esta legenda', html: icon('target', 12), onclick: () => { setPlayhead(c.start + 0.01); select(c.id); } }),
-          h('button', { class: 'ib', style: { width: '20px', height: '20px' }, title: 'Remover', html: icon('trash', 12), onclick: () => commit({ type: 'deleteClips', clipIds: [c.id] }, 'Remover legenda') })),
-        h('textarea', { class: 'field', value: c.text || '', onfocus: () => { state.busy = false; },
+          h('button', { class: 'btn sm icon', title: 'Ir para esta legenda', 'aria-label': 'Ir para esta legenda', html: icon('target', 12), onclick: () => { setPlayhead(c.start + 0.01); select(c.id); } }),
+          h('button', { class: 'btn sm icon', title: 'Remover', 'aria-label': 'Remover legenda', html: icon('trash', 12), onclick: () => commit({ type: 'deleteClips', clipIds: [c.id] }, 'Remover legenda') })),
+        h('textarea', { rows: 2, 'aria-label': 'Texto da legenda', value: c.text || '', onfocus: () => { state.busy = false; },
           oninput: e => { c.text = e.target.value; c.label = e.target.value.slice(0, 40); requestRender(); commitSoon(`cap-${c.id}`, { type: 'setClip', clipId: c.id, text: e.target.value }, 'Editar legenda', 600); } })));
     }
-    out.push(list, h('div', { class: 'note' }, 'Selecione uma legenda para mudar o estilo no painel de propriedades e use "Aplicar a todas as legendas".'));
+    out.push(h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Na timeline', h('span', { class: 'pn-count' }, String(caps.length))), list));
   } else if (!capJob) {
-    out.push(h('button', { class: 'btn sm', style: { marginTop: '10px' }, onclick: () => commit({ type: 'addText', asCaption: true, preset: 'caption', text: 'Nova legenda', start: state.playhead, duration: 3 }, 'Adicionar legenda') }, 'Adicionar legenda manual'));
+    out.push(h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhuma legenda ainda'),
+      h('div', { class: 'pn-actions', style: { justifyContent: 'center', marginTop: '8px' } },
+        h('button', { class: 'btn sm', onclick: addManual }, 'Escrever legenda'),
+        h('button', { class: 'btn sm', onclick: importSrt }, 'Importar SRT'))));
   }
-  if (caps.length) out.push(h('button', { class: 'btn sm', onclick: () => commit({ type: 'addText', asCaption: true, preset: 'caption', text: 'Nova legenda', start: state.playhead, duration: 3 }, 'Adicionar legenda') }, 'Adicionar legenda no playhead'));
-  return out;
+  return h('div', { class: 'pn' }, out);
 }
+
+const txStage = type => h('span', { class: 'tx', dataset: { t: type } }, h('i', { class: 'a' }), type === 'fade' ? h('i', { class: 'k' }) : null, h('i', { class: 'b' }), type === 'flash' ? h('i', { class: 'w' }) : null);
 
 function transitionsTab() {
   const clip = primaryClip();
   const cur = clip?.transitionIn?.type || 'none';
   const canApply = clip && clip.type !== 'audio';
-  return [
-    head('Transições'),
-    h('div', { class: 'note', style: { marginTop: 0 } }, canApply ? `Entrada de "${clip.label || clip.mediaName || 'clipe'}"` : 'Selecione o clipe que entra (ou clique no marcador entre dois clipes na timeline) e escolha a transição.'),
-    h('div', { class: 'ctl nokf' }, h('label', {}, 'Duração'),
-      h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value: clip?.transitionIn?.duration || transDur, oninput: e => { transDur = +e.target.value; e.target.nextSibling.value = transDur; }, onchange: () => { if (canApply && cur !== 'none') A.applyTransition(cur, transDur, clip.id); } }),
-      h('input', { type: 'number', class: 'field', min: 0.1, max: 3, step: 0.05, value: clip?.transitionIn?.duration || transDur, onchange: e => { transDur = Math.max(0.1, +e.target.value || 0.5); if (canApply && cur !== 'none') A.applyTransition(cur, transDur, clip.id); } })),
-    h('div', { class: 'preset-grid', style: { marginTop: '8px' } }, TRANSITIONS.map(([type, label]) => draggable(
-      h('button', { class: 'preset', style: canApply && cur === type ? { borderColor: 'var(--accent)' } : null, onclick: () => A.applyTransition(type, transDur) },
-        h('div', { class: 'pv', style: { height: '40px' } }, h('span', { class: 'muted', html: icon('transition', 18) })), h('div', { class: 'nm' }, label)), { kind: 'transition', type }))),
-    h('div', { class: 'note' }, 'A transição usa o final do clipe anterior da mesma faixa e aparece igual no preview e na exportação.')
-  ];
+  const dur = clip?.transitionIn?.duration || transDur;
+  const apply = () => { if (canApply && cur !== 'none') A.applyTransition(cur, transDur, clip.id); };
+  const num = h('input', { type: 'number', min: 0.1, max: 3, step: 0.05, value: dur, 'aria-label': 'Duração em segundos', onchange: e => { transDur = Math.max(0.1, +e.target.value || 0.5); apply(); } });
+  const curLabel = TRANSITIONS.find(t => t[0] === cur)?.[1];
+  return h('div', { class: 'pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Transições'),
+      hint('Clique para aplicar na entrada do clipe selecionado, ou arraste até um corte na timeline. A transição usa o final do clipe anterior da mesma faixa e sai igual no preview e na exportação.'),
+      canApply && cur !== 'none' ? h('button', { class: 'btn sm', title: 'Volta ao corte seco', onclick: () => A.applyTransition('none', transDur, clip.id) }, 'Remover') : null),
+    targetLine(canApply ? clip : null, 'Selecione o clipe que entra', canApply ? chip(curLabel || 'Corte seco', curLabel ? 'accent' : '', { plain: true, title: 'Transição de entrada deste clipe' }) : null),
+    h('div', { class: 'pn-slider' }, h('span', {}, 'Duração'),
+      h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value: dur, 'aria-label': 'Duração da transição', oninput: e => { transDur = +e.target.value; num.value = transDur; }, onchange: apply }), num),
+    h('div', { class: 'tile-grid c3' }, TRANSITIONS.map(([type, label]) => draggable(
+      tile({ stage: txStage(type), name: label, on: Boolean(canApply) && cur === type, title: 'Clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) }),
+      { kind: 'transition', type }))));
 }
 
 function effectsTab() {
   const clips = selectedClips().filter(c => c.type !== 'audio');
   const clip = clips[clips.length - 1];
-  const addFx = (type, amount) => {
+  // clicar num efeito aplicado remove; a intensidade fica no painel de propriedades
+  const toggleFx = (type, amount) => {
     if (!clip) return toast('Selecione um clipe de vídeo, imagem ou texto');
-    commit({ type: 'setEffects', clipId: clip.id, effects: [...(clip.effects || []).filter(e => e.type !== type), { type, amount, enabled: true }] }, 'Adicionar efeito');
+    const has = (clip.effects || []).some(e => e.type === type);
+    commit({ type: 'setEffects', clipId: clip.id, effects: has ? clip.effects.filter(e => e.type !== type) : [...(clip.effects || []), { type, amount, enabled: true }] }, has ? 'Remover efeito' : 'Adicionar efeito');
   };
   const setAnim = (side, type) => {
     if (!clip) return toast('Selecione um clipe');
     commit(clips.map(c => ({ type: 'setClip', clipId: c.id, animation: { ...(c.animation || {}), [side]: { type, duration: c.animation?.[side]?.duration || 0.5 } } })), 'Animação');
   };
-  const animGrid = side => h('div', { class: 'preset-grid' }, [['none', 'Nenhuma'], ...ANIMS].map(([type, label]) =>
-    h('button', { class: 'preset', style: clip && (clip.animation?.[side]?.type || 'none') === type ? { borderColor: 'var(--accent)' } : null, onclick: () => setAnim(side, type) }, h('div', { class: 'nm' }, label))));
-  return [
-    head('Efeitos'),
-    h('div', { class: 'note', style: { marginTop: 0 } }, clip ? `Aplicando em "${clip.label || clip.mediaName || 'clipe'}"` : 'Selecione um clipe na timeline para aplicar efeitos e animações.'),
-    h('div', { class: 'preset-grid' }, EFFECTS.map(([type, label, amount]) =>
-      h('button', { class: 'preset', style: clip?.effects?.some(e => e.type === type) ? { borderColor: 'var(--accent)' } : null, onclick: () => addFx(type, amount) },
-        h('div', { class: 'pv', style: { height: '40px' } }, h('span', { class: 'muted', html: icon('effects', 18) })), h('div', { class: 'nm' }, label)))),
-    h('div', { class: 'lib-head', style: { marginTop: '14px' } }, h('b', {}, 'Animação de entrada')), animGrid('in'),
-    h('div', { class: 'lib-head', style: { marginTop: '14px' } }, h('b', {}, 'Animação de saída')), animGrid('out'),
-    h('div', { class: 'note' }, 'Intensidade dos efeitos, máscara, chroma key e modos de mesclagem ficam no painel de propriedades.')
-  ];
+  const animGrid = side => h('div', { class: 'tile-grid c4' }, [['none', 'Nenhuma'], ...ANIMS].map(([type, label]) =>
+    tile({ stage: h('span', { class: 'an', dataset: { a: type, side } }, h('i')), name: label, badge: 'none', on: Boolean(clip) && (clip.animation?.[side]?.type || 'none') === type, onclick: () => setAnim(side, type) })));
+  const applied = (clip?.effects || []).length;
+  return h('div', { class: 'pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Efeitos'), hint('Clique para aplicar; clique de novo para remover. Intensidade, máscara, chroma key e modos de mesclagem ficam nas propriedades do clipe.')),
+    targetLine(clip, 'Selecione um clipe na timeline', applied ? chip(`${applied} efeito${applied > 1 ? 's' : ''}`, 'accent', { plain: true }) : null),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Filtros'),
+      h('div', { class: 'tile-grid c3' }, EFFECTS.map(([type, label, amount]) =>
+        tile({ stage: h('span', { class: 'fx', dataset: { f: type } }), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) })))),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Entrada'), animGrid('in')),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Saída'), animGrid('out')));
 }
 
 function motionTab() {
@@ -446,7 +476,7 @@ function motionTab() {
   const tpl = MOTION_TEMPLATES.find(t => t.id === motionDraft.template) || MOTION_TEMPLATES[0];
   const attachComp = async (comp, startSec = snapFrame(state.playhead)) => {
     try {
-      toast(`Inserindo "${comp.name || comp.id}" na faixa ov1…`);
+      toast(`Inserindo "${comp.name || comp.id}"…`);
       await api(`/projects/${state.projectId}/compositions/${encodeURIComponent(comp.id)}/attach`, {
         json: {
           trackId: 'ov1',
@@ -456,7 +486,7 @@ function motionTab() {
         }
       });
       await Promise.all([refreshMedias(), reloadTimeline(true), refreshCompositions()]);
-      toast('Composição inserida em ov1');
+      toast('Composição inserida na faixa de sobreposição');
     } catch (err) { toast(err.message, true); }
   };
   const createAndAttach = async () => {
@@ -464,7 +494,7 @@ function motionTab() {
     motionDraft.busy = true;
     render();
     try {
-      const created = await api(`/projects/${state.projectId}/compositions`, {
+      await api(`/projects/${state.projectId}/compositions`, {
         json: {
           template: motionDraft.template,
           name: motionDraft.text || tpl.name,
@@ -491,7 +521,6 @@ function motionTab() {
     }
   };
   const previewComp = comp => {
-    const src = apiUrl(`/projects/${encodeURIComponent(state.projectId)}/compositions/${encodeURIComponent(comp.id)}/html`);
     openModal({
       title: comp.name || comp.template,
       width: 760,
@@ -499,49 +528,35 @@ function motionTab() {
     });
   };
   const comps = state.compositions || [];
-  const form = h('div', { class: 'motion-form' },
-    h('input', { type: 'text', class: 'field', placeholder: 'Título / Texto principal', value: motionDraft.text, oninput: e => { motionDraft.text = e.target.value; } }),
+  const text = (key, placeholder) => h('input', { type: 'text', placeholder, value: motionDraft[key], oninput: e => { motionDraft[key] = e.target.value; } });
+  const accent = (MOTION_PALETTES.find(p => p[0] === motionDraft.palette) || MOTION_PALETTES[0])[3];
+  const form = h('div', { class: 'pn-card' },
+    field('Título', text('text', 'Texto principal')),
     motionDraft.template === 'before-after-comparison'
-      ? h('div', { class: 'motion-pair' },
-          h('input', { type: 'text', class: 'field', placeholder: 'Antes', value: motionDraft.beforeLabel, oninput: e => { motionDraft.beforeLabel = e.target.value; } }),
-          h('input', { type: 'text', class: 'field', placeholder: 'Depois', value: motionDraft.afterLabel, oninput: e => { motionDraft.afterLabel = e.target.value; } }),
-          h('input', { type: 'text', class: 'field', placeholder: 'Delta (+42%)', value: motionDraft.metricDelta, oninput: e => { motionDraft.metricDelta = e.target.value; } })
-        )
-      : h('input', { type: 'text', class: 'field', placeholder: 'Subtítulo / Descrição', value: motionDraft.subtitle, oninput: e => { motionDraft.subtitle = e.target.value; } }),
+      ? h('div', { class: 'motion-pair' }, field('Antes', text('beforeLabel', 'Antes')), field('Depois', text('afterLabel', 'Depois')), field('Diferença', text('metricDelta', '+42%')))
+      : field('Subtítulo', text('subtitle', 'Descrição curta')),
     (motionDraft.template === 'cinematic-title' || motionDraft.template === 'lower-third-minimal')
-      ? h('input', { type: 'text', class: 'field', placeholder: 'Eyebrow / Tag', value: motionDraft.eyebrow, oninput: e => { motionDraft.eyebrow = e.target.value; } })
-      : motionDraft.template === 'chapter-card'
-        ? h('input', { type: 'text', class: 'field', placeholder: 'Número do capítulo (ex: 01)', value: motionDraft.chapterNumber, oninput: e => { motionDraft.chapterNumber = e.target.value; } })
-        : null,
+      ? field('Etiqueta acima do título', text('eyebrow', 'Ex.: DESTAQUE'))
+      : motionDraft.template === 'chapter-card' ? field('Número do capítulo', text('chapterNumber', 'Ex.: 01')) : null,
     h('div', { class: 'motion-opts' },
-      h('select', { class: 'field', title: 'Paleta de cores', onchange: e => { motionDraft.palette = e.target.value; } },
-        MOTION_PALETTES.map(([v, l]) => h('option', { value: v, selected: v === motionDraft.palette }, l))),
-      h('input', { type: 'number', class: 'field', min: 0.5, max: 30, step: 0.5, value: motionDraft.duration, title: 'Duração (s)', onchange: e => { motionDraft.duration = Math.max(0.5, Math.min(30, +e.target.value || tpl.defaultDuration)); } })
-    ),
-    h('button', { class: 'btn primary', style: { width: '100%' }, disabled: motionDraft.busy, onclick: createAndAttach },
-      motionDraft.busy ? 'Criando composição…' : 'Criar composição para revisão')
-  );
-  return [
-    head('Motion 2D/3D', h('button', { class: 'ib', title: 'Atualizar lista', html: icon('reset', 13), onclick: refreshCompositions })),
-    h('div', { class: 'preset-grid' }, MOTION_TEMPLATES.map(t =>
-      h('button', {
-        class: `preset${motionDraft.template === t.id ? ' on' : ''}`,
-        onclick: () => { motionDraft.template = t.id; motionDraft.duration = t.defaultDuration; render(); }
-      },
-      h('div', { class: 'pv', style: { height: '42px' } }, h('span', { class: 'muted', html: icon('motion', 18) })),
-      h('div', { class: 'nm', title: t.name }, t.name),
-      h('div', { class: 'motion-cat' }, `${t.category} · ${t.defaultDuration}s`)))),
-    form,
-    h('div', { class: 'lib-head', style: { marginTop: '14px' } }, h('b', {}, `Composições do projeto (${comps.length})`)),
-    comps.length
-      ? comps.map(c => h('div', { class: 'motion-comp' },
-          h('div', { class: 'motion-comp-info' }, h('b', {}, c.name || c.template), h('span', {}, `${c.template} · ${c.duration}s`)),
-          h('div', { class: 'row' },
-            h('button', { class: 'btn sm ghost', title: 'Pré-visualizar vídeo renderizado', onclick: () => previewComp(c) }, 'Preview'),
-            h('button', { class: 'btn sm', title: 'Inserir em ov1 no playhead', onclick: () => attachComp(c, snapFrame(state.playhead)) }, '+ ov1')
-          )))
-      : h('div', { class: 'note' }, 'Nenhuma composição criada neste projeto ainda.')
-  ];
+      h('div', { class: 'pn-field' }, h('span', {}, 'Cores'), h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Cores' }, MOTION_PALETTES.map(([v, l, bg, ac]) =>
+        h('button', { type: 'button', class: `swatch${v === motionDraft.palette ? ' on' : ''}`, role: 'radio', 'aria-checked': String(v === motionDraft.palette), title: l, 'aria-label': l, style: `background:${bg};--sw-accent:${ac}`, onclick: () => { motionDraft.palette = v; render(); } })))),
+      field('Duração (s)', h('input', { type: 'number', min: 0.5, max: 30, step: 0.5, value: motionDraft.duration, onchange: e => { motionDraft.duration = Math.max(0.5, Math.min(30, +e.target.value || tpl.defaultDuration)); } }))),
+    h('button', { class: 'btn primary block', disabled: motionDraft.busy, onclick: createAndAttach }, motionDraft.busy ? 'Criando composição…' : 'Criar composição'));
+  return h('div', { class: 'pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Motion'),
+      hint('Animações 2D e 3D a partir de um modelo: escolha o modelo, preencha os textos e crie. Para renderizar, revisar e inserir, abra Creative → Projeto.'),
+      h('button', { class: 'btn sm icon', title: 'Atualizar lista', 'aria-label': 'Atualizar lista', html: icon('refresh', 14), onclick: refreshCompositions })),
+    h('div', { class: 'tile-grid', style: `--gl-accent:${accent}` }, MOTION_TEMPLATES.map(t =>
+      tile({ stage: h('span', { html: glyph(t.glyph), style: { display: 'contents' } }), name: t.name, meta: `${t.category.split(' · ')[0]} · ${t.defaultDuration} s`, badge: 'none', on: motionDraft.template === t.id, title: t.name,
+        onclick: () => { motionDraft.template = t.id; motionDraft.duration = t.defaultDuration; render(); } }))),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, tpl.name), form),
+    comps.length ? h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'No projeto', h('span', { class: 'pn-count' }, String(comps.length))),
+      comps.map(c => h('div', { class: 'motion-comp' },
+            h('div', { class: 'motion-comp-info' }, h('b', {}, c.name || c.template), h('span', {}, `${MOTION_TEMPLATES.find(t => t.id === c.template)?.name || c.template} · ${c.duration} s`)),
+            h('div', { class: 'row' },
+              h('button', { class: 'btn sm', title: 'Ver o vídeo renderizado', onclick: () => previewComp(c) }, 'Ver'),
+              h('button', { class: 'btn sm primary', title: 'Inserir na faixa de sobreposição, no playhead', onclick: () => attachComp(c, snapFrame(state.playhead)) }, 'Inserir'))))) : null);
 }
 
 function render() {
@@ -549,7 +564,7 @@ function render() {
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
-  const fn = { media: mediaTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, script: scriptTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;

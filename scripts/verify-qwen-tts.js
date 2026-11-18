@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 // Small directed checks, never used as a substitute for real inference/listening.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
 const ROOT = path.resolve(__dirname, '..'), OUT = path.join(ROOT, '.qa/tts');
@@ -16,7 +17,7 @@ const { timelineEngine } = require('../src/core/timeline-engine');
 const { executeMcpTool: call } = require('../src/mcp/tools');
 const { renderService } = require('../src/core/render-service');
 const ctx = { scopes: ['read', 'edit', 'render'], clientName: 'tts-directed-validation' };
-const text = 'Hoje vamos construir um sistema de mineração no Roblox Studio.';
+const text = 'Hoje vamos montar um vídeo completo, do roteiro até a exportação.';
 const reportFile = path.join(OUT, 'validation.json');
 const report = require('../src/core/tts-model-manager').read(reportFile, {});
 const save = () => atomicWriteJsonSync(reportFile, report);

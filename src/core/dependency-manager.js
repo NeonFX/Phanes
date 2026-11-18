@@ -18,7 +18,6 @@ const {
   inspectFfmpegBinary,
   inspectPythonBinary,
   discoverBlender,
-  discoverObsStudio,
   detectWebView2,
   invalidateToolCache,
   getToolCapabilities
@@ -508,8 +507,13 @@ class DependencyManager {
 
       case 'qwen3_tts': {
         const s = require('./tts-model-manager').status();
-        const ready = s.runtime.installed && s.models.some(m => m.installed);
+        const ready = s.runtime.installed && s.models.some(m => m.installed && m.provider === 'qwen3-tts');
         return this._normalizeEntry({ id: 'qwen3_tts', name: 'Vozes IA — Qwen3-TTS (opcional)', requiredVersion: 'qwen-tts 0.1.1 / PyTorch 2.9.1', detectedVersion: s.runtime.receipt?.qwenTts || null, architecture: process.arch, expectedPath: s.root, resolvedPath: s.runtime.installed ? s.runtime.python : null, sourceTier: 'managed', status: ready ? 'ready' : 'requires_download', lastVerifiedAt: now, functionalCheckPassed: false, optional: true, details: ready ? 'Runtime e checkpoint presentes; a homologação depende de geração real. Gerencie em Vozes IA.' : 'Instalação e remoção opcionais em Vozes IA. O editor funciona sem Qwen.', fallback: 'Gravação humana, importação de áudio e TTS Windows continuam disponíveis.' });
+      }
+      case 'chatterbox_tts': {
+        const s = require('./tts-model-manager').status(), p = s.providers.find(x => x.id === 'chatterbox');
+        const ready = p.runtime.installed && s.models.some(m => m.installed && m.provider === 'chatterbox');
+        return this._normalizeEntry({ id: 'chatterbox_tts', name: 'Vozes IA — Chatterbox pt-BR (opcional)', requiredVersion: `chatterbox-tts ${p.package.version} / PyTorch 2.6.0`, detectedVersion: p.runtime.receipt?.chatterboxTts || null, architecture: process.arch, expectedPath: p.root, resolvedPath: p.runtime.installed ? p.runtime.python : null, sourceTier: 'managed', status: ready ? 'ready' : 'requires_download', lastVerifiedAt: now, functionalCheckPassed: false, optional: true, details: ready ? 'Runtime e checkpoint pt-BR presentes; a homologação depende de geração real. Gerencie em Vozes IA.' : 'Instalação e remoção opcionais em Vozes IA (modelo ajustado para português do Brasil, MIT). O editor funciona sem ele.', fallback: 'Qwen3-TTS, gravação humana, importação de áudio e TTS Windows continuam disponíveis.' });
       }
       case 'mcp_server': {
         const launcher = resolveMcpLauncherBinary();
@@ -604,32 +608,6 @@ class DependencyManager {
             : 'WebView2 Runtime não detectado no Registro',
           fallback: 'O servidor HTTP local permite abrir a interface em qualquer navegador em http://127.0.0.1.',
           optional: false
-        });
-      }
-
-      case 'obs_studio': {
-        const obs = discoverObsStudio();
-        const sha256 = obs.path ? await this._getCachedSha(obs.path, !quick) : null;
-        return this._normalizeEntry({
-          id: 'obs_studio',
-          name: 'OBS Studio (Opcional)',
-          requiredVersion: 'Opcional (obs-websocket v5)',
-          detectedVersion: obs.installed ? 'Instalado' : obs.configured ? 'WebSocket configurado' : null,
-          architecture: process.arch,
-          expectedPath: obs.expectedPath,
-          resolvedPath: obs.path || (obs.configured ? obs.wsUrl : null),
-          sourceTier: obs.available ? obs.sourceTier : 'none',
-          sha256,
-          status: obs.available ? 'available_compatible' : 'optional_disabled',
-          lastVerifiedAt: now,
-          functionalCheckPassed: Boolean(obs.available),
-          details: obs.installed
-            ? `OBS Studio encontrado em ${obs.path} (${obs.wsUrl})`
-            : obs.configured
-              ? `OBS WebSocket configurado em ${obs.wsUrl}`
-              : 'Integração opcional desativada (configure o caminho do OBS ou OBS_WS_URL se desejar)',
-          fallback: 'Importação direta de arquivos MP4/MOV/MKV no editor funciona sem OBS.',
-          optional: true
         });
       }
 
@@ -730,10 +708,10 @@ class DependencyManager {
       'faster_whisper',
       'whisper_models',
       'qwen3_tts',
+      'chatterbox_tts',
       'mcp_server',
       'storage_engine',
       'webview2',
-      'obs_studio',
       'blender'
     ];
 

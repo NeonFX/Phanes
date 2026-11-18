@@ -139,6 +139,25 @@ function totalWidth() {
   return Math.max(px(dur + 20), scrollEl.clientWidth + 40, px(state.playhead + 5));
 }
 
+// Batidas da grade do projeto (timeline.settings.beatGrid: BPM fixo ou tempos medidos) entre a e b — a mesma conta de
+// src/core/beat-track.js › gridBeats, para a régua mostrar exatamente onde montage/retention consideram "no tempo".
+function beatsIn(a, b) {
+  const grid = state.timeline?.settings?.beatGrid;
+  if (!grid) return [];
+  const out = [];
+  if (Array.isArray(grid.times) && grid.times.length >= 2) {
+    const ts = grid.times, d0 = ts[1] - ts[0], d1 = ts[ts.length - 1] - ts[ts.length - 2];
+    for (let t = ts[0] - d0; t >= a && d0 > 0.05; t -= d0) out.unshift(t);
+    for (const t of ts) if (t >= a && t <= b) out.push(t);
+    for (let t = ts[ts.length - 1] + d1; t <= b && d1 > 0.05; t += d1) out.push(t);
+    return out.filter(t => t >= a);
+  }
+  if (!(grid.bpm > 0)) return [];
+  const len = 60 / grid.bpm, off = Number(grid.offset) || 0;
+  for (let k = Math.ceil((a - off) / len - 1e-6); off + k * len <= b; k++) out.push(off + k * len);
+  return out;
+}
+
 function drawRuler() {
   const w = scrollEl.clientWidth;
   const dpr = window.devicePixelRatio || 1;
@@ -166,6 +185,15 @@ function drawRuler() {
       const s = t - m * 60;
       g.fillText(major < 1 ? `${m}:${s.toFixed(2).padStart(5, '0')}` : `${m}:${String(Math.round(s)).padStart(2, '0')}`, x + 4, 2);
     }
+  }
+  // grade de batidas: um traço âmbar na base da régua por batida; afastado demais do zoom, só uma a cada 2/4/8…
+  const beats = beatsIn(Math.max(0, t0), t0 + w / state.zoom);
+  if (beats.length > 1) {
+    const gap = (beats[beats.length - 1] - beats[0]) / (beats.length - 1) * state.zoom;
+    let every = 1; while (gap * every < 7 && every < 64) every *= 2;
+    const first = beatsIn(0, beats[0] + 1e-3).length - 1; // índice global da primeira batida visível: a escolha não "anda" ao rolar
+    g.fillStyle = '#eeb879';
+    beats.forEach((t, i) => { if ((first + i) % every === 0) g.fillRect(Math.round(px(t) - scrollEl.scrollLeft), RULER_H - 4, 1, 4); }); // todas iguais: a grade não sabe qual batida abre o compasso
   }
 }
 
@@ -326,6 +354,9 @@ function snapPoints(excludeIds = new Set()) {
     pts.push(c.start, c.start + c.duration);
   }
   for (const m of state.timeline.markers || []) pts.push(m.time);
+  // com grade de batidas no projeto, arrastar e aparar também encaixam na batida (só quando elas estão separadas o bastante para escolher)
+  const grid = state.timeline.settings?.beatGrid, beatLen = grid?.bpm > 0 ? 60 / grid.bpm : 0;
+  if (beatLen * state.zoom >= 20 && scrollEl) pts.push(...beatsIn(Math.max(0, scrollEl.scrollLeft / state.zoom - 2), (scrollEl.scrollLeft + scrollEl.clientWidth) / state.zoom + 2));
   return pts;
 }
 

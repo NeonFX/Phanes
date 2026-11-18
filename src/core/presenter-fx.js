@@ -27,6 +27,7 @@ const fail = (code, message, extra = {}) => { throw Object.assign(new Error(mess
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9%$]/g, '');
 
 const EFFECTS = {
+  'keyword': { label: 'Palavra-chave sobre o apresentador', needsHands: false, depth: false, params: { text: 'string (obrigatório; curta). "a|b|c" troca a frase NO MESMO LUGAR, cada uma no instante em que é dita', dim: '0–1: escurece, desfoca e dessatura o apresentador atrás da frase (0 = texto sobre a imagem limpa)', position: 'lower|center|top (padrão: lower sem dim, center com dim)', accent: '#hex em que cada palavra ENTRA antes de esfriar', color: '#hex do texto (padrão branco)', emphasis: 'palavras que permanecem na cor de ênfase', size: 'auto|px', font: 'família', punchIn: 'bool (padrão true sem dim)' } },
   'text-behind': { label: 'Texto atrás do apresentador', needsHands: false, params: { text: 'string (obrigatório)', reveal: 'word|scale|rise', position: 'behind-head|center|top', color: '#hex', font: 'família', size: 'auto|px', punchIn: 'bool (padrão true)', exit: 'fade|rise|shrink' } },
   'depth-orbit': { label: 'Cartões em órbita', needsHands: false, params: { media: '[mediaName] 2–6 imagens/vídeos do projeto', turns: 'voltas (padrão 0.75)', radius: 'fração da largura (padrão auto)', cardSize: 'fração do lado menor (0.24)', direction: '1|-1' } },
   'hand-carousel': { label: 'Carrossel reativo às mãos', needsHands: true, params: { media: '[mediaName] 3–6', depth: 'front|behind', cardSize: 'fração (0.22)', follow: '0–1 (padrão 0.8)' } },
@@ -121,10 +122,10 @@ class FxBuilder {
     this.created.push(clipId);
     return { clipId, info };
   }
-  text(text, a, b, { depthValue = -1, style, transform, animation, words, keyframes, role = 'title' } = {}) {
+  text(text, a, b, { depthValue = -1, style, transform, animation, words, keyframes, role = 'title', backdrop, head = false } = {}) {
     const trackId = this.lane(a, b), clipId = this.id(role);
-    this.ops.push({ type: 'addText', clipId, trackId, text, start: r3(a), duration: r3(b - a), preset: 'minimal', style, transform, animation, words, pass: 'depth' });
-    this.ops.push({ type: 'setClipProps', clipId, props: { depth: depthValue, fx: this.meta(role) } });
+    this.ops.push({ type: 'addText', clipId, trackId, text, start: r3(a), duration: r3(b - a), preset: 'minimal', style, transform, animation, words, backdrop, pass: 'depth' });
+    this.ops.push({ type: 'setClipProps', clipId, props: { depth: depthValue, fx: this.meta(role, head ? { head: true } : {}) } });
     if (keyframes) this.ops.push({ type: 'applyKeyframes', clipId, keyframes: rel(keyframes, a) });
     this.created.push(clipId);
     return clipId;
@@ -159,6 +160,46 @@ function captionTop(b) {
 }
 
 const BUILD = {
+  /**
+   * Palavra-chave sobre o apresentador, sem recorte: a frase entra palavra a palavra no tempo da fala, cada palavra
+   * na cor de ênfase antes de esfriar. Com dim > 0 o quadro inteiro (apresentador incluso) escurece e desfoca atrás
+   * da frase; "a|b|c" troca a frase no mesmo lugar sem o fundo piscar.
+   */
+  'keyword'(b, p) {
+    const phrases = String(p.text || '').split('|').map(s => s.trim().replace(/\s+/g, ' ')).filter(Boolean).slice(0, 6);
+    if (!phrases.length) fail('FX_PARAM_REQUIRED', 'keyword exige params.text (use "|" para trocar a frase no mesmo lugar).');
+    const HEX = /^#[0-9a-f]{6}$/i;
+    const dim = clamp(Number(p.dim) || 0, 0, 1), upper = p.uppercase !== false, family = p.font || b.look?.display || 'Inter';
+    const accent = HEX.test(p.accent || '') ? p.accent : (HEX.test(b.look?.accent || '') ? b.look.accent : '#ff3b30'), ink = HEX.test(p.color || '') ? p.color : '#ffffff';
+    const pos = ['lower', 'center', 'top'].includes(p.position) ? p.position : dim > 0 ? 'center' : 'lower';
+    const y = pos === 'top' ? -b.H * 0.3 : pos === 'center' ? 0 : b.H * 0.24;
+    const longest = phrases.reduce((a, s) => (s.length > a.length ? s : a), '');
+    let size = Number.isFinite(+p.size) ? clamp(+p.size, 24, 600) : Math.round(Math.min(b.W, b.H) * (dim > 0 ? 0.105 : 0.072));
+    const widest = textWidth(longest, family, size, upper) * 1.03, maxW = b.W * (b.H > b.W ? 0.9 : 0.8);
+    if (widest > maxW) size = Math.max(24, Math.floor(size * maxW / widest));
+    const emph = new Set(String(p.emphasis || '').split(/[\s,|]+/).map(fold).filter(Boolean));
+    // cada frase entra quando é dita; sem a fala na janela, o tempo é dividido por igual
+    const starts = []; let after = b.t0 - 0.4;
+    phrases.forEach(text => { const said = spokenAt(b.timeline, text, after); const ok = said && said.start < b.t1 - 0.2 ? said : null; starts.push({ a: ok ? ok.start - 0.06 : null, said: ok }); if (ok) after = ok.end; });
+    const each = (b.t1 - b.t0) / phrases.length;
+    starts.forEach((s, i) => { const min = i ? starts[i - 1].a + 0.3 : b.t0; s.a = i === 0 ? b.t0 : clamp(s.a === null ? b.t0 + i * each : s.a, min, Math.max(min, b.t1 - 0.3 * (phrases.length - i))); });
+    const style = { fontFamily: family, fontSize: size, bold: true, uppercase: upper, color: ink, align: 'center', letterSpacing: Math.round(size * -0.01), lineHeight: 1,
+      shadowColor: dim > 0 ? accent : '#000000', shadowBlur: Math.round(size * (dim > 0 ? 0.42 : 0.16)), shadowOpacity: dim > 0 ? 0.9 : 0.5, shadowY: dim > 0 ? 0 : Math.round(size * 0.04),
+      kinetic: { mode: 'heat', activeColor: accent, emphasisColor: accent, lead: 0.04, cool: 0.4 } };
+    const ids = [];
+    phrases.forEach((text, i) => {
+      const a = starts[i].a, last = i === phrases.length - 1, z = last ? b.t1 : starts[i + 1].a, toks = text.split(' '), said = starts[i].said;
+      const words = toks.map((w, j) => { const sw = said && said.words.length === toks.length ? said.words[j] : null; const item = { w, t: sw ? Math.max(0, sw.start - a - 0.05) : 0.05 + j * 0.16, d: sw ? Math.max(0.12, sw.end - sw.start) : 0.3 }; if (emph.has(fold(w))) item.e = 1; return item; });
+      const id = b.text(text, a, z, { depthValue: 1, role: 'keyword', head: i === 0, style, transform: { x: 0, y: Math.round(y) }, animation: { in: { type: 'none' }, out: { type: 'fade', duration: last ? 0.3 : 0.08 } }, words,
+        backdrop: dim > 0 ? { dim: 0.3 + 0.6 * dim, blur: 0.15 + 0.45 * dim, desaturate: 0.5 * dim, glow: accent, fadeIn: i === 0 ? 0.3 : 0, fadeOut: last ? 0.35 : 0 } : undefined });
+      ids.push(id);
+      b.event(a + words[0].t, 'title-reveal', i === 0 ? (dim > 0 ? 0.8 : 0.5) : 0.45, id, text.slice(0, 30));
+    });
+    b.event(b.t1 - 0.3, 'exit', 0.3, ids[ids.length - 1]);
+    if (p.punchIn !== false && !dim) punchIn(b, 1.06);
+    return { size, phrases: phrases.length, dim, position: pos, spoken: starts.filter(s => s.said).length };
+  },
+
   'text-behind'(b, p) {
     const text = String(p.text || '').trim();
     if (!text) fail('FX_PARAM_REQUIRED', 'text-behind exige params.text');
@@ -476,7 +517,7 @@ class PresenterFx {
       const g = map.get(c.fx.group) || { group: c.fx.group, effect: c.fx.effect, clips: [], disabled: true };
       g.clips.push(c.id);
       if (!c.disabled) g.disabled = false;
-      if (c.fx.role === 'subject') Object.assign(g, { window: c.fx.window, params: c.fx.params, baseClipId: c.fx.baseClipId, events: c.fx.allEvents, notes: c.fx.notes, segmentId: c.subject?.segmentId });
+      if (c.fx.role === 'subject' || c.fx.head) Object.assign(g, { window: c.fx.window, params: c.fx.params, baseClipId: c.fx.baseClipId, events: c.fx.allEvents, notes: c.fx.notes, segmentId: c.subject?.segmentId });
       map.set(c.fx.group, g);
     }
     return [...map.values()];
@@ -516,9 +557,11 @@ class PresenterFx {
       fail('FX_WINDOW_OVERLAP', `A janela ${r3(t0)}–${r3(t1)}s sobrepõe o efeito ${g.group} (${g.effect}, ${r3(a)}–${r3(z)}s). Remova/atualize esse efeito ou escolha outro trecho.`, { group: g.group });
     }
     const p = args.params || {};
+    const needsDepth = EFFECTS[effect].depth !== false;
+    if (args.dryRun && !needsDepth) return { dryRun: true, effect, window: [r3(t0), r3(t1)], depth: null, note: 'Este efeito não usa recorte do apresentador: aplica na hora.' };
     if (args.dryRun) return { dryRun: true, effect, window: [r3(t0), r3(t1)], depth: await depth.prepare(pid, { clipId: base.id, start: t0, end: t1, quality: args.quality || 'final', hands: EFFECTS[effect].needsHands || Boolean(p.interactive), dryRun: true }) };
     if (effect === 'background-replace' && !p.mediaName && p.color) p.mediaName = await this.colorPlate(pid, p.color, p.color2, timeline.settings.width, timeline.settings.height);
-    const seg = await depth.ensure(pid, base.id, t0, t1, { quality: args.quality || 'final', hands: EFFECTS[effect].needsHands || Boolean(p.interactive) });
+    const seg = needsDepth ? await depth.ensure(pid, base.id, t0, t1, { quality: args.quality || 'final', hands: EFFECTS[effect].needsHands || Boolean(p.interactive) }) : null;
     const fresh = timelineEngine.getTimeline(pid);
     const baseNow = fresh.clips.find(c => c.id === base.id);
     const group = args.group || `fx${crypto.randomBytes(3).toString('hex')}`;
@@ -528,12 +571,14 @@ class PresenterFx {
     // metadados do grupo no clipe-cabeça (recorte); o freeze usa o recorte também
     const head = b.ops.find(o => o.clipId === `${group}-subj`);
     const events = b.events.sort((x, y) => x.t - y.t);
-    if (head) head.fx = { ...head.fx, params: p, window: [r3(t0), r3(t1)], baseClipId: base.id, anchorSource: r3(compositor.sourceTime(baseNow, t0 - baseNow.start)), allEvents: events, notes: b.notes, punch: b.punch, args: { atWord: args.atWord, after: args.after, offset: args.offset, duration: args.duration, quality: args.quality, look: args.look } };
+    const headMeta = { params: p, window: [r3(t0), r3(t1)], baseClipId: base.id, anchorSource: r3(compositor.sourceTime(baseNow, t0 - baseNow.start)), allEvents: events, notes: b.notes, punch: b.punch, args: { atWord: args.atWord, after: args.after, offset: args.offset, duration: args.duration, quality: args.quality, look: args.look } };
+    if (head) head.fx = { ...head.fx, ...headMeta };
+    else { const h2 = b.ops.find(o => o.type === 'setClipProps' && o.props?.fx?.head); if (h2) h2.props.fx = { ...h2.props.fx, ...headMeta }; }
     for (const o of b.ops) if (o.fx && o.clipId !== `${group}-subj`) o.fx = { ...o.fx, events: events.filter(e => e.clipId === o.clipId) };
     for (const o of b.ops) if (o.type === 'setClipProps' && o.props.fx) o.props.fx = { ...o.props.fx, events: events.filter(e => e.clipId === o.clipId) };
     const res = timelineEngine.applyOperations(pid, b.ops, { expectedRevision: args.expectedRevision, client: ctx.clientName || 'web-ui', transport: ctx.transport, tool: 'presenter_fx', summary: `${EFFECTS[effect].label} (${r1(t1 - t0)}s)` });
     b.notes.push(...overlapNote);
-    return { ok: true, group, effect, window: [r3(t0), r3(t1)], clips: b.created, events, info, notes: b.notes.length ? b.notes : undefined, segment: depth.publicSegment(seg), revision: res.revision, previousRevision: res.previousRevision };
+    return { ok: true, group, effect, window: [r3(t0), r3(t1)], clips: b.created, events, info, notes: b.notes.length ? b.notes : undefined, segment: seg ? depth.publicSegment(seg) : undefined, revision: res.revision, previousRevision: res.previousRevision };
   }
 
   /** Fundo gráfico simples (cor ou degradê vertical) como mídia PNG original do projeto. */
@@ -574,7 +619,7 @@ class PresenterFx {
     const clips = timeline.clips.filter(c => c.fx?.group === group || c.sfx?.group === group);
     if (!clips.length) fail('FX_GROUP_NOT_FOUND', `Grupo de efeito inexistente: ${group}`);
     const ops = [{ type: 'deleteClips', clipIds: clips.map(c => c.id) }];
-    const head = clips.find(c => c.fx?.role === 'subject');
+    const head = clips.find(c => c.fx?.role === 'subject' || c.fx?.head);
     if (head?.fx?.punch?.clipId && timeline.clips.some(c => c.id === head.fx.punch.clipId)) ops.push({ type: 'applyKeyframes', clipId: head.fx.punch.clipId, keyframes: { scale: head.fx.punch.previous || [] } });
     return { ops, head, count: clips.length };
   }
@@ -600,7 +645,7 @@ class PresenterFx {
     const g = this.groups(pid).find(x => x.group === group);
     if (!g) fail('FX_GROUP_NOT_FOUND', `Grupo de efeito inexistente: ${group}`);
     const timeline = timelineEngine.getTimeline(pid);
-    const head = timeline.clips.find(c => c.fx?.group === group && c.fx.role === 'subject');
+    const head = timeline.clips.find(c => c.fx?.group === group && (c.fx.role === 'subject' || c.fx.head));
     const prevArgs = head?.fx?.args || {};
     const params = { ...(g.params || {}), ...(patch.params || {}) };
     const startChanged = patch.start !== undefined || patch.atWord !== undefined;

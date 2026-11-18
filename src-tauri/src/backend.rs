@@ -24,7 +24,10 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PORT_MIN: u16 = 4177;
 const PORT_MAX: u16 = 4190;
 const MAX_BACKEND_LOG_BYTES: u64 = 10 * 1024 * 1024;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+// Primeira abertura depois de instalar: o diagnóstico de ferramentas (FFmpeg, Python, GPU) ainda não tem cache e
+// /api/status leva ~10 s numa máquina livre (medido) e passa de 20 s com o disco ocupado. 60 s dá margem; nas
+// aberturas seguintes a resposta vem em ~3 s.
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
 pub struct BackendHandle {
@@ -657,7 +660,8 @@ fn start_backend_with_job(
             kill_child_process_tree(&mut child);
             let tail = read_tail(&backend_log_path, 1200);
             let msg = format!(
-                "Tempo limite (20s) aguardando /api/status em 127.0.0.1:{port}. Log:\n{tail}"
+                "Tempo limite ({}s) aguardando /api/status em 127.0.0.1:{port}. Log:\n{tail}",
+                STARTUP_TIMEOUT.as_secs()
             );
             log_desktop(paths, "ERROR", "backend.spawn", &msg);
             return Err(msg);

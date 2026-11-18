@@ -153,7 +153,6 @@ function defaultDesktopSettings() {
     cacheDir: dirs.cacheDir,
     exportsDir: path.join(STORAGE_ROOT, 'exports'),
     whisperDefaultModel: 'small',
-    obsPath: '',
     blenderPath: '',
     onboardingCompleted: false,
     windowBounds: null,
@@ -162,7 +161,6 @@ function defaultDesktopSettings() {
       ffprobe: '',
       python: '',
       node: '',
-      obs: '',
       blender: ''
     }
   };
@@ -187,7 +185,6 @@ function getDesktopSettings() {
       ...(raw.externalToolPaths && typeof raw.externalToolPaths === 'object' ? raw.externalToolPaths : {})
     }
   };
-  if (!merged.obsPath && merged.externalToolPaths.obs) merged.obsPath = merged.externalToolPaths.obs;
   if (!merged.blenderPath && merged.externalToolPaths.blender) merged.blenderPath = merged.externalToolPaths.blender;
   return merged;
 }
@@ -398,10 +395,6 @@ function saveDesktopSettings(patch = {}) {
   if (patch.windowBounds !== undefined) {
     next.windowBounds = patch.windowBounds;
   }
-  if (patch.obsPath !== undefined) {
-    next.obsPath = String(patch.obsPath || '').trim();
-    next.externalToolPaths.obs = next.obsPath;
-  }
   if (patch.blenderPath !== undefined) {
     next.blenderPath = String(patch.blenderPath || '').trim();
     next.externalToolPaths.blender = next.blenderPath;
@@ -409,9 +402,6 @@ function saveDesktopSettings(patch = {}) {
   if (patch.externalToolPaths && typeof patch.externalToolPaths === 'object') {
     for (const [k, v] of Object.entries(patch.externalToolPaths)) {
       next.externalToolPaths[k] = String(v || '').trim();
-    }
-    if (patch.externalToolPaths.obs !== undefined && patch.obsPath === undefined) {
-      next.obsPath = next.externalToolPaths.obs;
     }
     if (patch.externalToolPaths.blender !== undefined && patch.blenderPath === undefined) {
       next.blenderPath = next.externalToolPaths.blender;
@@ -472,34 +462,36 @@ function cleanFileName(name, fallback = 'arquivo') {
   return cleaned || fallback;
 }
 
+const DEFAULT_WORKSPACE_ID = 'ws-general';
+
 function defaultWorkspaces() {
   return [
     {
-      id: 'ws-deepcore',
-      name: 'DeepCore Studio (Roblox & Gaming)',
-      slug: 'deepcore',
-      category: 'gaming-cinematic',
-      description: 'Produção de devlogs, boss fights e trailers cinematográficos com módulo especializado Roblox Studio.',
+      id: DEFAULT_WORKSPACE_ID,
+      name: 'Geral',
+      slug: 'geral',
+      category: 'general',
+      description: 'Qualquer tipo de vídeo: tutoriais, entrevistas, vlogs, apresentações, anúncios e peças institucionais.',
       brand: {
         primaryColor: '#eeb879',
         secondaryColor: '#d18b50',
         backgroundColor: '#10100f',
         fontFamily: 'Inter, Segoe UI, sans-serif',
-        watermarkText: 'DEEP CORE'
+        watermarkText: ''
       },
       styleGuide: {
-        pacing: 'dynamic-high-retention',
+        pacing: 'balanced',
         defaultAspectRatio: '16:9',
         defaultResolution: '1080p',
         defaultFps: 30,
-        captionStyle: 'cinematic-gold',
+        captionStyle: 'clean-documentary',
         rules: [
-          'Abrir nos primeiros 3 segundos com impacto visual ou promessa clara.',
-          'Priorizar cenas reais de viewport 16:9 sem interface desnecessária.',
-          'Usar elementos 2D/3D apenas quando reforçarem a compreensão ou tensão.'
+          'Abrir com o ponto mais forte ou uma promessa clara nos primeiros segundos.',
+          'Cada elemento gráfico ou sonoro precisa reforçar o que está sendo dito.',
+          'Manter legendas e textos dentro da zona segura do formato.'
         ]
       },
-      specializedModules: ['roblox-deepcore', 'obs-capture'],
+      specializedModules: [],
       createdAt: new Date().toISOString()
     },
     {
@@ -527,7 +519,7 @@ function defaultWorkspaces() {
           'Aplicar ducking automático na trilha musical durante narração (-14 dB a -18 dB).'
         ]
       },
-      specializedModules: ['obs-capture'],
+      specializedModules: [],
       createdAt: new Date().toISOString()
     },
     {
@@ -561,153 +553,16 @@ function defaultWorkspaces() {
   ];
 }
 
+/** Instalações novas começam sem projetos: nada de exemplos fixos na lista do usuário. */
 function defaultSeededProjects() {
-  const today = new Date().toISOString().slice(0, 10);
-  return [
-    {
-      id: 'proj-deepcore-boss',
-      workspaceId: 'ws-deepcore',
-      title: 'Criei um boss no Roblox usando IA',
-      type: 'longo',
-      format: '16:9',
-      resolution: '1080p',
-      fps: 30,
-      topic: 'Boss fights & Game Design',
-      hook: 'Uma IA consegue ajudar a construir e dirigir um boss que parece de jogo profissional?',
-      stage: 'edicao',
-      duration: '10:00',
-      targetDurationSeconds: 600,
-      scenes: [
-        { id: 'sc-1', name: 'Gancho', time: '0:00–0:20', narrative: 'Mostrar o resultado final antes de revelar como foi feito.', visual: 'Gameplay de maior impacto / antes e depois', edit: 'Corte a cada 2–4s; título 2D curto.', done: true, clipId: '' },
-        { id: 'sc-2', name: 'Promessa e contexto', time: '0:20–1:00', narrative: 'Qual problema foi resolvido e o que veremos até o fim.', visual: 'Studio + gameplay de contexto', edit: 'Lower-third com objetivo do projeto.', done: true, clipId: '' },
-        { id: 'sc-3', name: 'Construção e mecânicas', time: '1:00–5:00', narrative: 'Demonstrar processo com decisões, falhas e solução.', visual: 'Captura da implementação e testes', edit: 'Zoom na ação e diagrama 3D da arquitetura.', done: false, clipId: '' },
-        { id: 'sc-4', name: 'Clímax e Payoff', time: '5:00–10:00', narrative: 'Encontro completo com o boss e resultado final.', visual: 'Câmera cinematográfica + trilha épica', edit: 'Dar espaço ao áudio e efeitos de impacto.', done: false, clipId: '' }
-      ],
-      capture: { viewport: true, resolucao: true, fps: true, camera: true, hud: true, cenas: true, audio: true, revisar: false },
-      editing: { corte: true, hook: true, legenda: false, grafico: false, som: false, payoff: false },
-      editingNotes: 'Projeto conectado ao Creative Studio MCP.',
-      thumbStatus: 'conceito',
-      thumbConcept: 'BOSS COM IA?',
-      thumbUrl: '',
-      altTitle: 'Do Zero ao Boss Épico: Bastidores do DeepCore',
-      expectedRetention: 52,
-      publishDate: '',
-      publishUrl: '',
-      metrics: { views: 0, ctr: 0, retention: 0, avgView: '', likes: 0 },
-      clipIds: ['cl1'],
-      created: today,
-      updatedAt: new Date().toISOString(),
-      demo: true
-    },
-    {
-      id: 'proj-deepcore-trailer',
-      workspaceId: 'ws-deepcore',
-      title: 'Deep Core — Magma Rift Trailer',
-      type: 'trailer',
-      format: '16:9',
-      resolution: '1080p',
-      fps: 30,
-      topic: 'Magma Rift',
-      hook: 'Uma mina que parece viva.',
-      stage: 'gravacao',
-      duration: '0:45',
-      targetDurationSeconds: 45,
-      scenes: [
-        { id: 'sc-t1', name: 'Impacto inicial', time: '0:00–0:05', narrative: 'Abrir com a cena mais intrigante.', visual: 'Plano cinematográfico forte', edit: 'Hit sonoro sincronizado.', done: true, clipId: '' },
-        { id: 'sc-t2', name: 'Escalada', time: '0:05–0:20', narrative: 'Cortes rápidos revelando mundo e mecânicas.', visual: 'Planos abertos + detalhes', edit: 'Aceleração controlada e micro-pausas.', done: false, clipId: '' },
-        { id: 'sc-t3', name: 'Clímax', time: '0:20–0:35', narrative: 'Mostrar boss, risco ou transformação.', visual: 'Batalha / momento épico', edit: 'SFX, iluminação e impacto.', done: false, clipId: '' },
-        { id: 'sc-t4', name: 'Assinatura', time: '0:35–0:45', narrative: 'Identidade visual e chamada final.', visual: 'Logo e frame final', edit: 'Composição 3D limpa e premium.', done: false, clipId: '' }
-      ],
-      capture: { viewport: true, resolucao: true },
-      editing: {},
-      editingNotes: '',
-      thumbStatus: 'pendente',
-      thumbConcept: 'MAGMA RIFT',
-      thumbUrl: '',
-      altTitle: 'Deep Core — Official Gameplay Teaser',
-      expectedRetention: 68,
-      publishDate: '',
-      publishUrl: '',
-      metrics: { views: 0, ctr: 0, retention: 0, avgView: '', likes: 0 },
-      clipIds: [],
-      created: today,
-      updatedAt: new Date().toISOString(),
-      demo: true
-    },
-    {
-      id: 'proj-youtube-doc',
-      workspaceId: 'ws-youtube-general',
-      title: 'Como Sistemas de IA Realmente Editam Vídeos (Documentário Técnico)',
-      type: 'longo',
-      format: '16:9',
-      resolution: '1080p',
-      fps: 30,
-      topic: 'Engenharia Audiovisual & MCP',
-      hook: 'Por trás de um corte inteligente existem árvores de decisão, análise espectral e protocolos abertos.',
-      stage: 'roteiro',
-      duration: '12:00',
-      targetDurationSeconds: 720,
-      scenes: [
-        { id: 'sc-d1', name: 'Abertura / Tese', time: '0:00–0:45', narrative: 'Contrastar edição manual exaustiva com automação estruturada.', visual: 'Comparativo lado a lado antes/depois', edit: 'Composição split-screen + gráfico de retenção.', done: true, clipId: '' },
-        { id: 'sc-d2', name: 'Arquitetura MCP', time: '0:45–4:30', narrative: 'Explicar como agentes externos operam ferramentas de timeline.', visual: 'Animação 3D de nós e camadas da timeline', edit: 'Motion 3D Three.js + B-roll.', done: false, clipId: '' }
-      ],
-      capture: {},
-      editing: {},
-      editingNotes: '',
-      thumbStatus: 'conceito',
-      thumbConcept: 'O MOTOR POR TRÁS DO CORTE',
-      thumbUrl: '',
-      altTitle: 'Arquitetura de Edição Autônoma com MCP',
-      expectedRetention: 55,
-      publishDate: '',
-      publishUrl: '',
-      metrics: { views: 0, ctr: 0, retention: 0, avgView: '', likes: 0 },
-      clipIds: [],
-      created: today,
-      updatedAt: new Date().toISOString(),
-      demo: true
-    }
-  ];
+  return [];
 }
 
 function defaultLibrary() {
   return {
-    clips: [
-      { id: 'cl1', workspaceId: 'ws-deepcore', name: 'Revelação da Magma Rift', source: 'Deep Core — Magma Rift', duration: '0:07', notes: 'Abertura épica e B-roll do trailer', tags: 'mina,cinematográfico', demo: true },
-      { id: 'cl2', workspaceId: 'ws-deepcore', name: 'Mineração — câmera antes/depois', source: 'Captura de gameplay', duration: '0:12', notes: 'Comparativo com corte no movimento', tags: 'short,antes/depois', demo: true },
-      { id: 'cl3', workspaceId: 'ws-youtube-general', name: 'B-Roll — Timeline em ação', source: 'Captura de tela estúdio', duration: '0:09', notes: 'Plano de apoio para explicações técnicas', tags: 'b-roll,interface,tech', demo: true }
-    ],
-    assets: [
-      { id: 'a1', workspaceId: 'ws-deepcore', name: 'Identidade Visual Deep Core', type: 'Identidade', reference: 'Paleta #eeb879 / #10100f + Monograma Hexagonal', tags: 'marca,vinheta', demo: true },
-      { id: 'a2', workspaceId: 'ws-youtube-general', name: 'Lower Third Documentário Clean', type: '2D', reference: 'Template motion_create_composition: lower-third-minimal', tags: 'tipografia,overlay', demo: true },
-      { id: 'a3', workspaceId: 'ws-youtube-general', name: 'Diagrama Arquitetura 3D', type: '3D', reference: 'Template motion_create_composition: system-architecture-3d', tags: '3d,arquitetura,explicativo', demo: true }
-    ],
-    prompts: [
-      {
-        id: 'p1',
-        name: 'Fluxo MCP — Edição Narrativa Completa (YouTube 5–15 min)',
-        phase: 'Edição',
-        provider: 'MCP Universal',
-        content: 'Conectado ao Creative Studio MCP, inspecione o projeto "{{titulo}}" (tema: {{tema}}, gancho: {{gancho}}, duração-alvo: {{duracao}}). 1) Chame media_list e media_analyze para mapear silêncios, cenas e transcrição. 2) Monte a narrativa na timeline usando timeline_apply_operations (cortando silêncios, organizando cenas, adicionando B-roll na faixa V2, transições suaves e legendas). 3) Crie elementos visuais 2D/3D onde agregarem clareza com motion_create_composition. 4) Configure trilha e ducking com audio_configure_ducking. 5) Dispare render_preview e execute qa_analyze_project para validar a montagem.',
-        demo: true
-      },
-      {
-        id: 'p2',
-        name: 'Fluxo MCP — Trailer Cinematográfico (30–60s)',
-        phase: 'Edição',
-        provider: 'MCP Universal',
-        content: 'Conectado ao Creative Studio MCP, produza um trailer cinematográfico para "{{titulo}}" ({{duracao}}). Analise as tomadas com media_detect_scenes e audio_detect_beats, sincronize os cortes com os picos da trilha musical, adicione títulos dramáticos e endcard via motion_create_composition, aplique fades e valide via qa_analyze_project.',
-        demo: true
-      },
-      {
-        id: 'p3',
-        name: 'Fluxo MCP — Refinamento do Trecho Selecionado',
-        phase: 'Revisão',
-        provider: 'MCP Universal',
-        content: 'Consulte project_get_editor_context para ler o trecho selecionado na timeline de "{{titulo}}". Remova pausas mortas, ajuste o zoom/enquadramento para destacar a ação, insira uma transição limpa ou animação 2D/3D explicativa e mantenha a sincronia audiovisual.',
-        demo: true
-      }
-    ],
+    clips: [],
+    assets: [],
+    prompts: [],
     styles: [
       { id: 'style-doc-clean', name: 'Clean Documentary', fontFamily: 'Inter', fontSize: 42, primaryColor: '#FFFFFF', accentColor: '#79b8ee', bgBoxOpacity: 0.65, position: 'bottom' },
       { id: 'style-cinematic-gold', name: 'Cinematic Gold', fontFamily: 'Georgia', fontSize: 48, primaryColor: '#f3f0e9', accentColor: '#eeb879', bgBoxOpacity: 0.45, position: 'bottom' },
@@ -991,7 +846,7 @@ class StorageManager {
     const preferredWs = diskNewer ? diskState.activeWorkspaceId : localState.activeWorkspaceId;
     const activeWorkspaceId = mergedWorkspaces.some(w => w.id === preferredWs)
       ? preferredWs
-      : (mergedWorkspaces[0]?.id || 'ws-deepcore');
+      : (mergedWorkspaces[0]?.id || DEFAULT_WORKSPACE_ID);
 
     return {
       ...diskState,
@@ -1184,7 +1039,7 @@ class StorageManager {
 
       const proj = {
         id,
-        workspaceId: meta?.workspaceId || targetState.activeWorkspaceId || 'ws-deepcore',
+        workspaceId: meta?.workspaceId || targetState.activeWorkspaceId || targetState.workspaces?.[0]?.id || DEFAULT_WORKSPACE_ID,
         title: String(meta?.title || `Projeto Recuperado (${id.slice(-6)})`).slice(0, 160),
         type: meta?.type || 'longo',
         format,
@@ -1429,7 +1284,7 @@ class StorageManager {
     return {
       schemaVersion: SCHEMA_VERSION,
       activeWorkspaceId: workspaces[0].id,
-      activeProjectId: projects[0].id,
+      activeProjectId: projects[0]?.id || null,
       workspaces,
       projects,
       library,
@@ -1479,7 +1334,7 @@ class StorageManager {
 
     // Ensure every project has a workspaceId and required fields
     for (const p of raw.projects) {
-      if (!p.workspaceId) p.workspaceId = 'ws-deepcore';
+      if (!p.workspaceId) p.workspaceId = raw.activeWorkspaceId || raw.workspaces[0].id;
       if (!p.format) p.format = p.type === 'short' ? '9:16' : '16:9';
       if (!p.resolution) p.resolution = '1080p';
       if (!p.fps) p.fps = 30;
@@ -1577,7 +1432,7 @@ class StorageManager {
       const normalized = {
         ...v,
         id: safeId(v.id) || uid('proj'),
-        workspaceId: v.workspaceId || 'ws-deepcore',
+        workspaceId: v.workspaceId || state.activeWorkspaceId || state.workspaces?.[0]?.id || DEFAULT_WORKSPACE_ID,
         format: v.format || (v.type === 'short' ? '9:16' : '16:9'),
         resolution: v.resolution || '1080p',
         fps: v.fps || 30,

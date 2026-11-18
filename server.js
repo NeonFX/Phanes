@@ -30,8 +30,6 @@ const {
   creativePlanService,
   backupRecoveryService,
   projectPackageService,
-  obsAdapter,
-  robloxAdapter,
   publishAdapter
 } = require('./src/core');
 
@@ -70,6 +68,7 @@ const PKG_VERSION = (() => {
   }
 })();
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024;
+const INCOMING_PACKAGES_DIR = path.join(require('node:os').tmpdir(), 'creative-studio-incoming');
 const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
 const EDITOR_DIR = path.join(ROOT, 'web', 'editor');
 
@@ -137,6 +136,8 @@ function editorProjectSummary(project) {
     id: project.id,
     title: project.title,
     pinned: Boolean(project.pinned),
+    // exemplo antigo intocado (semente de versões anteriores): a tela inicial oferece removê-lo
+    example: Boolean(project.demo) && clipCount === 0 && (integrity?.totalMediaCount || 0) === 0,
     tags: Array.isArray(project.tags) ? project.tags : [],
     format: tl?.settings?.aspectRatio || project.format || '16:9',
     resolution: tl?.settings?.resolution || project.resolution || '1080p',
@@ -192,6 +193,37 @@ async function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
     return JSON.parse(raw);
   } catch {
     throw Object.assign(new Error('JSON inválido no corpo da requisição'), { statusCode: 400, code: 'INVALID_JSON' });
+  }
+}
+
+/**
+ * Ações da página Publicação. Quem chama esta rota é a interface local, então o ator é o usuário:
+ * só aqui existem conectar conta, aprovar, recusar, mudar a data de um vídeo enviado e remover.
+ */
+async function handlePublishingAction(body) {
+  const publishing = require('./src/core/publishing');
+  const who = publishing.HUMAN;
+  const { action, id, ...args } = body && typeof body === 'object' ? body : {};
+  switch (action) {
+    case 'save-client': return publishing.saveClient(args.provider, { clientId: args.clientId, clientSecret: args.clientSecret }, who);
+    case 'remove-client': return publishing.removeClient(args.provider, who);
+    case 'connect-start': return publishing.startConnect(args.provider, { manage: args.manage !== false }, who);
+    case 'connect-status': return publishing.connectStatus(args.connectId, who);
+    case 'connect-cancel': return publishing.cancelConnect(args.connectId, who);
+    case 'disconnect': return publishing.disconnect(args.accountId, who);
+    case 'sources': return publishing.listSources({ projectId: args.projectId, limit: args.limit });
+    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId });
+    case 'get': return { publication: publishing.getPublication(id, { full: true }) };
+    case 'prepare': return publishing.prepare(args, who);
+    case 'update': return publishing.update(id, args, who);
+    case 'approve': return publishing.approve(id, { fingerprint: args.fingerprint }, who);
+    case 'reject': return publishing.reject(id, { reason: args.reason }, who);
+    case 'cancel': return publishing.cancel(id, { confirm: true }, who);
+    case 'reschedule': return publishing.reschedule(id, { publishAt: args.publishAt }, who);
+    case 'refresh': return publishing.refresh({ id: id || undefined, force: args.force === true }, who);
+    case 'mark-published': return publishing.markPublished(id, { url: args.url }, who);
+    case 'remove': return publishing.remove(id, who);
+    default: throw Object.assign(new Error('Ação de publicação desconhecida'), { statusCode: 400, code: 'INVALID_ARGUMENTS' });
   }
 }
 
@@ -1023,6 +1055,8 @@ function pickPathNativeDialog(opts = {}) {
   });
 }
 
+const shellQuote = value => (/[\s"&|<>^]/.test(String(value)) ? `"${String(value).replace(/"/g, '\\"')}"` : String(value));
+
 function buildMcpIntegrationInfo(portNow) {
   const state = storage.getState();
   const launcher = resolveMcpLauncherBinary();
@@ -1068,7 +1102,9 @@ function buildMcpIntegrationInfo(portNow) {
     genericHttp: {
       transport: 'streamable-http',
       url: httpUrl
-    }
+    },
+    // Claude Code registra o servidor com um comando só, colado no terminal
+    claudeCode: `claude mcp add creative-studio${process.env.CREATIVE_STUDIO_APPDATA_DIR ? ` --env CREATIVE_STUDIO_APPDATA_DIR=${shellQuote(getAppDataDir())}` : ''} -- ${[stdioCommand, ...stdioArgs].map(shellQuote).join(' ')}`
   };
 
   return {
@@ -1201,11 +1237,10 @@ function createHttpServer(options = {}) {
       }
 
       // 2. Arquivos estáticos da interface Web
+      // A casa do programa (projetos, agente, modelos, armazenamento, sistema) e o editor são uma única interface em /editor/.
       if (pathname === '/' || pathname === '/index.html') {
-        return await streamFileWithRange(req, res, path.join(ROOT, 'index.html'), 'index.html');
-      }
-      if (pathname === '/studio-ui.js') {
-        return await streamFileWithRange(req, res, path.join(ROOT, 'studio-ui.js'), 'studio-ui.js');
+        res.writeHead(302, { location: `/editor/${url.search || ''}`, 'cache-control': 'no-store' });
+        return res.end();
       }
       if (pathname === '/editor' || pathname === '/editor/') {
         return await streamFileWithRange(req, res, path.join(EDITOR_DIR, 'index.html'), 'index.html');
@@ -1282,7 +1317,6 @@ function createHttpServer(options = {}) {
           hyperframes: caps.motionCapabilities.hyperframesAvailable,
           fasterWhisper: caps.analysisCapabilities.fasterWhisperLocal,
           blender: caps.motionCapabilities.blenderAvailable,
-          obsConfigured: caps.captureAndIntegrations.obsWebsocket.configured,
           mcp: {
             enabled: true,
             httpEndpoint: `http://${HOST}:${portNow}/mcp`,
@@ -1415,7 +1449,32 @@ function createHttpServer(options = {}) {
           client: body.client || 'web-ui'
         });
         const importedSummary = result.project ? editorProjectSummary(result.project) : null;
+        // pacote que chegou por arrastar-e-soltar fica numa pasta temporária: some depois de importado
+        if (path.dirname(path.resolve(pkgPath)) === INCOMING_PACKAGES_DIR) fsp.rm(pkgPath, { force: true }).catch(() => {});
         return sendJson(res, 201, { ...result, summary: importedSummary });
+      }
+
+      // Pacote .zip solto na janela: o WebView não entrega o caminho do arquivo, então os bytes sobem para uma pasta temporária.
+      if (pathname === '/api/packages/upload' && req.method === 'POST') {
+        const original = cleanFileName(url.searchParams.get('name') || 'pacote.zip');
+        if (!/\.zip$/i.test(original)) return sendError(res, 415, 'Solte um pacote .zip exportado pelo Creative Studio.', { code: 'INVALID_PACKAGE' });
+        if ((+req.headers['content-length'] || 0) > MAX_UPLOAD_BYTES) return sendError(res, 413, 'Pacote excede o limite de 8 GB');
+        await fsp.mkdir(INCOMING_PACKAGES_DIR, { recursive: true });
+        for (const name of await fsp.readdir(INCOMING_PACKAGES_DIR).catch(() => [])) { // sobras de importações canceladas
+          const full = path.join(INCOMING_PACKAGES_DIR, name);
+          const st = await fsp.stat(full).catch(() => null);
+          if (st && Date.now() - st.mtimeMs > 24 * 3600 * 1000) await fsp.rm(full, { force: true }).catch(() => {});
+        }
+        const dest = path.join(INCOMING_PACKAGES_DIR, `${uid('pkg')}_${original}`);
+        const limit = new Transform({
+          transform(chunk, enc, cb) {
+            this.total = (this.total || 0) + chunk.length;
+            cb(this.total > MAX_UPLOAD_BYTES ? new Error('Pacote excede 8 GB') : null, chunk);
+          }
+        });
+        try { await pipeline(req, limit, fs.createWriteStream(dest, { flags: 'wx' })); }
+        catch (err) { await fsp.rm(dest, { force: true }); throw err; }
+        return sendJson(res, 200, { ok: true, packagePath: dest, name: original });
       }
 
       if (pathname === '/api/system/settings' && req.method === 'GET') {
@@ -2138,12 +2197,6 @@ function createHttpServer(options = {}) {
             return sendJson(res, 200, pkg);
           }
         }
-
-        if (sub1 === 'roblox' && req.method === 'POST') {
-          const body = await readJsonBody(req);
-          const pkg = await robloxAdapter.saveCinematicPackage(projectId, body);
-          return sendJson(res, 200, pkg);
-        }
       }
 
       // 5. Rotas de Mídia, Upload e Jobs (Compatíveis com Web UI e fluxos existentes)
@@ -2152,6 +2205,41 @@ function createHttpServer(options = {}) {
         const { voiceService } = require('./src/core/voice-service');
         const pid = url.searchParams.get('project');
         return sendJson(res, 200, { ...require('./src/core/tts-model-manager').status(), ...voiceService.voices({ language: url.searchParams.get('language') || 'Portuguese', locale: url.searchParams.get('locale') || undefined, cloneMode: url.searchParams.get('cloneMode') || undefined }), ...(pid ? voiceService.list(pid) : {}), providerState: require('./src/core/tts-provider').ttsProvider.status() });
+      }
+      // Quadro kanban e roteiros: a interface usa as mesmas operações que os agentes (kanban_board, script_documents).
+      if (pathname === '/api/organizer/revision' && req.method === 'GET') {
+        // o Calendário do quadro mostra também as publicações com data: a revisão delas vem junto
+        let publishingRevision = 0;
+        try { publishingRevision = require('./src/core/publishing').revision(); } catch {}
+        return sendJson(res, 200, { ...require('./src/core/organizer').revisions(), publishing: publishingRevision });
+      }
+      // Publicação: contas das redes e publicações. Esta rota é a interface do usuário: é por ela que ele conecta a conta
+      // e aprova o envio. Os agentes usam a ferramenta MCP "publishing", que não tem essas ações.
+      if (pathname === '/api/publishing' && req.method === 'GET') {
+        return sendJson(res, 200, require('./src/core/publishing').overview());
+      }
+      if (pathname === '/api/publishing' && req.method === 'POST') {
+        try { return sendJson(res, 200, await handlePublishingAction(await readJsonBody(req))); }
+        catch (err) {
+          if (!(err instanceof require('./src/core/publishing').PublishError) && err.code !== 'VAULT_UNAVAILABLE') throw err;
+          return sendError(res, mapErrorStatus(err), err.message, { code: err.code, ...(err.field ? { field: err.field } : {}), ...(err.errors ? { errors: err.errors } : {}), ...(err.retryAt ? { retryAt: err.retryAt } : {}) });
+        }
+      }
+      if (pathname === '/api/publishing/avatar' && req.method === 'GET') {
+        const file = require('./src/core/publishing').avatarFile(String(url.searchParams.get('account') || ''));
+        if (!file) return sendError(res, 404, 'Sem foto');
+        return await streamFileWithRange(req, res, file, path.basename(file));
+      }
+      if (pathname === '/api/publishing/thumbnail' && req.method === 'GET') {
+        const file = require('./src/core/publishing').thumbnailFile(String(url.searchParams.get('id') || ''));
+        if (!file) return sendError(res, 404, 'Sem miniatura');
+        return await streamFileWithRange(req, res, file, path.basename(file));
+      }
+      if (pathname === '/api/organizer' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const { tool, ...args } = body;
+        if (!['kanban_board', 'script_documents'].includes(tool)) return sendJson(res, 400, { error: 'Domínio de organização inválido' });
+        return sendJson(res, 200, await require('./src/mcp/tools').executeMcpTool(tool, args, { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit'] }));
       }
       if (pathname === '/api/voice' && req.method === 'POST') {
         const body = await readJsonBody(req);
@@ -2404,16 +2492,6 @@ function createHttpServer(options = {}) {
         return await streamFileWithRange(req, res, path.join(job.compositionDir, 'index.html'), 'index.html');
       }
 
-      if (pathname === '/api/obs' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        if (body.action === 'status') return sendJson(res, 200, await obsAdapter.getStatus());
-        if (body.action === 'scenes') return sendJson(res, 200, await obsAdapter.listScenes());
-        if (body.action === 'set-scene') return sendJson(res, 200, await obsAdapter.setCurrentScene(body.sceneName));
-        if (body.action === 'start') return sendJson(res, 200, await obsAdapter.startRecording(body.projectId));
-        if (body.action === 'stop') return sendJson(res, 200, await obsAdapter.stopRecording(body.projectId, true));
-        return sendError(res, 400, 'Ação OBS inválida');
-      }
-
       const approvalMatch = /^\/api\/approvals\/([\w-]+)\/resolve$/.exec(pathname);
       if (approvalMatch && req.method === 'POST') {
         const body = await readJsonBody(req);
@@ -2450,6 +2528,8 @@ function createHttpServer(options = {}) {
 
 if (require.main === module) {
   try { storage.initSessionRecovery(); } catch {}
+  // um envio que estava em andamento quando o programa fechou vira "retomar" (continua de onde parou)
+  try { require('./src/core/publishing').recoverInterrupted(); } catch {}
   const server = createHttpServer();
   server.listen(PORT, HOST, () => {
     const addr = server.address();

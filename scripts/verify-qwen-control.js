@@ -1,4 +1,5 @@
 'use strict';
+process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 // Cross-process cancellation + resume using the real optional worker, no mocks.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{spawn}=require('node:child_process'),readline=require('node:readline');
 const OUT=path.resolve(__dirname,'../.qa/tts');

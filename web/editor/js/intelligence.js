@@ -45,11 +45,11 @@ const INTEL_FILTERS = [
 ];
 
 const AGENT_TABS = [
-  { id: 'overview', label: 'Visão Geral' },
+  { id: 'overview', label: 'Resumo' },
   { id: 'plan', label: 'Plano' },
   { id: 'activity', label: 'Atividade' },
-  { id: 'qa', label: 'Revisão QA' },
-  { id: 'exports', label: 'Exportações' },
+  { id: 'qa', label: 'Revisão' },
+  { id: 'exports', label: 'Vídeos' },
 ];
 
 const TYPE_META = {
@@ -885,10 +885,9 @@ function renderIntelHeaderAndStatus() {
       h(
         'div',
         { class: 'intel-counters' },
-        h('span', { class: 'intel-counter' }, `${counts.total} segmentos`),
-        h('span', { class: 'intel-counter' }, `${counts.speech} falas`),
-        h('span', { class: 'intel-counter' }, `${counts.silence} silêncios`),
-        h('span', { class: 'intel-counter' }, `${counts.highlight} destaques`),
+        // só o que existe: contadores zerados não ocupam a linha
+        ...[[counts.total, 'segmentos'], [counts.speech, 'falas'], [counts.silence, 'silêncios'], [counts.highlight, 'destaques']]
+          .filter(([n]) => n > 0).map(([n, label]) => h('span', { class: 'intel-counter' }, h('b', {}, String(n)), label)),
       ),
     ),
     running
@@ -912,14 +911,18 @@ function renderIntelDynamic() {
   if (!intelRefs) return;
   const counts = computeIntelCounts(intel.segments);
 
-  setKids(intelRefs.chips, 
-    ...INTEL_FILTERS.map((f) => {
+  // sem análise não há o que filtrar nem buscar: a barra só aparece quando existem trechos
+  const hasSegments = intel.segments.length > 0;
+  intelRefs.chips.hidden = !hasSegments;
+  if (intelRefs.filterBar) intelRefs.filterBar.hidden = !hasSegments && !intel.query;
+  setKids(intelRefs.chips,
+    ...INTEL_FILTERS.filter((f) => f.id === 'all' || f.id === intel.filter || (counts.filterCounts[f.id] ?? 0) > 0).map((f) => {
       const cnt = counts.filterCounts[f.id] ?? 0;
       return h(
         'button',
         {
           type: 'button',
-          class: `intel-chip${intel.filter === f.id ? ' on' : ''}`,
+          class: `intel-chip${intel.filter === f.id ? ' on' : ''}${cnt ? '' : ' is-zero'}`,
           onclick: () => {
             intel.filter = f.id;
             renderIntelDynamic();
@@ -983,10 +986,10 @@ function renderIntelDynamic() {
     const emptyMsg = intel.loading
       ? 'Carregando análise de mídia…'
       : (intel.segments.length
-          ? 'Nenhum trecho corresponde aos filtros ou busca atual.'
+          ? 'Nenhum trecho encontrado.'
           : (projectMedias().length
-              ? 'Mídia ainda não analisada. Clique em "Analisar mídia" para detectar falas, cenas e silêncios.'
-              : 'Adicione vídeos ou áudios ao projeto para iniciar a análise inteligente.'));
+              ? 'Analise a mídia para ver falas, cenas e silêncios.'
+              : 'Adicione mídia ao projeto para analisar.'));
     setKids(intelRefs.results, h('div', { class: 'intel-empty' }, emptyMsg));
   } else {
     setKids(intelRefs.results, 
@@ -1000,7 +1003,8 @@ function renderIntelDynamic() {
     : allEntries;
   const playhead = Number(state.playhead) || 0;
 
-  setKids(intelRefs.transcriptSec, 
+  intelRefs.transcriptSec.hidden = allEntries.length === 0;
+  setKids(intelRefs.transcriptSec,
     h(
       'div',
       { class: 'intel-transcript-head' },
@@ -1124,7 +1128,8 @@ function buildIntelScaffold() {
   const searchInput = h('input', {
     type: 'text',
     class: 'field intel-search-input',
-    placeholder: 'Buscar falas, cenas, tags ou arquivos…',
+    placeholder: 'Buscar',
+    'aria-label': 'Buscar falas, cenas, tags ou arquivos',
     value: intel.query,
     oninput: (e) => {
       intel.query = e.target.value;
@@ -1145,7 +1150,7 @@ function buildIntelScaffold() {
       h(
         'div',
         { class: 'intel-header-top' },
-        h('span', { class: 'intel-title' }, 'Inteligência de Mídia'),
+        h('span', { class: 'intel-title' }, 'Inteligência'),
         makeExpandButton(),
       ),
       h('div', { class: 'intel-controls-row' }, mediaSelect, analyzeBtn, cancelBtn),
@@ -1177,6 +1182,7 @@ function buildIntelScaffold() {
     searchInput,
     searchClear,
     chips,
+    filterBar: root.querySelector('.intel-filter-bar'),
     storyboard,
     results,
     transcriptSec,
@@ -1332,17 +1338,28 @@ async function runManualQa() {
   }
 }
 
+// Quantidade real de ferramentas MCP (GET /api/status), lida uma vez; enquanto não chega, o rótulo não inventa número.
+let mcpToolCount = null, mcpToolCountAsked = false;
+function mcpToolsLabel(text, cls = '') {
+  const el = h('span', { class: cls, dataset: { mcpTools: '1' } }, text(mcpToolCount));
+  el._text = text;
+  if (!mcpToolCountAsked) {
+    mcpToolCountAsked = true;
+    api('/status').then(s => { mcpToolCount = s?.mcp?.toolCount || null; for (const x of document.querySelectorAll('[data-mcp-tools]')) if (x._text) x.textContent = x._text(mcpToolCount); }).catch(() => { mcpToolCountAsked = false; });
+  }
+  return el;
+}
 function buildAgentEmptyCard() {
   const pid = state.projectId || '—';
   return h(
     'div',
     { class: 'agent-empty-card' },
-    h('span', { class: 'agent-empty-badge' }, svgIcon(SVG.spark, 12), h('span', {}, '104 ferramentas MCP ativas')),
-    h('h3', { class: 'agent-empty-title' }, 'Pronto para produção assistida por agente'),
+    h('span', { class: 'agent-empty-badge' }, svgIcon(SVG.spark, 12), mcpToolsLabel(n => n ? `${n} ferramentas MCP ativas` : 'MCP ativo')),
+    h('h3', { class: 'agent-empty-title' }, 'Pronto para um agente'),
     h(
       'p',
       { class: 'agent-empty-desc' },
-      'Conecte um cliente MCP (Claude Desktop, Codex ou outro agente) usando o ID deste projeto, ou execute uma revisão QA manual da timeline atual.',
+      'Conecte um agente (Claude, Codex…) com o ID deste projeto, ou revise a timeline agora.',
     ),
     h(
       'div',
@@ -1371,7 +1388,7 @@ function buildAgentEmptyCard() {
           onclick: () => openDesktopSettings('mcp'),
         },
         svgIcon(SVG.settings, 13),
-        h('span', {}, 'Configurar Cliente MCP'),
+        h('span', {}, 'Configurar'),
       ),
       h(
         'button',
@@ -1382,12 +1399,29 @@ function buildAgentEmptyCard() {
           onclick: runManualQa,
         },
         svgIcon(SVG.play, 12),
-        h('span', {}, agent.runningQa ? 'Executando QA…' : 'Executar QA manual'),
+        h('span', {}, agent.runningQa ? 'Revisando…' : 'Revisar agora'),
       ),
     ),
   );
 }
 
+// O servidor descreve o próximo passo na língua do agente (nomes de ferramentas MCP). No painel, a mesma fase em palavras de quem edita.
+const PHASE_NEXT = {
+  empty: 'Importe mídia para começar.',
+  needs_analysis: 'Analise as mídias na aba Inteligência.',
+  analyzing: 'Análise em andamento.',
+  needs_plan: 'Peça um plano ao agente ou edite na timeline.',
+  needs_apply: 'Plano pronto: o agente pode montar a timeline.',
+  needs_pass: 'Faltam passagens de acabamento.',
+  needs_review: 'Revise antes de exportar.',
+  needs_export: 'Revisado: pode exportar.',
+  exported: 'Exportado. Alterações pedem nova revisão.'
+};
+function nextStepText(st) {
+  if (PHASE_NEXT[st.phase]) return PHASE_NEXT[st.phase];
+  const raw = String(st.nextSuggestedStep || '');
+  return raw && !/[a-z]+_[a-z_]+/.test(raw) ? raw : 'Timeline pronta para editar.';
+}
 function buildOverviewTab() {
   const st = agent.status || {};
   const rev = st.timeline?.revision ?? state.timeline?.revision ?? state.project?.revision ?? 1;
@@ -1399,8 +1433,8 @@ function buildOverviewTab() {
   const maxCycles = review.maxCycles ?? 3;
   const qaReport = review.lastReport;
   const qaVerdict = qaReport
-    ? (qaReport.approved ? 'Aprovado' : `${qaReport.issues?.length || 0} pontos`)
-    : 'Não executado';
+    ? (qaReport.approved ? 'Aprovado' : `${qaReport.issues?.length || 0} pontos a ver`)
+    : 'Nenhuma ainda';
 
   const activeJob = agent.jobs.find((j) => j.status === 'running' || j.status === 'queued');
   const lastDoneJob = agent.jobs.find((j) => j.status === 'completed' || j.status === 'done');
@@ -1409,30 +1443,27 @@ function buildOverviewTab() {
   let renderCardBody;
   if (activeJob) {
     const enc = resolveEncoderBadge(activeJob);
-    const frameTxt = activeJob.totalFrames ? `${activeJob.renderedFrames || 0}/${activeJob.totalFrames} frames` : 'Preparando frames…';
-    const rFps = activeJob.renderFps ? ` · ${activeJob.renderFps} fps` : '';
-    const etaTxt = Number.isFinite(Number(activeJob.etaSeconds)) ? ` · ETA ${fmtDur(activeJob.etaSeconds)}` : '';
+    const frameTxt = activeJob.totalFrames ? `${activeJob.renderedFrames || 0}/${activeJob.totalFrames} quadros` : 'Preparando…';
+    const etaTxt = Number.isFinite(Number(activeJob.etaSeconds)) ? ` · faltam ${fmtDur(activeJob.etaSeconds)}` : '';
     renderCardBody = [
       h(
         'div',
         { class: 'agent-render-live' },
         h('div', { class: 'agent-metric-val' }, `${activePct}% `, h('span', { class: `agent-enc-badge ${enc.cls}` }, enc.label)),
         h('div', { class: 'agent-progress-bar' }, h('div', { class: 'agent-progress-fill', style: `width:${activePct}%` })),
-        h('div', { class: 'agent-metric-sub' }, `${frameTxt}${rFps}${etaTxt}`),
+        h('div', { class: 'agent-metric-sub' }, `${frameTxt}${etaTxt}`),
       ),
     ];
   } else if (lastDoneJob) {
-    const enc = resolveEncoderBadge(lastDoneJob);
     const size = lastDoneJob.outputBytes || lastDoneJob.outputMeta?.sizeBytes;
     const outName = lastDoneJob.outputName || lastDoneJob.outputFileName || lastDoneJob.targetFileName || 'Vídeo final';
     renderCardBody = [
-      h('div', { class: 'agent-metric-val' }, 'Concluído', ' ', h('span', { class: `agent-enc-badge ${enc.cls}` }, enc.label)),
-      h('div', { class: 'agent-metric-sub' }, `${outName}${size ? ` · ${fmtBytes(size)}` : ''}`),
+      h('div', { class: 'agent-metric-val' }, 'Concluída'),
+      h('div', { class: 'agent-metric-sub', title: outName }, size ? fmtBytes(size) : outName),
     ];
   } else {
     renderCardBody = [
-      h('div', { class: 'agent-metric-val' }, 'Ocioso'),
-      h('div', { class: 'agent-metric-sub' }, 'Nenhum render em andamento'),
+      h('div', { class: 'agent-metric-val' }, 'Nenhuma'),
     ];
   }
 
@@ -1444,42 +1475,42 @@ function buildOverviewTab() {
       { class: 'agent-metrics-grid' },
       h(
         'div',
-        { class: 'agent-metric-card' },
-        h('span', { class: 'agent-metric-label' }, 'Fase atual'),
+        { class: 'agent-metric-card wide' },
+        h('span', { class: 'agent-metric-label' }, 'Etapa'),
         h('div', { class: 'agent-metric-val' }, PHASE_LABELS[st.phase] || st.phase || 'Em edição'),
-        h('div', { class: 'agent-metric-sub' }, st.nextSuggestedStep || 'Timeline disponível para edição'),
+        h('div', { class: 'agent-metric-sub' }, nextStepText(st)),
       ),
       h(
         'div',
         { class: 'agent-metric-card' },
-        h('span', { class: 'agent-metric-label' }, 'Revisão da timeline'),
-        h('div', { class: 'agent-metric-val mono' }, `rev. ${rev}`),
-        h('div', { class: 'agent-metric-sub' }, `${trackCount} faixas · ${clipCount} clipes · ${fmtDur(tlDur)}`),
+        h('span', { class: 'agent-metric-label' }, 'Timeline'),
+        h('div', { class: 'agent-metric-val mono', title: `Revisão ${rev}` }, `v${String(rev).replace(/^revision-/, '')}`),
+        h('div', { class: 'agent-metric-sub' }, `${clipCount} clipes · ${fmtDur(tlDur)}`),
       ),
       h(
         'div',
         { class: 'agent-metric-card' },
-        h('span', { class: 'agent-metric-label' }, 'Ciclos QA'),
-        h('div', { class: 'agent-metric-val mono' }, `${cyclesUsed} / ${maxCycles}`),
+        h('span', { class: 'agent-metric-label' }, 'Revisões'),
+        h('div', { class: 'agent-metric-val mono' }, `${cyclesUsed} de ${maxCycles}`),
         h('div', { class: 'agent-metric-sub' }, qaVerdict),
       ),
       h(
         'div',
         { class: 'agent-metric-card' },
-        h('span', { class: 'agent-metric-label' }, 'Render ativo'),
+        h('span', { class: 'agent-metric-label' }, 'Exportação'),
         ...renderCardBody,
       ),
     ),
     h(
       'div',
       { class: 'agent-section-card' },
+      h('span', { class: 'agent-metric-label' }, 'Conectar um agente'),
       h(
         'div',
         { class: 'agent-id-row' },
-        h('span', { class: 'muted' }, 'MCP · 115 ferramentas'),
-        h('code', { class: 'agent-id-code' }, state.projectId || '—'),
+        h('code', { class: 'agent-id-code', title: 'ID deste projeto: é o que o agente usa para abrir o projeto' }, state.projectId || '—'),
         h('button', { type: 'button', class: 'btn sm', onclick: () => copyText(state.projectId || '', 'ID copiado') }, svgIcon(SVG.copy, 12), h('span', {}, 'Copiar ID')),
-        h('button', { type: 'button', class: 'btn sm', onclick: () => openDesktopSettings('mcp') }, 'Configurar MCP'),
+        h('button', { type: 'button', class: 'btn sm', title: 'Configurar o cliente MCP (Claude, Codex ou outro agente)', onclick: () => openDesktopSettings('mcp') }, 'Configurar'),
       ),
     ),
     h('div', { class: 'agent-section-card' }, directorPanel(st)),
@@ -1489,7 +1520,7 @@ function buildOverviewTab() {
 function buildPlanTab() {
   const plan = agent.activePlan || agent.plans[0] || agent.status?.plans?.active || null;
   if (!plan) {
-    return h('div', { class: 'intel-empty' }, 'Nenhum plano criativo criado ainda. Um agente MCP pode estruturar o roteiro e os beats por aqui.');
+    return h('div', { class: 'intel-empty' }, 'Nenhum plano ainda.');
   }
   const beats = Array.isArray(plan.beats) ? plan.beats : [];
   const metaPills = [
@@ -1546,7 +1577,7 @@ function buildPlanTab() {
 function buildActivityTab() {
   const list = Array.isArray(agent.status?.recentActivity) ? agent.status.recentActivity : [];
   if (!list.length) {
-    return h('div', { class: 'intel-empty' }, 'Nenhuma operação MCP ou de agente registrada neste projeto.');
+    return h('div', { class: 'intel-empty' }, 'Nenhuma atividade ainda.');
   }
   return h(
     'div',
@@ -1629,7 +1660,7 @@ function buildQaTab() {
         h(
           'div',
           { class: 'agent-qa-gauge-meta' },
-          h('span', {}, `Ciclos QA: ${cyclesUsed} / ${maxCycles}`),
+          h('span', {}, `Revisões: ${cyclesUsed} de ${maxCycles}`),
           h('span', { class: `agent-qa-badge ${statusBadge.cls}` }, statusBadge.label),
         ),
         h('div', { class: 'agent-qa-gauge-bar' }, h('div', { class: 'agent-qa-gauge-fill', style: `width:${pct}%` })),
@@ -1642,7 +1673,7 @@ function buildQaTab() {
           disabled: agent.runningQa,
           onclick: runManualQa,
         },
-        agent.runningQa ? 'Executando…' : 'Executar QA',
+        agent.runningQa ? 'Revisando…' : 'Revisar agora',
       ),
     ),
     report?.summary ? h('div', { class: 'agent-qa-summary' }, report.summary) : null,
@@ -1683,14 +1714,14 @@ function buildQaTab() {
             );
           }),
         )
-      : h('div', { class: 'intel-empty' }, report ? 'Nenhum problema encontrado na revisão atual.' : 'Execute o QA para inspecionar ritmo, áudio, legendas e transições da timeline.'),
+      : h('div', { class: 'intel-empty' }, report ? 'Nenhum problema encontrado.' : 'Nenhuma revisão ainda.'),
   );
 }
 
 function buildExportsTab() {
   const jobs = agent.jobs.length ? agent.jobs : (agent.status?.renders || []);
   if (!jobs.length) {
-    return h('div', { class: 'intel-empty' }, 'Nenhuma exportação produzida neste projeto ainda.');
+    return h('div', { class: 'intel-empty' }, 'Nenhuma exportação ainda.');
   }
   return h(
     'div',
@@ -1771,7 +1802,7 @@ function renderAgentView() {
     h(
       'div',
       { class: 'agent-header-left' },
-      h('span', { class: 'agent-title' }, 'Produção por Agente'),
+      h('span', { class: 'agent-title' }, 'Agente'),
       st ? h('span', { class: 'agent-phase-pill' }, phaseLabel) : null,
     ),
     h(

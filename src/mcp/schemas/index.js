@@ -19,7 +19,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'workspace_list',
-    description: 'Lista todos os workspaces configurados na plataforma (ex.: DeepCore, YouTube & Documentários, Shorts & Anúncios).',
+    description: 'Lista todos os workspaces configurados na plataforma (ex.: Geral, YouTube & Documentários, Shorts & Anúncios).',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -457,7 +457,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'timeline_apply_operations',
-    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke}.',
+    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke|heat (a palavra entra em activeColor e esfria)}. addText/setClip aceitam backdrop {dim, blur, desaturate (0–1), glow #hex, fadeIn, fadeOut}: escurece e desfoca TUDO o que está abaixo do clipe enquanto ele está na tela (frase-chave com apresentador ao fundo); null remove.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'operations'],
@@ -966,64 +966,10 @@ const TOOL_DEFINITIONS = [
     }
   },
 
-  // 7. Captação e publicação
-  {
-    name: 'capture_get_capabilities',
-    description: 'Retorna o estado dos adaptadores de captura externa (OBS Studio WebSocket e módulo opcional Roblox Studio / DeepCore).',
-    inputSchema: { type: 'object', properties: {} }
-  },
-  {
-    name: 'obs_get_status',
-    description: 'Verifica conexão, estado de gravação, timecode e tamanho do arquivo atual no OBS Studio via obs-websocket.',
-    inputSchema: { type: 'object', properties: {} }
-  },
-  {
-    name: 'obs_list_scenes',
-    description: 'Lista as cenas configuradas no OBS Studio e permite alternar a cena ativa se sceneName for informado.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sceneName: { type: 'string', description: 'Opcional: nome da cena para ativar no OBS' }
-      }
-    }
-  },
-  {
-    name: 'obs_start_recording',
-    description: 'Inicia a gravação no OBS Studio e registra a sessão no projeto.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' }
-      }
-    }
-  },
-  {
-    name: 'obs_stop_recording',
-    description: 'Encerra a gravação no OBS Studio e importa automaticamente o arquivo gerado para a pasta raw/ do projeto quando disponível.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        projectId: { type: 'string' },
-        importToProject: { type: 'boolean' }
-      }
-    }
-  },
-  {
-    name: 'roblox_generate_cinematic',
-    description: 'Módulo especializado opcional DeepCore: gera script CinematicDirector.luau e manifesto de tomadas de câmera para Roblox Studio.',
-    inputSchema: {
-      type: 'object',
-      required: ['projectId'],
-      properties: {
-        projectId: { type: 'string' },
-        sequence: { type: 'string' },
-        shots: { type: 'array', items: { type: 'object' } }
-      }
-    }
-  },
+  // 7. Publicação
   {
     name: 'publish_prepare_package',
-    description: 'Prepara o pacote editorial de publicação (títulos, descrição com capítulos automáticos da timeline, tags, conceito de thumbnail, exportações) e cria uma solicitação de aprovação humana explícita.',
+    description: 'Prepara o pacote editorial de publicação do projeto (título, descrição com capítulos tirados dos marcadores da timeline, tags, conceito de thumbnail, exportações) e cria uma solicitação de aprovação humana explícita. Não envia nada: para propor o envio a uma rede use publishing action=prepare.',
     inputSchema: {
       type: 'object',
       required: ['projectId'],
@@ -1041,7 +987,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'publish_get_status',
-    description: 'Consulta o estado do pacote de publicação, métricas registradas e aprovações humanas pendentes do projeto.',
+    description: 'Consulta o estado do pacote de publicação, métricas registradas, aprovações humanas pendentes e as publicações do projeto (publishing).',
     inputSchema: {
       type: 'object',
       required: ['projectId'],
@@ -1068,6 +1014,10 @@ TOOL_DEFINITIONS.push(...require('./depth').DEPTH_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./voice').VOICE_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./workflow').WORKFLOW_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./direction').DIRECTION_TOOL_DEFINITIONS);
+// Organização pessoal: quadro kanban e roteiros (as mesmas operações das telas Quadro e Roteiros).
+TOOL_DEFINITIONS.push(...require('./organizer').ORGANIZER_TOOL_DEFINITIONS);
+// Publicação nas redes do usuário: o agente propõe, o usuário aprova na página Publicação.
+TOOL_DEFINITIONS.push(...require('./publishing').PUBLISHING_TOOL_DEFINITIONS);
 
 module.exports = {
   TOOL_DEFINITIONS

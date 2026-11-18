@@ -1,6 +1,6 @@
 'use strict';
 
-const { getToolCapabilities, storage, MOTION_TEMPLATES, robloxAdapter } = require('../core');
+const { getToolCapabilities, storage, MOTION_TEMPLATES } = require('../core');
 
 function getStudioCapabilities(forceRefresh = false) {
   const tools = getToolCapabilities(forceRefresh);
@@ -8,8 +8,9 @@ function getStudioCapabilities(forceRefresh = false) {
 
   return {
     product: 'Creative Studio MCP-First',
-    voiceStudio: { provider: 'Qwen3-TTS', optional: true, tools: ['voice_models', 'voice_library', 'voice_narration'], models: require('../core/tts-model-manager').status(), supportsScriptWithoutRecording: true },
+    voiceStudio: { provider: 'Qwen3-TTS · Chatterbox Multilingual pt-BR', providers: Object.keys(require('../core/tts-model-manager').PROVIDERS), optional: true, tools: ['voice_models', 'voice_library', 'voice_narration'], models: require('../core/tts-model-manager').status(), supportsScriptWithoutRecording: true },
     creativeEngine: require('../core/creative-engine').creativeEngine.capabilities(),
+    organizer: { tools: ['kanban_board', 'script_documents'], board: 'Quadro kanban do usuário (colunas e cartões com prazo, ligados a projetos e roteiros) e agenda por período', scripts: 'Roteiros de texto do usuário em pastas, com tempo estimado de fala, histórico e corte pelo roteiro (takes/rough-cut)', liveInInterface: true },
     architecture: '4-layer-mcp-native',
     aiIndependence: {
       internalLlmOrchestrator: false,
@@ -41,13 +42,21 @@ function getStudioCapabilities(forceRefresh = false) {
       blenderAvailable: Boolean(tools.blender.available),
       ffmpegDrawtextSubtitles: Boolean(tools.ffmpeg.filters?.drawtext && tools.ffmpeg.filters?.subtitles)
     },
-    captureAndIntegrations: {
-      obsWebsocket: tools.obs,
-      robloxDeepCoreModule: robloxAdapter.getCapabilities(),
+    integrations: {
       youtubePublishPackage: {
         supported: true,
         requiresExplicitHumanApproval: true
       }
+    },
+    publishing: {
+      tool: 'publishing',
+      networks: { youtube: 'envio pela API do YouTube com a conta do usuário (upload retomável, agendamento nativo, miniatura)', instagram: 'assistido: texto pronto e página de envio', tiktok: 'assistido: texto pronto e página de envio' },
+      agentCan: ['listar contas (sem credenciais)', 'listar exportações', 'preparar, alterar e agendar propostas', 'consultar', 'cancelar'],
+      userOnly: ['conectar e desconectar contas', 'aprovar e enviar', 'mudar a data de um vídeo já enviado'],
+      requiresExplicitHumanApproval: true,
+      credentials: 'Client ID OAuth do próprio usuário; tokens cifrados só neste computador, nunca em respostas',
+      calendar: 'publicações com data aparecem no Calendário do quadro e em kanban_board action=agenda',
+      liveInInterface: true
     },
     director: {
       workflow: ['A análise (media_analyze_project → media_get_overview)', 'B montagem (creative_plan_apply passes=["assembly"])', 'C visual (passes=["visual"])', 'D áudio (passes=["audio"])', 'E revisão (review_get_evidence + render_frame/render_preview) → correções → render_export'],

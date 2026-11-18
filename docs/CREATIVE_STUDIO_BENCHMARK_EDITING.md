@@ -44,6 +44,31 @@ Timestamps aproximados segundo quadros extraídos. A análise de movimento compa
 8. **Ritmo contextual**: inserts animados são densos, mas blocos estáveis de talking head são permitidos.
 9. **Sem legendas obrigatórias em tudo**: títulos e diagramas informativos substituem subtítulos visuais quando melhor.
 
+## Vocabulário de efeitos × mecanismo (segunda passada, 17/11/2026)
+
+Revisão quadro a quadro (folha de contato a cada 4 s + tiras de movimento dos momentos característicos). Para cada coisa que o vídeo faz, o mecanismo que hoje a produz no Studio. A coluna da direita é mecanismo: cor, fonte, texto e forma são decisão de cada peça.
+
+| Onde (referência) | O que se vê | Mecanismo no Studio |
+|---|---|---|
+| 0:24, 2:04, 3:40, 5:52, 7:44, 9:28, 11:12, 13:12 | Mapa dos capítulos como painel inclinado; a câmera viaja até o item atual, que acende; o resto sai de foco | `plane3d` + `tiltQuad` (anchor no item) + `focusBand` + `neon`; cena pronta `roadmap` como piso |
+| 0:55, 5:20, 7:12, 13:28 | Frase curta no terço inferior, sobre o apresentador, palavra a palavra, com punch-in no corte | `presenter_fx effect=keyword` (sem `dim`) |
+| 1:50–1:54, 2:24 | Apresentador escurece e desfoca; frase grande no centro; a frase troca no lugar (três tempos) | `presenter_fx effect=keyword` com `dim` e `text "a\|b\|c"`; `backdrop` em qualquer clipe |
+| em quase todo texto | A palavra entra na cor de ênfase e esfria até o branco, com halo | `drawText` `hot`/`glow`; texto nativo `kinetic.mode=heat` |
+| 2:28–2:46 | Frase digitada; câmera aproxima; o trecho variável é circulado à mão e trocado três vezes | `typed` + `scribble('ellipse')` + `strokePartial` + câmera |
+| 2:48 | Fileira de pessoas, algumas acesas, ligadas por linhas a rótulos que se alternam | ícones + `strokePartial` + `neon` |
+| 1:36, 3:00, 4:44–4:56 | Um cartão vira uma fileira; cartões acendem com brilhos; reagrupam sobre um arco | `stagger`/`springTrack` + `neon` + `sparkles` + `arcPoints` |
+| 4:48–4:56, 10:16 | Letreiro, anel segmentado e funil em néon | `neon` (texto com `core` = cor) + `arcPoints` |
+| 6:24–6:35 | Linha do tempo que cresce com pontos e rótulos; câmera acompanha | `strokePartial` + `followCamera` + `neon` |
+| 7:28, 8:20 | Centro com satélites ligados por curvas | `branchPoints`/`cubicPoints` + `strokePartial` |
+| 9:08–9:14, 12:32–12:45 | Ramos que saem de um nó e chegam retos a cada métrica/pergunta, um por vez | `branchPoints` + `drawText hot` |
+| 4:16, 13:44–13:58, 14:36–14:45 | Lista que corre; item da vez nítido, vizinhos esmaecidos | `wheel` + `track` |
+| 0:20, 0:40, 2:56, 3:08 | Artigo com trecho marcado e bordas suaves; linha da tabela destacada; medidor circulado | `highlight`, `spotlight`, `focusBand radial`, `scribble` |
+| 0:28, 0:48, 1:12, 4:36 | Anúncio real em vertical sobre fundo escuro com brilho | `deviceFrame` + `drawCover` + `softShadow`/`glow` |
+| entre estados | Sai desfocando, entra focando; sem corte seco | troca por foco (camada + `ctx.filter`) — técnica `transition.rack-focus` |
+| fundo dos inserts | Preto com grade tênue, poeira e luz colorida vindo de baixo | `gridBackdrop`, `dust`, `lightPool`, `vignette` |
+
+O que continua fora: os ícones de linha desenhados para a peça (megafone, cérebro, funil, pessoas em contorno), o mascote do capítulo 7 e a ampulheta do fim são ilustração própria da referência — o Studio dá o traço e a luz, não o desenho.
+
 ## Lacunas atuais no Creative Studio — com base nos relatórios fornecidos
 
 | Dimensão | Situação relatada | Gap a priorizar |

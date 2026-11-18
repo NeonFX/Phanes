@@ -68,7 +68,7 @@ function collect() {
         if (exists(raw)) for (const name of fs.readdirSync(raw)) {
           const owner = owners.get(name), meta = index[name];
           // A filename alone is never proof of ownership; human imports are excluded.
-          if (!owner && !(meta?.syntheticVoice?.provider === 'qwen3-tts' && meta.syntheticVoice.synthetic === true)) continue;
+          if (!owner && !(require('./tts-model-manager').PROVIDERS[meta?.syntheticVoice?.provider] && meta.syntheticVoice.synthetic === true)) continue;
           if (!/^tts-[\w-]+\.wav$/.test(name)) continue;
           const file = path.join(raw, name), s = stat(file), id = digest([base, name]);
           const a = { id, projectId: pid, mediaName: name, kind: owner?.kind || 'generated-orphan', narrationId: owner?.g.id || meta?.syntheticVoice?.narrationId, modelId: owner?.g.config.modelId || meta?.syntheticVoice?.modelId, voiceId: owner?.g.config.voiceId || meta?.syntheticVoice?.voiceId, duration: owner?.result.duration ?? meta?.duration, createdAt: owner?.g.createdAt || new Date(s.mtimeMs).toISOString(), bytes: s.size, file, stat: s, project: p, owner: owner?.g.key, fingerprint: owner?.result.fingerprint, sha256: owner?.result.sha256 || meta?.sha256, usages: [] };
@@ -202,7 +202,7 @@ async function restore(projectId, id) {
       delete n.removedAt; atomicWriteJsonSync(target, n);
     } catch (e) { for (const name of moved.reverse()) fs.renameSync(path.join(paths.raw, name), path.join(dir, 'raw', name)); throw e; }
     fs.unlinkSync(recordFile); fs.rmdirSync(path.join(dir, 'raw')); fs.rmdirSync(dir);
-    await mediaService.listMedia(projectId); const idx = mediaService.loadIndex(projectId); for (const name of names) if (idx[name]) idx[name].syntheticVoice = { provider: 'qwen3-tts', synthetic: true, modelId: n.config.modelId, narrationId: n.id }; mediaService.saveIndex(projectId, idx);
+    await mediaService.listMedia(projectId); const idx = mediaService.loadIndex(projectId); for (const name of names) if (idx[name]) idx[name].syntheticVoice = { provider: require('./tts-model-manager').providerOf(n.config.modelId).id, synthetic: true, modelId: n.config.modelId, narrationId: n.id }; mediaService.saveIndex(projectId, idx);
     return { ok: true, narrationId: id };
   } finally { release(); }
 }

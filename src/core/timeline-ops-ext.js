@@ -85,6 +85,7 @@ function normKinetic(input, prev = {}) {
   if (Number.isFinite(+src.inactiveOpacity)) out.inactiveOpacity = clamp(+src.inactiveOpacity, 0, 1);
   if (Number.isFinite(+src.emphasisScale)) out.emphasisScale = clamp(+src.emphasisScale, 0.6, 1.6);
   if (Number.isFinite(+src.lead)) out.lead = clamp(+src.lead, 0, 0.3);
+  if (Number.isFinite(+src.cool)) out.cool = clamp(+src.cool, 0.05, 2);
   if (src.emphasisFont) out.emphasisFont = String(src.emphasisFont).replace(/["';<>]/g, '').slice(0, 60);
   return out;
 }
@@ -232,6 +233,16 @@ function ensureTrack(timeline, type, preferredId, name) {
 }
 
 /** Aplica um patch de propriedades normalizadas em um clipe. */
+/** Fundo de destaque de um clipe de sobreposição: escurece/desfoca/dessatura o que está abaixo dele (compositor.drawBackdrop). */
+function normBackdrop(v) {
+  if (!v || typeof v !== 'object') return null;
+  const out = { dim: clamp(fin(v.dim, 0.6), 0, 1), blur: clamp(fin(v.blur, 0.4), 0, 1), desaturate: clamp(fin(v.desaturate, 0.3), 0, 1), fadeIn: clamp(fin(v.fadeIn, 0.3), 0, 5), fadeOut: clamp(fin(v.fadeOut, 0.3), 0, 5) };
+  const tint = color(v.tint, null), glow = color(v.glow, null);
+  if (tint) out.tint = tint;
+  if (glow) out.glow = glow;
+  return out;
+}
+
 function applyClipPatch(clip, p = {}) {
   const changed = [];
   const mark = k => changed.push(k);
@@ -308,6 +319,7 @@ function applyClipPatch(clip, p = {}) {
   if (p.groupId !== undefined) { clip.groupId = p.groupId ? safeId(String(p.groupId)) : null; mark('groupId'); }
   if (p.depth !== undefined) { if (p.depth === null) delete clip.depth; else clip.depth = clamp(fin(p.depth), -10, 10); mark('depth'); }
   if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
+  if (p.backdrop !== undefined) { const bd = normBackdrop(p.backdrop); if (bd) clip.backdrop = bd; else delete clip.backdrop; mark('backdrop'); }
   if (p.subject !== undefined) {
     if (p.subject === null) delete clip.subject;
     else { const m = normMeta(p.subject, 1200); if (!m?.sourceClipId) throw new Error('subject.sourceClipId é obrigatório'); clip.subject = m; }
@@ -521,6 +533,7 @@ function executeExtendedOperation(engine, timeline, op) {
       if (words) clip.words = words;
       if (op.pass) clip.pass = String(op.pass).slice(0, 20);
       if (op.transform) applyClipPatch(clip, { transform: op.transform });
+      if (op.backdrop) applyClipPatch(clip, { backdrop: op.backdrop });
       timeline.clips.push(clip);
       return `Texto "${clip.label}" (${clip.id}) adicionado em ${clip.start}s na faixa ${track.id}`;
     }

@@ -10,7 +10,7 @@
  *     ffmpeg/ffmpeg.exe, ffprobe.exe, LICENSE-FFMPEG.txt
  *     python/python.exe, pythonw.exe, python3.dll, python312.dll, vcruntime140*.dll,
  *            DLLs/, Lib/, Lib/site-packages/, python312._pth, LICENSE-PYTHON.txt
- *     backend/server.js, transcribe_json.py, index.html, studio-ui.js,
+ *     backend/server.js, transcribe_json.py,
  *             package.json, package-lock.json, src/, web/, node_modules/
  *     manifest.json
  */
@@ -344,7 +344,7 @@ async function stagePython(pythonBase, venvSitePackages, destPythonDir) {
     if (path.dirname(srcPath) === venvSitePackages) {
       // Qwen/PyTorch are optional user data. Never ship them even if a developer
       // accidentally installed them in the Whisper environment.
-      if (/^(torch|torchaudio|torchvision|qwen_tts|transformers|accelerate|gradio|gradio_client|safetensors|triton)([-_.]|$)/i.test(lower)) return false;
+      if (/^(torch|torchaudio|torchvision|qwen_tts|chatterbox|chatterbox_tts|s3tokenizer|perth|diffusers|transformers|accelerate|gradio|gradio_client|safetensors|triton)([-_.]|$)/i.test(lower)) return false;
       if (
         lower === 'cv2' ||
         lower.startsWith('opencv_python') ||
@@ -384,8 +384,6 @@ async function stageBackend(destBackendDir) {
     'server.js',
     'transcribe_json.py',
     'transcribe.py',
-    'index.html',
-    'studio-ui.js',
     'package.json',
     'package-lock.json',
     'THIRD_PARTY_NOTICES.md'
@@ -560,8 +558,6 @@ async function buildManifest(runtimeDir, pkg, versions) {
     'python/python312._pth',
     'backend/server.js',
     'backend/transcribe_json.py',
-    'backend/index.html',
-    'backend/studio-ui.js',
     'backend/package.json',
     'backend/src/mcp/stdio.js',
     'backend/src/vendor/professional/manifest.json',

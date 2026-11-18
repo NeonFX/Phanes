@@ -42,6 +42,26 @@ async function main(requestFile) {
       ['runtime/hyperframes-path-traveler.js', { path: path.join(__dirname, '../vendor/professional/hyperframes-path-traveler.js'), mime: 'text/javascript' }]
     ]);
     for (const f of req.assets) files.set(`assets/${f.id}`, { path: f.path, mime: f.mime });
+    // Árvores somente-leitura servidas por prefixo: addons oficiais do Three.js (loaders, ambientes, pós-processamento)
+    // e a biblioteca visual embutida (modelos/HDRIs/ilustrações CC0). Sem "..", só extensões conhecidas.
+    const TREES = [
+      ['runtime/three-addons/', path.join(path.dirname(require.resolve('three')), '../examples/jsm'), { '.js': 'text/javascript' }],
+      ['library/', path.join(__dirname, '../assets/visual-library'), { '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream', '.hdr': 'application/octet-stream', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.json': 'application/json' }]
+    ];
+    const resolveFile = raw => {
+      let rel; try { rel = decodeURIComponent(String(raw || '').split(/[?#]/)[0]); } catch { return null; }
+      if (files.has(rel)) return files.get(rel);
+      for (const [prefix, root, mimes] of TREES) {
+        if (!rel.startsWith(prefix)) continue;
+        const sub = rel.slice(prefix.length);
+        if (!sub || sub.includes(String.fromCharCode(0)) || sub.split(/[\\/]/).some(p => p === '..' || p === '')) return null;
+        const full = path.resolve(root, sub), mime = mimes[path.extname(full).toLowerCase()];
+        if (!mime || !full.startsWith(path.resolve(root) + path.sep)) return null;
+        try { if (!fs.statSync(full).isFile()) return null; } catch { return null; }
+        return { path: full, mime };
+      }
+      return null;
+    };
     for (const name of ['Inter-400', 'Inter-700', 'Inter-800', 'Inter-900', 'EBGaramond-400', 'EBGaramond-700', 'JetBrainsMono-400']) files.set(`assets/${name}.woff2`, { path: path.join(__dirname, '../assets/fonts', `${name}.woff2`), mime: 'font/woff2' });
     let host, html;
     server = http.createServer((r, s) => {
@@ -52,11 +72,11 @@ async function main(requestFile) {
       if (relative === 'host') { s.setHeader('Content-Type', 'text/html; charset=utf-8'); s.end(`<style>html,body{margin:0;background:transparent;overflow:hidden}iframe{border:0;width:100vw;height:100vh}</style><iframe sandbox="allow-scripts" src="${host}/composition"></iframe>`); return; }
       if (relative === 'composition') {
         s.setHeader('Content-Type', 'text/html; charset=utf-8');
-        s.setHeader('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}' ${host}/runtime/; style-src 'unsafe-inline'; img-src data: ${host}/assets/; font-src ${host}/assets/; media-src ${host}/assets/; connect-src 'none'; worker-src 'none'; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'`);
+        s.setHeader('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src 'nonce-${nonce}' ${host}/runtime/; style-src 'unsafe-inline'; img-src data: blob: ${host}/assets/ ${host}/library/; font-src ${host}/assets/; media-src ${host}/assets/; connect-src data: blob: ${host}/assets/ ${host}/library/; worker-src 'none'; frame-src about:; object-src 'none'; base-uri 'none'; form-action 'none'`);
         s.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), usb=(), serial=(), clipboard-read=(), clipboard-write=()');
         s.end(html); return;
       }
-      const file = files.get(relative);
+      const file = resolveFile(relative);
       if (!file) { s.writeHead(404); s.end(); return; }
       s.setHeader('Content-Type', file.mime);
       // Range (206) para mídia: sem isso o Chromium rebaixa o arquivo inteiro a cada seek de <video>.
@@ -91,7 +111,7 @@ async function main(requestFile) {
     page.on('request', r => {
       const url = r.url();
       if (url === `${new URL(host).origin}/favicon.ico`) { r.respond({ status: 204 }).catch(() => {}); return; }
-      if (url === `${host}/host` || url === `${host}/composition` || (url.startsWith(`${host}/`) && files.has(url.slice(host.length + 1))) || url.startsWith('data:image/')) r.continue().catch(() => {});
+      if (url === `${host}/host` || url === `${host}/composition` || (url.startsWith(`${host}/`) && resolveFile(url.slice(host.length + 1))) || url.startsWith('data:') || url.startsWith('blob:')) r.continue().catch(() => {});
       else { if (diagnostics.deniedRequests.length < 30) diagnostics.deniedRequests.push(url.slice(0, 180)); r.abort().catch(() => {}); }
     });
     page.on('pageerror', e => { if (diagnostics.errors.length < 30) diagnostics.errors.push(e.message); });
@@ -296,7 +316,8 @@ async function main(requestFile) {
       return out;
     };
     progress('determinism', 0, 0, true);
-    const samples = [...new Set([req.start, (req.start + req.end) / 2, Math.max(req.start, req.end - 1 / req.spec.fps)])];
+    // look: instantes pedidos pelo agente (iteração visual rápida); senão início/meio/fim
+    const samples = Array.isArray(req.times) && req.times.length ? [...new Set(req.times.map(Number).filter(t => Number.isFinite(t) && t >= 0 && t <= req.spec.duration))] : [...new Set([req.start, (req.start + req.end) / 2, Math.max(req.start, req.end - 1 / req.spec.fps)])];
     const baseline = [];
     for (let i = 0; i < samples.length; i++) {
       const png = await renderAt(samples[i]); baseline.push(sha(png));
@@ -305,6 +326,7 @@ async function main(requestFile) {
     }
     // Reverse order detects state accumulation, not just a stable first frame.
     for (let i = samples.length - 1; i >= 0; i--) {
+      if (req.times && i !== 0 && i !== samples.length - 1) continue;
       const again = await renderAt(samples[i]);
       if (sha(again) === baseline[i]) continue;
       // Chromium rasteriza texto/curvas com ruído de ±1 em poucos pixels entre capturas idênticas.

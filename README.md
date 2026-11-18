@@ -2,7 +2,7 @@
 
 Plataforma local de criação, edição multicamadas, motion graphics 2D/3D, mixagem de áudio, QA técnico e gerenciamento audiovisual com um **Servidor MCP Universal nativo (`stdio` e `Streamable HTTP`)**.
 
-O **Creative Studio** funciona para produções gerais de YouTube, documentários, tutoriais técnicos, trailers cinematográficos, reels/shorts e inclui o **DeepCore** como workspace especializado de produção para jogos/Roblox Studio.
+O **Creative Studio** funciona para produções gerais de YouTube, documentários, tutoriais técnicos, trailers cinematográficos, reels/shorts, e traz a organização do criador (quadro kanban com calendário e roteiros com corte pelo roteiro) no mesmo programa.
 
 > **Arquitetura MCP-First (Independente de Provedor de IA):** O Creative Studio **não** executa `codex`, `claude` ou LLMs internos. Em vez disso, expõe todas as suas capacidades audiovisuais pelo protocolo oficial **Model Context Protocol (`@modelcontextprotocol/sdk`)**, permitindo que qualquer agente ou cliente MCP externo (Claude Desktop, Codex, Cursor, Antigravity/Gemini ou clientes MCP customizados) inspecione mídias, transcreva e detecte cenas/silêncios, edite a timeline multicamadas, gere composições 2D/3D, aplique ducking de áudio, renderize MP4 e execute QA técnico.
 
@@ -74,7 +74,8 @@ Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão
 
 1. **`Creative Studio Core` (`src/core/`)**
    - Persistência atômica multi-processo (`workspace/db/studio-state.json` no modo repositório ou `%LOCALAPPDATA%\CreativeStudio` no modo Desktop, usando `atomicWriteFileSync`/`atomicWriteJsonSync` com `.bak`) com sincronização automática entre processos `stdio` e `HTTP` e limpeza automática no startup de jobs órfãos (`running`/`queued` marcados como `'interrupted'`).
-   - Múltiplos Workspaces (`DeepCore · Roblox & Game Trailers`, `YouTube & Documentários`, `Shorts, Reels & Clips`).
+   - Múltiplos workspaces e projetos.
+   - **Organização (`organizer.js`, `script-takes.js`)**: quadro kanban com prazos e agenda, roteiros em pastas com histórico de versões e o casamento roteiro × gravação (tomadas, falas que faltam, corte bruto).
    - **Motor de Timeline Canônico (`timeline-engine.js`, `timeline-ops-ext.js`)**: 7 trilhas (`ov1`, `cap1`, `v2`, `v1`, `a1`, `a2`, `a3`), controle de concorrência otimista (`expectedRevision` / HTTP `409 REVISION_CONFLICT`), snapshots de revisão, diff estrutural, rollback instantâneo e auto-recuperação em falha de leitura.
    - **Backups, Snapshots e Recuperação (`backup-recovery-service.js`, `storage.js`)**: snapshots completos (`manual`, `auto`, `pre-restore`, `pre-import`, `pre-relink`), espelho fora da pasta do projeto, backup automático de projetos excluídos e recuperação de `timeline.json` corrompido via `.bak`, revisões ou snapshots.
    - **Portabilidade & Migração (`project-package-service.js`, `migration-service.js`)**: exportação/importação `.zip` nos modos completo e leve com sanitização de caminhos/segredos, proteção contra ZIP malicioso e reconexão inteligente de mídias ausentes por SHA-256 / nome+tamanho.
@@ -86,20 +87,84 @@ Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão
    - **Inteligência de Mídia (`media-intelligence-service.js`)**: análise assíncrona com cache por arquivo e índice persistente de segmentos (cenas, fala, pausas, eventos de áudio e vídeo), com anotações feitas pelo agente.
    - **Produção por Agente (`creative-plan-service.js`, `production-service.js`)**: plano criativo persistente, validado contra o material real e aplicado à timeline em uma transação; estado de produção consultável/retomável e **limite de ciclos de revisão (`maxReviewCycles`) imposto no servidor** (`REVIEW_CYCLE_LIMIT_REACHED`, HTTP `409`).
 
-2. **`Creative Studio Web` (`index.html`, `studio-ui.js`, `web/editor/`)**
-   - Preserva integralmente o organizador editorial, pipeline Kanban, roteiro por cenas, biblioteca e métricas.
+2. **`Creative Studio Web` (`web/editor/`, `frontend/editor/`)**
+   - Uma interface só, servida em `/editor` (a raiz `/` redireciona para ela): **Projetos**, **Quadro**, **Roteiros**, **Publicação**, **Agente**, **Modelos**, **Armazenamento** e **Sistema**, mais o editor de cada projeto. Módulos ES em `web/editor/js/` e ilhas React compiladas de `frontend/editor/` para `web/editor/app/` (`npm run ui:build`).
+   - **Organização (`organizer.js`)**: quadro kanban com visão de **Calendário**, e roteiros de texto em pastas com briefing, histórico de versões e teleprompter. Tudo gravado pelo programa em `organizer/` no armazenamento local — sem dados de exemplo no código — e exposto aos agentes pelo MCP (`kanban_board`, `script_documents`). Veja [Organização: Quadro, Calendário e Roteiros](#organização-quadro-calendário-e-roteiros).
    - **Estação de Edição NLE (`Editor NLE & MCP`)**: ações rápidas de projeto (Novo, Fixar/Desafixar, Renomear `PATCH /api/projects/:id`, Duplicar, Arquivar e Excluir com backup), cabeçalho de diagnóstico completo (`FFmpeg`, `NVENC`, filtros `drawtext`/`subtitles`, `Faster-Whisper`, `HyperFrames` e transportes MCP `HTTP`/`stdio`), biblioteca de mídia com upload e análise com 1 clique, monitor de vídeo sincronizado, inspetor e **Timeline Multicamadas interativa**.
    - **Editor de Vídeo Dedicado (`/editor`)**: Gerenciador de Projetos com fixados, busca, ordenação, miniaturas e badges de integridade, modais de histórico/snapshots, reconexão de mídias ausentes, importação/exportação `.zip` e gerenciamento de armazenamento; no canvas/timeline, edição direta de vértices de máscara poligonal, curva de speed ramp interativa arrastável, copiar/colar keyframes (`Ctrl+Alt+C`/`Ctrl+Alt+V`), zoom do canvas, aba Motion 2D/3D na biblioteca, autosave com flush automático, sincronização em conflito de revisão (`409`) e restauração de snapshots no inspetor.
-   - **Painel de Conexões & Operações MCP**: exibe os snippets prontos para conectar qualquer cliente MCP (`stdio` e `Streamable HTTP`), catálogo das 126 tools, histórico de auditoria em tempo real e aprovações humanas pendentes.
+   - **Painel de Conexões & Operações MCP**: exibe os snippets prontos para conectar qualquer cliente MCP (`stdio` e `Streamable HTTP`), catálogo das 149 tools, histórico de auditoria em tempo real e aprovações humanas pendentes.
 
 3. **`Creative Studio MCP Server` (`src/mcp/`)**
    - Implementado com `@modelcontextprotocol/sdk`:
-     - **126 Tools** (Workspaces/Projetos, Portabilidade/Snapshots/Integridade, Mídia/Inteligência/Relink, Armazenamento, Plano Criativo/Produção, Timeline/Revisões, Motion 2D/3D, Áudio/Mixagem, Render/Revisão e Captura/Publicação).
+     - **149 Tools** (Workspaces/Projetos, Organização do usuário (quadro e roteiros), Portabilidade/Snapshots/Integridade, Mídia/Inteligência/Relink, Armazenamento, Plano Criativo/Produção, Timeline/Revisões, Motion 2D/3D, Áudio/Mixagem, Render/Revisão e Publicação).
      - **Resources (`studio://...`)** para leitura direta de projetos, timelines, revisões, relatórios de QA e capacidades.
      - **Prompts MCP reutilizáveis** (`autonomous-video-production`, `youtube-narrative-edit`, `cinematic-trailer-cut`, `contextual-selection-edit`).
 
 4. **`Creative Studio Integrations` (`src/integrations/`)**
-   - Adaptadores desacoplados para `FFmpeg`/`FFprobe`, `HyperFrames`, `OBS Studio` (`obs-websocket`), `Roblox Studio / DeepCore` (`CinematicDirector.luau` + manifesto de shots) e pacotes de publicação com aprovação humana obrigatória.
+   - Adaptadores desacoplados para `FFmpeg`/`FFprobe`, `HyperFrames`, OpenTimelineIO (`otio-adapter.js`) e pacotes de publicação (`publish-adapter.js`).
+
+---
+
+## Organização: Quadro, Calendário e Roteiros
+
+A parte de organização pessoal usa as **mesmas operações** na tela e no MCP (`POST /api/organizer` chama `kanban_board` e `script_documents`), então o que o agente muda aparece na interface em poucos segundos, com um aviso de quem mudou.
+
+### Quadro (`#/board`)
+- Colunas e cartões livres (título, anotações, etiquetas, prazo, lista de tarefas, roteiro e vídeo ligados). Arrastar com o ponteiro funciona igual no navegador e na janela do app; `Alt + setas` move pelo teclado.
+- **Etapa final:** uma coluna pode ser marcada como etapa final (menu da coluna). Cartões nela contam como concluídos: prazo passado deixa de ser "atrasado".
+- **Calendário:** a mesma lista de cartões no dia do prazo. Arrastar para outro dia remarca; parar sobre as setas troca o mês sem soltar; soltar em "Sem data" tira o prazo; `+` ou duplo clique no dia cria um cartão já com a data; `Alt + setas` muda o dia (±1) ou a semana (±7). Busca e filtros por etiqueta valem nas duas visões.
+- **MCP `kanban_board`:** `get`, `agenda` (cartões por período, atrasados e sem data — "o que tenho para esta semana?"), `add-card`, `update-card`, `move-card`, `archive-card`, `delete-card`, `add-column`, `rename-column`, `update-column` (`done`), `move-column`, `delete-column`.
+
+### Roteiros (`#/scripts`)
+- Texto simples com salvamento automático: `# Título` abre uma seção e `[marcação]` indica cena/corte que não é falada. O tempo de fala (≈150 palavras/min) aparece por roteiro e por seção, contra a meta de duração.
+- **Pastas** (uma série, um canal, um cliente) com **briefing** e meta padrão que o agente recebe ao ler um roteiro da pasta; fixar, mover, importar `.md`/`.txt` (arquivo ou arrastando), lixeira com restauração.
+- **Histórico:** toda troca de texto guarda a versão anterior (inclusive quando um agente edita); dá para comparar e restaurar. Edições simultâneas viram conflito visível, nunca sobrescrita silenciosa.
+- **Teleprompter** com velocidade e espelhamento, e **Criar vídeo**: abre um projeto ligado ao roteiro, com um marcador de capítulo por seção no tempo estimado de fala.
+- **MCP `script_documents`:** `list`, `get`, `create`, `update`, `append`, `delete`, `restore`, pastas (`folders`, `create-folder`, `update-folder`, `delete-folder`), histórico (`versions`, `version`, `restore-version`), `start-video`, `takes` e `rough-cut`.
+
+### Corte pelo roteiro
+Para quem grava a si mesmo lendo o roteiro (errando, repetindo, improvisando). `src/core/script-takes.js` casa a transcrição local das gravações com o texto, fala por fala:
+- todas as **tomadas** de cada fala com nota 0–1, a escolhida (`prefer: "last"` = a última boa; `"best"` = a de maior nota), o que **falta gravar**, o que ficou **incompleto** e o que foi dito **fora do roteiro**;
+- tolerante ao que o reconhecimento de fala faz de verdade: palavras coladas ou partidas, números por extenso × dígitos (pt/en, 0–9999), pequenas trocas de letra;
+- `rough-cut` monta a timeline na ordem do texto (um clipe por trecho, corte no silêncio, marcador de capítulo por seção; áudio puro vai para `a1`), com `dryRun` para só ver o plano.
+
+No editor, a aba **Roteiro** da biblioteca mostra o roteiro ligado ao vídeo, quantas falas já foram gravadas, as tomadas de cada uma (clique insere a tomada na agulha) e o botão **Montar corte** (um `Ctrl+Z` desfaz). Tudo roda no computador: sem créditos, sem minutos contados e sem nuvem.
+
+Verificação: `npm run organizer:verify` (15 verificações) e `npm run script-takes:verify` (13 verificações), em armazenamento temporário.
+
+Limites conhecidos: o corte pelo roteiro foi provado com fala sintetizada e Whisper `small`, não com uma gravação humana longa; números por extenso só em português e inglês.
+
+---
+
+## Publicação: contas, agendamento e Calendário
+
+A página **Publicação** (`#/publish`) liga a conta do usuário às redes e envia o vídeo exportado, na hora ou com data marcada. Não há provedor pago nem serviço intermediário: o programa fala direto com a API da rede, com as credenciais do próprio usuário, e tudo fica neste computador.
+
+### Como funciona
+- **Contas.** No YouTube o programa envia pela API (YouTube Data API v3). O usuário cria o próprio cliente OAuth no Google Cloud (tipo "App para computador") e cola o **Client ID** e a **chave do cliente** no diálogo **Conectar**; a autorização acontece no navegador do sistema (retorno em `127.0.0.1` + PKCE). O "?" do diálogo traz os passos. Nenhuma credencial vem no repositório.
+- **Cofre local.** Tokens, chave do cliente e a sessão de envio em andamento ficam em arquivos cifrados (AES-256-GCM) com a chave mestra protegida pelo Windows (DPAPI, usuário atual), em `secrets/publishing` na pasta de dados do programa — fora dos projetos, dos pacotes `.zip`, dos logs e das respostas do MCP. **Desconectar** revoga o acesso na rede e apaga os tokens; **Esquecer** (no diálogo Conectar, sem conta ligada) apaga também o Client ID e a chave.
+- **Publicar.** O diálogo **Publicar** abre pela página, pelo menu do projeto, pela janela de exportação ou pelo cartão do quadro. Ele já traz a exportação mais recente, o título do projeto e a data do cartão como sugestão; valida os limites da rede (título, descrição, tags, tamanho) antes de enviar. O botão principal diz exatamente o que vai acontecer ("Agendar para 23 de nov, 18:00", "Enviar como não listado").
+- **Agendar.** Com data, o vídeo sobe **privado** com `publishAt` e a própria rede publica na hora marcada (o computador não precisa estar ligado). Dá para mudar a data ou cancelar o agendamento daqui (o vídeo fica privado, nada é apagado) quando a conta foi conectada com a permissão de gerenciar.
+- **Envio retomável.** O upload vai em blocos; queda de rede, programa fechado ou cota esgotada não perdem o que já subiu — "Retomar" continua do ponto em que parou. Os erros dizem o motivo e o que fazer (cota diária e hora em que zera, limite do canal, conexão expirada, título recusado pela rede).
+- **Estados:** rascunho, aguardando aprovação, pronta (assistida), enviando, agendada, publicada, falhou, cancelada.
+- **Calendário.** Cada publicação com data aparece no Calendário do Quadro, junto do cartão ligado a ela; o cartão ganha a seção **Publicação**.
+- **Modo assistido (Instagram, TikTok, ou YouTube sem conta).** O programa prepara a legenda e as hashtags para copiar, abre a página de envio da rede e o usuário posta; depois marca como publicada (com o link, se quiser).
+
+### Aprovação humana
+Um agente **prepara e propõe**; quem envia é o usuário. A ferramenta MCP `publishing` não tem ação de aprovar, conectar, desconectar ou marcar como publicada, e tudo que um agente cria ou altera fica "aguardando aprovação" — a barra lateral acende um ponto e a página mostra **Revisar**. A aprovação vale para o conteúdo que estava na tela (impressão digital da publicação): se algo mudar por fora, ela é recusada e a tela recarrega.
+
+Limite honesto: essa trava vale para o MCP. A API HTTP local (`/api/publishing`) é a da própria interface e só valida origem e host; um programa local que a chame diretamente passa como o usuário.
+
+### MCP `publishing`
+`accounts` (redes e contas, sem credenciais), `sources` (exportações prontas), `prepare`, `update`, `schedule`, `list`, `status` (`refresh=true` consulta a rede) e `cancel` (`confirm=true` para envio em andamento ou vídeo já agendado). `publish_prepare_package` continua gerando o pacote de metadados do projeto e `kanban_board` `agenda` inclui as publicações do período.
+
+### Outras redes
+`src/core/publishing.js` cuida de estado, aprovação, cofre e Calendário; cada rede é um provedor com a mesma interface (`publishing-youtube.js` pela API, `publishing-assisted.js` para as assistidas). Uma rede nova entra como mais um provedor, sem mexer na interface.
+
+### Verificação e limites
+`npm run publishing:verify` roda 26 verificações contra um servidor falso do Google em armazenamento temporário (OAuth com PKCE, envio em blocos com queda e retomada, agendamento, cota, aprovação, modo assistido, cancelamento, desconexão e ausência de segredos em respostas, estado e logs). A interface foi conferida no executável em perfil isolado, contra o mesmo servidor falso.
+
+**Não foi testado com conta real.** Dependem do usuário e do Google: o projeto no Google Cloud com a YouTube Data API v3 ativada, a tela de consentimento e o cliente OAuth; em modo "Teste" a autorização expira em 7 dias; a cota diária de envios e a auditoria da API para vídeos públicos de projetos não verificados precisam ser conferidas na conta de verdade. Instagram e TikTok ficam no modo assistido (as APIs de publicação deles exigem aprovação do aplicativo pela rede).
 
 ---
 

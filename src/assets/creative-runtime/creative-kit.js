@@ -484,8 +484,10 @@ function fillTracked(ctx, s, x, y, tr) { if (!tr) { ctx.fillText(s, x, y); retur
  * mask: true recorta cada palavra na própria linha (a palavra "sobe de trás da linha").
  * style(word, k, t) pode devolver { color, opacity, scale, y } por palavra (ênfase, palavra ativa).
  * out: 0..1 saída global. Devolve as caixas de cada palavra (para sublinhados, setas, conectores).
+ * hot: { color, cool (s, padrão .45), delay (s) } — a palavra ENTRA nessa cor e esfria até `color`: o olho vai para a
+ *      palavra que acabou de ser dita sem precisar de caixa nem sublinhado. glow: { color, blur } = halo de luz (fundo escuro).
  */
-export function drawText(ctx, L, t, { x = 0, y = 0, unit = 'word', at = 0, stagger: st = .06, times = null, dur = .5, e = 'outCubic', from = { y: .6, opacity: 0 }, mask = false, color = '#fff', style = null, out = 0 } = {}) {
+export function drawText(ctx, L, t, { x = 0, y = 0, unit = 'word', at = 0, stagger: st = .06, times = null, dur = .5, e = 'outCubic', from = { y: .6, opacity: 0 }, mask = false, color = '#fff', style = null, out = 0, hot = null, glow: halo = null } = {}) {
   ctx.save(); ctx.font = L.font; ctx.textBaseline = 'alphabetic';
   const boxes = [], base = L.size * .8, o = 1 - clamp(out);
   for (const w of L.words) {
@@ -497,7 +499,9 @@ export function drawText(ctx, L, t, { x = 0, y = 0, unit = 'word', at = 0, stagg
     if (op <= .002) continue;
     ctx.save();
     if (mask) { ctx.beginPath(); ctx.rect(wx - L.size * .3, wy - L.size * .05, w.w + L.size * .6, L.lineHeight + L.size * .05); ctx.clip(); }
-    ctx.globalAlpha = op; ctx.fillStyle = extra.color || color;
+    const heat = hot && !extra.color ? 1 - win(t, t0 + (hot.delay ?? dur * .5), hot.cool ?? .45, 'inOutQuad') : 0;
+    ctx.globalAlpha = op; ctx.fillStyle = extra.color || (heat > .002 ? mixColor(color, hot.color, heat) : color);
+    if (halo) { ctx.shadowColor = heat > .5 && hot ? hot.color : halo.color || color; ctx.shadowBlur = halo.blur ?? L.size * .3; }
     const cx = wx + w.w / 2, cy = wy + base * .65;
     ctx.translate(cx + (1 - k0) * fx, cy + (1 - k0) * fy + (extra.y || 0)); ctx.rotate((1 - k0) * (from.rotate || 0) * Math.PI / 180); ctx.scale(sc, sc); ctx.translate(-cx, -cy);
     if (from.blur && k0 < .999) ctx.filter = `blur(${((1 - k0) * from.blur).toFixed(2)}px)`;
@@ -909,4 +913,215 @@ export function shutter(ctx, t, draw, { samples = 5, fps = 30, angle = 180, trav
     buf.acc.globalCompositeOperation = 'lighter'; buf.acc.globalAlpha = 1 / samples; buf.acc.drawImage(buf.one.canvas, 0, 0);
   }
   ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(buf.acc.canvas, 0, 0); ctx.restore();
+}
+
+/* =====================================================================================================
+ * Creative Kit 4 — vocabulário de explicação em fundo escuro (17/11/2026): néon, palavra que entra
+ * "quente" e esfria, traço à mão, ramos curvos, arcos, lista em roda, painel em perspectiva com foco
+ * seletivo, poeira, grade e brilhos. Mecanismos, não cenas: cor, forma, texto e ritmo são da peça.
+ * ===================================================================================================== */
+
+/* ---- cor ---- */
+function parseColor(c) {
+  if (Array.isArray(c)) return [c[0], c[1], c[2], c[3] ?? 1];
+  const s = String(c).trim(), hex = s.match(/^#([0-9a-f]{3,8})$/i);
+  if (hex) {
+    let h = hex[1]; if (h.length <= 4) h = [...h].map(x => x + x).join('');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), h.length >= 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1];
+  }
+  const n = (s.match(/[0-9.]+/g) || []).map(Number);
+  return [n[0] ?? 255, n[1] ?? 255, n[2] ?? 255, n[3] ?? 1];
+}
+/** mistura duas cores (#hex, rgb(), rgba() ou [r,g,b,a]) → 'rgba(...)'; k = 0 devolve a, k = 1 devolve b */
+export function mixColor(a, b, k) { const A = parseColor(a), B = parseColor(b), u = clamp(k); return `rgba(${Math.round(lerp(A[0], B[0], u))},${Math.round(lerp(A[1], B[1], u))},${Math.round(lerp(A[2], B[2], u))},${lerp(A[3], B[3], u).toFixed(3)})`; }
+/** mesma cor com outra opacidade */
+export const withAlpha = (c, a) => { const C = parseColor(c); return `rgba(${C[0]},${C[1]},${C[2]},${clamp(a).toFixed(3)})`; };
+
+/* ---- luz ---- */
+/**
+ * Néon: desenha draw(ctx) em camadas — halo largo, halo curto e núcleo claro. draw só traça ou escreve
+ * (stroke(), fill(), fillText…) SEM definir cor: strokeStyle e fillStyle vêm daqui.
+ * color = cor da luz; core = cor do núcleo (padrão: quase branco; passe a própria cor para um letreiro colorido);
+ * glow = raio do halo (px); strength 0..1 = acendimento (anime para ligar/desligar); width = lineWidth.
+ * Só faz sentido sobre fundo escuro. Um matiz de néon por estado: vários competindo viram ruído.
+ */
+export function neon(ctx, draw, { color = '#ff2d3d', core = null, glow: g = 28, strength = 1, width = null } = {}) {
+  const s = clamp(strength); if (s <= 0) return;
+  const c = core || mixColor(color, '#ffffff', .8);
+  ctx.save(); if (width != null) ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const [blur, a] of [[g * 2.2, .5], [g, .75], [g * .35, .9]]) {
+    ctx.save(); ctx.globalAlpha *= a * s; ctx.shadowColor = color; ctx.shadowBlur = blur; ctx.strokeStyle = color; ctx.fillStyle = color; draw(ctx); ctx.restore();
+  }
+  ctx.globalAlpha *= s; ctx.strokeStyle = c; ctx.fillStyle = c; draw(ctx);
+  ctx.restore();
+}
+/** estrela de 4 pontas (brilho): k 0→1 = nasce, cresce e some; r = raio */
+export function sparkle(ctx, x, y, r, k = .5, { color = '#fff', rot = 0 } = {}) {
+  const s = Math.sin(Math.PI * clamp(k)); if (s <= .001) return;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot); ctx.scale(s, s); ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(0, -r);
+  for (let i = 1; i <= 4; i++) { const a = i * Math.PI / 2 - Math.PI / 2; ctx.quadraticCurveTo(0, 0, Math.cos(a) * r, Math.sin(a) * r); }
+  ctx.fill(); ctx.restore();
+}
+/** brilhos que nascem e somem dentro de uma caixa [x,y,w,h] (cartão que acende, item escolhido). amount 0..1 liga/desliga */
+export function sparkles(ctx, [x, y, w, h], t, { count = 12, seed = 5, size = [8, 22], life = .7, color = '#fff', amount = 1 } = {}) {
+  if (amount <= 0) return;
+  for (let i = 0; i < count; i++) {
+    const ph = (i * .6180339) % 1, u = t / life + ph, cyc = Math.floor(u), r = rng(seed * 131 + i * 17 + cyc * 7);
+    if (r() > amount) continue;
+    sparkle(ctx, x + r() * w, y + r() * h, lerp(size[0], size[1], r()), u - cyc, { color, rot: (r() - .5) * .5 });
+  }
+}
+/** poeira/bokeh determinístico que deriva devagar: dá profundidade ao fundo escuro sem competir com o conteúdo */
+export function dust(ctx, W, H, t, { count = 36, seed = 3, color = '255,255,255', size = [1, 3], speed = 7, alpha = .45, twinkle = .6 } = {}) {
+  const r = rng(seed); ctx.save(); ctx.fillStyle = `rgb(${color})`;
+  for (let i = 0; i < count; i++) {
+    const x0 = r() * W, y0 = r() * H, s = lerp(size[0], size[1], r() ** 2), ang = r() * 6.2832, v = speed * (.3 + r()), ph = r() * 6.2832, tw = .5 + r();
+    const x = ((x0 + Math.cos(ang) * v * t) % W + W) % W, y = ((y0 + Math.sin(ang) * v * t) % H + H) % H;
+    ctx.globalAlpha = alpha * (1 - twinkle * (.5 + .5 * Math.sin(t * tw * 2 + ph))) * (.35 + .65 * s / size[1]);
+    ctx.beginPath(); ctx.arc(x, y, s, 0, 6.2832); ctx.fill();
+  }
+  ctx.restore();
+}
+/** grade técnica que se apaga para as bordas (fundo de diagrama). offset desloca a grade (câmera) */
+export function gridBackdrop(ctx, W, H, { cell = 120, color = '255,255,255', alpha = .08, line = 1, fade = .9, offset = [0, 0], center = [W / 2, H / 2] } = {}) {
+  const g = ctx.createRadialGradient(center[0], center[1], 0, center[0], center[1], Math.hypot(W, H) * .62);
+  g.addColorStop(0, `rgba(${color},${alpha})`); g.addColorStop(1, `rgba(${color},${alpha * (1 - clamp(fade))})`);
+  ctx.save(); ctx.strokeStyle = g; ctx.lineWidth = line; ctx.beginPath();
+  for (let x = ((offset[0] % cell) + cell) % cell; x <= W; x += cell) { ctx.moveTo(Math.round(x) + .5, 0); ctx.lineTo(Math.round(x) + .5, H); }
+  for (let y = ((offset[1] % cell) + cell) % cell; y <= H; y += cell) { ctx.moveTo(0, Math.round(y) + .5); ctx.lineTo(W, Math.round(y) + .5); }
+  ctx.stroke(); ctx.restore();
+}
+
+/* ---- traços: à mão, ramos e arcos (polilinhas para strokePartial / pathAt / textOnPath) ---- */
+/**
+ * Traço à mão em volta de uma caixa [x, y, w, h] (as caixas que drawText devolve servem). Devolve a polilinha;
+ * desenhe com strokePartial(ctx, pts, k) para o traço se redesenhar. kind: 'ellipse' (volta que passa do início,
+ * como caneta), 'underline', 'strike', 'box'; 'cross' devolve DUAS polilinhas [a, b] (risque uma depois da outra).
+ * seed muda a mão; pad = folga em frações da altura; wobble = irregularidade.
+ */
+export function scribble(kind, [x, y, w, h], { seed = 1, pad = .22, wobble = .04, turns = 1.1, n = 72 } = {}) {
+  const r = rng(seed * 7919 + 13), j = a => (r() - .5) * 2 * a, px = h * pad * 1.6, py = h * pad;
+  const line = (x0, y0, x1, y1, bow = 1) => { const ph = r() * 6.2832, d = j(h * wobble); return Array.from({ length: 13 }, (_, i) => { const u = i / 12; return [lerp(x0, x1, u), lerp(y0, y1, u) + Math.sin(u * Math.PI) * h * wobble * 1.6 * bow + Math.sin(u * 9 + ph) * h * wobble * .35 + d * u]; }); };
+  if (kind === 'underline') return line(x - px * .3, y + h + py * .55, x + w + px * .3, y + h + py * .4);
+  if (kind === 'strike') return line(x - px * .4, y + h * .56, x + w + px * .4, y + h * .5, -.6);
+  if (kind === 'cross') return [line(x - px * .2, y - py * .2, x + w + px * .2, y + h + py * .2, .5), line(x + w + px * .2, y - py * .2, x - px * .2, y + h + py * .2, -.5)];
+  if (kind === 'box') { const a = x - px * .5, b = y - py * .6, c = x + w + px * .5, d = y + h + py * .6; return [...line(a, b, c, b + j(py * .3), .3), ...line(c, b, c + j(py * .2), d, 0), ...line(c, d, a, d + j(py * .3), -.3), ...line(a, d, a + j(py * .2), b - py * .25, 0)]; }
+  const cx = x + w / 2, cy = y + h / 2, rx = w / 2 + px, ry = h / 2 + py * 1.5, a0 = -Math.PI * (.6 + r() * .12), tilt = j(.035), ph = r() * 6.2832;
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const u = i / n, a = a0 + u * turns * 2 * Math.PI, grow = 1 + (u - .5) * .08 + Math.sin(a * 2 + ph) * wobble, ex = Math.cos(a) * rx * grow, ey = Math.sin(a) * ry * grow;
+    return [cx + ex * Math.cos(tilt) - ey * Math.sin(tilt), cy + ex * Math.sin(tilt) + ey * Math.cos(tilt)];
+  });
+}
+/**
+ * Ramo curvo de `from` até `to`: abre a partir da origem e chega reto ao rótulo (mapa mental, árvore de causas,
+ * funil de perguntas). style 'fan' sai já na direção do destino (leque); 's' sai na horizontal (curva em S).
+ * flat = fração final reta, onde o rótulo se apoia. Desenhe com strokePartial; o ponto devolvido é a ponta.
+ */
+export function branchPoints(from, to, { style = 'fan', flat = .3, tension = .5, n = 40 } = {}) {
+  const [x0, y0] = from, [x1, y1] = to, xe = lerp(x1, x0, clamp(flat, 0, .9)), dx = xe - x0;
+  const c1 = style === 's' ? [x0 + dx * tension, y0] : [x0 + dx * .1, lerp(y0, y1, .8)], c2 = [xe - dx * tension, y1];
+  const curve = cubicPoints([x0, y0], c1, c2, [xe, y1], n);
+  return flat > 0 ? [...curve, [x1, y1]] : curve;
+}
+/** arco de círculo como polilinha: ângulos em graus, 0 = topo, sentido horário (medidor, anel segmentado, órbita) */
+export const arcPoints = (cx, cy, r, a0, a1, n = 48) => Array.from({ length: n + 1 }, (_, i) => { const a = (lerp(a0, a1, i / n) - 90) * Math.PI / 180; return [cx + Math.cos(a) * r, cy + Math.sin(a) * r]; });
+/** texto sendo digitado: { text (parte já escrita), done 0..1, caret (true quando o cursor está aceso) } */
+export function typed(text, t, at, { cps = 24, blink = 2.2 } = {}) {
+  const chars = [...String(text)], n = clamp(Math.floor((t - at) * cps), 0, chars.length);
+  return { text: chars.slice(0, n).join(''), done: chars.length ? n / chars.length : 1, caret: t >= at && (n < chars.length || Math.floor((t - at) * blink * 2) % 2 === 0) };
+}
+
+/* ---- lista em roda ---- */
+/**
+ * Lista em roda: onde fica e quanto foco tem cada item quando o foco está no índice `pos` (fracionário — anime
+ * com track/win para a lista correr). Devolve [{ i, d (distância ao foco, em itens), y (px a partir do foco),
+ * k (0 no foco … 1 no limite), opacity, blur (px), scale }]. Itens além de `range` vêm com opacity 0.
+ * O item em foco fica nítido e inteiro; os vizinhos esmaecem e desfocam: o olho sabe onde ler.
+ */
+export function wheel(count, pos, { gap = 96, range = 2.6, dim = .8, blur = 6, shrink = .08 } = {}) {
+  return Array.from({ length: count }, (_, i) => {
+    const d = i - pos, a = Math.abs(d), k = clamp(a / range), q = smooth(clamp((a - .35) / Math.max(.01, range - .35)));
+    return { i, d, y: d * gap, k, opacity: a > range + .5 ? 0 : (1 - dim * q) * (1 - clamp((a - range) / .5)), blur: blur * q, scale: 1 - shrink * q };
+  });
+}
+
+/* ---- painel em perspectiva e foco seletivo (2D) ---- */
+function homography([p0, p1, p2, p3]) {
+  const dx1 = p1[0] - p2[0], dx2 = p3[0] - p2[0], sx = p0[0] - p1[0] + p2[0] - p3[0], dy1 = p1[1] - p2[1], dy2 = p3[1] - p2[1], sy = p0[1] - p1[1] + p2[1] - p3[1];
+  const den = dx1 * dy2 - dy1 * dx2, g = Math.abs(den) < 1e-9 ? 0 : (sx * dy2 - sy * dx2) / den, h = Math.abs(den) < 1e-9 ? 0 : (dx1 * sy - dy1 * sx) / den;
+  return [p1[0] - p0[0] + g * p1[0], p3[0] - p0[0] + h * p3[0], p0[0], p1[1] - p0[1] + g * p1[1], p3[1] - p0[1] + h * p3[1], p0[1], g, h];
+}
+function texTri(ctx, img, d, s) {
+  const [[x0, y0], [x1, y1], [x2, y2]] = d, [[u0, v0], [u1, v1], [u2, v2]] = s, den = u0 * (v1 - v2) + u1 * (v2 - v0) + u2 * (v0 - v1);
+  if (Math.abs(den) < 1e-9) return;
+  const cx = (x0 + x1 + x2) / 3, cy = (y0 + y1 + y2) / 3;
+  ctx.save(); ctx.beginPath();
+  d.forEach(([x, y], i) => { const dx = x - cx, dy = y - cy, l = Math.hypot(dx, dy) || 1, X = x + dx / l * .7, Y = y + dy / l * .7; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+  ctx.closePath(); ctx.clip();
+  ctx.transform((x0 * (v1 - v2) + x1 * (v2 - v0) + x2 * (v0 - v1)) / den, (y0 * (v1 - v2) + y1 * (v2 - v0) + y2 * (v0 - v1)) / den,
+    (x0 * (u2 - u1) + x1 * (u0 - u2) + x2 * (u1 - u0)) / den, (y0 * (u2 - u1) + y1 * (u0 - u2) + y2 * (u1 - u0)) / den,
+    (x0 * (u1 * v2 - u2 * v1) + x1 * (u2 * v0 - u0 * v2) + x2 * (u0 * v1 - u1 * v0)) / den, (y0 * (u1 * v2 - u2 * v1) + y1 * (u2 * v0 - u0 * v2) + y2 * (u0 * v1 - u1 * v0)) / den);
+  const bx = Math.max(0, Math.min(u0, u1, u2) - 1), by = Math.max(0, Math.min(v0, v1, v2) - 1), bw = Math.max(u0, u1, u2) + 1 - bx, bh = Math.max(v0, v1, v2) + 1 - by;
+  ctx.drawImage(img, bx, by, bw, bh, bx, by, bw, bh); ctx.restore();
+}
+/**
+ * Painel em perspectiva no Canvas 2D: desenha uma fonte (canvas, imagem ou quadro de vídeo) no quadrilátero
+ * quad = [tl, tr, br, bl] (px) com mapeamento projetivo (malha grid×grid). Desenhe o painel PLANO num canvas
+ * próprio (canvas2d) a cada quadro — mapa de capítulos, tabela, tela — e projete-o com tiltQuad: é o painel
+ * inclinado "3D" sem o custo do palco WebGL. Combine com focusBand para a profundidade de campo.
+ */
+export function plane3d(ctx, src, quad, { grid = 10 } = {}) {
+  const sw = src.videoWidth || src.naturalWidth || src.width, sh = src.videoHeight || src.naturalHeight || src.height, M = homography(quad);
+  const P = (u, v) => { const d = M[6] * u + M[7] * v + 1; return [(M[0] * u + M[1] * v + M[2]) / d, (M[3] * u + M[4] * v + M[5]) / d]; };
+  for (let j = 0; j < grid; j++) for (let i = 0; i < grid; i++) {
+    const u0 = i / grid, u1 = (i + 1) / grid, v0 = j / grid, v1 = (j + 1) / grid, a = P(u0, v0), b = P(u1, v0), c = P(u1, v1), d = P(u0, v1);
+    texTri(ctx, src, [a, b, c], [[u0 * sw, v0 * sh], [u1 * sw, v0 * sh], [u1 * sw, v1 * sh]]);
+    texTri(ctx, src, [a, c, d], [[u0 * sw, v0 * sh], [u1 * sw, v1 * sh], [u0 * sw, v1 * sh]]);
+  }
+}
+/**
+ * Cantos de um painel w×h centrado em [cx, cy], girado em 3D (graus: rx = tomba para trás, ry = vira de lado,
+ * rz = gira no plano) e visto com distância focal f (px; menor = perspectiva mais forte). anchor = ponto do
+ * painel (0..1) que fica em [cx, cy] — aponte a câmera para um item do painel sem recalcular nada.
+ * Devolve { quad, depth: [z por canto; maior = mais longe], at(u, v) → [x, y, z] de qualquer ponto do painel }.
+ */
+export function tiltQuad([cx, cy], w, h, { rx = 0, ry = 0, rz = 0, f = 1600, scale = 1, anchor = [.5, .5] } = {}) {
+  const R = Math.PI / 180, cz = Math.cos(rz * R), sz = Math.sin(rz * R), cX = Math.cos(rx * R), sX = Math.sin(rx * R), cY = Math.cos(ry * R), sY = Math.sin(ry * R);
+  const rot = (px, py) => { const x1 = px * cz - py * sz, y1 = px * sz + py * cz, y2 = y1 * cX, z2 = y1 * sX; return [x1 * cY + z2 * sY, y2, -x1 * sY + z2 * cY]; };
+  const a0 = rot((anchor[0] - .5) * w * scale, (anchor[1] - .5) * h * scale);
+  const at = (u, v) => { const p = rot((u - .5) * w * scale, (v - .5) * h * scale), z = p[2] - a0[2], s = f / Math.max(f * .05, f + z); return [cx + (p[0] - a0[0]) * s, cy + (p[1] - a0[1]) * s, z]; };
+  const pts = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
+  return { quad: pts.map(p => [p[0], p[1]]), depth: pts.map(p => p[2]), at };
+}
+/**
+ * Foco seletivo em 2D (profundidade de campo / tilt-shift): desenha `layer` (um canvas já pronto do tamanho do
+ * quadro) nítido na região de foco e progressivamente desfocado para longe dela.
+ * focus = [x, y] ponto nítido; angle = direção em que o foco cai, em graus (90 = para cima e para baixo;
+ * 0 = para os lados); range = meia-largura nítida (px); falloff = px até o desfoque máximo; blur = px.
+ * radial: true desfoca em volta do ponto (artigo ou captura com as bordas suaves).
+ * Custa um blur de quadro inteiro: use em cenas com painel inclinado, lista em profundidade ou evidência.
+ */
+export function focusBand(ctx, layer, { focus = null, angle = 90, range = 140, falloff = 360, blur = 10, radial = false } = {}) {
+  const W = layer.width, H = layer.height, [fx, fy] = focus || [W / 2, H / 2];
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (blur <= .2) ctx.drawImage(layer, 0, 0);
+  else {
+    const mk = () => canvas2d(Object.assign(document.createElement('canvas'), { width: W, height: H }));
+    const F = ctx.__kitFocus && ctx.__kitFocus.W === W && ctx.__kitFocus.H === H ? ctx.__kitFocus : (ctx.__kitFocus = { W, H, soft: mk(), sharp: mk() });
+    const buf = F.soft, sharp = F.sharp;
+    buf.frame(); buf.filter = `blur(${blur.toFixed(2)}px)`; buf.drawImage(layer, 0, 0); buf.filter = 'none';
+    const far = range + falloff; let g;
+    if (radial) { g = buf.createRadialGradient(fx, fy, range, fx, fy, far); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,1)'); }
+    else {
+      const a = angle * Math.PI / 180, dx = Math.cos(a), dy = Math.sin(a), L = Math.hypot(W, H), s0 = clamp(.5 - far / (2 * L)), s1 = clamp(.5 - range / (2 * L)), s2 = clamp(.5 + range / (2 * L)), s3 = clamp(.5 + far / (2 * L));
+      g = buf.createLinearGradient(fx - dx * L, fy - dy * L, fx + dx * L, fy + dy * L);
+      g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(s0, 'rgba(0,0,0,1)'); g.addColorStop(s1, 'rgba(0,0,0,0)'); g.addColorStop(s2, 'rgba(0,0,0,0)'); g.addColorStop(s3, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,1)');
+    }
+    buf.globalCompositeOperation = 'destination-in'; buf.fillStyle = g; buf.fillRect(0, 0, W, H);
+    // nítido × (1 − m) + desfocado × m: soma exata, sem o conteúdo nítido aparecer por baixo do borrão
+    sharp.frame(); sharp.drawImage(layer, 0, 0); sharp.globalCompositeOperation = 'destination-out'; sharp.fillStyle = g; sharp.fillRect(0, 0, W, H);
+    sharp.globalCompositeOperation = 'lighter'; sharp.drawImage(buf.canvas, 0, 0);
+    ctx.drawImage(sharp.canvas, 0, 0);
+  }
+  ctx.restore();
 }

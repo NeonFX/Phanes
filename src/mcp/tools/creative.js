@@ -33,7 +33,16 @@ async function executeCreativeTool(name, args, context) {
   const edit = () => authorizeToolCall('timeline_apply_operations', context.scopes);
   const render = () => authorizeToolCall('render_preview', context.scopes);
   if (name === 'creative_catalog') {
-    if (action === 'resources') return require('../../core/resource-catalog').searchResources(args);
+    if (action === 'resources') {
+      const rc = require('../../core/resource-catalog'), res = rc.searchResources(args);
+      // biblioteca visual: o agente escolhe OLHANDO — devolve as folhas de pré-visualização dos pacotes encontrados (até 3)
+      if (String(args.kind || '').split(',').includes('visual-asset') && args.sheets !== false) {
+        const packs = [...new Set(res.items.filter(i => i.kind === 'visual-asset').map(i => i.source))].slice(0, 3), sheets = [];
+        for (const id of packs) for (const s of (res.health['visual-asset']?.packs.find(p => p.id === id)?.sheets || []).slice(0, packs.length === 1 ? 3 : 1)) sheets.push(require('node:path').join(rc.VISUAL_DIR, s));
+        if (sheets.length) return { ...res, sheetsShown: packs, _images: await Promise.all(sheets.slice(0, 3).map(f => preview(f, 1480))) };
+      }
+      return res;
+    }
     if (action === 'techniques') return require('../../core/technique-catalog').techniques(args);
     if (action === 'qualifications') return require('../../core/professional-components').qualifications(pid);
     if (action === 'qualify') { edit(); return require('../../core/professional-components').qualify(pid, { ...args, reviewer: args.reviewer || context.clientName }); }
@@ -68,6 +77,7 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'status') return { job: engine.jobStatus(pid, args.jobId) };
     if (action === 'history') return engine.history(pid, args.compositionId);
     if (action === 'events') { if (args.events !== undefined) edit(); return engine.events(pid, args.compositionId, { events: args.events, expectedHash: args.expectedHash, client: context.clientName }); }
+    if (action === 'look') { render(); const r = await engine.look(pid, args.compositionId, { times: args.times, at: args.at, span: args.span, count: args.count, width: args.width }); return { ...r, _images: [await preview(r.sheet, 1920)] }; }
     if (action === 'sheet') { const r = engine.sheet(pid, args.compositionId, { evidenceId: args.evidenceId, start: args.start, end: args.end, fps: args.sheetFps, cols: args.cols }); return { ...r, _images: [await preview(r.file, 1600)] }; }
     if (action === 'resync') { edit(); return engine.resync(pid, args.compositionId, { expectedHash: args.expectedHash, force: args.force === true, client: context.clientName }); }
     if (action === 'revert') { edit(); return engine.revert(pid, args.compositionId, { toHash: args.toHash, expectedHash: args.expectedHash, client: context.clientName }); }

@@ -10,6 +10,7 @@
  *   composition        → composições do projeto (criadas pelo agente ou pelo usuário)
  *   font, look         → core/fonts, core/style-profiles
  *   model              → modelos opcionais (Whisper, visão) — nunca baixados sem ação explícita
+ *   visual-asset       → assets/visual-library (modelos 3D, personagens animados, ícones e HDRIs CC0 embutidos)
  * e aqui só é projetado num contrato comum, com disponibilidade explicada.
  */
 const fs = require('node:fs');
@@ -23,7 +24,8 @@ const AVAILABILITY = {
   'blocked-license': 'Bloqueado por licença/direitos',
   unavailable: 'Indisponível nesta instalação'
 };
-const KINDS = ['sound', 'graphic', 'creative-component', 'composition', 'font', 'look', 'model'];
+const KINDS = ['sound', 'graphic', 'creative-component', 'composition', 'font', 'look', 'model', 'visual-asset'];
+const VISUAL_DIR = path.join(__dirname, '../assets/visual-library');
 
 const norm = v => String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const entry = (e) => ({ tags: [], dependencies: [], restrictions: [], formats: [], parameters: null, preview: null, version: null, installed: true, ...e, availabilityLabel: AVAILABILITY[e.availability] || e.availability });
@@ -143,7 +145,29 @@ function models(health) {
   return out;
 }
 
-const LOADERS = { sound: sounds, graphic: graphics, 'creative-component': creativeComponents, composition: compositions, font: fonts, look: looks, model: models };
+/** Biblioteca visual embutida (CC0): usada dentro de composições com loadModel/environment/libraryUrl de 'creative/stage'. */
+let visualCache = null;
+function visualLibrary() {
+  if (!visualCache) { try { visualCache = JSON.parse(fs.readFileSync(path.join(VISUAL_DIR, 'catalog.json'), 'utf8')); } catch { visualCache = { packs: [], items: [], missing: true }; } }
+  return visualCache;
+}
+const VISUAL_USE = {
+  model3d: id => `await loadModel('${id}', { parent: stage.scene, height: 1.2 })`,
+  character: id => `const p = await loadModel('${id}', { parent: stage.scene, height: 1.5 }); p.userData.animate(t, 'walk')`,
+  hdri: id => `await environment(stage, '${id}')`,
+  icon: id => `libraryUrl('${id}.png') em <img>/drawImage/TextureLoader`
+};
+function visualAssets(health) {
+  const lib = visualLibrary(), packs = new Map(lib.packs.map(p => [p.id, p]));
+  health['visual-asset'] = { count: lib.items.length, packs: lib.packs.map(p => ({ id: p.id, name: p.name, kind: p.kind, count: p.count, license: p.license, source: p.source, sheets: p.sheets })), errors: lib.missing ? ['Biblioteca visual ausente nesta instalação'] : [] };
+  return lib.items.map(i => { const p = packs.get(i.pack) || {}; return entry({
+    id: i.id, kind: 'visual-asset', category: i.kind, name: i.name, description: i.description || `${p.name || i.pack}${i.animations ? ` — animações: ${i.animations.slice(0, 12).join(', ')}${i.animations.length > 12 ? '…' : ''}` : ''}`,
+    tags: [...i.tags, ...String(p.themes || '').split(' ')], ownTags: i.tags, origin: p.author || i.pack, source: i.pack, license: i.license, formats: [path.extname(i.file).slice(1)], availability: 'ready',
+    parameters: { use: (VISUAL_USE[i.kind] || (() => null))(i.id), file: i.file, bytes: i.bytes, ...(i.animations ? { animations: i.animations } : {}) }, preview: p.sheets?.[0] || null
+  }); });
+}
+
+const LOADERS = { sound: sounds, graphic: graphics, 'creative-component': creativeComponents, composition: compositions, font: fonts, look: looks, model: models, 'visual-asset': visualAssets };
 
 /**
  * Busca no catálogo unificado. Os mesmos filtros servem para o MCP e para a interface.
@@ -166,6 +190,9 @@ function searchResources(opts = {}) {
   if (opts.query) {
     const terms = norm(opts.query).split(/\s+/).filter(Boolean);
     items = items.filter(i => { const hay = norm(`${i.id} ${i.name} ${i.category} ${i.description} ${i.tags.join(' ')} ${i.origin || ''}`); return terms.every(t => hay.includes(t)); });
+    // biblioteca visual: o tema do pacote também casa (busca em pt), mas quem casa pelo próprio nome vem primeiro
+    const own = i => { const h = norm(`${i.id} ${i.name} ${(i.ownTags || []).join(" ")}`); return terms.filter(t => h.includes(t)).length; };
+    items = [...items.filter(i => i.kind !== 'visual-asset'), ...items.filter(i => i.kind === 'visual-asset').map((i, k) => [i, own(i), k]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map(x => x[0])];
   }
   for (const i of items) count('category', `${i.kind}:${i.category}`);
   if (opts.category) { const cats = String(opts.category).split(','); items = items.filter(i => cats.includes(i.category)); }
@@ -179,4 +206,4 @@ function searchResources(opts = {}) {
   };
 }
 
-module.exports = { searchResources, AVAILABILITY, RESOURCE_KINDS: KINDS };
+module.exports = { searchResources, AVAILABILITY, RESOURCE_KINDS: KINDS, visualLibrary, VISUAL_DIR };

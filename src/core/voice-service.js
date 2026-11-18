@@ -10,6 +10,8 @@ const { ttsProvider } = require('./tts-provider');
 const models = require('./tts-model-manager');
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 const hash = value => crypto.createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+// tomadas por trecho quando a conferência do texto falado está disponível (a 1ª usa a seed pedida; as outras, seed derivada)
+const MAX_TAKES = 3;
 const validId = id => /^[a-zA-Z0-9_-]{1,100}$/.test(String(id || '')) ? id : fail('TTS_INVALID_ID', 'ID inválido');
 function projectDir(pid) {
   if (!storage.getProject(validId(pid))) fail('PROJECT_NOT_FOUND', 'Projeto não encontrado');
@@ -18,48 +20,64 @@ function projectDir(pid) {
 const narrationFile = (pid, id) => path.join(projectDir(pid), `${validId(id)}.json`);
 const voicesDir = () => path.join(models.rootDir(), 'voices');
 const voiceFile = id => path.join(voicesDir(), `${validId(id)}.json`);
-const fingerprintFor = (configuration, text, nonce = null) => hash({ provider: 'qwen-tts/0.1.1', runtime: models.read(path.join(models.rootDir(), 'runtime-receipt.json'))?.torch, config: configuration, text, nonce });
+const fingerprintFor = (configuration, text, nonce = null) => { const p = models.providerOf(configuration.modelId); return hash({ provider: p.fingerprint, runtime: models.read(path.join(models.rootDir(p.id), 'runtime-receipt.json'))?.torch, config: configuration, text, nonce }); };
 function assetIdentity(n, seg) {
   const c = n.config, e = (seg || n.segments[0])?.result?.execution;
   const verified = (seg ? [seg] : n.segments).every(s => require('./voice-identity').matches(s.result?.execution, c));
-  return { provider: 'qwen3-tts', synthetic: true, modelId: c.modelId, revision: c.revision, mode: c.mode, narrationId: n.id, jobId: n.id, generationId: n.generationId || null, version: n.version, ...(seg ? { segmentId: seg.id } : { assembled: true }), inferenceVerified: verified,
+  return { provider: models.model(c.modelId).provider, synthetic: true, modelId: c.modelId, revision: c.revision, mode: c.mode, narrationId: n.id, jobId: n.id, generationId: n.generationId || null, version: n.version, ...(seg ? { segmentId: seg.id } : { assembled: true }), inferenceVerified: verified,
     ...(c.mode === 'custom' ? { speaker: c.speaker } : { voiceId: c.voiceId || null, voiceName: verified ? e?.voiceName || null : null }), ...(c.mode === 'clone' ? { referenceHash: c.referenceHash, referenceTextHash: c.referenceTextHash || null, cloneMode: verified ? e.cloneMode : null } : {}) };
 }
-function segmentText(text) {
+// minChars > 0 (Chatterbox): frases curtas não viram trecho próprio — medido no motor real, um trecho de poucas palavras
+// ("Não é.") faz o modelo inventar sons depois da fala. Frases vizinhas do mesmo parágrafo são reunidas até passar de minChars,
+// sem exceder limit; a sobra curta do fim do parágrafo se junta ao trecho anterior quando cabe.
+function segmentText(text, limit = 420, minChars = 0) {
   const value = String(text || '').trim();
   if (!value || value.length > 100000) fail('TTS_TEXT_LIMIT', 'Use entre 1 e 100.000 caracteres');
   const chunks = [];
   for (const paragraph of value.split(/\n\s*\n/)) {
+    const from = chunks.length;
     for (const { segment } of new Intl.Segmenter('pt-BR', { granularity: 'sentence' }).segment(paragraph)) {
       let words = [], chars = 0;
       for (const word of segment.trim().split(/\s+/)) {
-        if (words.length && chars + word.length > 420) { chunks.push(words.join(' ')); words = []; chars = 0; }
+        if (words.length && chars + word.length > limit) { chunks.push(words.join(' ')); words = []; chars = 0; }
         words.push(word); chars += word.length + 1;
       }
       if (words.length) chunks.push(words.join(' '));
+    }
+    if (minChars > 0) {
+      const packed = [];
+      for (const piece of chunks.splice(from)) {
+        const last = packed[packed.length - 1];
+        if (last !== undefined && last.length < minChars && last.length + 1 + piece.length <= limit) packed[packed.length - 1] = `${last} ${piece}`;
+        else packed.push(piece);
+      }
+      const tail = packed[packed.length - 1], before = packed[packed.length - 2];
+      if (before !== undefined && tail.length < minChars && before.length + 1 + tail.length <= limit) packed.splice(-2, 2, `${before} ${tail}`);
+      chunks.push(...packed);
     }
   }
   if (chunks.length > 800) fail('TTS_SEGMENT_LIMIT', 'Máximo de 800 segmentos por job');
   return chunks;
 }
 function config(input, { profile = null } = {}) {
-  const m = models.model(input.modelId || '0.6B-CustomVoice');
+  const m = models.model(input.modelId || '0.6B-CustomVoice'), prov = models.providerOf(m.id), chatterbox = prov.id === 'chatterbox';
   if (input.mode && input.mode !== m.mode) fail('TTS_MODE_CONFLICT', 'O tipo da configuração não corresponde ao checkpoint');
   if (m.mode !== 'clone' && (input.referenceHash || input.referenceTextHash || input.referenceText)) fail('TTS_MODE_CONFLICT', 'Referência de clonagem só é válida em Base');
   const result = { contractVersion: 2, modelId: m.id, revision: m.revision, mode: m.mode, language: input.language || 'Portuguese', instructions: String(input.instructions || '').trim().slice(0, 2000), seed: input.seed ?? null, device: input.device || 'cuda', sampling: {} };
-  if (m.mode === 'custom') result.speaker = input.speaker || 'Ryan';
+  if (m.mode === 'custom') result.speaker = input.speaker || prov.defaultSpeaker;
   else if (input.speaker) fail('TTS_MODE_CONFLICT', 'Speaker oficial só é válido em CustomVoice. Base usa referência e VoiceDesign usa descrição.');
-  if (m.mode !== 'clone' && input.cloneMode) fail('TTS_MODE_CONFLICT', 'ICL/x-vector só é válido em checkpoints Base');
+  if (m.mode !== 'clone' && input.cloneMode) fail('TTS_MODE_CONFLICT', chatterbox ? 'Modo de clonagem só é válido no checkpoint de voz de referência (chatterbox-pt-br-clone)' : 'ICL/x-vector só é válido em checkpoints Base');
   result.locale = require('./voice-catalog').locale({ ...result, locale: input.locale });
-  if (!models.LANGUAGES.includes(result.language)) fail('TTS_LANGUAGE', 'Idioma não suportado');
+  if (!prov.languages.includes(result.language)) fail('TTS_LANGUAGE', chatterbox ? 'Chatterbox pt-BR gera apenas português do Brasil (language=Portuguese)' : 'Idioma não suportado');
   if (!['cpu', 'cuda'].includes(result.device)) fail('TTS_DEVICE', 'Selecione cuda ou cpu');
   if (result.seed !== null && (!Number.isSafeInteger(result.seed) || result.seed < 0 || result.seed > 2147483647)) fail('TTS_SEED', 'Seed deve ser um inteiro entre 0 e 2147483647');
-  if (m.mode === 'custom' && !models.SPEAKERS.includes(result.speaker)) fail('TTS_SPEAKER', 'Speaker oficial desconhecido');
+  if (m.mode === 'custom' && !prov.speakers.includes(result.speaker)) fail('TTS_SPEAKER', chatterbox ? 'A voz embutida do Chatterbox pt-BR é "Padrao"' : 'Speaker oficial desconhecido');
   if (result.instructions && !m.instructions) fail('TTS_UNSUPPORTED_CONTROL', 'Este checkpoint não aceita instruções de estilo');
   if (m.mode === 'design' && !result.instructions) fail('TTS_DESCRIPTION_REQUIRED', 'Descreva a voz para o VoiceDesign');
-  const ranges = { temperature: [.1, 2], top_p: [.05, 1], top_k: [1, 200], repetition_penalty: [1, 2], max_new_tokens: [128, 4096] };
+  // Chatterbox: exaggeration = expressividade (0,5 neutro), cfg_weight = aderência à referência/ritmo (0 reduz sotaque herdado)
+  const ranges = chatterbox ? { temperature: [.05, 2], top_p: [.05, 1], min_p: [0, 1], repetition_penalty: [1, 2], exaggeration: [.25, 2], cfg_weight: [0, 1] } : { temperature: [.1, 2], top_p: [.05, 1], top_k: [1, 200], repetition_penalty: [1, 2], max_new_tokens: [128, 4096] };
   for (const [k, v] of Object.entries(input.sampling || {})) {
-    if (!ranges[k] || !Number.isFinite(v) || v < ranges[k][0] || v > ranges[k][1] || (['top_k', 'max_new_tokens'].includes(k) && !Number.isInteger(v))) fail('TTS_SAMPLING', `Parâmetro de amostragem inválido: ${k}`);
+    if (!ranges[k] || !Number.isFinite(v) || v < ranges[k][0] || v > ranges[k][1] || (['top_k', 'max_new_tokens'].includes(k) && !Number.isInteger(v))) fail('TTS_SAMPLING', `Parâmetro de amostragem inválido para ${prov.label}: ${k} (aceitos: ${Object.entries(ranges).map(([n, r]) => `${n} ${r[0]}–${r[1]}`).join(', ')})`);
     result.sampling[k] = v;
   }
   result.sampling = Object.fromEntries(Object.entries(result.sampling).sort(([a], [b]) => a.localeCompare(b)));
@@ -75,8 +93,9 @@ function config(input, { profile = null } = {}) {
     if (input.referenceHash && input.referenceHash !== p.referenceHash) fail('TTS_REFERENCE_CHANGED', 'O perfil de referência mudou. Crie uma nova narração para preservar os segmentos existentes.');
     if (!/^[a-f0-9]{64}$/.test(p.referenceHash || '')) fail('TTS_REFERENCE_INVALID', 'Perfil sem hash de referência válido');
     result.voiceId = p.id; result.voiceName = p.name; result.referenceHash = p.referenceHash;
-    result.cloneMode = input.cloneMode || p.cloneMode || (String(p.referenceText || '').trim() ? 'icl' : 'x-vector');
-    if (!['icl', 'x-vector'].includes(result.cloneMode)) fail('TTS_CLONE_MODE', 'Selecione ICL ou x-vector');
+    // Chatterbox condiciona só pelo áudio da referência (sem transcrição): modo único 'prompt', qualquer que seja o perfil
+    result.cloneMode = chatterbox ? 'prompt' : [input.cloneMode, p.cloneMode].find(x => x && x !== 'prompt') || (String(p.referenceText || '').trim() ? 'icl' : 'x-vector');
+    if (!['icl', 'x-vector', 'prompt'].includes(result.cloneMode)) fail('TTS_CLONE_MODE', 'Selecione ICL ou x-vector');
     if (result.cloneMode === 'icl' && !String(p.referenceText || '').trim()) fail('TTS_REFERENCE_TEXT', 'ICL exige transcrição exata da referência. Selecione x-vector se ela não estiver disponível.');
     result.referenceTextHash = result.cloneMode === 'icl' ? hash(String(p.referenceText).trim()) : null;
     if (input.referenceText && result.cloneMode === 'icl' && hash(String(input.referenceText).trim()) !== result.referenceTextHash) fail('TTS_REFERENCE_TEXT_CHANGED', 'A transcrição enviada não corresponde à referência do perfil');
@@ -118,19 +137,20 @@ class VoiceService {
     const m = models.model(input.modelId || '0.6B-CustomVoice');
     if (m.mode !== 'custom' && input.speaker) fail('TTS_MODE_CONFLICT', 'Speaker oficial só é válido em CustomVoice');
     if (previous?.mode === 'clone') fail('TTS_REFERENCE_IMMUTABLE', 'A referência deste perfil é preservada. Crie outro perfil para usar outra gravação ou transcrição.');
-    const p = { id, name: String(input.name || 'Minha voz').slice(0, 100), modelId: m.id, revision: m.revision, mode: m.mode, language: input.language || 'Portuguese', locale: input.locale, ...(m.mode === 'custom' ? { speaker: input.speaker || 'Ryan' } : {}), instructions: input.instructions || '', seed: input.seed ?? null, sampling: input.sampling || {}, favorite: input.favorite === true, createdAt: previous?.createdAt || new Date().toISOString() };
+    const chatterbox = m.provider === 'chatterbox';
+    const p = { id, name: String(input.name || 'Minha voz').slice(0, 100), modelId: m.id, revision: m.revision, mode: m.mode, language: input.language || 'Portuguese', locale: input.locale, ...(m.mode === 'custom' ? { speaker: input.speaker || models.providerOf(m.id).defaultSpeaker } : {}), instructions: input.instructions || '', seed: input.seed ?? null, sampling: input.sampling || {}, favorite: input.favorite === true, createdAt: previous?.createdAt || new Date().toISOString() };
     if (m.mode === 'clone') {
       if (input.authorized !== true) fail('TTS_CONSENT_REQUIRED', 'Confirme que a voz é sua ou que possui autorização da pessoa');
       const source = mediaService.resolveMediaFile(input.projectId, input.mediaName);
       const info = await mediaService.probeFile(source);
       if (!info.audio || info.duration < 2 || info.duration > 60) fail('TTS_REFERENCE_DURATION', 'Referência deve ter áudio entre 2 e 60 segundos');
-      p.cloneMode = input.cloneMode || (String(input.referenceText || '').trim() ? 'icl' : 'x-vector');
+      p.cloneMode = chatterbox ? 'prompt' : input.cloneMode || (String(input.referenceText || '').trim() ? 'icl' : 'x-vector');
       if (p.cloneMode === 'icl' && !String(input.referenceText || '').trim()) fail('TTS_REFERENCE_TEXT', 'ICL exige a transcrição exata; x-vector pode funcionar sem transcrição');
       fs.mkdirSync(voicesDir(), { recursive: true });
       const target = path.join(voicesDir(), `${id}.wav`);
       if (fs.existsSync(target)) fail('TTS_REFERENCE_IMMUTABLE', 'Uma referência existente nunca é sobrescrita; crie outro perfil');
       await require('../integrations/tool-locator').runExecutable('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', source, '-vn', '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', target], { timeout: 60000 });
-      p.referenceHash = await computeFileSha256(target); p.referenceText = String(input.referenceText).trim().slice(0, 4000); p.referenceInfo = info;
+      p.referenceHash = await computeFileSha256(target); p.referenceText = chatterbox ? '' : String(input.referenceText || '').trim().slice(0, 4000); p.referenceInfo = info;
       p.consent = { authorized: true, assertedAt: new Date().toISOString(), statement: 'Voz própria ou uso autorizado pelo titular' };
       const idx = mediaService.loadIndex(input.projectId); if (idx[input.mediaName]) { idx[input.mediaName].privateVoiceReference = true; mediaService.saveIndex(input.projectId, idx); }
       p.voiceId = id;
@@ -153,11 +173,12 @@ class VoiceService {
     if (['running', 'queued'].includes(n.status) && n.ownerPid !== process.pid) { try { process.kill(n.ownerPid, 0); } catch { n.status = 'interrupted'; n.step = 'Interrompido; retome os segmentos pendentes'; this.persist(n); } }
     n.personal = require('./voice-catalog').personal(n.config);
     n.identity = require('./voice-identity').identity(n);
+    n.fidelity = require('./voice-fidelity').summary(n.segments); // o áudio diz o texto pedido? (resumo dos trechos conferidos)
     if (n.config.mode === 'clone') { n.config.referenceTextHash ||= n.config.referenceText ? hash(n.config.referenceText) : null; delete n.config.referenceText; }
     return n;
   }
   persist(n) {
-    delete n.identity; delete n.personal; // derived views are computed for the current job/version
+    delete n.identity; delete n.personal; delete n.fidelity; // derived views are computed for the current job/version
     n.updatedAt = new Date().toISOString(); atomicWriteJsonSync(narrationFile(n.projectId, n.id), n);
     const state = storage.getState(); const j = { id: n.id, projectId: n.projectId, kind: 'tts', status: n.status, progress: n.progress, step: n.step, pid: n.ownerPid, updatedAt: n.updatedAt, createdAt: n.createdAt, error: n.error };
     const i = state.jobs.findIndex(x => x.id === j.id); if (i >= 0) Object.assign(state.jobs[i], j); else state.jobs.unshift(j); storage.saveStateSync();
@@ -176,8 +197,9 @@ class VoiceService {
     const c = config(merged);
     require('./voice-catalog').registerRoot();
     const text = input.preview ? (input.text || require('./voice-catalog').settings().previewText) : input.text;
-    if (input.preview && String(text).length > 420) fail('TTS_PREVIEW_LIMIT', 'A prévia padronizada aceita até 420 caracteres');
-    const texts = segmentText(text);
+    const limit = models.providerOf(c.modelId).segmentChars;
+    if (input.preview && String(text).length > limit) fail('TTS_PREVIEW_LIMIT', `A prévia deste modelo aceita até ${limit} caracteres`);
+    const texts = segmentText(text, limit, models.providerOf(c.modelId).segmentMinChars || 0);
     const n = { id: uid('tts'), projectId: pid, title: String(input.title || (input.preview ? 'Prévia' : 'Narração IA')).slice(0, 100), preview: input.preview === true, synthetic: true, config: c, createdAt: new Date().toISOString(), version: 1, segments: texts.map(text => ({ id: uid('seg'), text, status: 'pending' })), placements: [], status: 'queued', progress: 0 };
     projectDir(pid); this.launch(n); return { narration: n, job: { id: n.id, status: n.status } };
   }
@@ -187,7 +209,7 @@ class VoiceService {
     if (!Array.isArray(changes) || changes.length > n.segments.length) fail('TTS_SEGMENTS', 'Lista de segmentos inválida');
     for (const change of changes) {
       const seg = n.segments.find(s => s.id === change.segmentId); if (!seg) fail('TTS_SEGMENT_UNKNOWN', 'Segmento não encontrado');
-      if (change.text !== undefined) { const t = segmentText(change.text); if (t.length !== 1) fail('TTS_SEGMENT_TEXT', 'Regeneração localizada aceita uma frase de até 420 caracteres'); seg.previousText = seg.text; seg.text = t[0]; }
+      if (change.text !== undefined) { const prov = models.providerOf(n.config.modelId), limit = prov.segmentChars, t = segmentText(change.text, limit, prov.segmentMinChars || 0); if (t.length !== 1) fail('TTS_SEGMENT_TEXT', `Regeneração localizada aceita uma frase de até ${limit} caracteres`); seg.previousText = seg.text; seg.text = t[0]; }
       seg.previous = seg.result ? { ...seg.result } : null; seg.status = 'pending'; if (change.fresh) seg.nonce = crypto.randomUUID();
     }
     if (n.config.contractVersion !== 2 && n.config.mode !== 'custom') delete n.config.speaker;
@@ -197,12 +219,13 @@ class VoiceService {
     validId(n.id); n.config = config(n.config); // imported project metadata never becomes a worker command
     if (this.active || ttsProvider.busy) fail('TTS_BUSY', 'Uma narração por vez; consulte ou cancele o job atual');
     if (!models.installed(n.config.modelId)) fail('TTS_MODEL_MISSING', 'Instale o checkpoint selecionado antes de gerar');
-    if (!models.status().runtime.installed) fail('TTS_RUNTIME_MISSING', 'Instale ou repare o runtime opcional antes de gerar');
+    const prov = models.providerOf(n.config.modelId);
+    if (!models.runtimeInstalled(prov.id)) fail('TTS_RUNTIME_MISSING', `Instale ou repare o runtime opcional ${prov.label} antes de gerar (voice_models action=setup-runtime${prov.id === 'chatterbox' ? ' provider=chatterbox' : ''})`);
     const release = require('./gpu-lease').acquire('tts');
     n.generationId = `${n.id}-v${n.version}-${crypto.randomBytes(4).toString('hex')}`;
     fs.rmSync(path.join(projectDir(n.projectId), `${n.id}.cancel`), { force: true });
     const controller = new AbortController(); this.active = { narration: n, controller }; ttsProvider.busy = true;
-    n.status = 'running'; n.ownerPid = process.pid; n.error = null; n.step = 'Preparando Qwen3-TTS'; this.persist(n);
+    n.status = 'running'; n.ownerPid = process.pid; n.error = null; n.step = `Preparando ${prov.label}`; this.persist(n);
     this.active.promise = this.run(n, controller.signal).catch(e => { n.status = controller.signal.aborted ? 'cancelled' : 'failed'; n.error = { code: e.code || 'TTS_FAILED', message: e.message, memory: e.memory || null }; n.step = n.status === 'cancelled' ? 'Cancelado; segmentos prontos preservados' : e.message; this.persist(n); }).finally(async () => { try { await ttsProvider.unload(); } finally { release(); ttsProvider.busy = false; this.active = null; } });
   }
   invalidateDependents(pid, mediaName, from, to) {
@@ -239,7 +262,11 @@ class VoiceService {
         const cache = path.join(models.rootDir(), 'cache', fingerprint), file = `${cache}.wav`;
         fs.mkdirSync(path.dirname(cache), { recursive: true });
         let result = models.read(`${cache}.json`), cached = false;
-        if (result && result.execution?.textHash === hash(seg.text) && require('./voice-identity').matches(result.execution, n.config) && fs.existsSync(file) && await computeFileSha256(file) === result.sha256) cached = true;
+        // Conferência do texto falado (voice-fidelity): transcreve o trecho, compara com o pedido, refaz com outra
+        // amostragem quando difere e corta a fala que sobra no fim. Sem transcritor local instalado a geração segue
+        // como antes e o trecho fica marcado como não conferido.
+        const fidelity = this.fidelity || require('./voice-fidelity'), verifying = fidelity.status(n.config.language);
+        if (result && result.execution?.textHash === hash(seg.text) && require('./voice-identity').matches(result.execution, n.config) && fs.existsSync(file) && await computeFileSha256(file) === result.sha256 && (!verifying.available || result.fidelity?.checked === true)) cached = true;
         else {
           if (n.config.mode === 'clone') {
             const ref = path.join(voicesDir(), `${validId(n.config.voiceId)}.wav`);
@@ -247,9 +274,36 @@ class VoiceService {
           }
           seg.status = 'running'; n.step = `Gerando segmento ${i + 1}/${n.segments.length}`; this.persist(n);
           atomicWriteJsonSync(`${cache}.pending.json`, { managedAudioVersion: 1, fingerprint, modelId: n.config.modelId, voiceId: n.config.voiceId || null, narrationId: n.id, createdAt: new Date().toISOString() });
-          result = await ttsProvider.generate(n.config.modelId, { ...n.config, jobId: n.id, generationId: n.generationId, segmentId: seg.id, text: seg.text, outputPath: `${cache}.tmp.wav`, ...(n.config.mode === 'clone' ? { referencePath: path.join(voicesDir(), `${n.config.voiceId}.wav`), ...(n.config.cloneMode === 'icl' ? { referenceText: referenceProfile.referenceText.trim() } : {}) } : {}) }, event => { n.step = ({ loading: 'Carregando checkpoint (SDPA)', loaded: 'Checkpoint carregado', 'reference-loaded': 'Referência verificada; criando prompt de clonagem', 'clone-prompt': 'Prompt de clonagem validado', generating: `Gerando segmento ${i + 1}/${n.segments.length}` })[event.event] || (event.event === 'bootstrap' ? `Inicializando ${event.phase}` : n.step); n.hardware = event.memory || n.hardware; n.phase = event.event; this.persist(n); });
-          if (!require('./voice-identity').matches(result.execution, n.config) || result.execution.textHash !== hash(seg.text) || result.execution.jobId !== n.id || result.execution.generationId !== n.generationId || result.execution.segmentId !== seg.id) fail('TTS_EXECUTION_MISMATCH', 'O recibo do worker não corresponde ao job e aos parâmetros solicitados');
-          signal.throwIfAborted(); await fsp.rename(`${cache}.tmp.wav`, file);
+          const tmp = `${cache}.tmp.wav`, alt = `${cache}.alt.wav`, maxAttempts = verifying.available ? MAX_TAKES : 1, where = `${i + 1}/${n.segments.length}`;
+          let best = null, made = 0; const seen = new Set();
+          try {
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+              const out = best ? alt : tmp, label = attempt ? `Refazendo segmento ${where} (tomada ${attempt + 1} de ${maxAttempts})` : `Gerando segmento ${where}`;
+              n.step = label; this.persist(n);
+              // `attempt` muda só a amostragem (seed + attempt·7919 no worker); o recibo continua com a seed pedida
+              const take = await ttsProvider.generate(n.config.modelId, { ...n.config, jobId: n.id, generationId: n.generationId, segmentId: seg.id, text: seg.text, attempt, outputPath: out, ...(n.config.mode === 'clone' ? { referencePath: path.join(voicesDir(), `${n.config.voiceId}.wav`), ...(n.config.cloneMode === 'icl' ? { referenceText: referenceProfile.referenceText.trim() } : {}) } : {}) }, event => { n.step = ({ loading: models.model(n.config.modelId).provider === 'chatterbox' ? 'Carregando Chatterbox pt-BR' : 'Carregando checkpoint (SDPA)', loaded: 'Checkpoint carregado', 'reference-loaded': 'Referência verificada; criando prompt de clonagem', 'clone-prompt': 'Prompt de clonagem validado', generating: label })[event.event] || (event.event === 'bootstrap' ? `Inicializando ${event.phase}` : n.step); n.hardware = event.memory || n.hardware; n.phase = event.event; this.persist(n); });
+              if (!require('./voice-identity').matches(take.execution, n.config) || take.execution.textHash !== hash(seg.text) || take.execution.jobId !== n.id || take.execution.generationId !== n.generationId || take.execution.segmentId !== seg.id) fail('TTS_EXECUTION_MISMATCH', 'O recibo do worker não corresponde ao job e aos parâmetros solicitados');
+              signal.throwIfAborted(); made++;
+              let check = { checked: false, reason: verifying.reason };
+              if (verifying.available) { n.step = `Conferindo o texto falado ${where}`; n.phase = 'verifying'; this.persist(n); check = await fidelity.verify(out, seg.text, { duration: take.duration, language: n.config.language, signal }); }
+              signal.throwIfAborted();
+              const score = fidelity.score(check);
+              if (!best || score < best.score) { if (best) await fsp.rename(alt, tmp); best = { take, check, score, attempt }; }
+              // Para na primeira tomada fiel. Se duas tomadas "erram" exatamente igual, o mais provável é o transcritor
+              // não conhecer a palavra (nome próprio, sigla) — refazer de novo só gastaria tempo.
+              const mark = JSON.stringify([check.substitutions, check.missing, check.extra]);
+              if (!check.checked || best.score === 0 || seen.has(mark)) break;
+              seen.add(mark);
+            }
+          } finally { fs.rmSync(alt, { force: true }); }
+          result = best.take;
+          let trimmedSeconds = 0;
+          if (best.check.checked && best.check.cutAt != null) {
+            const before = result.duration; await fidelity.trim(tmp, best.check.cutAt, { signal });
+            result.untrimmedDuration = before; result.samples = Math.round(best.check.cutAt * result.sampleRate); result.duration = result.samples / result.sampleRate; trimmedSeconds = +(before - result.duration).toFixed(3);
+          }
+          result.fidelity = { ...best.check, verdict: fidelity.verdict(best.check), attempts: made, usedAttempt: best.attempt, trimmedSeconds };
+          signal.throwIfAborted(); await fsp.rename(tmp, file);
           result.sha256 = await computeFileSha256(file); result.fingerprint = fingerprint; result.bytes = fs.statSync(file).size;
           result.managedAudioVersion = 1; result.modelId = n.config.modelId; result.voiceId = n.config.voiceId || null;
           atomicWriteJsonSync(`${cache}.json`, result);

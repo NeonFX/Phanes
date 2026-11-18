@@ -769,51 +769,6 @@ function discoverBlender() {
   };
 }
 
-function discoverObsStudio() {
-  const appDataDir = getAppDataDir();
-  const settings = readDesktopSettingsSafe();
-  const wsConfigured = Boolean(process.env.OBS_PASSWORD || process.env.OBS_NO_AUTH === '1' || process.env.OBS_WS_URL);
-
-  const res = resolveTieredCandidates([
-    {
-      tier: 'bundled',
-      expectedPath: path.join(getInstallDir(), 'runtime', 'obs', 'obs64.exe'),
-      candidates: []
-    },
-    {
-      tier: 'managed',
-      expectedPath: path.join(appDataDir, 'tools', 'obs', 'obs64.exe'),
-      candidates: [path.join(appDataDir, 'tools', 'obs', 'obs64.exe')]
-    },
-    {
-      tier: 'external_configured',
-      candidates: [
-        settings.obsPath,
-        settings.externalToolPaths?.obs,
-        process.env.CREATIVE_STUDIO_OBS_PATH
-      ].filter(Boolean)
-    },
-    {
-      tier: 'system_discovered',
-      candidates: [
-        ...whereBinary('obs64'),
-        'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe',
-        'C:\\Program Files (x86)\\obs-studio\\bin\\64bit\\obs64.exe'
-      ]
-    }
-  ]);
-
-  return {
-    available: Boolean(res.path || wsConfigured),
-    installed: Boolean(res.path),
-    configured: wsConfigured,
-    path: res.path,
-    sourceTier: res.sourceTier !== 'none' ? res.sourceTier : (wsConfigured ? 'external_configured' : 'none'),
-    expectedPath: res.expectedPath,
-    wsUrl: process.env.OBS_WS_URL || 'ws://127.0.0.1:4455'
-  };
-}
-
 function detectWebView2() {
   if (process.platform !== 'win32') {
     return { available: false, version: null, registryKey: null, sourceTier: 'none' };
@@ -926,7 +881,6 @@ function getToolCapabilities(forceRefresh = false) {
   const pythonResolution = resolvePythonBinary();
   const python = inspectPythonBinary(pythonResolution);
   const blender = discoverBlender();
-  const obs = discoverObsStudio();
   const mcpLauncher = resolveMcpLauncherBinary();
   const webview2 = detectWebView2();
   const npxPaths = whereBinary('npx');
@@ -967,7 +921,6 @@ function getToolCapabilities(forceRefresh = false) {
       npxPath: npxPaths[0] || null
     },
     blender,
-    obs,
     mcpLauncher,
     webview2
   };
@@ -1162,7 +1115,6 @@ module.exports = {
   inspectPythonBinary,
   probeNvencFunctional,
   discoverBlender,
-  discoverObsStudio,
   detectWebView2,
   discoverToolchain,
   invalidateToolCache,

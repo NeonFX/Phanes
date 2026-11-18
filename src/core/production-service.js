@@ -272,6 +272,7 @@ class ProductionService {
       project: { title: project.title, format: project.format, stage: project.stage, targetDurationSeconds: project.targetDurationSeconds || null },
       phase,
       nextSuggestedStep: next,
+      editBrief: (() => { try { const b = require('./edit-genres').editBrief.get(id); return b.explicit ? { genre: b.genre, level: b.level, approach: b.approach || null } : { declared: false, hint: 'Antes de editar: edit_brief action=suggest (request = pedido do usuário) → set. Define a régua de retenção, o som e o caminho de ferramentas pelo tipo de vídeo e pela profundidade.' }; } catch { return undefined; } })(),
       analysis: { status: overview.status, mediaCount: overview.mediaCount, analyzedCount: overview.analyzedCount, totalSegments: overview.totalSegments, taggedSegments: overview.taggedSegments, whisperAvailable: overview.whisperAvailable, job: overview.job ? { id: overview.job.id, status: overview.job.status, progress: overview.job.progress, step: overview.job.step, resumable: overview.job.resumable || undefined } : null },
       plans: plans.map(p => ({ ...p, active: p.id === activePlan?.id })),
       timeline: { revision: timeline.revision, duration: timeline.duration, clipCount: timeline.clips.length, markerCount: timeline.markers.length, updatedAt: timeline.updatedAt, updatedBy: timeline.updatedBy, lastSummary: timeline.lastSummary, settings: { aspectRatio: timeline.settings.aspectRatio, resolution: timeline.settings.resolution, fps: timeline.settings.fps } },

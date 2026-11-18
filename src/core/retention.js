@@ -74,8 +74,11 @@ const FORMATS = {
     cta: { lastShare: 0.25, maxTail: 2.5, minSeconds: 1.2 }, reframeShare: 0
   }
 };
+const genres = require('./edit-genres');
 const FORMAT_ALIASES = { motion: 'ad', explainer: 'longform', dynamic: 'longform', natural: 'longform', cinematic: 'longform', youtube: 'longform', shorts: 'short', reels: 'short', tiktok: 'short' };
 const formatKey = f => FORMATS[f] ? f : FORMAT_ALIASES[f] || null;
+/** Perfil efetivo de um gênero × nível, com os alvos do formato-base já mesclados. */
+const profileOf = (genre, level, calibration = null) => { const p = genres.resolve({ genre, level }); return p ? genres.resolve({ genre, level, calibration }, FORMATS[p.base]) : null; };
 
 /* ------------------------------------------------------------------ fala: frases, capítulos, promessas, CTA */
 const STOP = new Set('a o as os um uma uns umas de da do das dos em no na nos nas por para pra com sem e ou que se nao sim mais menos muito muita isso isto esse essa este esta aquele aquela ele ela eles elas voce voces eu nos me te lhe seu sua seus suas meu minha nosso nossa ja so tambem como quando onde porque pois mas porem entao ate sobre entre depois antes ainda cada todo toda todos todas tudo ser foi era sao estao tem ter ha vai vou pode podem fica ficam faz fazer fazendo aqui agora algo quem qual quais the of and to in is it that for on with as are this be at by an or from you your i we they have has was will can just'.split(' '));
@@ -253,7 +256,7 @@ function insertWindowsOf(timeline) {
  * Eventos de atenção: o que renova o quadro para o espectador. Corte seco sem mudança de enquadramento
  * (jump cut) é registrado à parte — ele tira a pausa, mas não renova a imagem.
  */
-function attentionModel(timeline, events = [], windows = null) {
+function attentionModel(timeline, events = [], windows = null, opts = {}) {
   const W = timeline.settings?.width || 1920, H = timeline.settings?.height || 1080, total = Math.max(0.01, +timeline.duration || 0);
   const win = windows ? unionWindows(windows.map(w => [w[0], w[1]])) : insertWindowsOf(timeline);
   const list = [];
@@ -264,8 +267,9 @@ function attentionModel(timeline, events = [], windows = null) {
     const prev = base[i - 1];
     if (prev && Math.abs(prev.start + prev.duration - c.start) < 0.12) {
       cuts++;
-      const changed = prev.mediaName !== c.mediaName || framingDiffers(framingAt(prev, prev.duration), framingAt(c, 0), W, H);
-      if (changed) { reframes++; add(c.start, prev.mediaName !== c.mediaName ? 'media-change' : 'reframe', { clipId: c.id }); }
+      const jump = opts.footageCuts && Math.abs((prev.inPoint || 0) + prev.duration * (prev.speed || 1) - (c.inPoint || 0)) > 1.5; // material bruto: outro trecho da mesma mídia é outro plano
+      const changed = prev.mediaName !== c.mediaName || jump || framingDiffers(framingAt(prev, prev.duration), framingAt(c, 0), W, H);
+      if (changed) { reframes++; add(c.start, prev.mediaName !== c.mediaName || jump ? 'media-change' : 'reframe', { clipId: c.id }); }
       else jumpCuts.push({ t: r3(c.start), clipId: c.id });
     }
     // mudanças de enquadramento dentro do clipe (punch-in com hold, início/fim de movimento contínuo)
@@ -275,6 +279,12 @@ function attentionModel(timeline, events = [], windows = null) {
       if (!stepped || ks[k].t <= 0.05 || ks[k].t >= c.duration - 0.05) { if (stepped && ks[k - 1].e !== 'hold' && ks[k - 1].t > 0.05) add(c.start + ks[k - 1].t, 'camera-move', { clipId: c.id }); continue; }
       add(c.start + (ks[k - 1].e === 'hold' ? ks[k].t : ks[k - 1].t), ks[k - 1].e === 'hold' ? 'reframe' : 'camera-move', { clipId: c.id });
       if (ks[k - 1].e !== 'hold') add(c.start + ks[k].t, 'camera-move', { clipId: c.id });
+    }
+    const xs = (c.keyframes?.x || []).map(k => ({ t: +(k.t ?? k.time), v: +(k.v ?? k.value), e: k.e || 'linear' })).filter(k => Number.isFinite(k.t)).sort((a, b) => a.t - b.t);
+    const frameW = Number(timeline.settings?.width) || 1920;
+    for (let k = 1; k < xs.length; k++) {
+      if (xs[k - 1].e !== 'hold' || Math.abs(xs[k].v - xs[k - 1].v) < frameW * 0.04 || xs[k].t <= 0.05 || xs[k].t >= c.duration - 0.05) continue;
+      if (!list.some(e => e.clipId === c.id && e.type === 'reframe' && Math.abs(e.t - (c.start + xs[k].t)) < 0.05)) add(c.start + xs[k].t, 'reframe', { clipId: c.id });
     }
   });
   for (const [a, b] of win) { add(a, 'insert-in'); if (b < total - 0.05) add(b, 'insert-out'); }
@@ -307,12 +317,15 @@ const mergeTargets = (base, over) => { const out = JSON.parse(JSON.stringify(bas
  * Análise pura: { timeline, words, events, windows, format, targets } → relatório.
  * events: beats visuais (sound-design collectEvents); windows: janelas de insert [[a,b]…] (opcional).
  */
-function analyze({ timeline, words = [], events = [], windows = null, format, targets } = {}) {
+function analyze({ timeline, words = [], events = [], windows = null, format, targets, genre, level, profile, speakers = null } = {}) {
   if (!timeline || !(timeline.duration > 0)) fail('EMPTY_TIMELINE', 'A timeline está vazia: monte a edição antes de auditar a retenção.');
-  const model = attentionModel(timeline, events, windows);
+  const prof = profile || (genre ? profileOf(genre, level) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`) : null);
+  const X = prof?.extra || {};
+  const model = attentionModel(timeline, events, windows, { footageCuts: Boolean(X.footageCuts) });
   const total = model.total;
-  const fmt = formatKey(format) || inferFormat(timeline, model.windows, words);
-  const T = mergeTargets(FORMATS[fmt], targets);
+  const fmt = prof ? prof.base : formatKey(format) || inferFormat(timeline, model.windows, words);
+  const T = mergeTargets(prof ? prof.targets : FORMATS[fmt], targets);
+  if (prof?.speech === 'none') words = [];
   const sents = sentencesOf(words);
   const ws = sents.length ? (words || []).map(w => ({ text: String(w.text ?? w.word ?? ''), start: +w.start, end: +w.end })).filter(w => Number.isFinite(w.start)).sort((a, b) => a.start - b.start) : [];
   const checks = [];
@@ -477,16 +490,85 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
     check('DEAD_AIR', 'speech', rate <= S.pausesPerMin ? 'pass' : 'warn', bare.length ? `${bare.length} pausa(s) de fala acima de ${S.maxPause} s sem insert por cima (${r2(rate)}/min; alvo ≤ ${S.pausesPerMin}/min). A referência longa não tem nenhuma pausa acima de 0,6 s.` : `Sem pausas de fala acima de ${S.maxPause} s descobertas.`, { measured: bare.length, target: `≤ ${S.pausesPerMin}/min`, ranges: bare.slice(0, 10).map(p => ({ start: p.at, end: r2(p.at + p.seconds), seconds: p.seconds })), ...(rate > S.pausesPerMin ? { fix: { tool: 'editorial_director', action: 'rough-cut', hint: 'Corte natural: remove pausas longas e retomadas.' } } : {}) });
   }
 
+  /* ---- checagens próprias do gênero */
+  const tracksById = new Map((timeline.tracks || []).map(t => [t.id, t]));
+  let shots = null, beatSync = null;
+  if (X.shotLength || X.beatSync !== undefined) {
+    // planos: clipes da base; continuação da mesma mídia sem salto conta como um plano só
+    const list = [];
+    model.base.forEach((c, i) => { const p = model.base[i - 1]; const cont = p && Math.abs(p.start + p.duration - c.start) < 0.12 && p.mediaName === c.mediaName && Math.abs((p.inPoint || 0) + p.duration * (p.speed || 1) - (c.inPoint || 0)) < 0.15; if (cont) list[list.length - 1].end = c.start + c.duration; else list.push({ start: c.start, end: c.start + c.duration }); });
+    const durs = list.map(s => r2(s.end - s.start)).filter(d => d > 0.08), sorted = [...durs].sort((a, b) => a - b);
+    shots = { count: durs.length, median: quantile(sorted, 0.5), shortest: sorted[0] ?? null, longest: sorted[sorted.length - 1] ?? null, cuts: list.slice(1).map(s => r3(s.start)) };
+    if (X.shotLength && durs.length >= 4) {
+      const [lo, hi] = X.shotLength, ok = shots.median >= lo && shots.median <= hi;
+      check('SHOT_LENGTH', 'pacing', ok ? 'pass' : 'warn', `${shots.count} planos, mediana ${shots.median} s (faixa do gênero: ${lo}–${hi} s; menor ${shots.shortest} s, maior ${shots.longest} s).${ok ? '' : shots.median > hi ? ' Planos longos demais para o gênero: corte no movimento e reduza cada plano ao seu melhor trecho.' : ' Planos curtos demais para o gênero: a imagem não chega a ser lida. Deixe os planos respirarem.'}`, { measured: shots.median, target: `${lo}–${hi}` });
+      const mean = durs.reduce((a, b) => a + b, 0) / durs.length, sd = Math.sqrt(durs.reduce((a, b) => a + (b - mean) ** 2, 0) / durs.length);
+      if (durs.length >= 8) check('SHOT_VARIETY', 'pacing', sd / mean >= 0.18 ? 'pass' : 'info', sd / mean >= 0.18 ? 'A duração dos planos varia (ritmo com dinâmica).' : `Quase todos os planos têm a mesma duração (~${r2(mean)} s): metrônomo. Alongue os planos fortes e encurte na subida da música.`, { measured: r2(sd / mean), target: '≥ 0.18' });
+    }
+    if (X.beatSync !== undefined && shots.cuts.length >= 3) {
+      const grid = timeline.settings?.beatGrid, marks = (timeline.markers || []).filter(m => m.category === 'beat' || /^beat\b/i.test(String(m.label || ''))).map(m => +m.time).filter(Number.isFinite);
+      const beatLen = grid?.bpm > 0 ? 60 / grid.bpm : null;
+      const { nearestBeat } = require('./beat-track');
+      // grade regular (bpm + fase) ou, em trilha de andamento variável, a lista de batidas medidas
+      const dist = t => beatLen ? Math.abs(nearestBeat(grid, t).time - t) : marks.length ? Math.min(...marks.map(m => Math.abs(m - t))) : null;
+      if (!beatLen && marks.length < 4) check('BEAT_SYNC', 'pacing', X.beatSync >= 0.5 ? 'warn' : 'info', 'Sem grade de batidas na timeline: não dá para conferir se os cortes caem na música. Neste gênero o corte fora da batida é o defeito mais visível.', { fix: { tool: 'montage', action: 'grid', hint: 'montage action=grid detecta o BPM da trilha e grava a grade; action=build monta os planos nela.' } });
+      else {
+        const tol = Math.min(0.09, (beatLen || 0.5) * 0.2), on = shots.cuts.filter(t => dist(t) <= tol).length, share = r2(on / shots.cuts.length);
+        beatSync = { cuts: shots.cuts.length, onBeat: on, share, bpm: grid?.bpm || null, tolerance: r3(tol), ...(grid?.times ? { variableTempo: true } : {}) };
+        const ok = share >= X.beatSync;
+        check('BEAT_SYNC', 'pacing', ok ? 'pass' : X.beatSync >= 0.5 ? 'warn' : 'info', `${on}/${shots.cuts.length} cortes caem numa batida (±${Math.round(tol * 1000)} ms${grid?.bpm ? `, ${grid.bpm} BPM` : ''}); alvo ≥ ${Math.round(X.beatSync * 100)}%.${ok ? '' : ' Mova os cortes para a grade (montage action=snap) ou remonte com action=build.'}`, { measured: share, target: `≥ ${X.beatSync}`, ...(ok ? {} : { fix: { tool: 'montage', action: 'snap' } }) });
+      }
+    }
+  }
+  if (X.focusZoom && model.base.length) {
+    const ids = new Set(model.raw.filter(e => ['reframe', 'camera-move'].includes(e.type) && e.clipId).map(e => e.clipId));
+    for (const c of model.base) if (c.cameraMove || Math.abs((c.transform?.scale ?? 1) - 1) > 0.03 || c.keyframes?.scale?.length) ids.add(c.id);
+    const baseSec = model.base.reduce((s, c) => s + c.duration, 0), rate = r2(ids.size / Math.max(0.25, baseSec / 60)), ok = rate >= X.focusZoom;
+    check('FOCUS_ZOOM', 'pacing', ok ? 'pass' : 'warn', `${ids.size} aproximação(ões) na tela em ${r2(baseSec / 60)} min (${rate}/min; alvo ≥ ${X.focusZoom}/min).${ok ? '' : ' Tela inteira o tempo todo não se lê no celular: aproxime na região citada a cada ação e volte ao contexto.'}`, { measured: rate, target: `≥ ${X.focusZoom}`, ...(ok ? {} : { fix: { tool: 'timeline_apply_operations', hint: 'applyCameraMove preset=focus (ou keyframes de scale/x/y) na região da ação; media_semantics / creative_review regions ajudam a achar a região.' } }) });
+  }
+  if (X.speakerId) {
+    const until = Math.max(30, total * 0.25);
+    const id = (timeline.clips || []).find(c => !c.disabled && c.start <= until && !['audio', 'caption'].includes(tracksById.get(c.trackId)?.type) && /lower|nome|name|identif|speaker|cargo/i.test(JSON.stringify([c.type, c.component, c.preset, c.role, c.label, c.style?.preset, c.params?.role, c.params?.name])));
+    check('SPEAKER_ID', 'structure', id ? 'pass' : 'info', id ? 'Quem fala é identificado no começo (nome/cargo na tela).' : `Nenhuma identificação de quem fala nos primeiros ${Math.round(until)} s. Neste gênero o espectador precisa saber quem é a pessoa para dar peso ao que ela diz.`, { timeRange: [0, r2(Math.min(total, until))], ...(id ? {} : { fix: { tool: 'graphics_add', hint: 'component lower-third com nome e cargo na primeira fala de cada pessoa.' } }) });
+  }
+  // quem fala × enquadramento: só com dois ou mais falantes detectados (speakers action=detect)
+  let speakerFraming = null;
+  if (speakers && prof && prof.level !== 'clean' && (prof.family === 'conversation' || X.speakerId)) {
+    const ids = [...new Set((speakers.turns || []).map(t => t.speaker))];
+    if (!speakers.detected) check('SPEAKER_FRAMING', 'pacing', 'info', 'Falantes ainda não detectados nesta gravação: não dá para conferir se o enquadramento acompanha quem fala.', { fix: { tool: 'speakers', action: 'detect', hint: 'speakers action=detect separa as vozes, acha o rosto de cada uma e devolve os turnos; action=frame enquadra por pessoa.' } });
+    else if (ids.length >= 2) {
+      const holdT = Math.max(2.5, P.minFramingHold || 2.5), vertical = (timeline.settings?.height || 0) > (timeline.settings?.width || 1);
+      const long = speakers.turns.filter((t, i, a) => t.end - t.start >= holdT && (i === 0 || a[i - 1].speaker !== t.speaker || t.start - a[i - 1].end > 1.5));
+      const changes = model.raw.filter(e => ['reframe', 'media-change', 'camera-move', 'cut'].includes(e.type)).map(e => e.t);
+      const framed = long.filter(t => t.start < 0.8 || changes.some(c => Math.abs(c - t.start) <= 0.8));
+      const share = long.length ? r2(framed.length / long.length) : null;
+      speakerFraming = { speakers: ids.length, longTurns: long.length, framed: framed.length, share, minTurn: r2(holdT), withFace: speakers.withFace };
+      if (long.length >= 2) {
+        const ok = share >= 0.5, hard = vertical && speakers.withFace >= 2;
+        check('SPEAKER_FRAMING', 'pacing', ok ? 'pass' : hard ? 'warn' : 'info', `${framed.length}/${long.length} falas longas (≥ ${r2(holdT)} s) começam com troca de enquadramento (${ids.length} falantes).${ok ? '' : hard ? ' No vertical, quem fala fica fora do centro (ou fora do quadro) quando o recorte não acompanha a pessoa.' : ' A câmera parada no plano aberto durante uma fala longa deixa a conversa sem direção: vá para quem fala e volte ao aberto nas trocas rápidas.'}`, { measured: share, target: '≥ 0.5', ...(ok ? {} : { fix: { tool: 'speakers', action: 'frame', hint: 'speakers action=frame (dryRun=true mostra o plano): individual nas falas longas, aberto nas trocas rápidas.' }, timeRange: [long.find(t => !framed.includes(t)).start, long.find(t => !framed.includes(t)).end] }) });
+      }
+    }
+  }
+  /* ---- escopo do gênero e do nível: o que não se aplica sai da conta; o que é pista deixa de reprovar */
+  if (prof) {
+    const craft = prof.basis !== 'measured';
+    for (const c of checks) {
+      if (craft) { const m = c.message.replace(/;\s*refer[êe]ncia[^)]*\)/gi, ')').replace(/\s*\((?:[^()]*\b)?refer[êe]ncias?\b[^()]*\)/gi, '').replace(/(?:^|(?<=[.!?:])\s+)[^.!?]*\brefer[êe]ncias?\b[^.!?]*[.!?]/gi, '').trim(); if (m.length >= 12) c.message = m; }
+      if (prof.skip[c.id]) { c.was = c.status; c.status = 'na'; c.message = `(${prof.skip[c.id]}) ${c.message}`; delete c.fix; }
+      else if (prof.soften[c.id] && c.status === 'warn') { c.was = 'warn'; c.status = 'info'; c.softened = prof.soften[c.id]; }
+    }
+  }
   const order = { warn: 0, info: 1, pass: 2, na: 3 };
   const warns = checks.filter(c => c.status === 'warn');
   return {
-    ok: true, format: fmt, formatLabel: FORMATS[fmt].label, duration: r2(total),
+    ok: true, format: fmt, formatLabel: prof ? prof.label : FORMATS[fmt].label, duration: r2(total),
+    ...(prof ? { genre: prof.genre, level: prof.level, levelLabel: prof.levelLabel, staysFor: prof.staysFor, targetBasis: prof.basis === 'measured' ? 'medido em referência' : prof.basis === 'calibrated' ? `calibrado pela referência do projeto (${prof.calibration?.source?.name || 'referência'}: ${(prof.calibration?.fields || []).join(', ')}); o resto é convenção de ofício` : 'convenção de ofício (edit_brief action=calibrate mede uma referência sua)' } : {}),
     verdict: warns.length ? 'needs-work' : 'ready',
     summary: { pass: checks.filter(c => c.status === 'pass').length, warn: warns.length, info: checks.filter(c => c.status === 'info').length },
     measured: {
       visualEvents: ev.length, eventsPerMinute: r2(ev.length / (total / 60)), openingPerMinute: opening, bodyPerMinute: body,
       insertShare: r2(insDur / total), inserts: model.windows.length, baseCuts: model.cuts, reframedCuts: model.reframes, plainJumpCuts: model.jumpCuts.length,
-      longestStaticBase: still.length ? Math.max(...still.map(s => s.seconds)) : null, scenes, speech
+      longestStaticBase: still.length ? Math.max(...still.map(s => s.seconds)) : null, scenes, speech, ...(shots ? { shots: { count: shots.count, median: shots.median, shortest: shots.shortest, longest: shots.longest } } : {}), ...(beatSync ? { beatSync } : {})
     },
     structure: {
       chapters: chapters.found ? { noun: chapters.noun, count: chapters.chapters.length, announced: chapters.announced, missing: chapters.missing, list: chapters.chapters.map(c => ({ n: c.n, start: c.start, title: c.title, inferred: c.inferred })) } : null,
@@ -494,7 +576,7 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
     },
     checks: checks.sort((a, b) => order[a.status] - order[b.status]),
     topFixes: warns.filter(c => c.fix).slice(0, 5).map(c => ({ check: c.id, ...c.fix })),
-    targets: T, reference: REFERENCE[fmt === 'short' ? 'longform' : fmt],
+    targets: T, reference: prof && prof.basis !== 'measured' ? null : REFERENCE[fmt === 'short' ? 'longform' : fmt],
     notJudged: 'Não prevê retenção real nem julga a qualidade da ideia: confirma se os mecanismos de retenção medidos nas referências existem nesta edição. Veja os quadros e escute antes de aprovar.'
   };
 }
@@ -534,7 +616,21 @@ const BLUEPRINTS = {
  * Estrutura de roteiro por formato: beats com janela de tempo, orçamento de palavras e o que precisa estar
  * na tela. É a ossatura (medida nas referências); as palavras, o tema e o visual são do agente.
  */
-function blueprint({ format = 'ad', duration, chapters, wpm } = {}) {
+function blueprint({ format = 'ad', genre, level, duration, chapters, wpm } = {}) {
+  if (genre) {
+    const prof = profileOf(genre, level) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`);
+    const info = genres.describe(prof.genre, prof.level);
+    const extra = { genre: prof.genre, genreLabel: prof.label, level: prof.level, levelLabel: prof.levelLabel, staysFor: prof.staysFor, moves: info.moves, avoid: info.avoid, approaches: info.approaches, path: info.path, sound: info.sound };
+    const own = genres.BEATS[prof.genre];
+    if (!own) return { ...blueprint({ format: prof.base, duration, chapters, wpm }), ...extra };
+    const DEF = { tutorial: 480, 'course-lesson': 900, podcast: 2400, 'podcast-clip': 45, testimonial: 75, vlog: 600, documentary: 720, montage: 60, trailer: 45, 'product-demo': 60, gameplay: 600, commentary: 600, corporate: 90, 'lyric-video': 180 };
+    const total = clamp(Number(duration) || DEF[prof.genre] || 120, 8, 7200);
+    const silent = prof.speech === 'none', range = prof.targets.speech?.wpm || [140, 190];
+    const rate = silent ? 0 : clamp(Number(wpm) || Math.round((range[0] + range[1]) / 2), 40, 240);
+    const shot = prof.extra.shotLength ? r2((prof.extra.shotLength[0] + prof.extra.shotLength[1]) / 2) : null;
+    const beats = own.map(([id, a, b, label, say, show, sound]) => { const sec = Math.max(0.8, (b - a) * total); const spoken = !silent && !/^\(|^—/.test(say); return { id, label, start: r2(a * total), end: r2(a * total + sec), seconds: r2(sec), words: spoken ? Math.max(1, Math.round(sec * rate / 60)) : 0, ...(shot ? { shots: Math.max(1, Math.round(sec / shot)) } : {}), say, show, sound }; });
+    return { ok: true, format: prof.base, ...extra, duration: total, wordsPerMinute: rate || null, totalWords: beats.reduce((n, b) => n + b.words, 0), beats, rules: [prof.staysFor, ...info.moves.map(m => `Fazer: ${m}.`), ...info.avoid.map(m => `Evitar: ${m}.`)], reference: null, next: silent ? 'Escolha os planos (media_get_storyboard) e monte na grade de batidas: montage action=build. Depois: retention action=audit.' : 'Escreva/roteirize dentro dos orçamentos (retention action=script-check genre=…) ou monte a gravação nessa ordem. Depois: retention action=audit.' };
+  }
   const fmt = formatKey(format) || fail('UNKNOWN_FORMAT', `format: use ${Object.keys(FORMATS).join(', ')}`);
   const defaults = { ad: 30, short: 45, longform: 600 };
   const total = clamp(Number(duration) || defaults[fmt], fmt === 'longform' ? 120 : 8, fmt === 'longform' ? 3600 : 180);
@@ -580,8 +676,9 @@ function blueprint({ format = 'ad', duration, chapters, wpm } = {}) {
 }
 
 /** Checagem do roteiro antes de gravar/gerar a locução (texto) ou da fala já na timeline (words com tempo). */
-function scriptCheck({ text, words, format = 'ad', duration, wpm } = {}) {
-  const fmt = formatKey(format) || fail('UNKNOWN_FORMAT', `format: use ${Object.keys(FORMATS).join(', ')}`);
+function scriptCheck({ text, words, format = 'ad', genre, level, duration, wpm } = {}) {
+  const prof = genre ? profileOf(genre, level) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`) : null;
+  const fmt = prof ? prof.base : formatKey(format) || fail('UNKNOWN_FORMAT', `format: use ${Object.keys(FORMATS).join(', ')}`);
   const timed = Array.isArray(words) && words.length > 0;
   let sents;
   if (timed) sents = sentencesOf(words);
@@ -623,7 +720,8 @@ function scriptCheck({ text, words, format = 'ad', duration, wpm } = {}) {
     if (!loops.some(l => l.paid)) issue('info', 'NO_OPEN_LOOP', 'Nenhuma promessa aberta e paga depois. Anuncie cedo algo que só entrega no fim.');
   }
   // plano de cenas: uma por frase, com a palavra de ênfase sugerida e o beat da estrutura em que cai
-  const bp = fmt === 'longform' ? null : blueprint({ format: fmt, duration: target || estimated, wpm: rate });
+  if (prof) { const map = { WEAK_OPENER: 'HOOK_OPENER', NO_PROMISE: 'HOOK_PROMISE', NO_NUMBER: 'HOOK_PROMISE', HOOK_LONG: 'HOOK_PROMISE', NO_CTA: 'CTA', CTA_NOT_LAST: 'CTA', NO_OPEN_LOOP: 'OPEN_LOOP', NO_CHAPTERS: 'CHAPTER_MARKERS', FEW_BEATS: 'SCENE_CADENCE' }; for (let i = issues.length - 1; i >= 0; i--) { const id = map[issues[i].code]; if (id && prof.skip[id]) issues.splice(i, 1); else if (id && prof.soften[id]) issues[i].severity = 'info'; } }
+  const bp = prof && genres.BEATS[prof.genre] ? blueprint({ genre: prof.genre, level: prof.level, duration: target || estimated, wpm: rate }) : fmt === 'longform' ? null : blueprint({ format: fmt, duration: target || estimated, wpm: rate });
   const cues = sents.map(s => {
     const toks = s.text.replace(/[.,;:!?…"“”]/g, '').split(/\s+/).filter(Boolean);
     const num = toks.find(t => /\d/.test(t));
@@ -631,7 +729,7 @@ function scriptCheck({ text, words, format = 'ad', duration, wpm } = {}) {
     const beat = bp ? [...bp.beats].reverse().find(b => s.start >= b.start - 0.4) : null;
     return { i: s.i, start: s.start, end: s.end, seconds: r2(s.end - s.start), words: s.words, text: s.text.slice(0, 200), accent, beat: beat?.id || null };
   });
-  return { ok: true, format: fmt, timed, words: totalWords, sentences: sents.length, wordsPerMinute: timed ? Math.round(totalWords / (Math.max(1, estimated - sents[0].start) / 60)) : rate, estimatedSeconds: estimated, targetSeconds: target, verdict: issues.some(i => i.severity === 'warning') ? 'revise' : 'ready', issues, cues, chapters: chapters?.found ? chapters.chapters.map(c => ({ n: c.n, start: c.start, title: c.title })) : undefined, note: timed ? 'Tempos reais da fala na timeline: use cues[].start para disparar cada cena.' : `Tempos estimados a ${rate} palavras/min; depois da locução use fromTimeline=true (ou voice_narration align) para os tempos reais.` };
+  return { ok: true, format: fmt, ...(prof ? { genre: prof.genre, level: prof.level } : {}), timed, words: totalWords, sentences: sents.length, wordsPerMinute: timed ? Math.round(totalWords / (Math.max(1, estimated - sents[0].start) / 60)) : rate, estimatedSeconds: estimated, targetSeconds: target, verdict: issues.some(i => i.severity === 'warning') ? 'revise' : 'ready', issues, cues, chapters: chapters?.found ? chapters.chapters.map(c => ({ n: c.n, start: c.start, title: c.title })) : undefined, note: timed ? 'Tempos reais da fala na timeline: use cues[].start para disparar cada cena.' : `Tempos estimados a ${rate} palavras/min; depois da locução use fromTimeline=true (ou voice_narration align) para os tempos reais.` };
 }
 
 /* ------------------------------------------------------------------ projeto */
@@ -648,10 +746,24 @@ function formatForProject(pid, timeline, override) {
   try { const mode = require('./sound-design-service').soundDesignService.loadState(pid)?.mode; if (mode === 'ad' || mode === 'motion') return 'ad'; if (mode === 'short') return 'short'; } catch {}
   return null;
 }
-function audit(pid, { format, targets } = {}) {
+function projectProfile(pid, { format, genre, level } = {}) {
+  const b = pid ? genres.editBrief.get(pid) : { explicit: false };
+  // a calibração do brief vale para o gênero em que foi medida (resolve confere)
+  if (genre) return profileOf(genre, level, b.calibration) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`);
+  if (formatKey(format)) return null; // formato explícito vence o brief
+  return b.explicit ? profileOf(b.genre, level || b.level, b.calibration) : null;
+}
+function audit(pid, { format, targets, genre, level } = {}) {
   const g = gather(pid);
-  const report = analyze({ ...g, format: formatForProject(pid, g.timeline, format), targets });
-  return { ...report, revision: g.timeline.revision };
+  const prof = projectProfile(pid, { format, genre, level });
+  // falantes detectados (speakers action=detect), no tempo da timeline
+  let speakers = null;
+  try {
+    const st = require('./speaker-turns').speakerTurns, r = st.timelineTurns(pid, g.timeline);
+    speakers = { detected: r.data.length > 0, turns: r.turns, withFace: r.speakers.filter(x => x.face).length };
+  } catch {}
+  const report = analyze({ ...g, format: formatForProject(pid, g.timeline, format), targets, profile: prof, speakers });
+  return { ...report, revision: g.timeline.revision, ...(prof ? {} : { brief: { declared: false, hint: 'Sem gênero declarado: a régua usada é a do formato inferido. Declare o tipo e a profundidade (edit_brief action=suggest → set) para auditar pelo gênero certo.' } }) };
 }
 
 /**
@@ -662,8 +774,9 @@ function audit(pid, { format, targets } = {}) {
 function reframe(pid, { format, minHold, maxStatic, levels, point, dryRun = false, expectedRevision, client = 'retention' } = {}) {
   const { timelineEngine } = require('./timeline-engine');
   const g = gather(pid), tl = g.timeline;
-  const fmt = formatForProject(pid, tl, format) || inferFormat(tl, null, g.words);
-  const P = FORMATS[fmt].pace;
+  const prof = projectProfile(pid, { format });
+  const fmt = prof ? prof.base : formatForProject(pid, tl, format) || inferFormat(tl, null, g.words);
+  const P = (prof ? prof.targets : FORMATS[fmt]).pace;
   const hold = clamp(Number(minHold) || P.minFramingHold, 0.8, 30), staticMax = clamp(Number(maxStatic) || Math.min(P.maxStaticBase, 14), 4, 120);
   const lv = (Array.isArray(levels) && levels.length ? levels : [0.05, 0.3]).map(v => clamp(+v, 0, 1));
   const pt = { x: clamp(Number(point?.x ?? 0.5), 0, 1), y: clamp(Number(point?.y ?? 0.42), 0, 1) };
@@ -716,10 +829,10 @@ function reframe(pid, { format, minHold, maxStatic, levels, point, dryRun = fals
 /** Resumo curto para o QA do projeto (não bloqueia; aponta para a auditoria completa). */
 function readiness(pid) {
   const r = audit(pid);
-  return { verdict: r.verdict, format: r.format, warnings: r.checks.filter(c => c.status === 'warn').map(c => ({ code: c.id, message: c.message, timeRange: c.timeRange || [0, r.duration], fix: c.fix })) };
+  return { verdict: r.verdict, format: r.format, genre: r.genre, level: r.level, warnings: r.checks.filter(c => c.status === 'warn').map(c => ({ code: c.id, message: c.message, timeRange: c.timeRange || [0, r.duration], fix: c.fix })) };
 }
 
 module.exports = {
-  retention: { analyze, audit, reframe, readiness, blueprint, scriptCheck, detectChapters, detectOpenLoops, detectCtas, sentencesOf, attentionModel, insertWindowsOf, inferFormat },
+  retention: { analyze, audit, reframe, readiness, blueprint, scriptCheck, profileOf, projectProfile, detectChapters, detectOpenLoops, detectCtas, sentencesOf, attentionModel, insertWindowsOf, inferFormat },
   RETENTION_FORMATS: FORMATS, RETENTION_REFERENCE: REFERENCE
 };

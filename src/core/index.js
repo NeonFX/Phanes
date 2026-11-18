@@ -18,8 +18,6 @@ const { productionService } = require('./production-service');
 const { creativePlanService } = require('./creative-plan-service');
 const compositor = require('./compositor');
 const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
-const { obsAdapter } = require('../integrations/obs-adapter');
-const { robloxAdapter } = require('../integrations/roblox-adapter');
 const { publishAdapter } = require('../integrations/publish-adapter');
 
 module.exports = {
@@ -51,7 +49,5 @@ module.exports = {
   compositor,
   getToolCapabilities,
   runExecutable,
-  obsAdapter,
-  robloxAdapter,
   publishAdapter
 };

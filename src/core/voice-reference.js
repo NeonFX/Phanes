@@ -25,7 +25,8 @@ function inspect(file, expectedHash, referenceText, cloneMode) {
   for (let i = 0; i < audio.length; i += 2) { const sample = audio.readInt16LE(i) / 32768, a = Math.abs(sample); peak = Math.max(peak, a); sum += sample * sample; quiet += a < .003; clipped += a >= .999; }
   const rms = Math.sqrt(sum / count), transcript = String(referenceText || '').trim(), charactersPerSecond = transcript.length / duration;
   if (rms < .0003 || peak < .001) fail('TTS_REFERENCE_SILENT', 'A referência é silenciosa ou tem sinal insuficiente para clonagem');
-  if (!['icl', 'x-vector'].includes(cloneMode)) fail('TTS_CLONE_MODE', 'Selecione ICL ou x-vector');
+  // 'prompt' (Chatterbox): só o áudio da referência condiciona a voz; nenhuma transcrição entra
+  if (!['icl', 'x-vector', 'prompt'].includes(cloneMode)) fail('TTS_CLONE_MODE', 'Selecione ICL ou x-vector');
   if (cloneMode === 'icl' && !transcript) fail('TTS_REFERENCE_TEXT', 'ICL exige a transcrição exata da referência. Use x-vector se não houver transcrição confiável.');
   if (cloneMode === 'icl' && (charactersPerSecond < 1 || charactersPerSecond > 60)) fail('TTS_REFERENCE_TEXT_MISMATCH', 'O tamanho da transcrição é incompatível com a duração da referência. Confira a correspondência ou use x-vector.');
   return { sha256, bytes: size, duration, sampleRate: fmt.sampleRate, channels: fmt.channels, peak, rms, rmsDbfs: 20 * Math.log10(rms), quietFraction: quiet / count, clippingFraction: clipped / count, cloneMode, transcriptUsed: cloneMode === 'icl', transcriptHash: cloneMode === 'icl' ? textHash(transcript) : null, transcriptCharacters: cloneMode === 'icl' ? transcript.length : 0,

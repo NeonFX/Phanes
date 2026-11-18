@@ -1,4 +1,5 @@
 'use strict';
+process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), assert = require('node:assert/strict');
 const OUT = path.resolve(__dirname, '../.qa/clone-validation/real'); fs.mkdirSync(OUT, { recursive: true });
 const app = path.join(process.env.LOCALAPPDATA, 'CreativeStudio');

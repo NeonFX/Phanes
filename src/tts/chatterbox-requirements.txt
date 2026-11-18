@@ -1,0 +1,18 @@
+# Isolated optional environment for Chatterbox Multilingual pt-BR. Never included by NSIS or shared with Qwen/Whisper.
+# These are the runtime dependencies declared by chatterbox-tts 0.1.7 (PyPI, MIT), minus torch/torchaudio (installed
+# first from the official CUDA/CPU index chosen for this machine) and minus gradio (demo UI only, not used here).
+# chatterbox-tts itself is installed afterwards with --no-deps so it cannot replace the selected torch build.
+numpy>=1.24.0,<2.0.0
+librosa==0.11.0
+s3tokenizer
+transformers==5.2.0
+diffusers==0.29.0
+resemble-perth>=1.0.0
+conformer==0.3.2
+safetensors==0.5.3
+spacy-pkuseg
+pykakasi==2.3.0
+pyloudnorm
+omegaconf
+soundfile
+psutil==7.1.3

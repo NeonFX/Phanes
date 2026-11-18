@@ -125,8 +125,33 @@ Os sons de origem `pack` vêm de pacotes **CC0 1.0 (domínio público)** da Kenn
 - **Kenney Music Jingles 1.0**: https://kenney.nl/assets/music-jingles
 
 Músicas e vídeos que o usuário importa continuam sob a licença de origem; verificá-la é responsabilidade de quem importa.
+
+# Biblioteca visual embutida (modelos 3D, personagens, ícones, HDRIs)
+
+Os arquivos em `src/assets/visual-library/` são **CC0 1.0 (domínio público)**: uso pessoal e comercial livre, sem atribuição obrigatória. Foram copiados sem alteração pelo script `scripts/vendor-visual-library.js`, que exige o `License.txt` com CC0 em cada pacote e registra origem e licença por item em `catalog.json`. Só entram arquivos de dados (`.glb`, `.png`, `.hdr`).
+
+- **Kenney Furniture Kit 2.0**: https://kenney.nl/assets/furniture-kit
+- **Kenney City Kit (Commercial)**: https://kenney.nl/assets/city-kit-commercial
+- **Kenney Car Kit**: https://kenney.nl/assets/car-kit
+- **Kenney Food Kit**: https://kenney.nl/assets/food-kit
+- **Kenney Mini Characters**: https://kenney.nl/assets/mini-characters-1
+- **Kenney Platformer Kit** (seleção): https://kenney.nl/assets/platformer-kit
+- **Kenney Mini Shop**: https://kenney.nl/assets/mini-market
+- **Kenney Prototype Kit** (seleção): https://kenney.nl/assets/prototype-kit
+- **Kenney Game Icons** (seleção, PNG branco): https://kenney.nl/assets/game-icons
+- **Poly Haven HDRIs** (1k), de Sergej Majboroda — Studio Small 08 e Brown Photostudio 02: https://polyhaven.com/a/studio_small_08, https://polyhaven.com/a/brown_photostudio_02 (licença: https://polyhaven.com/license)
+
+Os addons de `three/examples/jsm` servidos às composições (loaders, ambientes, pós-processamento) fazem parte do pacote **three** (MIT), já listado.
 # Qwen3-TTS — componentes opcionais locais
 
 O provider consulta os checkpoints oficiais Qwen3-TTS 12Hz 0.6B/1.7B, cujas revisões e declarações Apache-2.0 estão em `src/assets/tts/checkpoints.json`. Aviso do upstream: `src/assets/tts/LICENSE-QWEN3-TTS.txt`. Fontes: https://github.com/QwenLM/Qwen3-TTS e https://huggingface.co/Qwen.
 
 Os pesos, qwen-tts, PyTorch/torchaudio, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Creative Studio**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA, com inventário e avisos próprios dos wheels preservados. qwen-tts 0.1.1: Apache-2.0; torch 2.9.1: BSD-3-Clause; torchaudio 2.9.1: BSD-2-Clause segundo o LICENSE efetivo do wheel; dependências e componentes NVIDIA têm seus próprios termos. Consulte `docs/QWEN3_TTS_INTEGRATION.md` e o recibo local antes de redistribuir qualquer ambiente opcional.
+
+# Chatterbox Multilingual pt-BR — componentes opcionais locais
+
+Segundo motor de voz, opcional, ajustado para português do Brasil. O provider consulta o checkpoint oficial `ResembleAI/Chatterbox-Multilingual-pt-br` e os arquivos-base de `ResembleAI/chatterbox` (codificador de voz, voz embutida e tabela do tokenizador), com revisões, tamanhos e hashes fixos em `src/assets/tts/chatterbox-checkpoints.json`. Licença declarada: MIT (Resemble AI). Aviso do upstream: `src/assets/tts/LICENSE-CHATTERBOX.txt`. Fontes: https://github.com/resemble-ai/chatterbox, https://huggingface.co/ResembleAI/Chatterbox-Multilingual-pt-br e https://pypi.org/project/chatterbox-tts/.
+
+Os pesos, o pacote chatterbox-tts 0.1.7, PyTorch/torchaudio 2.6.0, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Creative Studio**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA (`optional/chatterbox-tts`, separadas do Qwen), com inventário de pacotes e licenças gravado no recibo local. Dependências e componentes NVIDIA têm seus próprios termos; consulte o recibo antes de redistribuir qualquer ambiente opcional.
+
+Toda saída do Chatterbox recebe a marca d'água inaudível **Perth** (resemble-perth, MIT), aplicada pelo próprio motor; o Creative Studio não a remove nem a desativa. Clonagem por áudio de referência exige perfil com autorização explícita, como no Qwen.

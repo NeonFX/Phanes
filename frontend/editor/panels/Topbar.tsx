@@ -8,7 +8,6 @@ import { ActivityCenter } from './ActivityCenter';
 
 export interface TopbarProps {
   onBack: () => void;
-  onStudio: () => void;
   onRename: (title: string) => Promise<void>;
   onShortcuts: () => void;
   onHistory: () => void;
@@ -60,8 +59,6 @@ export function Topbar(props: TopbarProps) {
     <div className="topbar cs-topbar" role="toolbar" aria-label="Barra do projeto">
       <nav className="cs-topbar__nav" aria-label="Navegação">
         <Button size="sm" variant="ghost" icon="back" onClick={props.onBack} title="Voltar para a lista de projetos">Projetos</Button>
-        <span className="cs-topbar__crumb" aria-hidden="true">/</span>
-        <Button size="sm" variant="ghost" onClick={props.onStudio} title="Voltar ao Creative Studio">Studio</Button>
       </nav>
       <span className="cs-topbar__divider" />
       <input className="cs-topbar__title" value={draft} spellCheck={false} aria-label="Nome do projeto" title="Renomear projeto"

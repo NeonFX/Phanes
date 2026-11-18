@@ -8,6 +8,8 @@ const TOOL_REQUIRED_SCOPE = {
   ...require('./schemas/creative').CREATIVE_TOOL_SCOPES,
   ...require('./schemas/depth').DEPTH_TOOL_SCOPES,
   ...require('./schemas/voice').VOICE_TOOL_SCOPES,
+  ...require('./schemas/organizer').ORGANIZER_TOOL_SCOPES,
+  ...require('./schemas/publishing').PUBLISHING_TOOL_SCOPES,
   ...require('./schemas/workflow').WORKFLOW_TOOL_SCOPES,
   ...require('./schemas/direction').DIRECTION_TOOL_SCOPES,
   ...require('./schemas/editor').EDITOR_TOOL_SCOPES,
@@ -83,12 +85,6 @@ const TOOL_REQUIRED_SCOPE = {
   qa_analyze_export: 'read',
   qa_get_report: 'read',
 
-  capture_get_capabilities: 'read',
-  obs_get_status: 'read',
-  obs_list_scenes: 'read',
-  obs_start_recording: 'capture',
-  obs_stop_recording: 'capture',
-  roblox_generate_cinematic: 'capture',
   publish_prepare_package: 'publish',
   publish_get_status: 'read',
   ...require('./schemas/production').PRODUCTION_TOOL_SCOPES

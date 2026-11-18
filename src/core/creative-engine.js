@@ -96,7 +96,7 @@ class CreativeEngine {
     return {
       version: 1, available: ready, modes: ['library', 'modular', 'code'], catalogCount: manifest().items.length,
       browser: Boolean(browserPath()), resourceSupervisor: Boolean(supervisorPath()),
-      security: { chromiumSandbox: true, opaqueOrigin: true, network: 'declared local assets and pinned runtime modules only; connect-src none', nativeIPC: false, memoryMiB: 1536, cpuPercent: 50, processes: 20, deadlineSeconds: 600, supportedPlatforms: ['win32'], missingIsolation: 'execution blocked' },
+      security: { chromiumSandbox: true, opaqueOrigin: true, network: 'declared local assets, embedded visual library and pinned runtime modules only (loopback, per-render token); no external network', nativeIPC: false, memoryMiB: 1536, cpuPercent: 50, processes: 20, deadlineSeconds: 600, supportedPlatforms: ['win32'], missingIsolation: 'execution blocked' },
       contract: {
         version: 'creative-composition/1', render: '__creativeRender(t,params), WAAPI, paused __timelines; hf-seek waitUntil supported',
         libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'))).slice(0, 12)}`, 'creative/kit': `creative-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, 'creative/media-frames': `media-frames/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/media-frames.js')) + fs.readFileSync(path.join(__dirname, 'media-frame-source.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
@@ -410,6 +410,37 @@ class CreativeEngine {
     return out;
   }
   /** Folha de contato do render (final ou rascunho) para revisão multimodal de movimento. */
+  /**
+   * Iteração visual rápida: captura só os quadros pedidos (sem codificar vídeo) e monta uma folha rotulada.
+   * times=[...] (até 12) | at+span+count (tira de movimento ao redor de um instante) | count (espalhados na duração).
+   */
+  async look(pid, id, opts = {}) {
+    const spec = this.get(pid, id), step = 1 / spec.fps, last = Math.max(0, spec.duration - step);
+    const n = Math.max(2, Math.min(12, Math.round(Number(opts.count) || 6)));
+    let times = Array.isArray(opts.times) ? opts.times.map(Number).filter(Number.isFinite) : [];
+    if (!times.length && Number.isFinite(Number(opts.at)) && opts.at !== null && opts.at !== undefined) { const span = Math.max(step * (n - 1), Number(opts.span) || .5); times = Array.from({ length: n }, (_, i) => Number(opts.at) - span / 2 + span * i / (n - 1)); }
+    if (!times.length) times = Array.from({ length: n }, (_, i) => spec.duration * (i + .5) / n);
+    times = [...new Set(times.map(t => Math.round(Math.max(0, Math.min(last, t)) * spec.fps) / spec.fps))].sort((a, b) => a - b).slice(0, 12);
+    const width = Math.round(Math.max(320, Math.min(1920, Number(opts.width) || 960, spec.width)) / 2) * 2;
+    const t0 = Date.now();
+    const r = await this.render(pid, id, { stillsOnly: true, times, width });
+    const frames = (r.diagnostics?.frames || []).map(f => ({ time: f.time, file: f.file }));
+    const { createCanvas, loadImage } = require('@napi-rs/canvas');
+    const cols = Math.min(frames.length, frames.length <= 4 ? frames.length : Math.ceil(frames.length / (frames.length > 8 ? 3 : 2)));
+    const cw = Math.round(Math.min(640, 1920 / cols)), ch = Math.round(cw * spec.height / spec.width), rows = Math.ceil(frames.length / cols), gap = 4;
+    const sheet = createCanvas(cols * cw + (cols - 1) * gap, rows * ch + (rows - 1) * gap), x = sheet.getContext('2d');
+    x.fillStyle = '#111'; x.fillRect(0, 0, sheet.width, sheet.height);
+    for (let i = 0; i < frames.length; i++) {
+      const px = (i % cols) * (cw + gap), py = Math.floor(i / cols) * (ch + gap);
+      x.drawImage(await loadImage(fs.readFileSync(frames[i].file)), px, py, cw, ch);
+      const label = `${frames[i].time.toFixed(2)} s`; x.font = '600 18px sans-serif'; const tw = x.measureText(label).width;
+      x.fillStyle = 'rgba(0,0,0,.72)'; x.fillRect(px, py, tw + 16, 28); x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(label, px + 8, py + 15);
+    }
+    const file = path.join(compDir(pid, id), 'cache', r.evidenceId, 'look.jpg');
+    fs.writeFileSync(file, sheet.toBuffer('image/jpeg', 88));
+    return { ok: true, times: frames.map(f => f.time), frames, sheet: file, width, cached: Boolean(r.cached), seconds: +((Date.now() - t0) / 1000).toFixed(2), timing: r.timing, deterministic: r.diagnostics?.deterministic, sourceHash: spec.sourceHash,
+      note: 'Quadros de inspeção, não evidência de aprovação: aprove só um render final. Use at+span para ver o movimento ao redor de um instante.' };
+  }
   sheet(pid, id, opts = {}) {
     const spec = this.get(pid, id);
     const evidenceId = opts.evidenceId || spec.renderEvidenceId;
@@ -511,7 +542,9 @@ class CreativeEngine {
     }
     const html = this.source(pid, id);
     if (compositionHash(spec, html) !== spec.sourceHash) fail('SOURCE_CHANGED', 'Composition source changed outside the editor. Save a new version and review it before rendering.', 409);
-    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(draft ? { draft: true } : {}), ...(opts.mediaFrames === true ? { mediaFrames: true } : {}), worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))), adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))), libraries: this.capabilities().contract.libraries }));
+    // look: instantes escolhidos (só com stillsOnly); entram na chave de cache
+    const lookTimes = opts.stillsOnly && Array.isArray(opts.times) && opts.times.length ? opts.times.map(Number).filter(Number.isFinite).slice(0, 16) : null;
+    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {}), ...(opts.mediaFrames === true ? { mediaFrames: true } : {}), worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))), adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))), libraries: this.capabilities().contract.libraries }));
     const key = keyOf(start, end, opts.stillsOnly);
     const renderSpec = draft ? { ...spec, fps: spec.fps / 2, fpsRate: spec.fpsRate ? { num: spec.fpsRate.num, den: spec.fpsRate.den * 2 } : undefined } : spec;
     const dir = path.join(compDir(pid, id), 'cache', key); fs.mkdirSync(dir, { recursive: true });
@@ -564,7 +597,7 @@ class CreativeEngine {
     const chunkSeconds = Number(opts.chunkSeconds) > 0 ? Math.max(1, Math.min(30, Number(opts.chunkSeconds))) : Math.max(CHUNK_SECONDS, Math.min(8, Math.round((end - start) / (lanes * 2) * 2) / 2));
     const chunkFrames = Math.max(1, Math.round(chunkSeconds * renderSpec.fps));
     const chunked = !opts.stillsOnly && opts.chunked !== false && frameCount > chunkFrames * 1.25 && (opts.chunked === true || lanes > 1 || (end - start) > 20);
-    if (!chunked) atomicWriteJsonSync(requestFile, { ...baseRequest, start, end, outputFile, resultFile, framesDir: dir, stillsOnly: Boolean(opts.stillsOnly) });
+    if (!chunked) atomicWriteJsonSync(requestFile, { ...baseRequest, start, end, outputFile, resultFile, framesDir: dir, stillsOnly: Boolean(opts.stillsOnly), times: lookTimes });
     const outH = Math.round(spec.height * width / spec.width / 2) * 2;
     const live = { t0: Date.now(), renderStart: null, phase: 'queued', quality: draft ? 'draft' : 'final', width, height: outH, fps: renderSpec.fps, chunked, parallel: 1, chunks: chunked ? [] : [{ i: 0, a: start, b: end, frames: opts.stillsOnly ? 0 : frameCount, file: path.join(dir, 'progress.json'), state: 'pending' }] };
     this.live.set(jobId, live);

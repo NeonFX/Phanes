@@ -148,7 +148,7 @@ async function step(run, ctx) {
   if (name === 'inspect') {
     if (I.narrationId) {
       const n = require('./voice-service').voiceService.get(pid, I.narrationId);
-      if (['queued', 'running'].includes(n.status)) return { pending: true, jobId: n.id, provider: 'qwen3-tts' };
+      if (['queued', 'running'].includes(n.status)) return { pending: true, jobId: n.id, provider: require('./tts-model-manager').providerOf(n.config.modelId).id };
       if (n.status !== 'completed') fail('NARRATION_INCOMPLETE', 'Inspect voice_narration status and resume the existing narration before continuing');
       I.mediaName = n.mediaName; save(run);
     }

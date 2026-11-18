@@ -34,12 +34,12 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
         v                                                       v
 +---------------------------------------+   +---------------------------+
 | 2. Creative Studio Web                |   | 4. Creative Studio        |
-|    (index.html + studio-ui.js)        |   |    Integrations           |
-|    - Dashboard & Pipeline Editorial   |   |    (src/integrations/)    |
-|    - Editor NLE Multicamadas          |   |    - tool-locator.js      |
-|    - Monitor Sincronizado + Inspetor  |   |    - obs-adapter.js       |
-|    - Painel de Conexões & Log MCP     |   |    - roblox-adapter.js    |
-|                                       |   |    - publish-adapter.js   |
+|    (web/editor + frontend/editor)     |   |    Integrations           |
+|    - Projetos, Quadro, Roteiros       |   |    (src/integrations/)    |
+|    - Editor multicamadas ao vivo      |   |    - tool-locator.js      |
+|    - Agente (conexão e log MCP)       |   |    - otio-adapter.js      |
+|    - Modelos, Armazenamento, Sistema  |   |    - publish-adapter.js   |
+|                                       |   |                           |
 +---------------------------------------+   +---------------------------+
 ```
 
@@ -58,7 +58,7 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
 
 ## 3. Catálogo de Capacidades MCP
 
-### Tools (115 ferramentas; a lista abaixo resume os grupos, o catálogo completo vem de `tools/list`)
+### Tools (149 ferramentas; a lista abaixo resume os grupos, o catálogo completo vem de `tools/list`)
 - **Sistema, Workspaces & Projetos (9):** `studio_get_capabilities`, `workspace_list`, `workspace_create`, `project_list`, `project_create`, `project_get`, `project_update_brief`, `editor_get_context`, `editor_set_selection`.
 - **Mídia & Análise Audiovisual:** `media_import`, `media_list`, `media_inspect`, `media_analyze`, `media_transcribe`, `media_detect_scenes`, `media_extract_segment`.
 - **Inteligência de Mídia:** `media_analyze_project`, `media_get_analysis_status`, `media_cancel_analysis`, `media_list_segments`, `media_get_segment`, `media_get_storyboard`, `media_get_frame`, `media_get_transcript_range`, `media_search_transcript`, `media_get_audio_events`, `media_get_visual_events`, `media_tag_segments`.
@@ -68,7 +68,8 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
 - **Motion Graphics 2D/3D (3):** `motion_list_templates`, `motion_create_composition`, `motion_update_parameters`.
 - **Áudio & Mixagem (4):** `audio_analyze_loudness`, `audio_detect_beats`, `audio_configure_ducking`, `audio_set_clip_volume`.
 - **Renderização & Revisão Técnica:** `render_frame`, `render_preview`, `render_export`, `render_get_status`, `qa_analyze_project`, `qa_analyze_export`.
-- **Captura & Publicação (4):** `capture_obs_status`, `capture_obs_start`, `capture_obs_stop`, `capture_roblox_plan_shots`, `publish_prepare_package`, `publish_request_approval`.
+- **Organização do usuário (2):** `kanban_board` (quadro, prazos, agenda por período, etapa final) e `script_documents` (roteiros em pastas, histórico, `start-video`, `takes`/`rough-cut` para o corte pelo roteiro). Núcleo em `src/core/organizer.js` e `src/core/script-takes.js`; a interface usa as mesmas operações por `POST /api/organizer`.
+- **Publicação (3):** `publishing` (contas sem credenciais, exportações prontas, preparar/alterar/agendar/consultar/cancelar; aprovar e enviar são do usuário, na página Publicação), `publish_prepare_package`, `publish_get_status`. Núcleo em `src/core/publishing.js`, com um provedor por rede (`publishing-youtube.js`, `publishing-assisted.js`) e cofre local em `publishing-vault.js`.
 
 ### Resources (`studio://`)
 - `studio://capabilities`

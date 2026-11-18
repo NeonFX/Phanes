@@ -6,6 +6,7 @@ import {
 } from './store.js';
 import { icon } from './icons.js';
 import { openModal } from './ui.js';
+import { openPublishDialog } from './publishing.js';
 
 const DIMS = {
   '16:9': { '720p': [1280, 720], '1080p': [1920, 1080], '4k': [3840, 2160] },
@@ -320,6 +321,7 @@ export function openExport() {
               h('div', { class: 'exp-item-info' }, infoParts)
             ),
             h('button', { type: 'button', class: 'ib', title: 'Abrir vídeo', onclick: () => openExportedVideo(j), html: icon('play', 14) }),
+            h('button', { type: 'button', class: 'ib', title: 'Publicar', onclick: () => openPublishDialog({ jobId: j.id, projectId: state.projectId }), html: icon('send', 14) }),
             h('button', { type: 'button', class: 'ib', title: 'Mostrar na pasta', onclick: () => revealExport(j), html: desktopIcon('folder', 14) })
           );
         }))
@@ -922,6 +924,12 @@ export function openExport() {
               class: 'btn',
               onclick: () => revealExport(job),
               html: `${desktopIcon('folder', 14)} Mostrar na pasta`
+            }),
+            h('button', {
+              type: 'button',
+              class: 'btn',
+              onclick: () => openPublishDialog({ jobId: job.id, projectId: state.projectId }),
+              html: `${icon('send', 14)} Publicar`
             }),
             h('button', {
               type: 'button',

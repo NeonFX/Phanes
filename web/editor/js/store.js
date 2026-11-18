@@ -66,6 +66,12 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+/** Troca os filhos de um elemento ignorando vazios (o replaceChildren nativo escreveria "null"). */
+export function put(el, ...children) {
+  el.replaceChildren(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false));
+  return el;
+}
+
 export function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir a operação. Tente novamente.') {
   if (raw == null) return fallback;
   let text = typeof raw === 'string'
@@ -606,12 +612,6 @@ export async function desktopCopyFile(opts = {}) {
       overwrite: Boolean(opts.overwrite)
     }
   });
-}
-
-export async function navigateToStudio() {
-  try { flushDebounced(); } catch {}
-  await whenIdle().catch(() => {});
-  window.location.assign('/');
 }
 
 export async function desktopOpenExternal(url) {

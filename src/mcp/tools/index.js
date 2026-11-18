@@ -14,8 +14,6 @@ const {
   projectPackageService,
   migrationService,
   dependencyManager,
-  obsAdapter,
-  robloxAdapter,
   publishAdapter
 } = require('../../core');
 const { getStudioCapabilities } = require('../capabilities');
@@ -50,7 +48,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     try {
       productionService.logActivity(args.projectId, {
         client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: toolName, ok,
-        readOnly: (require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
+        readOnly: (require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
       });
     } catch {}
   };
@@ -121,6 +119,10 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       if (block) throw Object.assign(new Error(block.message), { code: block.code, status: 409 });
     }
   }
+  const organizerResult = await require('./organizer').executeOrganizerTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (organizerResult !== undefined) return organizerResult;
+  const publishingResult = await require('./publishing').executePublishingTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (publishingResult !== undefined) return publishingResult;
   const voiceResult = await require('./voice').executeVoiceTool(toolName, args, context);
   if (voiceResult !== undefined) return voiceResult;
   const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });
@@ -238,8 +240,14 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       if (!pid) throw new Error('Nenhum projeto ativo encontrado');
       const project = storage.getProject(pid);
       const selectionContext = timelineEngine.getSelectionContext(pid);
+      let script = null;
+      try {
+        const linked = require('../../core/organizer').listScripts({ projectId: pid })[0];
+        if (linked) script = { id: linked.id, title: linked.title, estimatedSeconds: linked.estimatedSeconds, targetSeconds: linked.targetSeconds || null, folder: linked.folderName || null, read: 'script_documents get (texto, seções e briefing da pasta) · takes (o que já foi gravado de cada fala)' };
+      } catch {}
       return {
         project: project ? { id: project.id, title: project.title, workspaceId: project.workspaceId, stage: project.stage, format: project.format } : null,
+        script,
         editorContext: selectionContext
       };
     }
@@ -721,32 +729,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     case 'qa_get_report':
       return await qaService.getReport(args.projectId);
 
-    // 7. Captação e publicação
-    case 'capture_get_capabilities':
-      return {
-        obs: await obsAdapter.getStatus(),
-        robloxDeepCore: robloxAdapter.getCapabilities()
-      };
-
-    case 'obs_get_status':
-      return await obsAdapter.getStatus();
-
-    case 'obs_list_scenes': {
-      if (args.sceneName) {
-        await obsAdapter.setCurrentScene(args.sceneName);
-      }
-      return await obsAdapter.listScenes();
-    }
-
-    case 'obs_start_recording':
-      return await obsAdapter.startRecording(args.projectId || null);
-
-    case 'obs_stop_recording':
-      return await obsAdapter.stopRecording(args.projectId || null, args.importToProject !== false);
-
-    case 'roblox_generate_cinematic':
-      return await robloxAdapter.saveCinematicPackage(args.projectId, args);
-
+    // 7. Publicação
     case 'publish_prepare_package':
       return await publishAdapter.preparePackage(args.projectId, { ...args, client: clientName });
 

@@ -770,6 +770,502 @@
         "real-media.device-frame"
       ],
       "provenance": "original (stage kit); necessidade observada nas peças de referência, sem código ou asset de terceiros"
+    },
+    {
+      "id": "3d.library-models",
+      "category": "real-media",
+      "name": "Cenário 3D com modelos da biblioteca",
+      "what": "loadModel() carrega um GLB da biblioteca embutida já em pé no chão, centrado e na altura pedida; tint aprofunda as cores pastel; cada chamada é uma instância independente.",
+      "when": "A fala descreve um lugar ou uma situação concreta (escritório, loja, entrega, cidade, comida): monte o lugar em vez de um ícone.",
+      "limits": "Estilo low-poly: bom para cenário e figurantes, não para o produto-herói. Use await no topo do módulo. Poucos objetos bem enquadrados valem mais que muitos pequenos.",
+      "cost": "médio",
+      "requires": [
+        "three",
+        "creative/stage"
+      ],
+      "params": {
+        "id": "creative_catalog action=resources kind=visual-asset",
+        "height": "unidades de mundo",
+        "tint": "cor multiplicada"
+      },
+      "example": "const desk = await loadModel('kenney-furniture-kit/desk', { parent: stage.scene, height: 1.05, tint: '#c8ad8c' });\nwindow.__creativeRender = t => { enter(desk, t, 0, { kind: 'drop' }); rig(t); stage.render(); };",
+      "combines": [
+        "real-media.live-screen-3d",
+        "camera.dolly-orbit-3d",
+        "3d.animated-characters"
+      ],
+      "provenance": "original (stage kit); assets CC0 de Kenney (kenney.nl) e Poly Haven, licenças em src/assets/visual-library"
+    },
+    {
+      "id": "3d.animated-characters",
+      "category": "motion",
+      "name": "Personagens animados em função de t",
+      "what": "Os personagens da biblioteca trazem clipes (idle, walk, sprint, sit, pick-up, emote-yes, emote-no…). userData.animate(t, clip, { speed, offset, to, mix }) posiciona o esqueleto no instante t e faz a passagem para um segundo clipe.",
+      "when": "A história tem alguém: cliente que chega, equipe, usuário que reage ao resultado. Reação no mesmo instante do beat (emote-yes quando o número assenta).",
+      "limits": "Mova a posição você mesmo junto com o walk (velocidade coerente). Um ou dois personagens em foco; os demais parados.",
+      "cost": "médio",
+      "requires": [
+        "three",
+        "creative/stage"
+      ],
+      "params": {
+        "clip": "nome em userData.clips",
+        "to": "segundo clipe",
+        "mix": "0..1"
+      },
+      "example": "const p = await loadModel('kenney-mini-characters/character-female-a', { parent: stage.scene, height: 1.5 });\nconst k = win(t, 2, 1.6, ease.inOutSine); p.position.x = -4 + 3 * k; p.userData.animate(t, 'walk', { to: 'idle', mix: win(t, 3.4, .3) });",
+      "combines": [
+        "3d.library-models",
+        "motion.impact-reaction"
+      ],
+      "provenance": "original (stage kit); assets CC0 de Kenney (kenney.nl) e Poly Haven, licenças em src/assets/visual-library"
+    },
+    {
+      "id": "look.environment-lighting",
+      "category": "look",
+      "name": "Iluminação por ambiente e lente",
+      "what": "environment() aplica luz e reflexos por imagem ('room' procedural ou HDRI de estúdio da biblioteca): metal, vidro e verniz deixam de parecer chapados. post() acrescenta profundidade de campo (herói nítido, fundo suave) e, em palco escuro, bloom.",
+      "when": "Plano-herói de produto ou aparelho; qualquer cena com materiais brilhantes. Profundidade de campo para separar o herói do cenário.",
+      "limits": "O ambiente soma luz: ajuste intensity (0,3–0,7 no palco claro). Profundidade de campo: siga o herói a cada quadro (fx.dof.uniforms.focus.value = distância da câmera até ele). Bloom só em palco escuro — em palco claro lava o quadro inteiro. post() custa 2–3x o tempo de render: reserve aos planos principais.",
+      "cost": "médio/alto",
+      "requires": [
+        "three",
+        "creative/stage"
+      ],
+      "params": {
+        "id": "'room' | 'polyhaven-hdri/studio_small_08' | 'polyhaven-hdri/brown_photostudio_02'",
+        "dof": "{ focus, aperture, maxblur }",
+        "bloom": "{ strength, radius, threshold }"
+      },
+      "example": "await environment(stage, 'polyhaven-hdri/studio_small_08', { intensity: .45 });\nconst fx = await post(stage, { dof: { focus: 4, aperture: .0016 } });\nwindow.__creativeRender = t => { rig(t); fx.dof.uniforms.focus.value = stage.camera.position.distanceTo(hero.position); stage.render(); };",
+      "combines": [
+        "look.light-and-shadow",
+        "camera.dolly-orbit-3d"
+      ],
+      "provenance": "original (stage kit); assets CC0 de Kenney (kenney.nl) e Poly Haven, licenças em src/assets/visual-library"
+    },
+    {
+      "id": "workflow.look-loop",
+      "category": "workflow",
+      "name": "Iterar olhando quadros (look)",
+      "what": "creative_composition action=look captura só os instantes pedidos e devolve uma folha rotulada em segundos, sem codificar vídeo; at+span+count mostra uma tira de movimento.",
+      "when": "Depois de cada edição de fonte e antes de qualquer render completo. Primeiro 3 quadros-chave para aprovar o estilo; depois os beats; por fim as transições com at+span.",
+      "limits": "É inspeção, não evidência: a aprovação continua exigindo render final. Quadros isolados não provam ritmo — use a tira para movimento.",
+      "cost": "baixo",
+      "requires": [],
+      "params": {
+        "times": "[s] até 12",
+        "at": "s",
+        "span": "s",
+        "count": "2..12"
+      },
+      "example": "creative_composition { action: \"look\", compositionId, times: [0.1, 1.2, 2.4, 3.3] }  →  corrigir  →  { action: \"look\", at: 2.9, span: 0.5, count: 6 }",
+      "combines": [
+        "3d.library-models",
+        "real-media.live-screen-3d"
+      ],
+      "provenance": "original (Creative Engine)"
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "look.neon",
+      "category": "look",
+      "name": "Néon (halo + núcleo claro)",
+      "cost": "baixo",
+      "what": "neon(ctx, draw, { color, core, glow, strength, width }) desenha traço, forma ou texto em camadas de luz: halo largo, halo curto e núcleo claro. strength anima o acendimento.",
+      "when": "Fundo escuro em que UMA coisa precisa brilhar: o item atual, o conector, a palavra, o medidor. O resto do quadro fica em cinza.",
+      "limits": "Só em fundo escuro; um matiz de néon por estado. draw não define cor (strokeStyle/fillStyle vêm do neon). Texto em néon colorido: passe core igual a color.",
+      "params": {
+        "color": "cor da luz",
+        "core": "cor do núcleo (padrão quase branco)",
+        "glow": "raio px",
+        "strength": "0..1",
+        "width": "lineWidth"
+      },
+      "example": "neon(ctx, c => strokePartial(c, arcPoints(cx, cy, 340, -36, 36), win(t, .2, .5)), { color: '#ffb020', glow: 30, width: 16 });\nneon(ctx, c => { c.font = '900 200px Inter'; c.textAlign = 'center'; c.fillText('FOCO', cx, cy); }, { color: '#ffb020', core: '#ffb020', strength: win(t, .4, .5) });",
+      "combines": [
+        "reveal.progressive-stroke",
+        "composition.branch-diagram",
+        "look.dark-stage"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "typography.hot-words",
+      "category": "typography",
+      "name": "Palavra que entra quente e esfria",
+      "cost": "baixo",
+      "what": "drawText(..., { hot: { color, cool }, glow }) faz cada palavra ENTRAR na cor de ênfase e esfriar até a cor do texto; glow dá o halo. No texto nativo da timeline: style.kinetic.mode = \"heat\".",
+      "when": "Texto que acompanha a fala palavra a palavra (frase-chave, rótulos de diagrama, itens de lista): o olho vai para a palavra recém-dita sem caixa nem sublinhado.",
+      "limits": "Use os tempos reais da fala (speechTimes/cue) em times; uma cor quente por peça. Frase que troca no mesmo lugar: redesenhe com outro at.",
+      "params": {
+        "hot": "{ color, cool: s, delay: s }",
+        "glow": "{ color, blur }",
+        "times": "instantes por palavra"
+      },
+      "example": "const L = layoutText(ctx, 'antes do café', { size: 108, weight: 800 });\ndrawText(ctx, L, t, { x, y, times: speechTimes('antes do café'), dur: .34, from: { y: .22, opacity: 0, blur: 10 }, hot: { color: '#ffb020', cool: .5 }, glow: { color: 'rgba(255,176,32,.5)', blur: 26 } });",
+      "combines": [
+        "typography.kinetic-layout",
+        "av-sync.anchor-states",
+        "reveal.hand-drawn-mark"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "reveal.hand-drawn-mark",
+      "category": "reveal",
+      "name": "Traço à mão que se redesenha",
+      "cost": "baixo",
+      "what": "scribble(kind, box, { seed }) devolve a polilinha de uma marca feita à mão em volta de uma caixa: 'ellipse', 'underline', 'strike', 'box' ou 'cross' (duas polilinhas). strokePartial faz o traço nascer.",
+      "when": "Destacar o trecho que MUDA (a variável da frase, a linha da tabela, o card descartado). Redesenhe o traço a cada troca do conteúdo: o gesto repete, o olho volta.",
+      "limits": "Uma marca por estado. A caixa vem de drawText (boxes) ou de regiões medidas. Mude o seed a cada redesenho para a mão não parecer carimbo.",
+      "params": {
+        "kind": "ellipse|underline|strike|box|cross",
+        "pad": "folga (frações da altura)",
+        "wobble": "irregularidade",
+        "turns": "voltas da elipse"
+      },
+      "example": "const k = win(t, at + .3, .45);\nneon(ctx, c => strokePartial(c, scribble('ellipse', [x, y, w, h], { seed: 3 + idx }), k), { color: HOT, core: HOT, glow: 14, width: 6 });",
+      "combines": [
+        "typography.hot-words",
+        "reveal.progressive-stroke",
+        "look.neon"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "composition.branch-diagram",
+      "category": "composition",
+      "name": "Ramos curvos de um nó aos rótulos",
+      "cost": "baixo",
+      "what": "branchPoints(from, to, { style, flat }) gera o ramo que abre da origem e chega reto ao rótulo; strokePartial desenha um ramo por vez e o rótulo entra quando a ponta chega. arcPoints faz anéis, medidores e órbitas.",
+      "when": "Uma causa com várias consequências, uma pergunta com vários critérios, um centro com satélites (árvore, leque, hub). Um ramo por frase da fala.",
+      "limits": "Até ~6 ramos por nó; rótulos na escala de leitura (≥ 5% da altura). A câmera acompanha o crescimento se a árvore passar do quadro.",
+      "params": {
+        "style": "'fan' | 's'",
+        "flat": "fração final reta",
+        "tension": "curvatura"
+      },
+      "example": "items.forEach((s, i) => { const to = [800, 210 + i * 220], k = win(t, .6 + i * .6, .5, 'inOutCubic');\n  neon(ctx, c => strokePartial(c, branchPoints(origin, to), k), { color: HOT, core: '#fff', glow: 12, width: 4.5 });\n  drawText(ctx, layoutText(ctx, s, { size: 66 }), t, { x: to[0] + 30, y: to[1] - 46, at: .9 + i * .6, hot: { color: HOT } }); });",
+      "combines": [
+        "reveal.progressive-stroke",
+        "look.neon",
+        "camera.follow-object",
+        "typography.hot-words"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "typography.wheel-list",
+      "category": "typography",
+      "name": "Lista em roda com foco",
+      "cost": "médio",
+      "what": "wheel(count, pos, { gap, range }) devolve posição, opacidade, desfoque e escala de cada item quando o foco está no índice pos (fracionário): o item da vez nítido, os vizinhos esmaecidos.",
+      "when": "Enumeração dita em sequência (métricas, perguntas, passos) em que cada item precisa do seu instante sem virar um slide por item.",
+      "limits": "Anime pos com track no tempo da fala. Desfoque por item usa ctx.filter: mantenha até ~7 itens visíveis. Cada item fica no foco pelo tempo de leitura.",
+      "params": {
+        "gap": "px entre itens",
+        "range": "itens visíveis para cada lado",
+        "dim": "0..1",
+        "blur": "px"
+      },
+      "example": "for (const it of wheel(items.length, track(keys, t), { gap: 168, range: 2.3 })) { if (it.opacity < .01) continue;\n  ctx.save(); ctx.globalAlpha = it.opacity; if (it.blur > .3) ctx.filter = `blur(${it.blur}px)`; ctx.font = `800 ${112 * it.scale}px Inter`; ctx.fillText(items[it.i], 250, 600 + it.y); ctx.restore(); }",
+      "combines": [
+        "av-sync.anchor-states",
+        "look.selective-focus"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "space.perspective-panel",
+      "category": "space",
+      "name": "Painel em perspectiva (2D)",
+      "cost": "médio",
+      "what": "plane3d(ctx, canvas, quad) projeta um painel plano (mapa de capítulos, tabela, tela, captura) num quadrilátero em perspectiva; tiltQuad dá os cantos a partir de rotações 3D, com anchor apontando para o item que importa.",
+      "when": "Mapa do conteúdo que volta a cada capítulo com o item atual aceso; quadro de opções; tela vista de lado. Mesmo painel, novo anchor = câmera que viaja até o próximo item.",
+      "limits": "O painel é redesenhado plano a cada quadro num canvas próprio (canvas2d). Perspectiva forte pede grid 12+. Para objetos com volume real use creative/stage.",
+      "params": {
+        "rx": "graus (tomba)",
+        "ry": "graus (vira)",
+        "rz": "graus",
+        "f": "distância focal px",
+        "scale": "zoom",
+        "anchor": "[u, v] do painel no centro"
+      },
+      "example": "drawPanel(panel.frame(), activeIndex);\nconst q = tiltQuad([W * .44, H * .5], PW, PH, { rx: 42, ry: -26, rz: -7, f: 1500, scale: 1.4, anchor: itemCenter });\nplane3d(layer.frame(), panel.canvas, q.quad, { grid: 12 });\nfocusBand(ctx, layer.canvas, { focus: [W * .44, H * .5], angle: 58, range: 190, falloff: 430, blur: 9 });",
+      "combines": [
+        "look.selective-focus",
+        "look.neon",
+        "continuity.persistent-object"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "look.selective-focus",
+      "category": "look",
+      "name": "Foco seletivo (profundidade de campo 2D)",
+      "cost": "médio",
+      "what": "focusBand(ctx, layer, { focus, angle, range, falloff, blur, radial }) mantém nítida a região de foco e desfoca progressivamente o resto de uma camada já desenhada.",
+      "when": "Painel inclinado (o item atual nítido, o fundo do painel suave), lista em profundidade, artigo ou captura real com as bordas suaves em volta do trecho citado (radial).",
+      "limits": "Custa um blur de quadro inteiro por quadro. O foco segue o assunto: anime focus junto com a câmera.",
+      "params": {
+        "focus": "[x, y]",
+        "angle": "graus do eixo de profundidade",
+        "range": "px nítidos",
+        "falloff": "px até o máximo",
+        "blur": "px",
+        "radial": "bool"
+      },
+      "example": "drawEvidence(layer.frame(), t);\nfocusBand(ctx, layer.canvas, { focus: quoteCenter, radial: true, range: 260, falloff: 520, blur: 8 });",
+      "combines": [
+        "space.perspective-panel",
+        "real-media.spotlight-highlight"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "transition.rack-focus",
+      "category": "transition",
+      "name": "Troca de estado por foco",
+      "cost": "baixo",
+      "what": "O estado que sai desfoca e some enquanto o próximo entra focando (ctx.filter blur + alpha na camada inteira): a ideia muda sem corte seco nem slide.",
+      "when": "Entre estados de um mesmo insert quando não há objeto para carregar de um para o outro; na saída do insert para o apresentador.",
+      "limits": "0,25–0,35 s por lado. Desenhe o estado numa camada e componha com filtro; não aplique blur elemento a elemento.",
+      "params": {
+        "blur": "px no extremo (12–16)",
+        "dur": "s"
+      },
+      "example": "const kin = win(t, a, .35), kout = win(t, b - .28, .28, 'inQuad'), blur = (1 - kin) * 14 + kout * 14;\nctx.save(); ctx.globalAlpha = kin * (1 - kout); if (blur > .3) ctx.filter = `blur(${blur}px)`; ctx.drawImage(layer.canvas, 0, 0); ctx.restore();",
+      "combines": [
+        "transition.match-shape",
+        "continuity.persistent-object"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "look.dark-stage",
+      "category": "look",
+      "name": "Palco escuro com atmosfera",
+      "cost": "baixo",
+      "what": "gridBackdrop (grade que some para as bordas), dust (poeira que deriva), lightPool (luz colorida vinda de baixo), vignette e sparkles (brilhos no item que acende) dão profundidade ao fundo escuro.",
+      "when": "Inserts de diagrama e de tipografia em fundo escuro: o fundo nunca é preto chapado, mas também nunca compete com o conteúdo.",
+      "limits": "Grade até ~8% de opacidade; poeira discreta; brilhos só no instante do destaque (amount anima).",
+      "params": {
+        "cell": "px",
+        "alpha": "0..1",
+        "count": "partículas",
+        "amount": "0..1"
+      },
+      "example": "ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H); lightPool(ctx, W, H, { x: W * .5, y: H * 1.05, color: '255,150,20', strength: .11 });\ngridBackdrop(ctx, W, H, { cell: 120, alpha: .07 }); dust(ctx, W, H, t, { count: 40 }); /* conteúdo */ vignette(ctx, W, H, { strength: .5 });",
+      "combines": [
+        "look.neon",
+        "look.light-and-shadow"
+      ]
+    },
+    {
+      "requires": [
+        "creative/kit"
+      ],
+      "provenance": "original (kit 4); necessidade observada na explicação longa de referência, sem código, cena, texto ou asset de terceiros",
+      "id": "typography.typed-line",
+      "category": "typography",
+      "name": "Frase digitada",
+      "cost": "baixo",
+      "what": "typed(text, t, at, { cps }) devolve a parte já escrita, o progresso e o estado do cursor: título de anúncio sendo escrito, prompt, busca, mensagem.",
+      "when": "Quando o texto É o objeto mostrado (uma headline, um comando, uma busca) e escrevê-lo faz parte da explicação.",
+      "limits": "Ritmo de 20–30 caracteres/s; som de digitação baixo por caractere ou por palavra. Depois de escrito, mexa só no trecho que muda.",
+      "params": {
+        "cps": "caracteres por segundo",
+        "blink": "piscadas/s do cursor"
+      },
+      "example": "const ty = typed('Ler vinte páginas', t, .3, { cps: 26 }); ctx.fillText(ty.text, x, y);\nif (ty.caret && ty.done < 1) ctx.fillRect(x + ctx.measureText(ty.text).width + 8, y - 86, 8, 96);",
+      "combines": [
+        "typography.hot-words",
+        "reveal.hand-drawn-mark"
+      ]
+    },
+    {
+      "requires": [
+        "presenter_fx"
+      ],
+      "provenance": "original (compositor + presenter_fx); necessidade observada na explicação longa de referência",
+      "id": "real-media.presenter-keyword",
+      "category": "real-media",
+      "name": "Frase-chave sobre o apresentador",
+      "cost": "baixo",
+      "what": "presenter_fx effect=keyword põe a frase sobre a gravação, palavra a palavra no tempo da fala, cada palavra entrando na cor de ênfase. Com dim > 0 o quadro inteiro (apresentador incluso) escurece, desfoca e dessatura atrás da frase; text \"a|b|c\" troca a frase no mesmo lugar.",
+      "when": "A frase que resume o bloco, um contraste em três tempos (\"mais X | mais Y | mais Z\"), a virada de raciocínio. Sem dim para ênfase leve (com punch-in); com dim quando a frase é o único assunto do instante.",
+      "limits": "Não precisa de recorte nem de modelos. 1–5 palavras por frase; poucas por minuto (não legende a fala inteira). Fora do presenter_fx: qualquer clipe de texto aceita backdrop { dim, blur, desaturate, glow, fadeIn, fadeOut }.",
+      "params": {
+        "text": "\"frase\" ou \"a|b|c\"",
+        "dim": "0..1",
+        "position": "lower|center|top",
+        "accent": "#hex",
+        "emphasis": "palavras"
+      },
+      "example": "presenter_fx { action: \"apply\", effect: \"keyword\", atWord: \"mais rápido\", duration: 3.2, params: { text: \"mais rápido|mais barato|mais escalável\", dim: 0.8, accent: \"#ff3b30\" } }",
+      "combines": [
+        "typography.hot-words",
+        "av-sync.anchor-states"
+      ]
+    },
+    {
+      "id": "workflow.genre-brief",
+      "category": "workflow",
+      "name": "Gênero × nível antes de editar (edit_brief)",
+      "what": "Declara que tipo de vídeo é (17 gêneros) e quanto construir por cima do material (clean, polished, produced, showcase). O brief troca a régua da auditoria de retenção, a exigência de trilha/efeitos e devolve o caminho de ferramentas, movimentos típicos, o que evitar e três abordagens diferentes.",
+      "when": "Sempre, antes do primeiro corte. Refaça quando o usuário mudar o pedido (\"mais simples\", \"quero mais produção\").",
+      "limits": "Sugestão por regras (pedido + material) é pista, não decisão. Alvos de gêneros sem peça medida são convenção de ofício: passe targets de uma referência do usuário quando houver.",
+      "cost": "nenhum",
+      "requires": [],
+      "params": {
+        "genre": "explainer | motion-ad | short | tutorial | course-lesson | podcast | podcast-clip | testimonial | vlog | documentary | montage | trailer | product-demo | gameplay | commentary | corporate | lyric-video",
+        "level": "clean | polished | produced | showcase",
+        "approach": "uma das abordagens do gênero ou própria",
+        "look": "sistema visual escolhido"
+      },
+      "example": "edit_brief { action: \"suggest\", projectId, request: \"corta esse podcast, coisa simples\" }  →  { action: \"set\", genre: \"podcast\", level: \"clean\", approach: \"conversa\" }  →  retention { action: \"audit\" }",
+      "combines": [
+        "workflow.look-loop",
+        "av-sync.beat-cut",
+        "workflow.reference-calibration",
+        "workflow.speaker-framing"
+      ],
+      "provenance": "original (Creative Studio)"
+    },
+    {
+      "id": "av-sync.beat-cut",
+      "category": "av-sync",
+      "name": "Montagem na batida (montage)",
+      "what": "Grade de batidas MEDIDA no áudio da trilha (andamento, primeira batida e confiança; andamento que varia vira lista de tempos) e planos distribuídos nela: cada plano dura um número inteiro de tempos segundo um padrão (crescendo 4→2→1, steady, impact, breathe ou lista própria). select=best usa o olheiro de planos para escolher os trechos. snap ajusta cortes feitos à mão; a auditoria confere BEAT_SYNC e SHOT_LENGTH e o editor mostra as batidas na régua.",
+      "when": "Recap, viagem, evento, esporte, trailer, trechos musicais de vlog — quando a música conduz e não há fala por cima.",
+      "limits": "A medição pode cair em tempo dobrado ou metade (leia confidence; passe bpm se o pulso sentido for outro) e não sabe onde o compasso começa: a batida 1 é a primeira ouvida. Trilha sem ataque claro (pads, ambiente) devolve \"sem batida\": informe bpm/offset. Corte na batida sob fala contínua distrai — não use em blocos falados.",
+      "cost": "baixo",
+      "requires": [],
+      "params": {
+        "music": "id da biblioteca sonora ou mídia do projeto",
+        "sources": "[{ mediaName, in, out }]",
+        "pattern": "crescendo | steady | impact | breathe | [tempos por plano]",
+        "duration": "s",
+        "select": "best (padrão: melhores trechos medidos) | spread (distribui ao longo da fonte)"
+      },
+      "example": "montage { action: \"build\", projectId, music: \"bed-drive\", duration: 40, pattern: [4,4,2,2,1,1,1,1], sources: [{ mediaName: \"praia.mp4\", in: 12, out: 40 }, { mediaName: \"trilha.mp4\" }] }  →  retention { action: \"audit\", genre: \"montage\" }",
+      "combines": [
+        "workflow.genre-brief",
+        "workflow.shot-scout"
+      ],
+      "provenance": "original (Creative Studio)"
+    },
+    {
+      "id": "workflow.clean-cut",
+      "category": "workflow",
+      "name": "Corte limpo (nível clean)",
+      "what": "A edição mínima bem-feita: tirar erros, retomadas e pausas mortas em palavra inteira, nivelar a voz e exportar. Nada entra na tela que não estava na gravação; a auditoria só cobra fala, cauda e gancho falado.",
+      "when": "O usuário pede algo simples ou rápido; conversa, aula ou depoimento que já se sustenta; primeira passada antes de decidir a produção.",
+      "limits": "Não é desculpa para entregar cru: jump cut visível continua pedindo reenquadramento no nível polished. Em conversa e documentário a pausa é conteúdo — corte só o que é erro.",
+      "cost": "baixo",
+      "requires": [],
+      "params": {
+        "level": "clean"
+      },
+      "example": "edit_brief { action: \"set\", genre: \"course-lesson\", level: \"clean\" }  →  editorial_director { action: \"rough-cut\" }  →  audio_balance  →  retention { action: \"audit\" }  →  render_export",
+      "combines": [
+        "workflow.genre-brief"
+      ],
+      "provenance": "original (Creative Studio)"
+    },
+    {
+      "id": "workflow.shot-scout",
+      "category": "workflow",
+      "name": "Olheiro de planos (montage scout)",
+      "what": "Mede cada fonte quadro a quadro em baixa resolução — nitidez, movimento, exposição, cortes internos, tela preta ou parada — e devolve as melhores janelas, as fracas e se parece captura de tela. montage build select=best usa essas janelas, pula trecho ruim e troca o plano quando dois vizinhos ficariam quase iguais (corte que parece salto).",
+      "when": "Antes de montar com material bruto longo (viagem, evento, gameplay, B-roll): para não gastar a batida forte com tampa de lente, plano tremido ou trecho com corte no meio.",
+      "limits": "Nota técnica, não editorial: tira o que é ruim, não sabe qual momento importa para a história — veja media_get_storyboard e passe sources[].in/out para o que precisa entrar. Amostra até 4 quadros/s: mudança muito rápida dentro de animação pode passar.",
+      "cost": "baixo (segundos por minuto de fonte; resultado em cache)",
+      "requires": [],
+      "params": {
+        "sources": "[{ mediaName, in?, out? }]",
+        "window": "s (duração da janela avaliada)"
+      },
+      "example": "montage { action: \"scout\", projectId, sources: [{ mediaName: \"praia.mp4\" }, { mediaName: \"drone.mp4\" }] }  →  montage { action: \"build\", projectId, music: \"trilha.mp3\", select: \"best\", sources: [...] }",
+      "combines": [
+        "av-sync.beat-cut",
+        "workflow.genre-brief"
+      ],
+      "provenance": "original (Creative Studio)"
+    },
+    {
+      "id": "workflow.speaker-framing",
+      "category": "workflow",
+      "name": "Plano de quem fala (speakers)",
+      "what": "Separa as vozes de uma gravação com duas ou mais pessoas (timbre + altura, agrupadas sem rótulo prévio) em turnos; com rostos visíveis, associa cada voz a um lado do quadro. action=frame cria o plano individual de quem fala, corta na troca de turno e abre o plano em fala cruzada. retention audit confere com SPEAKER_FRAMING e SPEAKER_ID.",
+      "when": "Podcast, entrevista, depoimento em dupla, mesa-redonda gravados em um plano aberto único — para dar ritmo sem inventar corte e sempre mostrar quem está falando.",
+      "limits": "Vozes muito parecidas ou alguém que fala menos de ~4 s seguidos podem não ser separados: leia confidence/tried e, se preciso, informe speakers: N ou grave os turnos com action=set. Precisa de pixels: fonte sem resolução para o recorte no formato do projeto é pulada com o motivo (não amplia além de 1,5×). Não lê lábios: a associação voz↔rosto vem de quem ocupa cada lado.",
+      "cost": "médio (análise do áudio inteiro; rostos opcionais)",
+      "requires": [
+        "modelo de rostos local para associar voz e lado (faces: true)"
+      ],
+      "params": {
+        "mediaName": "gravação",
+        "speakers": "N (opcional: força a contagem)",
+        "regions": "[{ speaker, x, y, w, h }] (opcional: onde cada pessoa está)",
+        "minTurn": "s",
+        "zoom": "fator do plano individual"
+      },
+      "example": "speakers { action: \"detect\", projectId, mediaName: \"podcast.mp4\" }  →  speakers { action: \"frame\", projectId, mediaName: \"podcast.mp4\" }  →  retention { action: \"audit\" }",
+      "combines": [
+        "workflow.genre-brief"
+      ],
+      "provenance": "original (Creative Studio)"
+    },
+    {
+      "id": "workflow.reference-calibration",
+      "category": "workflow",
+      "name": "Régua calibrada por referência (edit_brief calibrate)",
+      "what": "Mede uma peça que o usuário aponta como modelo — duração dos planos, mudanças por minuto, proporção de fala, palavras por minuto, respiros, presença de trilha — e grava esses alvos no brief do projeto. A auditoria de retenção e som passa a usar a régua da referência no lugar da convenção do gênero, e diz isso no resultado (basis).",
+      "when": "Quando o usuário tem um canal, uma série ou um vídeo de referência próprio e quer o mesmo ritmo; em gêneros cuja régua padrão é convenção de ofício.",
+      "limits": "Mede forma, não qualidade: uma referência ruim vira uma régua ruim. Use peça do mesmo gênero. Trecho que não começa no início do arquivo não calibra os alvos de abertura. A referência serve só para medir: não entra na edição nem é copiada.",
+      "cost": "baixo a médio (transcrição opcional da referência)",
+      "requires": [],
+      "params": {
+        "mediaName": "referência importada no projeto",
+        "start": "s",
+        "end": "s",
+        "fromProject": "id de projeto já calibrado",
+        "clear": "remove a calibração"
+      },
+      "example": "edit_brief { action: \"calibrate\", projectId, mediaName: \"referencia-do-canal.mp4\" }  →  retention { action: \"audit\" }",
+      "combines": [
+        "workflow.genre-brief"
+      ],
+      "provenance": "original (Creative Studio)"
     }
   ],
   "rejected": [

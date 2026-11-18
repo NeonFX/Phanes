@@ -1,4 +1,5 @@
 'use strict';
+process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 // Metadata fixture: no fabricated inference or claim of visually approved media.
 const path=require('node:path'),assert=require('node:assert/strict'),fs=require('node:fs');
 const OUT=path.resolve(__dirname,'../.qa/tts');process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');

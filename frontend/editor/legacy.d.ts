@@ -135,7 +135,6 @@ declare module 'legacy:store' {
   export function desktopIcon(name: string, size?: number): string;
   export function desktopOpenPath(opts: { projectId?: string | null; mediaName?: string; targetPath?: string; reveal?: boolean }): Promise<unknown>;
   export function desktopPickPath(opts: { mode: 'file' | 'folder'; title?: string }): Promise<string | null>;
-  export function navigateToStudio(): Promise<void>;
   export function openDesktopSettings(tab?: string): unknown;
   export function selectedClips(): Clip[];
   export function clipKind(clip: Clip): string;

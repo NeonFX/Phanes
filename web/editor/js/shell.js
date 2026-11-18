@@ -1,0 +1,916 @@
+// Casa do programa: navegação lateral e as telas fora do editor — Projetos, Agente, Modelos, Armazenamento e Sistema —
+// além dos primeiros passos. As mesmas telas abrem em modal quando chamadas de dentro do editor (openDesktopSettings).
+import {
+  state, h, put, toast, api, apiUrl, fmtDur, fmtBytes, copyText, cleanUiErrorMessage,
+  isTauriDesktop, desktopIcon, desktopOpenPath, desktopPickPath, desktopRestartBackend,
+  refreshDesktopSettings, saveDesktopSettings, refreshDesktopDependencies,
+  refreshDesktopStorage, refreshWhisperModels, refreshMcpInfo, registerDesktopUi
+} from './store.js';
+import { icon } from './icons.js';
+import { boardPage, scriptsPage } from './organizer.js';
+import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
+import { openModal, openMenu, hint, pillBar, searchBox, iconEl, ago } from './ui.js';
+import {
+  openProjectHistoryModal, openRelinkModal, openExportPackageModal, openImportPackageModal,
+  openConfirmModal, openTextInputModal, formatDateShort, resolveApiMediaUrl
+} from './home.js';
+
+const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const fail = err => toast(cleanUiErrorMessage(err), true);
+const dIcon = (name, size = 14) => { const t = document.createElement('template'); t.innerHTML = desktopIcon(name, size); return t.content.firstChild; };
+const btn = (label, onclick, { cls = '', ic = null, dic = null, title = null, disabled = false } = {}) =>
+  h('button', { type: 'button', class: `btn${cls ? ` ${cls}` : ''}`, title, disabled, onclick }, ic ? iconEl(ic, 14) : null, dic ? dIcon(dic, 14) : null, label ? h('span', {}, label) : null);
+const chipEl = (label, tone = '') => h('span', { class: `pn-chip plain${tone ? ` ${tone}` : ''}` }, label);
+const section = (title, right, ...children) => h('section', { class: 'pg-sec' },
+  title || right ? h('div', { class: 'pg-sec-head' }, title ? h('h2', {}, title) : null, h('span', { class: 'sp' }), right || null) : null, ...children);
+const skeleton = (n = 3) => h('div', { class: 'pg-skel' }, Array.from({ length: n }, () => h('i')));
+const emptyLine = (text, action) => h('div', { class: 'pg-empty' }, h('span', {}, text), action || null);
+
+/* ══════════════ Projetos ══════════════ */
+
+const SORTS = [['updatedAt', 'Última edição'], ['created', 'Criação'], ['title', 'Nome'], ['sizeBytes', 'Tamanho'], ['duration', 'Duração']];
+const MEDIA_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
+const VIDEO_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i, IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
+export const PLACE_KEY = 'cs.place-on-open'; // mídias soltas na tela inicial: o editor as coloca na timeline ao abrir
+
+/** Proporção do projeto a partir do primeiro vídeo/imagem solto (lida no próprio navegador, antes de criar o projeto). */
+async function formatFromFile(file) {
+  const pick = (w, hgt) => { const r = w / hgt; return !(r > 0) ? '16:9' : r < 0.8 ? '9:16' : r < 1.25 ? '1:1' : '16:9'; };
+  try {
+    if (IMAGE_RE.test(file.name)) { const bmp = await createImageBitmap(file); const f = pick(bmp.width, bmp.height); bmp.close?.(); return f; }
+    if (!VIDEO_RE.test(file.name)) return '16:9';
+    const url = URL.createObjectURL(file);
+    try {
+      return await new Promise(resolve => {
+        const v = document.createElement('video');
+        const done = f => { v.removeAttribute('src'); v.load(); resolve(f); };
+        const timer = setTimeout(() => done('16:9'), 4000);
+        v.preload = 'metadata'; v.muted = true;
+        v.onloadedmetadata = () => { clearTimeout(timer); done(pick(v.videoWidth, v.videoHeight)); };
+        v.onerror = () => { clearTimeout(timer); done('16:9'); };
+        v.src = url;
+      });
+    } finally { URL.revokeObjectURL(url); }
+  } catch { return '16:9'; }
+}
+
+function aspectShape(format, size = 30) {
+  const [a, b] = String(format || '16:9').split(':').map(Number);
+  const k = size / Math.max(a || 16, b || 9);
+  return h('span', { class: 'fmt-shape', style: { width: `${Math.round((a || 16) * k)}px`, height: `${Math.round((b || 9) * k)}px` } });
+}
+
+function projectsPage({ openEditor }) {
+  let projects = [], templates = [], recovery = null, loaded = false, loadError = null;
+  let query = '', filter = 'all', sort = lsGet('cs-home-sort', 'updatedAt');
+  let busy = null, recoveryHidden = false, loadSeq = 0;
+
+  const notices = h('div', { class: 'pg-notices' });
+  const startHost = h('div', { class: 'start-row' });
+  const pillsHost = h('div', { class: 'pg-filter' }), listHead = h('div', { class: 'pg-list-head', hidden: true }, pillsHost);
+  const gridHost = h('div', {});
+  const busyEl = h('div', { class: 'pg-busy', hidden: true, role: 'status' });
+  const sortBtn = h('button', { type: 'button', class: 'btn ghost', 'aria-haspopup': 'menu', title: 'Ordenar', onclick: e => {
+    const r = e.currentTarget.getBoundingClientRect();
+    openMenu(r.left, r.bottom + 4, SORTS.map(([id, label]) => ({ label, icon: sort === id ? 'check' : '', action: () => { sort = id; lsSet('cs-home-sort', id); renderList(); } })));
+  } });
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: 'video/*,audio/*,image/*,.mkv,.zip', onchange: e => { const files = [...e.target.files]; e.target.value = ''; startFromFiles(files); } });
+
+  const setBusy = text => { busy = text; busyEl.hidden = !text; put(busyEl, text ? h('i', { class: 'spin' }) : null, text || ''); };
+  const uniqueTitle = base => {
+    const names = new Set(projects.map(p => p.title));
+    if (!names.has(base)) return base;
+    let n = 2; while (names.has(`${base} ${n}`)) n++;
+    return `${base} ${n}`;
+  };
+  const create = async json => (await api('/editor/projects', { json })).project;
+  const quickCreate = async t => {
+    if (busy) return;
+    setBusy('Criando projeto…');
+    try {
+      const p = await create({ title: uniqueTitle(t.id?.startsWith('blank') ? 'Sem título' : t.name), templateId: t.id, format: t.format, resolution: t.resolution || '1080p', fps: t.fps || 30 });
+      openEditor(p.id);
+    } catch (err) { fail(err); }
+    setBusy(null);
+  };
+
+  async function importZip(file) {
+    setBusy(`Recebendo ${file.name}…`);
+    try {
+      const res = await fetch(apiUrl(`/packages/upload?name=${encodeURIComponent(file.name)}`), { method: 'POST', body: file });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Não foi possível receber o pacote.');
+      setBusy(null);
+      openImportPackageModal({ onImported: load, openEditor, initialPath: data.packagePath });
+    } catch (err) { setBusy(null); fail(err); }
+  }
+
+  async function startFromFiles(files) {
+    if (busy || !files.length) return;
+    const zips = files.filter(f => /\.zip$/i.test(f.name));
+    const media = files.filter(f => MEDIA_RE.test(f.name));
+    if (zips.length && !media.length) return importZip(zips[0]);
+    if (!media.length) return toast('Solte vídeos, áudios, imagens ou um pacote .zip.', true);
+    setBusy('Criando projeto…');
+    try {
+      const lead = media.find(f => VIDEO_RE.test(f.name)) || media.find(f => IMAGE_RE.test(f.name));
+      const format = lead ? await formatFromFile(lead) : '16:9';
+      const tpl = templates.find(t => t.id?.startsWith('blank') && t.format === format) || templates[0];
+      const project = await create({ title: uniqueTitle(media[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Sem título'), templateId: tpl?.id, format, resolution: '1080p', fps: tpl?.fps || 30 });
+      const names = [];
+      for (let i = 0; i < media.length; i++) {
+        setBusy(media.length > 1 ? `Importando ${i + 1} de ${media.length}…` : `Importando ${media[i].name}…`);
+        try {
+          const res = await fetch(apiUrl(`/upload?project=${encodeURIComponent(project.id)}&name=${encodeURIComponent(media[i].name)}`), { method: 'POST', body: media[i] });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Falha ao importar');
+          names.push(data.name);
+        } catch (err) { toast(`${media[i].name}: ${cleanUiErrorMessage(err)}`, true); }
+      }
+      try { sessionStorage.setItem(PLACE_KEY, JSON.stringify({ projectId: project.id, names })); } catch {}
+      setBusy(null);
+      openEditor(project.id);
+    } catch (err) { setBusy(null); fail(err); }
+  }
+
+  function openNewProject() {
+    const blank = templates.find(t => t.id?.startsWith('blank')) || templates[0] || { id: 'blank-16x9', format: '16:9', fps: 30 };
+    let title = uniqueTitle('Sem título'), templateId = blank.id, format = blank.format || '16:9', resolution = '1080p', fps = Number(blank.fps) || 30, sending = false, error = null;
+    const content = h('div', { class: 'stack' }), footer = h('div', { class: 'row', style: { width: '100%', justifyContent: 'flex-end' } });
+    const dlg = openModal({ title: 'Novo projeto', width: 'min(480px, 94vw)', body: content, footer });
+    const submit = async () => {
+      if (sending) return;
+      sending = true; error = null; render();
+      try { const p = await create({ title: title.trim() || 'Sem título', templateId, format, resolution, fps }); dlg.close(); openEditor(p.id); }
+      catch (err) { sending = false; error = cleanUiErrorMessage(err); render(); }
+    };
+    const seg = (items, current, onPick, cls = '') => h('div', { class: `seg${cls ? ` ${cls}` : ''}`, role: 'group' }, items.map(([value, label, extra]) =>
+      h('button', { type: 'button', class: `seg-btn${current === value ? ' on' : ''}`, disabled: sending, 'aria-pressed': String(current === value), onclick: () => onPick(value) }, extra || null, label)));
+    const extras = templates.filter(t => !t.id?.startsWith('blank'));
+    const render = () => {
+      const nameIn = h('input', { type: 'text', class: 'field', value: title, disabled: sending, 'aria-label': 'Nome do projeto', oninput: e => { title = e.target.value; }, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } } });
+      put(content, 
+        h('label', { class: 'pn-field' }, h('span', {}, 'Nome'), nameIn),
+        h('div', { class: 'pn-field' }, h('span', {}, 'Formato'), seg([['16:9', 'Horizontal', aspectShape('16:9', 16)], ['9:16', 'Vertical', aspectShape('9:16', 16)], ['1:1', 'Quadrado', aspectShape('1:1', 16)]], format, v => {
+          format = v; const t = templates.find(x => x.id === templateId);
+          if (!t || t.format !== v) templateId = (templates.find(x => x.id?.startsWith('blank') && x.format === v) || blank).id;
+          render();
+        }, 'tall')),
+        h('div', { class: 'pn-grid2' },
+          h('div', { class: 'pn-field' }, h('span', {}, 'Resolução'), seg([['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']], resolution, v => { resolution = v; render(); })),
+          h('div', { class: 'pn-field' }, h('span', {}, 'Quadros por segundo'), seg(window.CSTimebase.PRESETS.map(r => { const v = window.CSTimebase.value(r); return [v, v.toFixed(r.endsWith('/1001') ? 2 : 0)]; }), fps, v => { fps = v; render(); }, 'cols4'))),
+        extras.length ? h('label', { class: 'pn-field' }, h('span', {}, 'Começar com'),
+          h('select', { class: 'field', disabled: sending, onchange: e => { templateId = e.target.value; const t = templates.find(x => x.id === templateId); if (t) { format = t.format || format; fps = Number(t.fps) || fps; } render(); } },
+            h('option', { value: (templates.find(x => x.id?.startsWith('blank') && x.format === format) || blank).id, selected: templateId.startsWith('blank') }, 'Timeline vazia'),
+            extras.map(t => h('option', { value: t.id, selected: templateId === t.id }, t.name)))) : null,
+        error ? h('div', { class: 'pn-banner danger inline' }, error) : null);
+      put(footer, btn('Cancelar', dlg.close, { disabled: sending }), btn(sending ? 'Criando…' : 'Criar', submit, { cls: 'primary', disabled: sending }));
+      if (!sending) queueMicrotask(() => { if (document.activeElement === document.body || document.activeElement === dlg.modal) { nameIn.focus(); nameIn.select(); } });
+    };
+    render();
+  }
+
+  const act = async (fn, okMsg) => { try { await fn(); if (okMsg) toast(okMsg); load(); } catch (err) { fail(err); } };
+  const togglePin = p => act(() => api(`/projects/${encodeURIComponent(p.id)}/pin`, { method: 'POST', json: { pinned: !p.pinned } }));
+  const rename = p => openTextInputModal({ title: 'Renomear projeto', label: 'Nome', value: p.title, confirmLabel: 'Renomear', onSubmit: async next => {
+    if (next !== p.title) { await api(`/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', json: { title: next } }); load(); }
+  } });
+  const duplicate = p => openTextInputModal({ title: 'Duplicar projeto', label: 'Nome da cópia', value: `${p.title} (cópia)`, confirmLabel: 'Duplicar', onSubmit: async title => {
+    await api(`/projects/${encodeURIComponent(p.id)}/duplicate`, { method: 'POST', json: { title } }); toast('Projeto duplicado'); load();
+  } });
+  const remove = p => openConfirmModal({
+    title: `Excluir “${p.title}”?`, message: 'A timeline e as mídias guardadas neste projeto serão removidas.', danger: true, confirmLabel: 'Excluir',
+    checkboxLabel: 'Guardar uma cópia para restaurar depois', checkboxDefault: true,
+    onConfirm: async ({ checked }) => { await api(`/projects/${encodeURIComponent(p.id)}`, { method: 'DELETE', json: { createBackup: checked, deleteFiles: true } }); toast(checked ? 'Projeto excluído · cópia guardada em Excluídos' : 'Projeto excluído'); load(); }
+  });
+  const menuFor = p => [
+    { label: 'Abrir', icon: 'play', action: () => openEditor(p.id) },
+    { label: p.pinned ? 'Desafixar' : 'Fixar no topo', icon: 'star', action: () => togglePin(p) },
+    '-',
+    { label: 'Renomear…', icon: 'edit', kbd: 'F2', action: () => rename(p) },
+    { label: 'Duplicar…', icon: 'copy', action: () => duplicate(p) },
+    { label: 'Histórico…', icon: 'reset', action: () => openProjectHistoryModal(p.id, p.title, { onRestored: load }) },
+    { label: 'Exportar pacote…', icon: 'download', action: () => openExportPackageModal(p) },
+    { label: 'Publicar…', icon: 'send', action: () => openPublishDialog({ projectId: p.id }) },
+    p.mediaCount ? { label: 'Reconectar mídias…', icon: 'refresh', action: () => openRelinkModal(p.id, p.title, { onRelinked: load }) } : null,
+    { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ projectId: p.id, reveal: false }).catch(fail) },
+    '-',
+    { label: 'Excluir…', icon: 'trash', kbd: 'Del', action: () => remove(p) }
+  ];
+
+  function card(p) {
+    const thumb = resolveApiMediaUrl(p.thumbnailUrl);
+    const poster = h('div', { class: 'pcard-poster' }, h('span', { class: 'pcard-blank' }, aspectShape(p.format, 34)));
+    if (thumb) {
+      const img = h('img', { src: thumb, alt: '', loading: 'lazy', draggable: false, class: p.format && p.format !== '16:9' ? 'fit' : '' });
+      img.addEventListener('error', () => img.remove());
+      poster.append(img);
+    }
+    if (p.duration > 0) poster.append(h('span', { class: 'pcard-dur mono' }, fmtDur(p.duration)));
+    const openMenuAt = (x, y) => openMenu(x, y, menuFor(p));
+    const more = h('button', { type: 'button', class: 'pcard-btn more', title: 'Mais ações', 'aria-label': `Mais ações de ${p.title}`, html: icon('more', 15), onclick: e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4); } });
+    const pin = h('button', { type: 'button', class: `pcard-btn pin${p.pinned ? ' on' : ''}`, title: p.pinned ? 'Desafixar' : 'Fixar no topo', 'aria-label': p.pinned ? `Desafixar ${p.title}` : `Fixar ${p.title}`, 'aria-pressed': String(Boolean(p.pinned)), html: icon('star', 14), onclick: e => { e.stopPropagation(); togglePin(p); } });
+    poster.append(pin, more);
+    const issues = [];
+    if (p.missingMediaCount > 0) issues.push(h('button', { type: 'button', class: 'pcard-issue', onclick: e => { e.stopPropagation(); openRelinkModal(p.id, p.title, { onRelinked: load }); } }, iconEl('alert', 12), `${p.missingMediaCount} mídia${p.missingMediaCount > 1 ? 's' : ''} ausente${p.missingMediaCount > 1 ? 's' : ''}`, h('b', {}, 'Reconectar')));
+    if (p.corrupted) issues.push(h('button', { type: 'button', class: 'pcard-issue err', onclick: e => { e.stopPropagation(); openProjectHistoryModal(p.id, p.title, { onRestored: load }); } }, iconEl('alert', 12), 'Timeline com falha', h('b', {}, 'Recuperar')));
+    const meta = [p.format || '16:9', String(p.resolution || '1080p').replace(/^4k$/i, '4K'), formatDateShort(p.updatedAt).replace(' · ', ' ')].join(' · ');
+    return h('article', {
+      class: `pcard${p.pinned ? ' pinned' : ''}${issues.length ? ' issue' : ''}`, tabindex: 0, role: 'link', 'aria-label': `Abrir ${p.title}`, dataset: { project: p.id },
+      title: `${p.clipCount || 0} clipe${p.clipCount === 1 ? '' : 's'} · ${p.mediaCount || 0} mídia${p.mediaCount === 1 ? '' : 's'} · ${fmtBytes(p.sizeBytes || 0)}`,
+      onclick: () => openEditor(p.id),
+      oncontextmenu: e => { e.preventDefault(); openMenuAt(e.clientX, e.clientY); },
+      onkeydown: e => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter') { e.preventDefault(); openEditor(p.id); }
+        else if (e.key === 'F2') { e.preventDefault(); rename(p); }
+        else if (e.key === 'Delete') { e.preventDefault(); remove(p); }
+        else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left + 24, r.top + 24); }
+      }
+    }, poster, h('div', { class: 'pcard-meta' }, h('b', {}, p.title), h('span', {}, meta), issues));
+  }
+
+  const deletedCard = bk => h('article', { class: 'pcard deleted' },
+    h('div', { class: 'pcard-poster' }, h('span', { class: 'pcard-blank' }, iconEl('trash', 22))),
+    h('div', { class: 'pcard-meta' }, h('b', {}, bk.title || bk.projectId), h('span', {}, `Excluído ${formatDateShort(bk.deletedAt).replace(' · ', ' ')} · ${fmtBytes(bk.bytes || 0)}`),
+      btn('Restaurar', () => act(() => api(`/system/recovery/deleted/${encodeURIComponent(bk.backupFile)}/restore`, { method: 'POST', json: {} }), `“${bk.title || 'Projeto'}” restaurado`), { cls: 'sm' })));
+
+  function renderNotices() {
+    const items = [];
+    const examples = projects.filter(p => p.example);
+    if (examples.length) {
+      items.push(h('div', { class: 'pn-banner inline' }, h('span', { class: 'grow' }, `${examples.length} projeto${examples.length > 1 ? 's' : ''} de exemplo de uma versão anterior`),
+        btn('Remover', () => openConfirmModal({
+          title: 'Remover projetos de exemplo?', message: examples.map(p => p.title).join(' · '), detail: 'São exemplos vazios criados por versões anteriores. Nenhum projeto seu é afetado.', confirmLabel: 'Remover', danger: true,
+          onConfirm: async () => { for (const p of examples) await api(`/projects/${encodeURIComponent(p.id)}`, { method: 'DELETE', json: { createBackup: false, deleteFiles: true } }); toast('Exemplos removidos'); load(); }
+        }), { cls: 'sm' })));
+    }
+    if (recovery && !recoveryHidden) {
+      for (const cp of recovery.corruptedTimelineProjects || []) {
+        items.push(h('div', { class: 'pn-banner warn inline' }, h('span', { class: 'grow' }, `“${cp.title || cp.projectId}” tem uma timeline danificada.`),
+          btn('Recuperar', () => openProjectHistoryModal(cp.projectId, cp.title, { onRestored: load }), { cls: 'sm' })));
+      }
+      if (recovery.hasAlert) {
+        items.push(h('div', { class: 'pn-banner inline', title: recovery.stateRecovery?.message || recovery.sessionReport?.message || null }, h('span', { class: 'grow' }, 'A última sessão fechou sem aviso. Seus projetos foram verificados.'),
+          btn('Ok', async () => { try { await api('/system/recovery/dismiss', { method: 'POST', json: {} }); } catch {} recoveryHidden = true; renderNotices(); }, { cls: 'sm' })));
+      }
+    }
+    put(notices, ...items);
+    notices.hidden = !items.length;
+  }
+
+  function renderStart() {
+    put(startHost, 
+      ...templates.map(t => h('button', { type: 'button', class: 'start-card', title: t.description || null, onclick: () => quickCreate(t) },
+        h('span', { class: 'start-stage' }, aspectShape(t.format, 30), t.id?.startsWith('blank') ? null : h('span', { class: 'start-tag' }, 'Modelo')),
+        h('b', {}, t.name.replace(/^Em branco · /, '')), h('span', {}, t.format))),
+      h('button', { type: 'button', class: 'start-card drop', title: 'Vídeos, áudios, imagens ou um pacote .zip', onclick: () => fileIn.click() },
+        h('span', { class: 'start-stage' }, dIcon('upload', 20)), h('b', {}, 'Solte arquivos'), h('span', {}, 'ou clique para escolher')));
+  }
+
+  function renderList() {
+    put(sortBtn, dIcon('sort', 14), h('span', {}, SORTS.find(s => s[0] === sort)?.[1] || 'Ordenar'));
+    const deleted = recovery?.deletedProjectBackups || [];
+    const withIssue = projects.filter(p => p.hasIssues || p.missingMediaCount > 0 || p.corrupted);
+    const pinned = projects.filter(p => p.pinned);
+    const tabs = [{ id: 'all', label: 'Todos', count: projects.length }];
+    if (pinned.length) tabs.push({ id: 'pinned', label: 'Fixados', count: pinned.length });
+    if (withIssue.length) tabs.push({ id: 'issues', label: 'Com pendências', count: withIssue.length });
+    if (deleted.length) tabs.push({ id: 'deleted', label: 'Excluídos', count: deleted.length });
+    if (!tabs.some(t => t.id === filter)) filter = 'all';
+    put(pillsHost, tabs.length > 1 ? pillBar(tabs, filter, id => { filter = id; renderList(); }) : null);
+    listHead.hidden = tabs.length < 2;
+
+    if (loadError) return put(gridHost, emptyLine(loadError, btn('Tentar de novo', load, { cls: 'sm' })));
+    if (!loaded) return put(gridHost, h('div', { class: 'pcard-grid' }, Array.from({ length: 4 }, () => h('div', { class: 'pcard ghost' }, h('div', { class: 'pcard-poster' }), h('div', { class: 'pcard-meta' }, h('b', {}, ' '), h('span', {}, ' '))))));
+    if (filter === 'deleted') return put(gridHost, h('div', { class: 'pcard-grid' }, deleted.map(deletedCard)));
+
+    let list = projects.filter(p => (filter !== 'pinned' || p.pinned) && (filter !== 'issues' || withIssue.includes(p)) &&
+      (!query || `${p.title || ''} ${p.format || ''} ${(p.tags || []).join(' ')}`.toLowerCase().includes(query)));
+    const cmp = {
+      title: (a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'pt-BR'),
+      sizeBytes: (a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0),
+      duration: (a, b) => (b.duration || 0) - (a.duration || 0),
+      created: (a, b) => String(b.created || '').localeCompare(String(a.created || '')),
+      updatedAt: (a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    }[sort] || (() => 0);
+    list = [...list].sort((a, b) => (filter === 'all' && !query ? Number(b.pinned) - Number(a.pinned) : 0) || cmp(a, b));
+
+    if (!projects.length) {
+      return put(gridHost, h('div', { class: 'pg-hero' },
+        h('span', { class: 'pg-hero-mark' }, iconEl('film', 26)),
+        h('b', {}, 'Comece seu primeiro vídeo'),
+        h('span', {}, 'Escolha um formato acima ou solte seus arquivos em qualquer lugar da janela.'),
+        h('div', { class: 'row' }, btn('Novo projeto', openNewProject, { cls: 'primary', ic: 'plus' }), btn('Importar pacote', () => openImportPackageModal({ onImported: load, openEditor }), { dic: 'package' }))));
+    }
+    if (!list.length) return put(gridHost, emptyLine('Nenhum projeto encontrado.'));
+    put(gridHost, h('div', { class: 'pcard-grid' }, list.map(card)));
+  }
+
+  async function load() {
+    const seq = ++loadSeq;
+    try {
+      const [data, rec] = await Promise.all([api('/editor/projects'), api('/system/recovery').catch(() => null)]);
+      if (seq !== loadSeq) return;
+      projects = data.projects || []; templates = Array.isArray(data.templates) ? data.templates : []; recovery = rec; loaded = true; loadError = null;
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      loadError = `Não foi possível carregar os projetos: ${cleanUiErrorMessage(err)}`;
+    }
+    renderNotices(); renderStart(); renderList();
+  }
+
+  const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar projeto', oninput: e => { query = e.target.value.trim().toLowerCase(); renderList(); } });
+  const dropVeil = h('div', { class: 'pg-drop', hidden: true }, h('div', {}, dIcon('upload', 28), h('b', {}, 'Solte para começar'), h('span', {}, 'Vídeos, áudios e imagens viram um projeto novo · um .zip é importado')));
+  const el = h('div', { class: 'pg pg-projects' },
+    h('header', { class: 'pg-head' }, h('h1', {}, 'Projetos'), h('span', { class: 'sp' }),
+      h('div', { class: 'pg-tools' }, search, sortBtn,
+        btn('Importar', () => openImportPackageModal({ onImported: load, openEditor }), { cls: 'ghost', dic: 'package', title: 'Importar um pacote de projeto (.zip)' }),
+        btn('Novo projeto', openNewProject, { cls: 'primary', ic: 'plus' }))),
+    notices, startHost,
+    listHead,
+    gridHost, busyEl, dropVeil, fileIn);
+
+  // Soltar arquivos em qualquer ponto da tela: mídia cria um projeto, .zip abre a importação.
+  let depth = 0;
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+  el.addEventListener('dragenter', e => { if (!hasFiles(e)) return; depth++; dropVeil.hidden = false; });
+  el.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+  el.addEventListener('dragleave', e => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) dropVeil.hidden = true; });
+  el.addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; dropVeil.hidden = true; startFromFiles([...e.dataTransfer.files]); });
+
+  renderStart(); renderList();
+  return { el, load };
+}
+
+/* ══════════════ Agente (MCP) ══════════════ */
+
+const CLIENTS = [
+  ['claudeDesktop', 'Claude Desktop', 'Configurações › Desenvolvedor › Editar configuração: cole dentro de claude_desktop_config.json e reinicie o Claude.'],
+  ['claudeCode', 'Claude Code', 'Cole o comando no terminal, na pasta onde você usa o Claude Code.'],
+  ['codex', 'Codex', 'Cole em ~/.codex/config.toml e reinicie o Codex.'],
+  ['genericStdio', 'Outro (stdio)', 'Para qualquer cliente MCP que inicia o servidor por comando.'],
+  ['genericHttp', 'HTTP', 'Para clientes que conectam por URL (Streamable HTTP), com o Creative Studio aberto.']
+];
+const snippetOf = raw => raw == null ? '' : typeof raw === 'string' ? raw : typeof raw.toml === 'string' && raw.toml.trim() ? raw.toml : JSON.stringify(raw, null, 2);
+
+function agentView({ compact = false } = {}) {
+  let client = lsGet('cs-agent-client', 'claudeDesktop'), test = null, testing = false, loaded = false;
+  const body = h('div', { class: 'pg-body' });
+
+  const render = () => {
+    if (!loaded) return put(body, skeleton(3));
+    const info = state.desktop.mcp || {};
+    const clients = info.clients || {};
+    const sessions = info.activeSessions || [];
+    const ops = (info.recentOperations || []).filter(op => op.client !== 'web-ui' && op.transport !== 'rest-api' && op.transport !== 'web').slice(0, 12);
+    const url = info.httpUrl || `${location.origin}/mcp`;
+    const available = CLIENTS.filter(([key]) => clients[key]);
+    if (!available.some(([key]) => key === client)) client = available[0]?.[0] || 'claudeDesktop';
+    const [, clientLabel, clientTip] = CLIENTS.find(([key]) => key === client) || CLIENTS[0];
+    const code = snippetOf(clients[client]);
+
+    put(body, 
+      h('div', { class: 'stat-card' },
+        h('span', { class: `stat-dot${sessions.length ? ' ok' : ''}` }),
+        h('div', { class: 'grow' },
+          h('b', {}, sessions.length ? `${sessions.length} agente${sessions.length > 1 ? 's' : ''} conectado${sessions.length > 1 ? 's' : ''}` : 'Pronto para conectar'),
+          h('span', {}, [info.toolCount ? `${info.toolCount} ferramentas` : null, ...sessions.slice(0, 3).map(s => s.clientName || s.client || s.name).filter(Boolean)].filter(Boolean).join(' · '))),
+        test ? chipEl(test.ok ? `Tudo certo${test.latencyMs != null ? ` · ${test.latencyMs} ms` : ''}` : (test.error || test.httpError || 'Falhou'), test.ok ? 'ok' : 'danger') : null,
+        btn(testing ? 'Testando…' : 'Testar', async () => {
+          testing = true; render();
+          try { test = await api('/mcp/test-connection', { json: {} }); } catch (err) { test = { ok: false, error: cleanUiErrorMessage(err) }; }
+          testing = false; render();
+        }, { disabled: testing })),
+      section('Conectar', hint(clientTip, clientLabel),
+        pillBar(available.map(([id, label]) => ({ id, label })), client, id => { client = id; lsSet('cs-agent-client', id); render(); }),
+        h('div', { class: 'code-card' }, h('pre', {}, code),
+          btn('Copiar', () => copyText(code, `${clientLabel}: copiado`), { cls: compact ? 'sm' : 'primary sm', dic: 'copy' })),
+        compact ? null : h('div', { class: 'kv-row' }, h('span', {}, 'Endereço'), h('code', { class: 'mono' }, url), h('button', { type: 'button', class: 'ib', title: 'Copiar endereço', 'aria-label': 'Copiar endereço', onclick: () => copyText(url, 'Endereço copiado') }, dIcon('copy', 13)))),
+      compact ? null : section('Atividade', ops.length ? btn(null, load, { cls: 'ghost icon sm', dic: 'refresh', title: 'Atualizar' }) : null,
+        ops.length ? h('div', { class: 'op-list' }, ops.map(op => h('div', { class: 'op-row', title: op.summary || null },
+          h('b', { class: 'mono' }, op.tool || op.name || 'mcp'), h('span', {}, op.summary || op.message || ''), h('time', {}, op.timestamp ? ago(op.timestamp) : ''))))
+          : emptyLine('Nada ainda. O que o agente fizer aparece aqui.')));
+  };
+  async function load() { try { await refreshMcpInfo(); } catch (err) { fail(err); } loaded = true; render(); }
+  render();
+  return { el: body, load };
+}
+
+/* ══════════════ Modelos ══════════════ */
+
+const WHISPER_TIP = {
+  tiny: 'O mais rápido, para rascunhos.', base: 'Rápido, para áudio limpo.', small: 'Bom equilíbrio entre velocidade e precisão.',
+  medium: 'Mais preciso em termos técnicos e sotaques.', 'large-v3-turbo': 'A maior precisão, vários idiomas.'
+};
+const whisperState = m => {
+  const st = String(m.status || '').toLowerCase();
+  return ['ready', 'available', 'installed'].includes(st) ? 'ready' : st === 'downloading' ? 'downloading' : ['failed', 'error'].includes(st) ? 'failed' : 'absent';
+};
+
+const VOICE_MODE = { custom: 'vozes prontas', clone: 'voz a partir de um áudio', design: 'voz descrita por texto' };
+const voiceModelName = m => m.label || ['Qwen3-TTS', m.family, VOICE_MODE[m.mode] ? '· ' + VOICE_MODE[m.mode] : ''].filter(Boolean).join(' ');
+const VOICE_ABOUT = { 'qwen3-tts': 'Vários idiomas: vozes prontas, voz descrita por texto e clonagem.', chatterbox: 'Feito para português do Brasil.' };
+const VOICE_STEP = { 'model-install': 'Baixando o modelo', 'runtime-setup': 'Instalando o motor', 'runtime-install': 'Instalando o motor' };
+const moreBtn = (label, items) => h('button', { type: 'button', class: 'ib', title: 'Mais ações', 'aria-label': 'Mais ações de ' + label, html: icon('more', 14), onclick: e => {
+  const r = e.currentTarget.getBoundingClientRect();
+  openMenu(r.left, r.bottom + 4, items.filter(Boolean));
+} });
+
+/** Modelos locais: transcrição (Faster-Whisper) e, fora do modo enxuto, os motores e modelos de voz. */
+function modelsView({ compact = false } = {}) {
+  let loaded = false, timer = null, voice = null;
+  const body = h('div', { class: 'pg-body' });
+  const call = async (path, opts, okMsg) => { try { await api(path, opts); if (okMsg) toast(okMsg); await refreshWhisperModels(); } catch (err) { fail(err); } render(); poll(); };
+  const loadVoice = async () => { if (compact) return; try { voice = await api('/voice'); } catch { /* vozes são opcionais: sem resposta, a seção some */ } };
+  const voiceCall = async (action, args, okMsg) => { await api('/voice', { json: { tool: 'voice_models', action, ...args } }); if (okMsg) toast(okMsg); await loadVoice(); render(); poll(); };
+  const installing = () => voice?.installation?.status === 'running';
+  const poll = () => {
+    clearTimeout(timer);
+    const whisperBusy = (state.desktop.whisper?.models || []).some(m => m.status === 'downloading');
+    if (!body.isConnected || !(whisperBusy || installing())) return;
+    timer = setTimeout(async () => {
+      try { await Promise.all([whisperBusy ? refreshWhisperModels() : null, installing() ? loadVoice() : null]); } catch {}
+      if (body.isConnected) render();
+      poll();
+    }, 1000);
+  };
+
+  const installEngine = p => {
+    const plan = p.runtimePlan || {};
+    openConfirmModal({
+      title: (p.runtime?.installed ? 'Reparar ' : 'Instalar ') + p.label + '?',
+      message: 'Download de cerca de ' + (plan.estimatedGB || '3–5') + ' GB. Roda só neste computador e pode ser removido depois.',
+      detail: [plan.dependencies, plan.license ? 'Licenças: ' + plan.license : null].filter(Boolean).join(' · ') || null,
+      confirmLabel: p.runtime?.installed ? 'Reparar' : 'Baixar e instalar',
+      onConfirm: () => voiceCall('setup-runtime', { provider: p.id, confirm: true, device: 'cuda' })
+    });
+  };
+  const installModel = m => openConfirmModal({
+    title: 'Baixar ' + voiceModelName(m) + '?',
+    message: 'Download de ' + fmtBytes(m.downloadBytes || m.bytes || 0) + '. Fica só neste computador e pode ser excluído depois.',
+    detail: m.license ? 'Licença ' + (m.license === 'mit' ? 'MIT' : 'Apache-2.0') : null,
+    confirmLabel: 'Baixar',
+    onConfirm: () => voiceCall('install', { modelId: m.id, confirm: true })
+  });
+
+  const voiceSection = () => {
+    const engines = voice?.providers || [];
+    if (!engines.length) return null;
+    const i = voice.installation, busy = installing();
+    const fraction = busy && i.kind === 'model-install' && i.totalBytes > 0 ? Math.min(1, (Number(i.bytes) || 0) / i.totalBytes) : null;
+    return section('Vozes IA', hint('Narração gerada no seu computador. Os motores são opcionais; depois de instalar um, baixe só os modelos que for usar.', 'Vozes IA'),
+      busy ? h('div', { class: 'stat-card' }, h('span', { class: 'stat-dot busy' }),
+        h('div', { class: 'grow' }, h('b', {}, VOICE_STEP[i.kind] || 'Instalando'),
+          h('div', { class: 'progress' + (fraction == null ? ' is-wait' : '') }, h('i', { style: { width: (fraction == null ? 100 : Math.max(2, fraction * 100)) + '%' } })),
+          h('span', {}, [fraction != null ? fmtBytes(i.bytes) + ' de ' + fmtBytes(i.totalBytes) : null, i.step || i.file].filter(Boolean).join(' · ') || 'Preparando…')),
+        btn('Cancelar', () => voiceCall('cancel-install', {}).catch(fail), { cls: 'sm' })) : null,
+      !busy && (i?.status === 'failed' || i?.error) ? h('div', { class: 'pn-banner warn inline' }, 'A instalação não terminou: ' + (i.error?.message || i.step || 'tente de novo.')) : null,
+      engines.map(p => {
+        const on = Boolean(p.runtime?.installed);
+        const models = (voice.models || []).filter(m => (m.provider || 'qwen3-tts') === p.id);
+        const ready = models.filter(m => m.installed);
+        return h('div', { class: 'row-list', dataset: { engine: p.id } },
+          h('div', { class: 'row-item' + (on ? ' on' : ''), title: VOICE_ABOUT[p.id] || null },
+            h('span', { class: 'stat-dot' + (on ? ' ok' : '') }),
+            h('div', { class: 'grow' }, h('b', {}, p.label, on ? null : chipEl('Opcional')),
+              h('span', {}, on ? (ready.length ? ready.length + ' de ' + models.length + ' modelos · ' + fmtBytes(ready.reduce((sum, m) => sum + (Number(m.bytes) || 0), 0)) : 'Motor instalado · nenhum modelo baixado')
+                : (VOICE_ABOUT[p.id] || 'Motor de voz') + ' ~' + (p.runtimePlan?.estimatedGB || '3–5') + ' GB')),
+            on ? null : btn('Instalar', () => installEngine(p), { cls: 'sm', ic: 'download', disabled: busy }),
+            on ? moreBtn(p.label, [
+              { label: 'Reparar motor', icon: 'refresh', disabled: busy, action: () => installEngine(p) },
+              p.root ? { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ targetPath: p.root, reveal: false }).catch(fail) } : null, '-',
+              { label: 'Remover motor…', icon: 'trash', disabled: busy, action: () => openConfirmModal({ title: 'Remover ' + p.label + '?', message: 'Apaga só o ambiente deste motor. Modelos baixados e narrações já geradas ficam.', danger: true, confirmLabel: 'Remover', onConfirm: () => voiceCall('remove-runtime', { provider: p.id, confirm: true }) }) }
+            ]) : null),
+          on ? models.map(m => h('div', { class: 'row-item sub', dataset: { model: m.id } },
+            h('div', { class: 'grow' }, h('b', {}, voiceModelName(m)), h('span', {}, fmtBytes(m.installed ? m.bytes : (m.downloadBytes || m.bytes) || 0))),
+            m.installed ? chipEl('Instalado', 'ok') : btn('Baixar', () => installModel(m), { cls: 'sm', ic: 'download', disabled: busy }),
+            m.installed ? moreBtn(voiceModelName(m), [
+              { label: 'Verificar arquivos', icon: 'check', action: async () => { try { const r = await api('/voice', { json: { tool: 'voice_models', action: 'verify', modelId: m.id } }); toast(r.ok ? 'Arquivos íntegros.' : 'Arquivo corrompido: baixe o modelo de novo.', !r.ok); } catch (err) { fail(err); } } }, '-',
+              { label: 'Excluir do computador…', icon: 'trash', disabled: busy, action: () => openConfirmModal({ title: 'Excluir ' + voiceModelName(m) + '?', message: 'O modelo sai do computador. Suas vozes e narrações ficam.', danger: true, confirmLabel: 'Excluir', onConfirm: () => voiceCall('remove', { modelId: m.id, confirm: true }) }) }
+            ]) : null)) : null);
+      }));
+  };
+
+  const render = () => {
+    if (!loaded) return put(body, skeleton(4));
+    const data = state.desktop.whisper || {};
+    const models = data.models || [];
+    const def = data.defaultModel || state.desktop.settings?.whisperDefaultModel || 'small';
+    put(body,
+      section('Transcrição', hint('Legendas e busca por fala rodam no seu computador com Faster-Whisper. O modelo padrão é usado em novas transcrições.', 'Transcrição'),
+        models.length ? h('div', { class: 'row-list' }, models.map(m => {
+          const st = whisperState(m), isDef = Boolean(m.isDefault || m.id === def);
+          const pct = Math.max(0, Math.min(100, Number(m.downloadProgress?.percent) || 0));
+          const name = String(m.name || m.id).replace(/\s*\(recomendado\)/i, '');
+          return h('div', { class: 'row-item' + (isDef ? ' on' : ''), title: m.description || WHISPER_TIP[m.id] || null },
+            h('span', { class: 'stat-dot' + (st === 'ready' ? ' ok' : st === 'failed' ? ' err' : st === 'downloading' ? ' busy' : '') }),
+            h('div', { class: 'grow' }, h('b', {}, name, m.id === 'small' && !(isDef && st === 'ready') ? chipEl('Recomendado') : null, isDef && st === 'ready' ? chipEl('Padrão', 'accent') : null),
+              st === 'downloading' ? h('div', { class: 'progress' }, h('i', { style: { width: pct + '%' } })) : null,
+              h('span', {}, st === 'downloading' ? 'Baixando · ' + pct.toFixed(0) + '%' : st === 'failed' ? 'O download falhou' : (m.sizeLabel || fmtBytes(m.sizeBytes)))),
+            st === 'downloading' ? btn('Cancelar', () => call('/whisper/models/' + encodeURIComponent(m.id) + '/cancel', { json: {} }), { cls: 'sm' }) : null,
+            st === 'absent' || st === 'failed' ? btn('Baixar', () => call('/whisper/models/' + encodeURIComponent(m.id) + '/download', { json: {} }), { cls: 'sm', ic: 'download' }) : null,
+            st === 'ready' && !isDef ? btn('Usar', () => call('/whisper/models/default', { json: { modelId: m.id } }, name + ' é o padrão'), { cls: 'sm' }) : null,
+            st === 'ready' ? moreBtn(name, [
+              m.path ? { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ targetPath: m.path, reveal: false }).catch(fail) } : null,
+              { label: 'Excluir do computador…', icon: 'trash', action: () => openConfirmModal({ title: 'Excluir ' + name + '?', message: 'Os arquivos do modelo saem do computador. Você pode baixar de novo depois.', danger: true, confirmLabel: 'Excluir', onConfirm: async () => { await api('/whisper/models/' + encodeURIComponent(m.id), { method: 'DELETE' }); await refreshWhisperModels(); render(); } }) }
+            ]) : null);
+        })) : emptyLine('Nenhum modelo disponível.', btn('Atualizar', load, { cls: 'sm' }))),
+      voiceSection());
+  };
+  async function load() {
+    try { await Promise.all([refreshWhisperModels(), loadVoice()]); } catch (err) { fail(err); }
+    loaded = true; render(); poll();
+  }
+  render();
+  return { el: body, load };
+}
+
+/* ══════════════ Armazenamento ══════════════ */
+
+const STORAGE_ORDER = ['projectMedia', 'proxies', 'thumbnails', 'analysisCache', 'tempRenders', 'exports', 'backups', 'modelsAndDeps'];
+const STORAGE_NAME = { projectMedia: 'Mídias dos projetos', proxies: 'Prévias e formas de onda', thumbnails: 'Miniaturas', analysisCache: 'Cache de análise', tempRenders: 'Renders temporários', exports: 'Exportações', backups: 'Backups e revisões', modelsAndDeps: 'Modelos e componentes' };
+const catName = c => STORAGE_NAME[c.key] || c.label || c.key;
+const STORAGE_COLOR = { projectMedia: '#3f7fd6', proxies: '#5fa4ff', thumbnails: '#8a63d2', analysisCache: '#a78bfa', tempRenders: '#e29a48', exports: '#3fa57a', backups: '#c7a93a', modelsAndDeps: '#eeb879' };
+
+function storageView() {
+  let loaded = false, working = null, preview = null, scope = '';
+  const picked = new Set(['tempRenders', 'analysisCache', 'thumbnails']);
+  const body = h('div', { class: 'pg-body' });
+
+  const render = () => {
+    const storage = state.desktop.storage;
+    if (!loaded || !storage) return put(body, skeleton(4));
+    const cats = storage.categories || {}, usage = storage.usage || {}, rows = storage.projectsBreakdown || [], paths = storage.paths || {};
+    const ordered = STORAGE_ORDER.map(k => cats[k]).filter(Boolean);
+    const total = Math.max(1, ordered.reduce((sum, c) => sum + (Number(c.bytes) || 0), 0));
+    const cleanable = ordered.filter(c => !c.protected && c.cleanable);
+    const selected = cleanable.filter(c => picked.has(c.key)).map(c => c.key);
+    const sensitive = selected.filter(k => k === 'exports' || k === 'backups');
+    const payload = () => ({ categories: selected, projectIds: scope ? [scope] : undefined, confirmExports: selected.includes('exports'), confirmBackups: selected.includes('backups') });
+    const selBytes = cleanable.filter(c => picked.has(c.key)).reduce((sum, c) => sum + (Number(c.bytes) || 0), 0);
+
+    const simulate = async () => {
+      working = 'preview'; render();
+      try { preview = await api('/system/storage/cleanup-preview', { method: 'POST', json: payload() }); } catch (err) { fail(err); }
+      working = null; render();
+    };
+    const clean = () => openConfirmModal({
+      title: 'Liberar espaço?',
+      message: preview ? `${preview.totalFilesToDelete || 0} arquivo${preview.totalFilesToDelete === 1 ? '' : 's'} · ${fmtBytes(preview.totalBytesToFree || 0)}` : `Até ${fmtBytes(selBytes)} em ${selected.length} categoria${selected.length > 1 ? 's' : ''}.`,
+      detail: sensitive.length ? `Inclui ${sensitive.map(k => STORAGE_NAME[k] || k).join(' e ')}: esses arquivos não voltam.` : 'Mídias originais e modelos não são tocados.',
+      danger: Boolean(sensitive.length), confirmLabel: 'Liberar',
+      onConfirm: async () => {
+        const res = await api('/system/storage/cleanup', { method: 'POST', json: payload() });
+        preview = null;
+        toast(`${fmtBytes(res.bytesFreed || 0)} liberados`);
+        await refreshDesktopStorage().catch(() => {});
+        render();
+      }
+    });
+
+    put(body, 
+      h('div', { class: 'stat-card col' },
+        h('div', { class: 'row' }, h('b', { class: 'stat-big' }, fmtBytes(usage.totalBytes ?? total)), h('span', { class: 'sp' }),
+          usage.diskFreeBytes != null ? h('span', { class: 'muted' }, `${fmtBytes(usage.diskFreeBytes)} livres no disco`) : null,
+          paths.storageRoot ? h('button', { type: 'button', class: 'ib', title: 'Abrir a pasta de trabalho', 'aria-label': 'Abrir a pasta de trabalho', onclick: () => desktopOpenPath({ kind: 'workspace', targetPath: paths.storageRoot, reveal: false }).catch(fail) }, dIcon('folder', 14)) : null),
+        h('div', { class: 'use-bar' }, ordered.map(c => Number(c.bytes) > 0 ? h('i', { style: { width: `${Math.max(0.6, (c.bytes / total) * 100)}%`, background: STORAGE_COLOR[c.key] || '#666' }, title: `${catName(c)}: ${fmtBytes(c.bytes)}` }) : null)),
+        h('div', { class: 'use-legend' }, ordered.filter(c => Number(c.bytes) > 0).map(c => h('span', {}, h('i', { style: { background: STORAGE_COLOR[c.key] || '#666' } }), catName(c), h('b', { class: 'mono' }, fmtBytes(c.bytes)))))),
+      section('Liberar espaço', hint('Caches e arquivos temporários são recriados quando preciso. Projetos sendo exportados agora ficam de fora.', 'Liberar espaço'),
+        h('div', { class: 'row-list' }, cleanable.map(c => {
+          const on = picked.has(c.key);
+          return h('label', { class: `row-item pick${on ? ' on' : ''}`, title: c.description || null },
+            h('input', { type: 'checkbox', checked: on, disabled: Boolean(working), onchange: e => { if (e.target.checked) picked.add(c.key); else picked.delete(c.key); preview = null; render(); } }),
+            h('i', { class: 'use-dot', style: { background: STORAGE_COLOR[c.key] || '#666' } }),
+            h('div', { class: 'grow' }, h('b', {}, catName(c), c.requiresConfirmFlag ? chipEl('Sem volta', 'warn') : null)),
+            h('span', { class: 'mono muted' }, fmtBytes(c.bytes || 0)));
+        })),
+        h('div', { class: 'row wrap' },
+          rows.length > 1 ? h('select', { class: 'field auto', 'aria-label': 'Onde limpar', disabled: Boolean(working), onchange: e => { scope = e.target.value; preview = null; render(); } },
+            h('option', { value: '', selected: !scope }, 'Todos os projetos'), rows.map(p => h('option', { value: p.id, selected: scope === p.id }, p.title))) : null,
+          h('span', { class: 'sp' }),
+          preview ? h('span', { class: 'muted' }, `${preview.totalFilesToDelete || 0} arquivo${preview.totalFilesToDelete === 1 ? '' : 's'} · ${fmtBytes(preview.totalBytesToFree || 0)}`) : null,
+          btn(working === 'preview' ? 'Calculando…' : 'Calcular', simulate, { disabled: !selected.length || Boolean(working) }),
+          btn('Liberar', clean, { cls: 'primary', disabled: !selected.length || Boolean(working) })),
+        preview && (preview.skippedActiveProjects || []).length ? h('div', { class: 'pn-banner warn inline' }, `Em uso agora, ficaram de fora: ${preview.skippedActiveProjects.join(', ')}`) : null),
+      rows.length ? section('Por projeto', null,
+        h('div', { class: 'row-list' }, rows.map(p => h('button', { type: 'button', class: `row-item click${scope === p.id ? ' on' : ''}`, title: 'Limpar só este projeto', onclick: () => { scope = scope === p.id ? '' : p.id; preview = null; render(); } },
+          h('div', { class: 'grow' }, h('b', {}, p.title || p.id, p.missingMediaCount > 0 ? chipEl(`${p.missingMediaCount} ausente${p.missingMediaCount > 1 ? 's' : ''}`, 'warn') : null),
+            h('span', {}, [['Mídias', p.mediaBytes], ['Prévia', (p.proxiesBytes || 0) + (p.thumbnailsBytes || 0)], ['Cache', (p.analysisBytes || 0) + (p.tempBytes || 0)], ['Exportações', (p.exportsBytes || 0) + (p.backupsBytes || 0)]].filter(([, b]) => b > 0).map(([l, b]) => `${l} ${fmtBytes(b)}`).join(' · ') || 'Vazio')),
+          h('span', { class: 'mono' }, fmtBytes(p.totalBytes || 0)))))) : null);
+  };
+  async function load() { try { await refreshDesktopStorage(); } catch (err) { fail(err); } loaded = true; render(); }
+  render();
+  return { el: body, load };
+}
+
+/* ══════════════ Sistema ══════════════ */
+
+const DEP_OK = new Set(['available_compatible', 'ready', 'ok']);
+const DEP_LABEL = { available_incompatible: 'Incompatível', incompatible: 'Incompatível', not_installed: 'Ausente', requires_download: 'Ausente', missing: 'Ausente', downloading: 'Baixando', installed_pending_verification: 'Pendente', pending: 'Pendente', optional_disabled: 'Desligado', failed: 'Falhou', error: 'Falhou' };
+const DEP_NAME = {
+  node_runtime: 'Motor do programa', canvas_compositor: 'Compositor de imagem', ffmpeg: 'FFmpeg · vídeo e áudio', ffprobe: 'FFprobe · leitura de mídia',
+  python_runtime: 'Python · IA local', faster_whisper: 'Transcrição · Faster-Whisper', whisper_models: 'Modelos de transcrição',
+  qwen3_tts: 'Vozes IA · Qwen3-TTS', chatterbox_tts: 'Vozes IA · Chatterbox pt-BR', mcp_server: 'Servidor do agente · MCP',
+  storage_engine: 'Armazenamento', webview2: 'Janela do app · WebView2', obs_studio: 'OBS Studio', blender: 'Blender'
+};
+const depName = d => DEP_NAME[d.id] || String(d.name || d.id).replace(/\s*\(opcional\)/i, '');
+/** Componentes obrigatórios com problema (os opcionais ausentes não contam como alerta). */
+export const systemAttention = manifest => (manifest || []).filter(d => !DEP_OK.has(d.status) && !d.optional).length;
+
+function systemView({ onOnboarding } = {}) {
+  let loaded = false, working = null, diag = null, draft = null, saved = null;
+  const body = h('div', { class: 'pg-body' });
+  const PATHS = [['projectsDir', 'Projetos', 'folder'], ['assetsDir', 'Biblioteca', 'folder'], ['cacheDir', 'Cache', 'folder'], ['exportsDir', 'Exportações', 'folder']];
+  const TOOLS = [['obsPath', 'OBS Studio', 'file'], ['blenderPath', 'Blender', 'file']];
+  const dirty = () => draft && saved && [...PATHS, ...TOOLS].some(([k]) => (draft[k] || '') !== (saved[k] || ''));
+
+  const run = async (key, fn, okMsg) => {
+    working = key; render();
+    try { const res = await fn(); if (res?.manifest) state.desktop.dependencies = res.manifest; if (res?.summary) state.desktop.dependencySummary = res.summary; if (okMsg) toast(typeof okMsg === 'function' ? okMsg(res) : okMsg); working = null; render(); return res; }
+    catch (err) { fail(err); working = null; render(); return null; }
+  };
+  const pick = async (key, label, mode) => {
+    try {
+      const chosen = await desktopPickPath({ mode, title: label, initialDir: draft[key] || state.desktop.storage?.paths?.storageRoot || undefined, filters: mode === 'file' ? [['Programas', ['exe', 'bat', 'cmd']]] : undefined });
+      if (!chosen) return;
+      if (mode === 'folder') {
+        const check = await api('/desktop/validate-dir', { json: { path: chosen, createIfMissing: true } });
+        if (check?.writable === false) return toast('Sem permissão para gravar nessa pasta.', true);
+        draft[key] = check?.path || chosen;
+      } else draft[key] = chosen;
+      render();
+    } catch (err) { toast(cleanUiErrorMessage(err, 'Não foi possível usar esse caminho.'), true); }
+  };
+  const pathRow = ([key, label, mode], placeholder) => h('div', { class: 'path-row' }, h('span', {}, label),
+    h('input', { type: 'text', class: 'field mono', value: draft[key] || '', placeholder: placeholder || '', 'aria-label': label, spellcheck: false, oninput: e => { draft[key] = e.target.value; saveBar.hidden = !dirty(); } }),
+    h('button', { type: 'button', class: 'ib', title: 'Escolher…', 'aria-label': `Escolher ${label}`, onclick: () => pick(key, label, mode) }, dIcon('folder', 14)));
+  const saveBar = h('div', { class: 'save-bar', hidden: true });
+
+  const render = () => {
+    if (!loaded) return put(body, skeleton(5));
+    const manifest = state.desktop.dependencies || [];
+    const ready = manifest.filter(d => DEP_OK.has(d.status)).length;
+    const attention = systemAttention(manifest);
+    const paths = state.desktop.storage?.paths || {};
+    const diagLines = [];
+    if (diag) {
+      const d = diag.diagnostics || diag;
+      for (const r of d.recommendations || []) diagLines.push(r.message || r.componentId || '');
+      if (!diagLines.length) for (const x of d.issues || []) diagLines.push(typeof x === 'string' ? x : x.message || x.id || '');
+      if (!diagLines.length) diagLines.push(diag.ok === false ? (diag.error || 'O diagnóstico terminou com avisos.') : 'Nenhum problema encontrado.');
+    }
+    put(saveBar, h('span', { class: 'grow' }, 'Pastas alteradas'), btn('Descartar', () => { draft = { ...saved }; render(); }, { cls: 'sm' }),
+      btn(working === 'save' ? 'Salvando…' : 'Salvar', async () => {
+        working = 'save'; render();
+        try { await saveDesktopSettings(Object.fromEntries([...PATHS, ...TOOLS].map(([k]) => [k, draft[k] || '']))); saved = { ...draft }; await refreshDesktopStorage().catch(() => {}); toast('Pastas salvas'); } catch (err) { fail(err); }
+        working = null; render();
+      }, { cls: 'primary sm', disabled: working === 'save' }));
+    saveBar.hidden = !dirty();
+
+    put(body, 
+      h('div', { class: 'stat-card' },
+        h('span', { class: `stat-dot${attention ? ' warn' : ' ok'}` }),
+        h('div', { class: 'grow' }, h('b', {}, attention ? `${attention} componente${attention > 1 ? 's' : ''} precisa${attention > 1 ? 'm' : ''} de atenção` : 'Tudo funcionando'),
+          h('span', {}, `${ready} de ${manifest.length} componentes prontos`)),
+        btn(working === 'verify' ? 'Verificando…' : 'Verificar', () => run('verify', () => api('/system/dependencies/verify', { json: {} }), 'Verificação concluída'), { disabled: Boolean(working), dic: 'refresh' }),
+        btn(working === 'diag' ? 'Analisando…' : 'Diagnóstico', async () => { const res = await run('diag', () => api('/system/dependencies/diagnose', { json: {} }).catch(err => ({ ok: false, error: cleanUiErrorMessage(err) }))); if (res) { diag = res; render(); } }, { disabled: Boolean(working) })),
+      diag ? h('div', { class: `pn-banner${diag.ok === false ? ' warn' : ''}` }, h('div', { class: 'grow' }, diagLines.map(line => h('div', {}, line))),
+        h('button', { type: 'button', class: 'ib', title: 'Fechar', 'aria-label': 'Fechar diagnóstico', html: icon('x', 13), onclick: () => { diag = null; render(); } })) : null,
+      section('Componentes', null, h('div', { class: 'row-list dense' }, manifest.map(d => {
+        const ok = DEP_OK.has(d.status), off = !ok && d.optional;
+        return h('div', { class: 'row-item', title: d.details || null },
+          h('span', { class: `stat-dot${ok ? ' ok' : off ? '' : d.status === 'failed' || d.status === 'error' ? ' err' : ' warn'}` }),
+          h('div', { class: 'grow' }, h('b', {}, depName(d), d.optional ? chipEl('Opcional') : null, !ok ? chipEl(DEP_LABEL[d.status] || 'Atenção', off ? '' : 'warn') : null),
+            !ok && !off && d.details ? h('span', {}, d.details) : null),
+          d.detectedVersion ? h('span', { class: 'mono muted ver' }, String(d.detectedVersion)) : null,
+          !ok && !off ? btn(working === `fix:${d.id}` ? 'Reparando…' : 'Reparar', () => run(`fix:${d.id}`, () => api('/system/dependencies/repair', { json: { componentId: d.id } }), res => res?.message || 'Reparo concluído'), { cls: 'sm', disabled: Boolean(working) }) : null,
+          h('button', { type: 'button', class: 'ib', title: 'Mais ações', 'aria-label': `Mais ações de ${depName(d)}`, html: icon('more', 14), onclick: e => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(r.left, r.bottom + 4, [
+              { label: 'Verificar de novo', icon: 'refresh', action: () => run(`check:${d.id}`, () => api('/system/dependencies/verify', { json: { componentId: d.id } })) },
+              d.resolvedPath ? { label: 'Mostrar no Explorador', icon: 'expand', action: () => desktopOpenPath({ targetPath: d.resolvedPath, reveal: true }).catch(fail) } : null
+            ]);
+          } }));
+      }))),
+      section('Pastas', paths.storageRoot ? btn('Abrir', () => desktopOpenPath({ targetPath: paths.storageRoot, reveal: false }).catch(fail), { cls: 'ghost sm', dic: 'folder' }) : null,
+        h('div', { class: 'path-list' }, PATHS.map(row => pathRow(row, paths[row[0]]))),
+        h('details', { class: 'pg-more' }, h('summary', {}, 'Programas externos'), h('div', { class: 'path-list' }, TOOLS.map(row => pathRow(row, 'Detectado automaticamente')))),
+        saveBar),
+      section('Manutenção', null, h('div', { class: 'row wrap' },
+        btn('Pasta de registros', () => desktopOpenPath({ kind: 'logs', reveal: false }).catch(fail), { dic: 'folder' }),
+        onOnboarding ? btn('Primeiros passos', onOnboarding, { ic: 'help' }) : null,
+        isTauriDesktop() ? btn('Reiniciar o motor local', () => openConfirmModal({ title: 'Reiniciar o motor local?', message: 'Exportações em andamento são interrompidas.', confirmLabel: 'Reiniciar', onConfirm: async () => { await desktopRestartBackend(); } }), { dic: 'refresh' }) : null)));
+  };
+  async function load() {
+    try {
+      const [, storage, settings] = await Promise.all([refreshDesktopDependencies(), refreshDesktopStorage().catch(() => null), refreshDesktopSettings().catch(() => null)]);
+      if (!draft || !dirty()) {
+        const p = storage?.paths || {};
+        saved = { projectsDir: settings?.projectsDir ?? p.projectsDir ?? '', assetsDir: settings?.assetsDir ?? p.assetsDir ?? '', cacheDir: settings?.cacheDir ?? p.cacheDir ?? '', exportsDir: settings?.exportsDir ?? p.exportsDir ?? '', obsPath: settings?.obsPath ?? '', blenderPath: settings?.blenderPath ?? '' };
+        draft = { ...saved };
+      }
+    } catch (err) { fail(err); if (!draft) { saved = {}; draft = {}; } }
+    loaded = true; render();
+  }
+  render();
+  return { el: body, load };
+}
+
+/* ══════════════ Primeiros passos ══════════════ */
+
+let overlay = null;
+const closeOverlay = () => { const o = overlay; overlay = null; o?.close(); };
+
+export function openOnboardingWizard() {
+  closeOverlay();
+  let step = 0, closed = false, finishing = false;
+  const views = [null, null, null];
+  const content = h('div', { class: 'ob-body' }), dots = h('div', { class: 'ob-dots' }), footer = h('div', { class: 'row', style: { width: '100%' } });
+  const finish = async () => {
+    if (finishing) return;
+    finishing = true; renderFooter();
+    try { await saveDesktopSettings({ onboardingCompleted: true }); } catch {}
+    modal.close();
+  };
+  const modal = openModal({ title: 'Primeiros passos', width: 'min(560px, 94vw)', body: h('div', { class: 'stack' }, dots, content), footer,
+    onClose: () => { closed = true; if (overlay === modal) overlay = null; if (!finishing) saveDesktopSettings({ onboardingCompleted: true }).catch(() => {}); } });
+  modal.modal.classList.add('ob-modal');
+  overlay = modal;
+
+  const STEPS = [
+    ['Seu computador', () => {
+      const host = h('div', { class: 'stack' });
+      const draw = () => {
+        const manifest = (state.desktop.dependencies || []).filter(d => !d.optional);
+        const bad = manifest.filter(d => !DEP_OK.has(d.status));
+        if (!manifest.length) return put(host, skeleton(2));
+        put(host, 
+          h('div', { class: 'ob-hero' }, h('span', { class: `ob-mark${bad.length ? ' warn' : ''}` }, iconEl(bad.length ? 'alert' : 'check', 22)),
+            h('b', {}, bad.length ? `${bad.length} item${bad.length > 1 ? 's' : ''} para resolver` : 'Tudo pronto'),
+            h('span', {}, bad.length ? 'O resto já funciona. Você pode reparar agora ou depois, em Sistema.' : 'Edição, exportação, transcrição e conexão com agentes funcionam neste computador.')),
+          bad.length ? h('div', { class: 'row-list dense' }, bad.map(d => h('div', { class: 'row-item', title: d.details || null }, h('span', { class: 'stat-dot warn' }),
+            h('div', { class: 'grow' }, h('b', {}, depName(d)), d.details ? h('span', {}, d.details) : null),
+            btn('Reparar', async () => { try { const r = await api('/system/dependencies/repair', { json: { componentId: d.id } }); if (r.manifest) state.desktop.dependencies = r.manifest; toast(r.message || 'Reparo concluído'); } catch (err) { fail(err); } draw(); }, { cls: 'sm' })))) : null);
+      };
+      return { el: host, load: async () => { draw(); try { await refreshDesktopDependencies(); } catch {} if (!closed) draw(); } };
+    }],
+    ['Transcrição', () => { const v = modelsView({ compact: true }); v.el.classList.add('in-modal'); return v; }],
+    ['Agente', () => { const v = agentView({ compact: true }); v.el.classList.add('in-modal'); return v; }]
+  ];
+  const renderFooter = () => put(footer, 
+    btn('Pular', finish, { cls: 'ghost', disabled: finishing }), h('span', { class: 'sp' }),
+    step > 0 ? btn('Voltar', () => go(step - 1)) : null,
+    step < STEPS.length - 1 ? btn('Continuar', () => go(step + 1), { cls: 'primary' }) : btn(finishing ? 'Concluindo…' : 'Concluir', finish, { cls: 'primary', disabled: finishing }));
+  const go = n => {
+    step = n;
+    if (!views[n]) views[n] = STEPS[n][1]();
+    put(dots, ...STEPS.map(([label], i) => h('button', { type: 'button', class: `ob-dot${i === n ? ' on' : i < n ? ' done' : ''}`, 'aria-current': i === n ? 'step' : null, onclick: () => go(i) }, h('i', {}, i < n ? iconEl('check', 10) : String(i + 1)), label)));
+    put(content, views[n].el);
+    views[n].load?.();
+    renderFooter();
+  };
+  go(0);
+}
+
+/* ══════════════ Configurações em modal (chamadas de dentro do editor) ══════════════ */
+
+const SETTINGS_TABS = [['system', 'Sistema', systemView], ['storage', 'Armazenamento', storageView], ['whisper', 'Modelos', modelsView], ['mcp', 'Agente', agentView]];
+
+export function openDesktopSettings(initialTab = 'system') {
+  closeOverlay();
+  let tab = SETTINGS_TABS.some(t => t[0] === initialTab) ? initialTab : 'system';
+  const views = {};
+  const tabs = h('div', { class: 'pn-tabs', role: 'tablist' }), content = h('div', { class: 'set-body' });
+  const modal = openModal({ title: 'Configurações', width: 'min(820px, 95vw)', body: h('div', { class: 'stack' }, tabs, content), onClose: () => { if (overlay === modal) overlay = null; } });
+  modal.modal.classList.add('set-modal');
+  overlay = modal;
+  const show = id => {
+    tab = id;
+    put(tabs, ...SETTINGS_TABS.map(([key, label]) => h('button', { type: 'button', class: `pn-tab${key === id ? ' on' : ''}`, role: 'tab', 'aria-selected': String(key === id), onclick: () => show(key) }, label)));
+    if (!views[id]) { views[id] = SETTINGS_TABS.find(t => t[0] === id)[2]({ onOnboarding: () => openOnboardingWizard() }); views[id].el.classList.add('in-modal'); }
+    put(content, views[id].el);
+    views[id].load?.();
+  };
+  show(tab);
+  return modal;
+}
+
+registerDesktopUi({ openSettings: openDesktopSettings, openOnboarding: openOnboardingWizard });
+
+/* ══════════════ Moldura: navegação lateral + página ══════════════ */
+
+const PAGES = [
+  { id: 'projects', label: 'Projetos', svg: () => icon('film', 17) },
+  { id: 'board', label: 'Quadro', svg: () => icon('board', 17) },
+  { id: 'scripts', label: 'Roteiros', svg: () => icon('doc', 17) },
+  { id: 'publish', label: 'Publicação', svg: () => icon('send', 17) },
+  { id: 'agent', label: 'Agente', svg: () => icon('agent', 17), hint: 'Um agente de IA (Claude, Codex ou outro cliente MCP) edita seus projetos pelas mesmas ferramentas do editor. Conecte uma vez; ele passa a enxergar projetos, mídias e timeline.' },
+  { id: 'models', label: 'Modelos', svg: () => desktopIcon('sparkles', 17) },
+  { id: 'storage', label: 'Armazenamento', svg: () => desktopIcon('harddrive', 17) },
+  { id: 'system', label: 'Sistema', svg: () => desktopIcon('cpu', 17) }
+];
+export const HOME_PAGES = PAGES.map(p => p.id);
+const pageOf = id => PAGES.find(p => p.id === id);
+
+function framed(page, view) {
+  const el = h('div', { class: 'pg' }, h('header', { class: 'pg-head' }, h('h1', {}, page.label), page.hint ? hint(page.hint, page.label) : null), view.el);
+  return { el, load: view.load };
+}
+
+let shell = null;
+let firstRunChecked = false;
+
+async function firstRun() {
+  if (firstRunChecked) return;
+  firstRunChecked = true;
+  const params = new URLSearchParams(location.search || '');
+  if (params.get('onboarding') === '1') return openOnboardingWizard();
+  try {
+    const settings = await refreshDesktopSettings();
+    if (settings && !settings.onboardingCompleted && !overlay && !document.querySelector('.shade')) openOnboardingWizard();
+  } catch { /* backend sem rota de configurações */ }
+}
+
+function buildShell(openEditor) {
+  const pages = {}, links = {};
+  const main = h('main', { class: 'shell-main' });
+  // a troca de página passa pelo endereço (voltar/avançar funcionam); se o endereço já é o da página, só atualiza
+  const go = (id, arg) => { const target = id === 'projects' ? '' : `#/${id}${arg ? `/${arg}` : ''}`; if (location.hash === target) show(id, arg); else location.hash = target; };
+  const nav = h('nav', { class: 'shell-nav', 'aria-label': 'Seções' }, PAGES.map(p => (links[p.id] = h('button', { type: 'button', class: 'shell-link', title: p.label, onclick: () => go(p.id) },
+    h('span', { class: 'shell-ic', html: p.svg() }), h('span', { class: 'shell-lbl' }, p.label), h('i', { class: 'shell-dot', hidden: true })))));
+  const el = h('div', { class: 'shell' },
+    h('aside', { class: 'shell-rail' },
+      h('div', { class: 'shell-brand' }, h('span', { class: 'shell-mark', html: icon('play', 13) }), h('b', {}, 'Creative Studio')),
+      nav,
+      h('span', { class: 'sp' }),
+      h('button', { type: 'button', class: 'shell-link', title: 'Primeiros passos', onclick: () => openOnboardingWizard() }, h('span', { class: 'shell-ic', html: icon('help', 17) }), h('span', { class: 'shell-lbl' }, 'Primeiros passos'))),
+    main);
+
+  let current = null;
+  // Publicação: o ponto acende quando há proposta de um agente esperando aprovação ou conta para reconectar
+  const publishDot = n => { links.publish.lastChild.hidden = !n; links.publish.lastChild.className = 'shell-dot warn'; };
+  const builders = {
+    projects: () => projectsPage({ openEditor }),
+    board: () => boardPage({ go }),
+    scripts: () => scriptsPage({ go, openEditor }),
+    publish: () => publishingPage({ go, onAttention: publishDot }),
+    agent: () => framed(pageOf('agent'), agentView()),
+    models: () => framed(pageOf('models'), modelsView()),
+    storage: () => framed(pageOf('storage'), storageView()),
+    system: () => framed(pageOf('system'), systemView({ onOnboarding: () => openOnboardingWizard() }))
+  };
+  function show(id, arg) {
+    if (!builders[id]) id = 'projects';
+    const changed = current !== id;
+    current = id;
+    for (const p of PAGES) { links[p.id].classList.toggle('on', p.id === id); links[p.id].setAttribute('aria-current', p.id === id ? 'page' : 'false'); }
+    if (!pages[id]) pages[id] = builders[id]();
+    if (changed) { put(main, pages[id].el); main.scrollTop = 0; }
+    pages[id].load?.(arg);
+    document.title = id === 'projects' ? 'Creative Studio' : `${PAGES.find(p => p.id === id).label} — Creative Studio`;
+  }
+  // Sinais na navegação: um agente conectado agora; um componente obrigatório com problema.
+  const signals = async () => {
+    try { const deps = await refreshDesktopDependencies(); const n = systemAttention(deps?.manifest || state.desktop.dependencies); links.system.lastChild.hidden = !n; links.system.lastChild.className = 'shell-dot warn'; } catch {}
+    try { const info = await refreshMcpInfo(); const on = (info?.activeSessions || state.desktop.mcp?.activeSessions || []).length > 0; links.agent.lastChild.hidden = !on; links.agent.lastChild.className = 'shell-dot ok'; } catch {}
+  };
+  // Um agente pode propor uma publicação com o usuário em qualquer página: o ponto acende e um aviso curto aparece.
+  // Na própria página Publicação quem cuida disso é ela (o ponto vem por onAttention); ao sair, recomeça do estado atual.
+  let pubSeen = null, pubTimer = null;
+  const pubWatch = async () => {
+    pubTimer = null;
+    if (!el.isConnected) return;
+    if (current === 'publish') pubSeen = null;
+    else if (!document.hidden) {
+      try {
+        const rev = await api('/organizer/revision');
+        if (!pubSeen || rev.publishing !== pubSeen.revision) {
+          const data = await loadPublishing();
+          publishDot(publishingAttention(data));
+          const note = pubSeen ? agentChange(data, pubSeen.at) : null;
+          if (note) toast(note);
+          pubSeen = { revision: data.revision, at: data.lastChange?.at };
+        }
+      } catch { /* servidor reiniciando: tenta de novo */ }
+    }
+    if (el.isConnected) pubTimer = setTimeout(pubWatch, 4000);
+  };
+  signals();
+  pubTimer = setTimeout(pubWatch, 1500);
+  const onFocus = () => { if (el.isConnected && current === 'projects' && !document.querySelector('.shade')) pages.projects?.load?.(); };
+  window.addEventListener('focus', onFocus);
+  return { el, show, dispose: () => { window.removeEventListener('focus', onFocus); clearTimeout(pubTimer); } };
+}
+
+/** Mostra a casa do programa na página pedida (a moldura é montada uma vez e reaproveitada entre as páginas). */
+export function showHome(app, openEditor, page = 'projects', arg = null) {
+  if (!shell || !shell.el.isConnected) {
+    shell?.dispose();
+    shell = buildShell(openEditor);
+    put(app, shell.el);
+    firstRun();
+  }
+  shell.show(page, arg);
+}

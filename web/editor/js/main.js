@@ -1,5 +1,5 @@
 // Boot do Editor de Vídeo: roteamento (projetos ↔ editor), barra superior e painéis redimensionáveis.
-import { state, on, h, toast, api, openProject, loadProject, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, navigateToStudio, desktopIcon } from './store.js';
+import { state, on, h, toast, api, openProject, loadProject, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon } from './store.js';
 import { icon } from './icons.js';
 import { mountPlayer, pause } from './player.js';
 import { mountTimeline } from './timeline.js';
@@ -7,7 +7,9 @@ import { mountLibrary } from './library.js';
 import { mountInspector } from './inspector.js';
 import { openExport } from './exporter.js';
 import { initShortcuts, openShortcuts } from './shortcuts.js';
-import { renderHome, openProjectHistoryModal, openExportPackageModal } from './home.js';
+import { openProjectHistoryModal, openExportPackageModal } from './home.js';
+import { showHome, HOME_PAGES, PLACE_KEY } from './shell.js';
+import * as A from './actions.js';
 import { ensureFonts } from './director.js';
 import { hasIsland, islandHost } from './islands.js';
 import { startRealtime, connectProject } from './realtime.js';
@@ -114,7 +116,7 @@ function openPackage() {
 /** Barra superior React (dona exclusiva do seu hospedeiro). */
 function reactTopbar() {
   const host = islandHost('topbar', {
-    onBack: backToProjects, onStudio: () => navigateToStudio(), onRename: renameProject,
+    onBack: backToProjects, onRename: renameProject,
     onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport
   });
   host.style.display = 'block';
@@ -154,12 +156,6 @@ function legacyTopbar() {
       },
       html: `${icon('back', 14)}<span>Projetos</span>`
     }),
-    h('button', {
-      type: 'button',
-      class: 'btn sm nav-studio-btn',
-      title: 'Voltar ao Creative Studio',
-      onclick: () => navigateToStudio()
-    }, 'Studio'),
     els.title, els.fmt, els.save, h('span', { class: 'sp' }),
     els.undo, els.redo,
     h('button', { class: 'ib', title: 'Atalhos de teclado', onclick: openShortcuts, html: icon('keyboard') }),
@@ -224,21 +220,36 @@ function buildEditor() {
   on('toggle-full', () => { workspace.classList.toggle('fullpreview'); window.dispatchEvent(new Event('resize')); });
 }
 
+/** Mídias soltas na tela inicial viram um projeto novo; ao abrir, entram na timeline em sequência. */
+async function placeDropped(projectId, seq) {
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem(PLACE_KEY) || 'null'); sessionStorage.removeItem(PLACE_KEY); } catch {}
+  if (!pending || pending.projectId !== projectId || !Array.isArray(pending.names)) return;
+  const cursor = { visual: 0, audio: 0 }; // imagem e vídeo em sequência numa faixa; áudio em sequência na dele
+  for (const name of pending.names) {
+    if (seq !== routeSeq) return;
+    const media = state.medias.find(m => m.name === name);
+    if (!media) continue;
+    const lane = media.kind === 'audio' ? 'audio' : 'visual';
+    try { const clip = await A.addMedia(media, { start: cursor[lane] }); if (clip) cursor[lane] = clip.start + clip.duration; } catch (err) { toast(err.message, true); }
+  }
+}
+
 let routeSeq = 0;
 async function route() {
   const seq = ++routeSeq;
-  const id = decodeURIComponent(location.hash.replace(/^#\/?(project\/)?/, ''));
+  const raw = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+  const [head, ...rest] = raw.split('/');
+  const page = HOME_PAGES.includes(head) ? head : null; // #/board, #/scripts/<id>, #/publish/<id>, #/agent, #/models, #/storage, #/system
+  const pageArg = page ? rest.join('/') || null : null;
+  const id = page ? '' : raw.replace(/^project\//, '');
   if (state.projectId) { pause(); flushDebounced(); }
   if (!id) {
     state.projectId = null;
     state.timeline = null;
     connectProject(null);
-    document.title = 'Editor de Vídeo — Creative Studio';
-    app.replaceChildren();
-    // renderHome monta de forma assíncrona; se outra rota começou nesse meio-tempo
-    // (Home→Projeto rápido, voltar/avançar), a montagem tardia não pode cobrir o editor.
-    const guarded = { replaceChildren: (...n) => { if (seq === routeSeq) app.replaceChildren(...n); } };
-    return renderHome(guarded, pid => { location.hash = `#/project/${pid}`; });
+    // a casa monta na hora (cada página carrega os próprios dados), então não há montagem tardia cobrindo o editor
+    return showHome(app, pid => { location.hash = `#/project/${pid}`; }, page || 'projects', pageArg);
   }
   try {
     if (!editorEl) buildEditor();
@@ -251,6 +262,7 @@ async function route() {
     if (els.title) els.title.value = state.project.title;
     document.title = `${state.project.title} — Editor de Vídeo`;
     window.dispatchEvent(new Event('resize'));
+    await placeDropped(id, seq);
   } catch (err) {
     if (seq !== routeSeq) return;
     toast(`Não foi possível abrir o projeto: ${err.message}`, true);

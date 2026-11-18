@@ -84,30 +84,79 @@ O agente executará o seguinte ciclo determinístico pelas tools MCP:
 
 ---
 
-## 4. Usando o Editor NLE Multicamadas no Navegador
+## 4. Usando o programa
 
-1. No menu lateral esquerdo, clique em **Editor NLE & MCP** (ou clique em **Abrir no Editor NLE & MCP** dentro de qualquer ficha de produção).
-2. **Coluna Esquerda (Biblioteca de Mídia):**
-   - Faça upload de vídeos (`.mp4`, `.mov`, `.mkv`, `.webm`), áudios (`.mp3`, `.wav`, `.m4a`) ou imagens.
-   - Clique em **Analisar** para extrair automaticamente cenas, silêncios e waveform.
-   - Clique em **+ V1** ou **+ V2** para enviar o arquivo diretamente para a timeline.
-   - Use **Auto-Montagem** para montar automaticamente apenas os segmentos ativos (sem silêncios) na trilha `V1`.
-3. **Coluna Central (Monitor & Controles):**
-   - Reproduza o vídeo sincronizado com a agulha da timeline ou assista ao último export renderizado.
-   - Alterne a proporção do projeto (`16:9`, `9:16`, `1:1`), divida o clip selecionado na agulha (`Split`), adicione legendas ou gere composições 2D/3D.
-4. **Coluna Direita (Inspetor, QA & MCP):**
-   - **Inspetor:** edite início na timeline, trim (`sourceIn`/`sourceOut`), duração, volume, fade-in/out, velocidade, transição, escala, posição X/Y ou texto de legenda.
-   - **QA:** rode a auditoria técnica da timeline e do último MP4 exportado.
-   - **MCP:** copie os snippets de conexão, veja as 42 tools, acompanhe o log de auditoria das chamadas feitas por agentes externos e aprove/rejeite solicitações sensíveis.
-5. **Parte Inferior (Timeline Multicamadas e Revisões):**
-   - Clique na régua de tempo para posicionar a agulha (`playhead`).
-   - Clique em qualquer clip nas 7 trilhas (`OV1`, `CAP1`, `V2`, `V1`, `A1`, `A2`, `A3`) para selecioná-lo e sincronizar com clientes MCP.
-   - Crie snapshots manuais ou restaure qualquer revisão anterior com 1 clique.
+Tudo fica em uma interface só (`/editor`). O menu lateral tem:
+
+- **Projetos:** criar, fixar, renomear, duplicar, arquivar, excluir (com backup), histórico/pontos de restauração, reconexão de mídias e pacotes `.zip`. Abrir um projeto leva ao editor.
+- **Quadro:** kanban dos seus vídeos, com visão de **Calendário** (veja a seção 5).
+- **Roteiros:** editor de texto com pastas, histórico e teleprompter (seção 5).
+- **Publicação:** suas contas nas redes e os vídeos enviados, agendados ou esperando sua aprovação (seção 6).
+- **Agente:** como conectar um cliente MCP, o que ele fez e as aprovações pendentes.
+- **Modelos**, **Armazenamento** e **Sistema:** modelos de transcrição e voz, uso de disco e diagnóstico do ambiente.
+
+No editor de um projeto:
+
+1. **Biblioteca (esquerda):** abas de mídia, roteiro, áudio, texto, gráficos e efeitos. Envie vídeos, áudios e imagens e analise a mídia para ter cenas, silêncios, forma de onda e transcrição.
+2. **Monitor (centro):** a reprodução é uma prévia rápida no navegador; o arquivo final é sempre renderizado pelo motor (FFmpeg).
+3. **Inspetor (direita):** propriedades do clipe selecionado, legendas, áudio e revisão técnica.
+4. **Timeline (embaixo):** 7 trilhas (`OV1`, `CAP1`, `V2`, `V1`, `A1`, `A2`, `A3`), marcadores, desfazer/refazer e revisões. O que um agente muda aparece ao vivo.
 
 ---
 
-## 5. Captura OBS, Roblox Studio (DeepCore) e Publicação
+## 5. Organização: Quadro, Calendário e Roteiros
 
-- **OBS Studio (`obs-websocket`):** configure `OBS_WS_URL` (padrão `ws://127.0.0.1:4455`) e `OBS_PASSWORD` para controlar gravações via `capture_obs_status`, `capture_obs_start` e `capture_obs_stop`.
-- **Roblox Studio (`DeepCore`):** use `capture_roblox_plan_shots` para gerar o módulo `CinematicDirector.luau` e o manifesto de câmera/cues dentro do projeto.
-- **Pacote de Publicação e Aprovação Humana:** `publish_prepare_package` gera metadados, capítulos a partir dos marcadores da timeline e thumbnail frame; `publish_request_approval` cria uma pendência que **exige aprovação humana explícita** na interface antes de qualquer publicação externa.
+**Quadro**
+- Crie cartões em qualquer coluna, arraste entre etapas (ou `Alt + setas`), abra um cartão para anotações, etiquetas, prazo, tarefas e para ligá-lo a um roteiro e a um vídeo.
+- No menu de uma coluna, **Marcar como etapa final** faz os cartões dela contarem como concluídos (não ficam atrasados).
+- **Calendário:** alterne no topo. Arraste um cartão para outro dia para remarcar; solte em **Sem data** para tirar o prazo; use `+` no dia para criar já com a data.
+
+**Roteiros**
+- Escreva em texto simples. `# Título` abre uma seção; `[marcação]` é indicação de cena e não conta como fala. O tempo de fala aparece ao lado, contra a meta.
+- Organize em **pastas** e escreva o **briefing** da pasta (público, tom, formato): o agente segue esse briefing ao escrever ali.
+- **Histórico** guarda cada versão anterior; **Teleprompter** rola o texto para gravar; **Criar vídeo** abre um projeto já ligado ao roteiro.
+
+**Corte pelo roteiro** (gravou lendo o roteiro, com erros e repetições)
+1. Importe a gravação no projeto ligado ao roteiro e analise a mídia (transcrição).
+2. Na aba **Roteiro** da biblioteca, veja quantas falas foram gravadas, quais faltam e as tomadas de cada uma.
+3. **Montar corte** coloca os melhores trechos na timeline, na ordem do texto. `Ctrl+Z` desfaz.
+
+**Pelo agente (MCP)** — exemplos de pedidos que funcionam:
+- "O que tenho para publicar esta semana?" → `kanban_board` `agenda`.
+- "Passa o vídeo do microfone para Edição e marca para sexta." → `move-card` + `update-card` (`due`).
+- "Escreve um roteiro de 60 s sobre X na pasta do canal." → `script_documents` `create` (seguindo o briefing da pasta).
+- "Gravei o roteiro, monta o corte." → `script_documents` `takes` e `rough-cut`.
+
+---
+
+## 6. Publicação
+
+Tudo é local e usa a **sua** conta: não há serviço pago no meio, e nada vai para a rede sem você aprovar na tela.
+
+**Conectar o YouTube (uma vez)**
+1. No [Google Cloud](https://console.cloud.google.com/), crie um projeto e ative a **YouTube Data API v3**.
+2. Configure a tela de consentimento OAuth (tipo Externo) e adicione sua conta como usuário de teste.
+3. Crie uma credencial **ID do cliente OAuth** do tipo **App para computador**.
+4. No programa, abra **Publicação → Conectar**, cole o **Client ID** e a **chave do cliente** e autorize no navegador.
+
+O "?" do diálogo repete esses passos. Em modo "Teste" o Google pede para reconectar a cada 7 dias; publicar o app ("Em produção") tira esse prazo. A opção **Cancelar e reagendar por aqui** pede também a permissão de alterar vídeos; sem ela o programa só envia.
+
+As credenciais ficam só neste computador, cifradas e protegidas pela sua conta do Windows. **Desconectar** (menu ⋯ da conta) revoga o acesso e apaga os tokens; **Esquecer**, no diálogo Conectar, apaga também o Client ID e a chave.
+
+**Publicar um vídeo**
+1. Exporte o vídeo. Depois clique em **Publicar** — na janela de exportação, no menu do projeto, no cartão do Quadro ou em **Publicação → Publicar vídeo**.
+2. Confira título, descrição, tags e miniatura. A data do cartão ligado ao vídeo já vem sugerida.
+3. Escolha **Agora** (privado, não listado ou público) ou **Agendar** (o vídeo sobe privado e o próprio YouTube publica na data, mesmo com o computador desligado).
+4. O botão principal diz o que vai acontecer. Durante o envio dá para fechar a janela; se a rede cair ou o programa fechar, **Retomar** continua de onde parou.
+
+Depois de agendado, abra a publicação para **mudar a data**, **cancelar o agendamento** (o vídeo fica privado; nada é apagado) ou abrir no YouTube/Studio. As publicações com data aparecem no **Calendário** do Quadro, junto do cartão.
+
+**Instagram e TikTok (envio manual)**
+Escolha a rede no diálogo e use **Preparar para postar**: o programa monta a legenda e as hashtags para copiar, abre a página da rede e você posta. Depois, **Marcar como publicada**.
+
+**Pelo agente (MCP)**
+- "Prepara a publicação do vídeo X para sexta às 18h." → `publishing` `prepare` (com `publishAt`). A proposta fica **aguardando aprovação**: um ponto acende em **Publicação** e você clica em **Revisar** para aprovar, editar ou recusar.
+- "O que está agendado?" → `publishing` `list` / `status`; "o que tenho para publicar esta semana?" → `kanban_board` `agenda`.
+- O agente não tem como aprovar, conectar ou desconectar contas, nem recebe credenciais. `publish_prepare_package` continua gerando o pacote de metadados e capítulos do projeto; `publish_get_status` mostra o pacote e as publicações do projeto.
+
+**Se algo falhar**, a publicação mostra o motivo e o que fazer: cota diária da API esgotada (com a hora em que zera), limite de envios do canal, conexão expirada (**Reconectar**) ou um campo recusado pela rede.

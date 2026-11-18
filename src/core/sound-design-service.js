@@ -383,6 +383,8 @@ class SoundDesignService {
     if (override && MODE_BUDGET[override]) return override;
     const saved = this.loadState(pid)?.mode;
     if (saved && MODE_BUDGET[saved]) return saved;
+    // o brief do projeto (gênero × nível) declara a postura de som antes da inferência pela timeline
+    try { const p = require('./edit-genres').editBrief.profile(pid); if (p && MODE_BUDGET[p.sound.mode]) return p.sound.mode; } catch {}
     try { const sb = require('./direction-storyboard').directionStoryboard.load(pid); if (sb?.mode && MODE_BUDGET[sb.mode]) return sb.mode; } catch {}
     try { return this.inferMode(timeline || timelineEngine.getTimeline(pid)); } catch { return 'dynamic'; }
   }
@@ -645,9 +647,22 @@ class SoundDesignService {
     }
     if (strong.length >= 3 && sfx.length && covered.length / strong.length < 0.5) issue('info', 'BEATS_UNSCORED', `Só ${covered.length}/${strong.length} beats fortes dos inserts têm som a ±0,2 s. Declare os beats (creative_composition action=events) ou aumente a densidade.`, { tool: 'sound_design', action: 'plan' });
     if (music.length && voice && !timeline.settings?.audioDucking?.enabled) issue('info', 'DUCKING_OFF', 'Trilha e voz juntas sem ducking: a trilha deve ceder à fala.', { tool: 'audio_balance', action: 'apply' });
+    // gênero × nível: o que o brief não pede deixa de reprovar (corte limpo, conversa, aula); gênero conduzido pela música exige trilha
+    let brief = null;
+    try { brief = require('./edit-genres').editBrief.profile(pid); } catch {}
+    if (brief) {
+      const why = `${brief.label} · nível ${brief.levelLabel}`;
+      for (const i of issues) {
+        if (i.code === 'NO_MUSIC_BED' && brief.sound.posture.music === 'led') { i.severity = 'warning'; i.message = `Sem trilha. Em ${brief.label.toLowerCase()} a música conduz a edição (cortes na batida, respiros).`; i.fix = { tool: 'montage', action: 'build', hint: 'montage action=build music=<trilha> monta os planos na grade de batidas; ou sound_design apply music=auto para só acrescentar a cama.' }; continue; }
+        if (i.severity !== 'warning') continue;
+        if (i.code === 'NO_MUSIC_BED' && brief.sound.music !== 'required') { i.severity = 'info'; i.message += ` (Opcional neste brief: ${why}.)`; }
+        if (['NO_SFX', 'SFX_DENSITY_LOW', 'INSERT_SILENT'].includes(i.code) && brief.sound.sfx !== 'required') { i.severity = 'info'; i.message += ` (Opcional neste brief: ${why}.)`; }
+      }
+      if (!music.length && brief.sound.music === 'required' && !issues.some(i => i.code === 'NO_MUSIC_BED' && i.severity === 'warning')) issue('warning', 'NO_MUSIC_BED', brief.sound.posture.music === 'led' ? `Sem trilha. Em ${brief.label.toLowerCase()} a música conduz a edição (cortes na batida, respiros).` : `Sem trilha. O brief (${why}) pede cama musical sob a fala.`, { tool: brief.sound.posture.music === 'led' ? 'montage' : 'sound_design', action: brief.sound.posture.music === 'led' ? 'build' : 'apply', music: 'auto' });
+    }
     const state = this.loadState(pid);
     return {
-      ok: true, mode, inferredMode: this.inferMode(timeline), lastDesign: state ? { mode: state.mode, at: state.at } : null,
+      ok: true, mode, ...(brief ? { brief: { genre: brief.genre, level: brief.level, music: brief.sound.music, sfx: brief.sound.sfx, posture: brief.sound.posture } } : {}), inferredMode: this.inferMode(timeline), lastDesign: state ? { mode: state.mode, at: state.at } : null,
       measured: { duration: r3(total), insertSeconds: r3(insDur), sfx: sfx.length, sfxPerMinute: r3(sfx.length / (total / 60)), insertSfxPerMinute: insertRate, music: music.length, voice: Boolean(voice), strongInsertBeats: strong.length, beatsWithSound: covered.length },
       targets: { basePerMinute: P.perMinute, insertPerMinute: P.insertPerMinute, music: P.music, musicUnderVoiceDb: P.musicUnder },
       verdict: issues.some(i => i.severity === 'warning') ? 'needs-sound' : 'ready', issues

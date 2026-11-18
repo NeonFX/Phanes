@@ -216,12 +216,11 @@ function runTask3StaticAndPickerChecks(backendRootDir, tempDir = os.tmpdir()) {
 
   const exporterSrc = readRel('web/editor/js/exporter.js');
   const intelSrc = readRel('web/editor/js/intelligence.js');
-  const studioUiSrc = readRel('studio-ui.js');
   const homeSrc = readRel('web/editor/js/home.js');
   const cssSrc = readRel('web/editor/editor.css');
 
   const badDownloadMatches = [];
-  for (const [name, src] of [['exporter.js', exporterSrc], ['intelligence.js', intelSrc], ['studio-ui.js', studioUiSrc]]) {
+  for (const [name, src] of [['exporter.js', exporterSrc], ['intelligence.js', intelSrc], ['home.js', homeSrc]]) {
     if (/Baixar MP4|\?download=1/i.test(src)) badDownloadMatches.push(name);
   }
   record(
@@ -237,7 +236,7 @@ function runTask3StaticAndPickerChecks(backendRootDir, tempDir = os.tmpdir()) {
     hasRawHomeAnchor ? 'found raw / anchor' : 'clean'
   );
 
-  const requiredCss = ['.nav-back-btn', '.nav-studio-btn', '.tl-head-split', '.modal.exp-modal', '.library.expanded', '.intel-seg-card', '.agent-empty-card'];
+  const requiredCss = ['.nav-back-btn', '.shell-rail', '.tl-head-split', '.modal.exp-modal', '.library.expanded', '.intel-seg-card', '.agent-empty-card'];
   const missingCss = requiredCss.filter(cls => !cssSrc.includes(cls));
   const intelHasNativeActions = intelSrc.includes('desktopOpenFile') && intelSrc.includes('desktopOpenPath') && intelSrc.includes('intel-expand-btn');
   record(
@@ -929,7 +928,7 @@ async function main() {
     const mcpClient = new Client({ name: 'desktop-qa-verifier', version: '1.0.0' }, { capabilities: {} });
     await mcpClient.connect(mcpTransport);
     const toolsRes = await mcpClient.listTools();
-    record('MCP stdio tools/list returns 104 tools', toolsRes.tools.length === 104, `count=${toolsRes.tools.length}`);
+    { const expected = require('../src/mcp/schemas').TOOL_DEFINITIONS.length; record(`MCP stdio tools/list returns all ${expected} tools`, toolsRes.tools.length === expected, `count=${toolsRes.tools.length}`); }
 
     const mcpCreateRes = await mcpClient.callTool({
       name: 'project_create',

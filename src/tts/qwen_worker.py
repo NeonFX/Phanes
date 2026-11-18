@@ -149,15 +149,18 @@ def generate(req):
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     seed = req.get("seed")
+    # attempt > 0: nova tomada do mesmo trecho pedida pela conferência de texto (seed derivada; a pedida fica no recibo)
+    attempt = int(req.get("attempt") or 0)
     if seed is not None:
-        torch.manual_seed(seed)
-        np.random.seed(seed % (2 ** 32))
+        effective = (int(seed) + attempt * 7919) % (2 ** 31)
+        torch.manual_seed(effective)
+        np.random.seed(effective % (2 ** 32))
     args = dict(text=req["text"], language=req["language"], non_streaming_mode=True, **req.get("sampling", {}))
     start = time.perf_counter()
     execution = dict(contractVersion=2, jobId=req['jobId'], generationId=req['generationId'], segmentId=req['segmentId'],
                      modelId=req['modelId'], revision=req['revision'], mode=mode, actualModelType=actual_type,
                      actualModelSize=str(model.model.tts_model_size), voiceId=req.get('voiceId'), voiceName=req.get('voiceName'),
-                     textHash=hashlib.sha256(req['text'].encode('utf-8')).hexdigest(), seed=seed, sampling=req.get('sampling', {}), fallbackUsed=False)
+                     textHash=hashlib.sha256(req['text'].encode('utf-8')).hexdigest(), seed=seed, sampling=req.get('sampling', {}), fallbackUsed=False, attempt=attempt)
     if mode != 'clone':
         emit({'event': 'generating'})
     with torch.inference_mode():

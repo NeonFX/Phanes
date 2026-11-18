@@ -15,6 +15,9 @@ const SPEAKERS = [
   ['Ono_Anna', 'Japonês', 'ja', 'Voz feminina japonesa leve'],
   ['Sohee', 'Coreano', 'ko', 'Voz feminina coreana expressiva']
 ].map(([id, nativeLanguage, nativeLocale, description]) => ({ id, nativeLanguage, nativeLocale, description, supportsPortuguese: true, source: SOURCE, checkedAt: '2026-11-15', evidence: 'Documentação oficial; qualidade recomendada no idioma nativo. Compatibilidade não certifica sotaque PT-BR.' }));
+const CHATTERBOX_SOURCE = 'https://huggingface.co/ResembleAI/Chatterbox-Multilingual-pt-br';
+const CHATTERBOX_SPEAKERS = [{ id: 'Padrao', nativeLanguage: 'Voz embutida (referência em inglês) · modelo ajustado para pt-BR', nativeLocale: 'en', description: 'Voz padrão do Chatterbox falando português do Brasil', supportsPortuguese: true, source: CHATTERBOX_SOURCE, checkedAt: '2026-11-17', evidence: 'Pacote oficial pt-BR da Resemble AI. A voz embutida pode carregar sotaque da referência original; para timbre brasileiro use o checkpoint de voz de referência com um perfil autorizado em pt-BR. Avalie ouvindo.' }];
+const speakersFor = m => m.provider === 'chatterbox' ? CHATTERBOX_SPEAKERS : SPEAKERS;
 const DESIGN_STARTERS = [
   ['youtube', 'Narrador de YouTube', 'Voz adulta brasileira, português do Brasil, narração clara para YouTube, ritmo envolvente, pausas naturais e entusiasmo moderado.'],
   ['documentary', 'Documentário', 'Voz adulta brasileira em português do Brasil, timbre sóbrio, narração documental com dicção clara, ritmo ponderado e pausas expressivas.'],
@@ -74,7 +77,8 @@ function settings(input = {}) {
 function catalog(profiles, filter = {}) {
   const value = read(), entries = [];
   for (const m of models.MODELS.filter(m => m.mode === 'custom' && (!filter.modelId || m.id === filter.modelId))) {
-    for (const speaker of SPEAKERS) {
+    if (!models.languagesOf(m.id).includes(filter.language || 'Portuguese')) continue; // motor de um idioma só não aparece em outro
+    for (const speaker of speakersFor(m)) {
       const c = { modelId: m.id, revision: m.revision, language: filter.language || 'Portuguese', locale: filter.locale, speaker: speaker.id };
       entries.push({ ...speaker, kind: 'official', config: c, installed: models.installed(m.id), personal: personal(c) });
     }
@@ -82,17 +86,18 @@ function catalog(profiles, filter = {}) {
   for (const p of profiles.filter(p => !filter.modelId || p.modelId === filter.modelId)) {
     const c = { ...p, voiceId: p.id, language: filter.language || p.language || 'Portuguese', locale: filter.locale || (filter.language && filter.language !== p.language ? undefined : p.locale) };
     if (p.mode === 'clone') {
-      c.cloneMode = filter.cloneMode || p.cloneMode || (String(p.referenceText || '').trim() ? 'icl' : 'x-vector');
-      if (!['icl', 'x-vector'].includes(c.cloneMode)) fail('Modo de clonagem inválido');
+      const prompt = models.MODELS.find(m => m.id === p.modelId)?.provider === 'chatterbox';
+      c.cloneMode = prompt ? 'prompt' : [filter.cloneMode, p.cloneMode].find(x => x && x !== 'prompt') || (String(p.referenceText || '').trim() ? 'icl' : 'x-vector');
+      if (!['icl', 'x-vector', 'prompt'].includes(c.cloneMode)) fail('Modo de clonagem inválido');
       c.referenceTextHash = c.cloneMode === 'icl' ? require('./voice-reference').textHash(String(p.referenceText || '').trim()) : null;
     }
-    const official = p.mode === 'custom' && SPEAKERS.find(s => s.id === p.speaker);
+    const official = p.mode === 'custom' && [...SPEAKERS, ...CHATTERBOX_SPEAKERS].find(s => s.id === p.speaker);
     const preference = personal(c); if (preference.favorite === undefined && p.favorite && c.language === p.language && locale(c) === locale(p) && (!c.cloneMode || c.cloneMode === (p.cloneMode || (p.referenceText ? 'icl' : 'x-vector')))) preference.favorite = true;
     entries.push({ id: p.id, name: p.name, kind: p.mode === 'clone' ? 'authorized-clone' : p.mode === 'design' ? 'described' : 'preset', nativeLanguage: official?.nativeLanguage || 'Não estabelecido', source: official?.source || 'Perfil local; sotaque e naturalidade dependem de avaliação pessoal', supportsPortuguese: true, config: c, installed: models.installed(p.modelId), personal: preference });
   }
   // Evidence groups, no invented aggregate score or automatic quality certification.
   const group = e => e.personal.review?.approved || (e.personal.review?.scores.naturalness >= 4 && e.personal.review?.scores.narrationFitness >= 4) ? (e.kind === 'official' ? 0 : 1) : 2;
   entries.sort((a, b) => group(a) - group(b) || Number(!!b.personal.favorite) - Number(!!a.personal.favorite));
-  return { entries: filter.favoritesOnly ? entries.filter(e => e.personal.favorite) : entries, speakers: SPEAKERS, settings: value.settings, designStarters: DESIGN_STARTERS, evaluations: Object.values(value.entries), recommendationPolicy: 'Primeiro avaliações pessoais aprovadas ou naturalidade e narração ≥ 4/5; depois perfis aprovados. Demais vozes compatíveis continuam visíveis. Sem ranking automático de qualidade.', source: SOURCE };
+  return { entries: filter.favoritesOnly ? entries.filter(e => e.personal.favorite) : entries, speakers: SPEAKERS, chatterboxSpeakers: CHATTERBOX_SPEAKERS, settings: value.settings, designStarters: DESIGN_STARTERS, evaluations: Object.values(value.entries), recommendationPolicy: 'Primeiro avaliações pessoais aprovadas ou naturalidade e narração ≥ 4/5; depois perfis aprovados. Demais vozes compatíveis continuam visíveis. Sem ranking automático de qualidade.', source: SOURCE };
 }
 module.exports = { SPEAKERS, DESIGN_STARTERS, DIMENSIONS, locale, identity, personal, update, settings, catalog, registerRoot, read };

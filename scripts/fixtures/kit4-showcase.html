@@ -1,0 +1,118 @@
+<!-- Composição de prova do Creative Kit 4 (autoral: tema, textos, cores e formas próprios; nada de terceiros).
+     Exercita o vocabulário de explicação em fundo escuro: painel em perspectiva com foco seletivo (plane3d,
+     tiltQuad, focusBand), texto digitado, palavra que entra quente e esfria (drawText hot/glow), traço à mão
+     que se redesenha (scribble), ramos curvos (branchPoints), lista em roda (wheel), arcos e letreiro em néon
+     (arcPoints, neon), brilhos, poeira e grade. Usada por scripts/verify-retention-render.js. -->
+<canvas id="c" width="1920" height="1080" style="position:absolute;left:0;top:0"></canvas>
+<script type="module">
+import { canvas2d, win, lerp, clamp, track, layoutText, drawText, strokePartial, roundRectPath, neon, mixColor, withAlpha, scribble, branchPoints, arcPoints, typed, wheel, plane3d, tiltQuad, focusBand, dust, gridBackdrop, sparkles, vignette, lightPool } from 'creative/kit';
+const W = 1920, H = 1080, DUR = 16.5, ctx = canvas2d('#c', { alpha: false });
+const mk = (w, h) => canvas2d(Object.assign(document.createElement('canvas'), { width: w, height: h }));
+const PW = 1840, PH = 1000, layer = mk(W, H), panel = mk(PW, PH);
+const BG = '#070b12', INK = '#f3f6fb', MUTED = '#8792a6', HOT = '#ffb020';
+const ITEMS = ['Bloco de 25 minutos', 'Celular em outro cômodo', 'Uma tarefa por vez', 'Pausa em pé', 'Revisão de 5 minutos', 'Hora fixa de dormir'];
+const cardBox = i => [110 + (i % 3) * 550, 250 + ((i / 3) | 0) * 350, 500, 290, 34];
+
+/* 1 — mapa de capítulos: painel plano desenhado a cada quadro e projetado em perspectiva, com foco no item atual */
+function drawPanel(lit) {
+  const p = panel.frame();
+  p.textBaseline = 'alphabetic'; p.font = '900 104px Inter'; p.fillStyle = INK; p.fillText('6 AJUSTES', 110, 170);
+  p.fillStyle = HOT; p.fillText('DE FOCO', 110 + p.measureText('6 AJUSTES').width + 34, 170);
+  ITEMS.forEach((s, i) => {
+    const box = cardBox(i), [x, y] = box, k = lit(i);
+    p.beginPath(); roundRectPath(p, box); p.fillStyle = mixColor('#111927', '#3b2707', k); p.fill();
+    p.strokeStyle = 'rgba(255,255,255,.13)'; p.lineWidth = 2; p.stroke();
+    neon(p, c => { c.beginPath(); roundRectPath(c, box); c.stroke(); }, { color: HOT, glow: 26, strength: k, width: 5 });
+    p.font = '900 88px Inter'; p.fillStyle = INK; p.fillText('#' + (i + 1), x + 40, y + 122);
+    for (let d = 0; d < 6; d++) { p.beginPath(); p.arc(x + 232 + d * 40, y + 92, 9, 0, 6.2832); p.fillStyle = d <= i ? HOT : 'rgba(255,255,255,.16)'; p.fill(); }
+    p.font = '700 40px Inter'; p.fillStyle = mixColor(MUTED, INK, k); p.fillText(s, x + 40, y + 222);
+  });
+}
+function sceneBoard(c, t) {
+  const sw = win(t, 1.75, .7, 'inOutCubic'), push = win(t, 0, 1.5, 'outCubic');
+  drawPanel(i => i === 0 ? 1 - sw : i === 1 ? sw : 0);
+  const mid = i => { const b = cardBox(i); return [(b[0] + b[2] / 2) / PW, (b[1] + b[3] / 2) / PH]; }, a0 = mid(0), a1 = mid(1);
+  const q = tiltQuad([W * .44, H * .5], PW, PH, { rx: lerp(54, 42, push), ry: lerp(-36, -26, push), rz: -7, f: 1500, scale: lerp(1.05, 1.42, push), anchor: [lerp(a0[0], a1[0], sw), lerp(a0[1], a1[1], sw)] });
+  plane3d(layer.frame(), panel.canvas, q.quad, { grid: 12 });
+  focusBand(c, layer.canvas, { focus: [W * .44, H * .5], angle: 58, range: 190, falloff: 430, blur: 9 });
+}
+
+/* 2 — frase digitada; o trecho que muda entra quente, esfria e ganha um traço à mão que se redesenha a cada troca */
+function sceneHeadline(L, t) {
+  const x = 250, y = 360, push = win(t, .7, 1.5, 'inOutCubic'), s = lerp(1.25, 1.85, push);
+  L.translate(W / 2, H / 2); L.scale(s, s); L.translate(-lerp(x + 480, x + 400, push), -lerp(y + 110, y + 150, push));
+  L.textBaseline = 'alphabetic'; L.font = '800 44px Inter'; L.fillStyle = HOT; L.globalAlpha = win(t, .05, .3); L.fillText('Meta da semana:', x, y); L.globalAlpha = 1;
+  const ty = typed('Ler vinte páginas', t, .3, { cps: 26 });
+  L.save(); L.font = '800 108px Inter'; L.fillStyle = INK; L.shadowColor = withAlpha(INK, .3); L.shadowBlur = 22; L.fillText(ty.text, x, y + 132);
+  if (ty.caret && ty.done < 1) L.fillRect(x + L.measureText(ty.text).width + 8, y + 46, 8, 96);
+  L.restore();
+  const VAR = [['todo santo dia', 1.15], ['antes do café', 2.35], ['sem o celular', 3.2]], idx = t >= VAR[2][1] ? 2 : t >= VAR[1][1] ? 1 : 0, [txt, at] = VAR[idx];
+  const LT = layoutText(L, txt, { size: 108, weight: 800 });
+  drawText(L, LT, t, { x, y: y + 176, at, stagger: .1, dur: .34, from: { y: .22, opacity: 0, blur: 10 }, color: INK, hot: { color: HOT, cool: .5 }, glow: { color: withAlpha(HOT, .5), blur: 26 } });
+  const k = win(t, at + .3, .45, 'outCubic');
+  neon(L, c => strokePartial(c, scribble('ellipse', [x, y + 186, LT.width, 104], { seed: 3 + idx }), k), { color: HOT, core: HOT, glow: 14, width: 6 });
+}
+
+/* 3 — ramos que saem de um nó e chegam retos a cada pergunta, um por vez */
+function sceneBranches(L, t) {
+  gridBackdrop(L, W, H, { cell: 120, alpha: .075 });
+  const O = [330, 540];
+  neon(L, c => strokePartial(c, arcPoints(O[0], O[1], 150, -150, 150, 60), win(t, .05, .5)), { color: HOT, glow: 26, width: 11 });
+  L.save(); L.globalAlpha = win(t, .25, .3); L.font = '900 50px Inter'; L.textAlign = 'center'; L.textBaseline = 'middle'; L.fillStyle = INK; L.fillText('LEITURA', O[0], O[1] + 2); L.restore();
+  ['QUANDO VOCÊ LÊ?', 'ONDE FICA O LIVRO?', 'O QUE ROUBA A ATENÇÃO?', 'QUANTO TEMPO CABE?'].forEach((s, i) => {
+    const at = .65 + i * .62, y = 210 + i * 220, to = [800, y], k = win(t, at, .5, 'inOutCubic'); if (k <= 0) return;
+    neon(L, c => strokePartial(c, branchPoints([O[0] + 160, O[1] + (i - 1.5) * 18], to, { flat: .3 }), k), { color: HOT, core: '#fff', glow: 12, width: 4.5 });
+    const LT = layoutText(L, s, { size: 66, weight: 800, tracking: .02 });
+    drawText(L, LT, t, { x: to[0] + 30, y: y - 46, at: at + .32, stagger: .1, dur: .3, from: { opacity: 0, x: -.2, blur: 6 }, color: INK, hot: { color: HOT, cool: .45 }, glow: { color: withAlpha(HOT, .45), blur: 22 } });
+  });
+}
+
+/* 4 — lista em roda: o item da vez nítido, os vizinhos esmaecidos e desfocados */
+function sceneWheel(L, t) {
+  gridBackdrop(L, W, H, { cell: 120, alpha: .06 });
+  const keys = [[0, 0]]; ITEMS.forEach((_, i) => { if (i) keys.push([.2 + i * .46, i - 1], [.2 + i * .46 + .3, i, 'outCubic']); });
+  const pos = track(keys, t);
+  for (const it of wheel(ITEMS.length, pos, { gap: 168, range: 2.3, blur: 7 })) {
+    const enter = clamp(1 - (it.d - .1) / .6); if (it.opacity * enter <= .01) continue;
+    L.save(); L.globalAlpha = it.opacity * enter; if (it.blur > .3) L.filter = `blur(${it.blur.toFixed(2)}px)`;
+    L.font = `800 ${(112 * it.scale).toFixed(1)}px Inter`; L.textBaseline = 'middle'; L.fillStyle = INK;
+    L.shadowColor = withAlpha('#ffffff', .4 * (1 - it.k)); L.shadowBlur = 24;
+    L.fillText('— ' + ITEMS[it.i], 250, 600 + it.y + (1 - enter) * 40); L.restore();
+  }
+}
+
+/* 5 — medidor em arcos e letreiro: néon que acende, cartões que entram e brilhos */
+function sceneGauge(L, t) {
+  const cx = W / 2, cy = 800, R = 340, on = win(t, 1.0, .45);
+  [[-118, -44], [-36, 36], [44, 118]].forEach(([a, b], i) => {
+    const k = win(t, .1 + i * .16, .5, 'outCubic'), lit = i === 1 ? on : 0;
+    neon(L, c => strokePartial(c, arcPoints(cx, cy, R, a, b), k), { color: mixColor('#566175', HOT, lit), core: lit > .5 ? null : '#9aa5b6', glow: lerp(6, 34, lit), width: lerp(10, 17, lit) });
+  });
+  neon(L, c => { c.font = '900 200px Inter'; c.textAlign = 'center'; c.textBaseline = 'alphabetic'; c.fillText('FOCO', cx, cy + 30); }, { color: HOT, core: HOT, glow: 42, strength: win(t, .45, .5) });
+  for (let i = 0; i < 5; i++) {
+    const a = lerp(-30, 30, i / 4) * Math.PI / 180, k = win(t, 1.15 + i * .09, .4, 'outBack'); if (k <= 0) continue;
+    const r = R + 150, x = cx + Math.sin(a) * r, y = cy - Math.cos(a) * r, box = [-48, -66, 96, 132, 14];
+    L.save(); L.translate(x, y + (1 - k) * 40); L.rotate(a); L.scale(k, k); L.globalAlpha = clamp(k * 1.5);
+    const g = L.createLinearGradient(0, -66, 0, 66); g.addColorStop(0, HOT); g.addColorStop(1, '#fff3d6');
+    L.shadowColor = withAlpha(HOT, .8); L.shadowBlur = 30; L.beginPath(); roundRectPath(L, box); L.fillStyle = g; L.fill();
+    L.restore();
+  }
+  sparkles(L, [cx - 360, cy - R - 260, 720, 220], t, { amount: win(t, 1.6, .3) * .8, count: 14, size: [10, 26] });
+}
+
+const SCENES = [[0, 3.5, 'board'], [3.5, 7.7, sceneHeadline], [7.7, 11.1, sceneBranches], [11.1, 14, sceneWheel], [14, DUR, sceneGauge]];
+window.__creativeRender = t => {
+  ctx.frame(); ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  lightPool(ctx, W, H, { x: W * .5, y: H * 1.05, r: W * .75, color: '255,150,20', strength: .11 });
+  dust(ctx, W, H, t, { count: 40, alpha: .4 });
+  for (const [a, b, fn] of SCENES) {
+    if (t < a || t >= b) continue;
+    // troca de estado por foco: o estado sai desfocando e o próximo entra focando (sem corte seco)
+    const kin = a === 0 ? 1 : win(t, a, .35), kout = b >= DUR ? 0 : win(t, b - .28, .28, 'inQuad'), blur = (1 - kin) * 14 + kout * 14;
+    ctx.save(); ctx.globalAlpha = kin * (1 - kout); if (blur > .3) ctx.filter = `blur(${blur.toFixed(2)}px)`;
+    if (fn === 'board') sceneBoard(ctx, t - a); else { fn(layer.frame(), t - a); ctx.drawImage(layer.canvas, 0, 0); }
+    ctx.restore();
+  }
+  vignette(ctx, W, H, { strength: .5 });
+};
+</script>

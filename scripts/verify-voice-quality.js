@@ -1,4 +1,5 @@
 'use strict';
+process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), { spawnSync } = require('node:child_process');
 const OUT = path.resolve(__dirname, '../.qa/voice-quality', process.argv.includes('--real') ? 'real' : `directed-${Date.now()}`);
 fs.mkdirSync(OUT, { recursive: true });

@@ -239,6 +239,96 @@ export function phone({ kind = 'phone', height = 2.6, body = '#15181d', screen =
   g.userData = { shell, screen: scr, size: [w, height, depth] };
   return g;
 }
+/* ------------------------------------------------------------------ embedded library (CC0) */
+/**
+ * URL of a file in the embedded visual library (list it with creative_catalog action=resources
+ * kind=visual-asset). 'kenney-furniture-kit/laptop' → the .glb; pass an extension for other files.
+ * Works with any loader: GLTFLoader, TextureLoader, <img>, fetch.
+ */
+export const libraryUrl = id => new URL(`../library/${/\.[a-z0-9]+$/i.test(id) ? id : `${id}.glb`}`, import.meta.url).href;
+const gltfCache = new Map(), relitCache = new WeakMap();
+const relit = m => {
+  if (!m?.isMeshBasicMaterial) return m;
+  if (!relitCache.has(m)) relitCache.set(m, new THREE.MeshStandardMaterial({ color: m.color, map: m.map, roughness: 0.72, metalness: 0, transparent: m.transparent, opacity: m.opacity, side: m.side, vertexColors: m.vertexColors }));
+  return relitCache.get(m);
+};
+/**
+ * Load a 3D model (GLB) from the embedded library into the stage: use top-level await, the renderer
+ * waits for the module.   const desk = await loadModel('kenney-furniture-kit/desk', { parent: stage.scene, height: 1.2 });
+ * The result is a Group standing on the floor at `pos`, centred in x/z, scaled so its height is
+ * `height` (world units) when given. Unlit materials are converted so stage lights and shadows apply.
+ * Animated models (characters) expose userData.clips and userData.animate(t, 'walk', { speed, offset,
+ * loop, to, mix }) — a pure function of t (to/mix cross-fades into a second clip).
+ * `tint` multiplies the model's colours (kits are pastel: tint: '#c9b8a0' deepens them on a light stage).
+ * Each call returns an independent instance (the file is fetched once). `url` loads any other GLB.
+ */
+export async function loadModel(id, { parent, pos = [0, 0, 0], height = null, rotY = 0, relight = true, shadows = true, tint = null, url = null } = {}) {
+  const src = url || libraryUrl(id);
+  if (!gltfCache.has(src)) gltfCache.set(src, (async () => { const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js'); return new GLTFLoader().loadAsync(src); })());
+  const gltf = await gltfCache.get(src), { clone } = await import('three/addons/utils/SkeletonUtils.js');
+  const model = clone(gltf.scene), tinted = new Map(), tintColor = tint ? new THREE.Color(tint) : null;
+  const paint = m => { if (!tintColor || !m?.color) return m; if (!tinted.has(m)) { const c = m.clone(); c.color.multiply(tintColor); tinted.set(m, c); } return tinted.get(m); };
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = shadows; o.receiveShadow = shadows; if (o.isSkinnedMesh) o.frustumCulled = false;
+    const fix = m => paint(relight ? relit(m) : m);
+    o.material = Array.isArray(o.material) ? o.material.map(fix) : fix(o.material);
+  });
+  const g = new THREE.Group(); g.add(model);
+  const b = new THREE.Box3().setFromObject(model), size = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
+  const k = height ? height / Math.max(1e-6, size.y) : 1;
+  model.scale.multiplyScalar(k); model.position.set(model.position.x * k - c.x * k, model.position.y * k - b.min.y * k, model.position.z * k - c.z * k);
+  g.position.set(...pos); g.rotation.y = rotY; if (parent) parent.add(g);
+  const clips = gltf.animations || [], mixer = clips.length ? new THREE.AnimationMixer(model) : null, actions = new Map();
+  const animate = (t, name = clips[0]?.name, { speed = 1, offset = 0, loop = true, to = null, mix = 0 } = {}) => {
+    if (!mixer) return;
+    const set = (n, w) => {
+      const clip = clips.find(x => x.name === n); if (!clip) return;
+      let a = actions.get(n); if (!a) { a = mixer.clipAction(clip); a.play(); actions.set(n, a); }
+      const d = Math.max(1e-6, clip.duration), x = Math.max(0, t * speed + offset);
+      a.enabled = true; a.time = loop ? x % d : Math.min(d - 1e-4, x); a.setEffectiveWeight(w);
+    };
+    for (const a of actions.values()) a.setEffectiveWeight(0);
+    set(name, to ? 1 - clamp01(mix) : 1); if (to) set(to, clamp01(mix));
+    mixer.update(0);
+  };
+  g.userData = { model, size: [size.x * k, size.y * k, size.z * k], clips: clips.map(x => x.name), animate };
+  return g;
+}
+/**
+ * Image-based lighting and reflections: 'room' (procedural studio, no file) or an HDRI from the
+ * library ('polyhaven-hdri/studio_small_08'). Gloss/metal materials stop looking flat. Use top-level
+ * await. intensity scales the environment light; background=true also shows it (blur 0..1).
+ */
+export async function environment(stage, id = 'room', { intensity = 0.6, background = false, blur = 0.4 } = {}) {
+  const pmrem = new THREE.PMREMGenerator(stage.renderer); let tex;
+  if (id === 'room') { const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js'); tex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; }
+  else { const { HDRLoader } = await import('three/addons/loaders/HDRLoader.js'); const hdr = await new HDRLoader().loadAsync(libraryUrl(/\.hdr$/i.test(id) ? id : `${id}_1k.hdr`)); tex = pmrem.fromEquirectangular(hdr).texture; hdr.dispose(); }
+  pmrem.dispose();
+  stage.scene.environment = tex; stage.scene.environmentIntensity = intensity;
+  if (background) { stage.scene.background = tex; stage.scene.backgroundBlurriness = blur; }
+  return tex;
+}
+/**
+ * Lens finishing on the 3D render. Depth of field: { focus: distance from the camera in world units,
+ * aperture (blur per unit of depth, 0.0008–0.002), maxblur }. Keep the hero sharp by following it each
+ * frame: fx.dof.uniforms.focus.value = stage.camera.position.distanceTo(heroPosition).
+ * Bloom ({ strength, radius, threshold }) is for DARK stages (palette 'night', emissive screens and
+ * lights): on a light stage the whole frame is above the threshold and washes out — do not use it there.
+ * Replaces stage.render(). Costs about 2–3x the render time (software GL): reserve it for hero shots.
+ */
+export async function post(stage, { dof = null, bloom = null } = {}) {
+  const [{ EffectComposer }, { RenderPass }, { OutputPass }] = await Promise.all([import('three/addons/postprocessing/EffectComposer.js'), import('three/addons/postprocessing/RenderPass.js'), import('three/addons/postprocessing/OutputPass.js')]);
+  const target = new THREE.WebGLRenderTarget(stage.width, stage.height, { type: THREE.HalfFloatType, samples: 4 });
+  const composer = new EffectComposer(stage.renderer, target); composer.setPixelRatio(1); composer.setSize(stage.width, stage.height);
+  composer.addPass(new RenderPass(stage.scene, stage.camera));
+  const fx = {};
+  if (dof) { const { BokehPass } = await import('three/addons/postprocessing/BokehPass.js'); fx.dof = new BokehPass(stage.scene, stage.camera, { focus: dof.focus ?? 10, aperture: dof.aperture ?? 0.0014, maxblur: dof.maxblur ?? 0.01 }); composer.addPass(fx.dof); }
+  if (bloom) { const { UnrealBloomPass } = await import('three/addons/postprocessing/UnrealBloomPass.js'); fx.bloom = new UnrealBloomPass(new THREE.Vector2(stage.width, stage.height), bloom.strength ?? 0.25, bloom.radius ?? 0.5, bloom.threshold ?? 1); composer.addPass(fx.bloom); }
+  composer.addPass(new OutputPass());
+  stage.composer = composer; stage.fx = fx; stage.render = () => composer.render(0);
+  return fx;
+}
 /** Hub disk (the "core" of a system). */
 export function disk({ r = 0.9, h = 0.35, color = '#34b6cc', parent, pos = [0, 0, 0] } = {}) {
   const pts = [new THREE.Vector2(0, 0), new THREE.Vector2(r - 0.06, 0), new THREE.Vector2(r, 0.06), new THREE.Vector2(r, h - 0.06), new THREE.Vector2(r - 0.06, h), new THREE.Vector2(0, h)];

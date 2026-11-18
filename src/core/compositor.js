@@ -75,7 +75,7 @@
     return graphicsLib;
   }
 
-  const KINETIC_MODES = ['none', 'highlight', 'reveal', 'pop', 'karaoke'];
+  const KINETIC_MODES = ['none', 'highlight', 'reveal', 'pop', 'karaoke', 'heat'];
 
   const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
@@ -593,6 +593,11 @@
         if (mode === 'highlight') { if (isActive) { fill = active; scale = 1 + num(kin.activeScale, 0.04); } }
         else if (mode === 'karaoke') { if (!on) alpha = dim; else if (!w.emph) fill = active; }
         else if (mode === 'reveal') { alpha = appear; dy = (1 - easeOut(appear)) * L.size * 0.18; }
+        else if (mode === 'heat') {
+          // a palavra ENTRA na cor de ênfase e esfria até a cor do texto: o olho vai para a palavra recém-dita
+          alpha = appear; dy = (1 - easeOut(appear)) * L.size * 0.14;
+          if (!w.emph) fill = mixHex(active, base, clamp((lt - (w.t - lead) - 0.14) / Math.max(0.05, num(kin.cool, 0.4))));
+        }
         else if (mode === 'pop') {
           alpha = appear;
           const q = clamp((lt - (w.t - lead)) / 0.16);
@@ -866,6 +871,44 @@
     return box;
   }
 
+  function mixHex(a, b, k) {
+    const pa = /^#([0-9a-f]{6})/i.exec(a || ''), pb = /^#([0-9a-f]{6})/i.exec(b || '');
+    if (!pa || !pb) return k < 0.5 ? a : b;
+    const x = parseInt(pa[1], 16), y = parseInt(pb[1], 16), m = sh => Math.round(((x >> sh) & 255) + (((y >> sh) & 255) - ((x >> sh) & 255)) * k);
+    return `rgb(${m(16)},${m(8)},${m(0)})`;
+  }
+
+  /**
+   * Fundo de destaque (clip.backdrop): escurece, desfoca e dessatura TUDO o que já foi composto abaixo deste clipe
+   * (apresentador incluso) enquanto ele está na tela — a palavra-chave vira o único assunto do quadro.
+   * fadeIn/fadeOut são próprios do fundo: clipes vizinhos com fade 0 trocam a frase sem o fundo piscar.
+   */
+  function drawBackdrop(ctx, env, vp, bd, lt, duration) {
+    const fi = num(bd.fadeIn, 0.3), fo = num(bd.fadeOut, 0.3);
+    const a = clamp(fi > 0 ? lt / fi : 1) * clamp(fo > 0 ? (duration - lt) / fo : 1);
+    if (a <= 0.003) return;
+    const cv = ctx.canvas, w = cv ? cv.width : env.width, h = cv ? cv.height : env.height;
+    const blur = clamp(num(bd.blur)) * 24 * vp.S * a, desat = clamp(num(bd.desaturate)) * a, dim = clamp(num(bd.dim, 0.6)) * a;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+    if (cv && env.createCanvas && (blur > 0.3 || desat > 0.01)) {
+      const sc = env.scratch ? env.scratch('backdrop') : env.createCanvas(w, h), c2 = sc.getContext('2d');
+      c2.setTransform(1, 0, 0, 1, 0, 0); c2.globalAlpha = 1; c2.globalCompositeOperation = 'source-over'; c2.filter = 'none';
+      c2.clearRect(0, 0, sc.width, sc.height); c2.drawImage(cv, 0, 0, sc.width, sc.height);
+      const m = Math.ceil(blur * 2); // sobra para a borda do desfoque não revelar o quadro nítido
+      ctx.filter = `${blur > 0.3 ? `blur(${blur.toFixed(2)}px) ` : ''}saturate(${(1 - desat).toFixed(3)})`;
+      ctx.drawImage(sc, -m, -m, w + 2 * m, h + 2 * m);
+      ctx.filter = 'none';
+    }
+    if (dim > 0.003) { ctx.globalAlpha = dim; ctx.fillStyle = bd.tint || '#000000'; ctx.fillRect(0, 0, w, h); ctx.globalAlpha = 1; }
+    if (bd.glow) {
+      const g = ctx.createRadialGradient(w / 2, h * 1.12, 0, w / 2, h * 1.12, h * 0.85);
+      g.addColorStop(0, hexToRgba(bd.glow, 0.34 * a)); g.addColorStop(1, hexToRgba(bd.glow, 0));
+      ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+  }
+
   function drawLayer(ctx, timeline, layer, env, vp) {
     const clip = layer.clip;
     if (clip.subject) return drawSubject(ctx, timeline, layer, env, vp);
@@ -898,6 +941,7 @@
     const cx = W / 2 + st.x + st.dx;
     const cy = H / 2 + st.y + st.dy;
     const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2 + st.x, cy: H / 2 + st.y, w: bw * st.scale, h: bh * st.scale, rotation: st.rotation, tail: layer.tail, isText, isGraphic };
+    if (clip.backdrop) drawBackdrop(ctx, env, vp, clip.backdrop, lt, clip.duration);
     if ((!isText && !isGraphic && !frame) || st.alpha <= 0.001) return box;
     if (isGraphic && !graphics()) return box;
 

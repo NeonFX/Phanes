@@ -584,10 +584,10 @@ function trackingSection(clip, section = sectionDetails) {
     });
   };
   const children = [
-    h('div', { class: 'note', style: { margin: 0 } }, source ? `Faz este elemento seguir um objeto de "${source.label || source.mediaName}" a partir do playhead, gravando keyframes de posição.` : 'Posicione o playhead onde este elemento aparece sobre um clipe de vídeo.'),
-    h('div', { class: 'note', style: { margin: 0, opacity: 0.85 } }, 'Limites do tracking 2D (template matching): estima apenas deslocamento X/Y no plano. Não acompanha escala, rotação ou perspectiva 3D e pode perder o alvo em oclusões ou cortes.'),
+    // a explicação e os limites ficam na dica do botão; no painel, só o que falta fazer (quando falta)
+    ...(source ? [] : [h('div', { class: 'note', style: { margin: 0 } }, 'Posicione o playhead sobre um clipe de vídeo.')]),
     h('div', { class: 'row', style: { flexWrap: 'wrap' } },
-      h('button', { class: 'btn sm', disabled: !source, onclick: run, html: `${icon('target', 13)} Seguir objeto do vídeo` }),
+      h('button', { class: 'btn sm', disabled: !source, onclick: run, title: `Faz este elemento seguir um objeto${source ? ` de "${source.label || source.mediaName}"` : ' do vídeo'} a partir do playhead, gravando keyframes de posição. O tracking 2D estima só o deslocamento X/Y: não acompanha escala, rotação ou perspectiva e pode perder o alvo em oclusões ou cortes.`, html: `${icon('target', 13)} Seguir objeto do vídeo` }),
       (stats || kx || ky) ? h('button', {
         class: 'btn sm',
         onclick: () => {

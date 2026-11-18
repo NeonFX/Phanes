@@ -3,10 +3,12 @@ const { VOICE_TOOL_DEFINITIONS } = require('../schemas/voice');
 const names = new Set(VOICE_TOOL_DEFINITIONS.map(t => t.name));
 const READ = { voice_models: ['status', 'list', 'plan'], voice_library: ['list', 'catalog'], voice_narration: ['list', 'status', 'assets', 'cleanup-plan', 'compare'] };
 function voiceActionScope(name, action) { return names.has(name) ? (READ[name].includes(action) ? 'read' : 'edit') : null; }
+// conferência do texto falado por trecho: o que foi ouvido e onde difere (sem tempos internos de alinhamento)
+const publicFidelity = f => !f ? null : !f.checked ? { checked: false, reason: f.reason } : { checked: true, verdict: f.verdict, words: f.words, errors: f.errors, heard: f.heard, substitutions: f.substitutions, missing: f.missing, extra: f.extra, uncutTail: f.cutAt == null ? f.tailWords : [], attempts: f.attempts, trimmedSeconds: f.trimmedSeconds };
 function publicNarration(n, { offset = 0, limit = 20 } = {}) {
   const take = Math.min(50, Math.max(0, limit));
-  return { id: n.id, projectId: n.projectId, title: n.title, status: n.status, progress: n.progress, step: n.step, error: n.error || null, version: n.version, generationId: n.generationId, identity: require('../../core/voice-identity').identity(n), duration: n.duration, mediaName: n.mediaName, config: n.config, totalSeconds: n.totalSeconds, totalSegments: n.segments.length, completedSegments: n.segments.filter(s => s.status === 'completed').length, offset, nextOffset: offset + take < n.segments.length && take ? offset + take : null,
-    ...(take ? { segments: n.segments.slice(offset, offset + take).map(s => ({ id: s.id, text: s.text.slice(0, 480), textTruncated: s.text.length > 480 || undefined, status: s.status, start: s.start, result: s.result ? { mediaName: s.result.mediaName, execution: s.result.execution || null, usage: s.result.usage || null, sha256: s.result.sha256, duration: s.result.duration, bytes: s.result.bytes, cached: s.result.cached, generationSeconds: s.result.generationSeconds, realTimeFactor: s.result.realTimeFactor, peakVramBytes: s.result.memory?.peakVramBytes, peakRamBytes: s.result.memory?.peakRamBytes, gpu: s.result.memory?.gpu } : null })) } : {}) };
+  return { id: n.id, projectId: n.projectId, title: n.title, status: n.status, progress: n.progress, step: n.step, error: n.error || null, version: n.version, generationId: n.generationId, identity: require('../../core/voice-identity').identity(n), fidelity: require('../../core/voice-fidelity').summary(n.segments), duration: n.duration, mediaName: n.mediaName, config: n.config, totalSeconds: n.totalSeconds, totalSegments: n.segments.length, completedSegments: n.segments.filter(s => s.status === 'completed').length, offset, nextOffset: offset + take < n.segments.length && take ? offset + take : null,
+    ...(take ? { segments: n.segments.slice(offset, offset + take).map(s => ({ id: s.id, text: s.text.slice(0, 480), textTruncated: s.text.length > 480 || undefined, status: s.status, start: s.start, result: s.result ? { mediaName: s.result.mediaName, execution: s.result.execution || null, usage: s.result.usage || null, sha256: s.result.sha256, duration: s.result.duration, bytes: s.result.bytes, cached: s.result.cached, fidelity: publicFidelity(s.result.fidelity), generationSeconds: s.result.generationSeconds, realTimeFactor: s.result.realTimeFactor, peakVramBytes: s.result.memory?.peakVramBytes, peakRamBytes: s.result.memory?.peakRamBytes, gpu: s.result.memory?.gpu } : null })) } : {}) };
 }
 async function executeVoiceTool(name, args, ctx = {}) {
   if (!names.has(name)) return undefined;
@@ -22,7 +24,7 @@ async function executeVoiceTool(name, args, ctx = {}) {
     if (a === 'setup-runtime') return models.setupRuntime(args);
     if (a === 'verify') return models.verify(args.modelId);
     if (a === 'unload') { if (ttsProvider.busy) throw Object.assign(new Error('Cancele o job antes de descarregar'), { code: 'TTS_BUSY' }); return ttsProvider.unload(); }
-    if (a === 'remove' || a === 'remove-runtime') return models.remove(args.modelId, { confirm: args.confirm, runtime: a === 'remove-runtime' });
+    if (a === 'remove' || a === 'remove-runtime') return models.remove(args.modelId, { confirm: args.confirm, runtime: a === 'remove-runtime', provider: args.provider });
     if (a === 'cancel-install') return models.cancelInstall();
   }
   if (name === 'voice_library') {
