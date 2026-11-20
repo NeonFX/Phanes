@@ -1,0 +1,411 @@
+/* Editor por Texto (A1) + Overdub Local (A4) — tokens exclusivos de tokens.css (--cs-*) */
+.cs-tx {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  font-family: var(--cs-font);
+  color: var(--cs-text);
+}
+
+.cs-tx__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cs-tx__head .cs-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.cs-tx__clear {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: var(--cs-radius-sm);
+  background: transparent;
+  color: var(--cs-text-3);
+  cursor: pointer;
+}
+
+.cs-tx__clear:hover {
+  background: var(--cs-surface-3);
+  color: var(--cs-text);
+}
+
+.cs-tx__quick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.cs-tx__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--cs-fs-xs);
+  color: var(--cs-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.cs-tx__banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--cs-radius);
+  border: 1px solid rgba(239, 182, 83, .32);
+  background: var(--cs-warn-subtle);
+  color: var(--cs-text);
+  font-size: var(--cs-fs-sm);
+  line-height: 1.4;
+}
+
+.cs-tx__banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cs-tx__banner-copy span {
+  color: var(--cs-text-2);
+  font-size: var(--cs-fs-xs);
+  word-break: break-word;
+}
+
+.cs-tx__selection-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-surface-2);
+  border: 1px solid var(--cs-accent-border);
+  box-shadow: var(--cs-shadow-pop);
+}
+
+.cs-tx__selection-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+/* a citação ocupa a linha inteira no painel estreito; tempo e fechar vão para a linha de baixo */
+.cs-tx__selection-quote {
+  flex: 1 0 100%;
+  order: -1;
+  min-width: 0;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  font-size: var(--cs-fs-sm);
+  font-weight: 600;
+  color: var(--cs-accent);
+}
+
+.cs-tx__selection-time {
+  flex: 1;
+  font: var(--cs-fs-xs) var(--cs-mono);
+  color: var(--cs-text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cs-tx__selection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cs-tx__words {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  outline: none;
+  padding: 2px 1px 12px;
+}
+
+.cs-tx__words:focus-visible {
+  box-shadow: var(--cs-focus-ring);
+  border-radius: var(--cs-radius);
+}
+
+.cs-tx__block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-surface-1);
+  border: 1px solid var(--cs-border);
+}
+
+.cs-tx__block.is-overdub {
+  border-color: rgba(116, 168, 247, .38);
+  background: rgba(116, 168, 247, .05);
+}
+
+.cs-tx__block-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--cs-fs-xs);
+  color: var(--cs-text-3);
+}
+
+.cs-tx__tc {
+  border: 0;
+  padding: 1px 5px;
+  border-radius: var(--cs-radius-sm);
+  background: var(--cs-surface-2);
+  color: var(--cs-text-2);
+  font: 500 var(--cs-fs-2xs) var(--cs-mono);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.cs-tx__tc:hover {
+  background: var(--cs-surface-3);
+  color: var(--cs-accent);
+}
+
+.cs-tx__clip-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-tx__flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 2px;
+  line-height: 1.65;
+  user-select: none;
+}
+
+.cs-tx__word {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cs-text);
+  font: var(--cs-fs-md)/1.4 var(--cs-font);
+  padding: 1px 4px;
+  border-radius: var(--cs-radius-sm);
+  cursor: pointer;
+  transition: background var(--cs-dur-fast) var(--cs-ease), color var(--cs-dur-fast) var(--cs-ease), border-color var(--cs-dur-fast) var(--cs-ease);
+}
+
+.cs-tx__word:hover {
+  background: var(--cs-surface-3);
+}
+
+.cs-tx__word:focus-visible {
+  outline: none;
+  box-shadow: var(--cs-focus-ring);
+}
+
+.cs-tx__word.is-active {
+  background: var(--cs-accent);
+  color: var(--cs-text-on-accent);
+  font-weight: 600;
+}
+
+.cs-tx__word.is-selected {
+  background: var(--cs-accent-subtle);
+  border-color: var(--cs-accent-border);
+  color: var(--cs-accent-hover);
+}
+
+.cs-tx__word.is-selected.is-active {
+  background: var(--cs-accent);
+  border-color: var(--cs-accent-hover);
+  color: var(--cs-text-on-accent);
+}
+
+.cs-tx__word.is-match {
+  box-shadow: inset 0 -2px 0 var(--cs-info);
+  background: var(--cs-info-subtle);
+}
+
+.cs-tx__word.is-candidate {
+  text-decoration: underline wavy rgba(239, 182, 83, .75);
+  text-underline-offset: 3px;
+}
+
+.cs-tx__word.is-candidate-cut {
+  text-decoration-color: rgba(236, 107, 95, .85);
+  color: var(--cs-text-2);
+}
+
+.cs-tx__word.is-overdub {
+  border-bottom: 1px dashed var(--cs-info);
+}
+
+.cs-tx__pause {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  margin: 0 2px;
+  padding: 0 6px;
+  border-radius: var(--cs-radius-pill);
+  border: 1px dashed var(--cs-border-strong);
+  background: var(--cs-surface-2);
+  color: var(--cs-text-3);
+  font: 500 var(--cs-fs-2xs) var(--cs-mono);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.cs-tx__pause:hover:not(:disabled) {
+  border-color: var(--cs-accent-border);
+  background: var(--cs-accent-subtle);
+  color: var(--cs-accent);
+}
+
+.cs-tx__pause.is-noisy {
+  border-style: dotted;
+  opacity: .78;
+}
+
+/* Modal de Overdub & Correção */
+.cs-od {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cs-od__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-warn-subtle);
+  border: 1px solid rgba(239, 182, 83, .38);
+  color: var(--cs-warn);
+  font-size: var(--cs-fs-sm);
+  line-height: 1.45;
+}
+
+.cs-od__context {
+  padding: 9px 11px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-surface-2);
+  border: 1px solid var(--cs-border);
+  font-size: var(--cs-fs-md);
+  line-height: 1.5;
+  color: var(--cs-text-2);
+}
+
+.cs-od__context strong {
+  color: var(--cs-accent);
+  background: var(--cs-accent-subtle);
+  padding: 1px 5px;
+  border-radius: var(--cs-radius-sm);
+  margin: 0 3px;
+}
+
+.cs-od__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cs-od__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--cs-fs-sm);
+  color: var(--cs-text-2);
+  font-weight: 500;
+}
+
+.cs-od__grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.cs-od__preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-surface-2);
+  border: 1px solid var(--cs-border-strong);
+}
+
+.cs-od__audio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cs-tx-audio.native-audio {
+  display: block;
+  width: 100%;
+  height: 34px;
+  border-radius: var(--cs-radius-sm);
+}
+
+.cs-od__tune {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--cs-border);
+}
+
+.cs-od__tune-row {
+  display: grid;
+  grid-template-columns: 104px 1fr 78px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--cs-fs-sm);
+}
+
+.cs-od__tune-row > span {
+  color: var(--cs-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-od__toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cs-od__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--cs-fs-xs);
+  color: var(--cs-text-3);
+  font-variant-numeric: tabular-nums;
+}

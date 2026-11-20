@@ -14,7 +14,10 @@
  * As medidas antes/depois (bandas, LRA, pico verdadeiro) ficam no resultado para auditoria.
  */
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 
 const r1 = v => Math.round(v * 10) / 10;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -29,6 +32,12 @@ function ffmpeg() {
   if (!p) throw Object.assign(new Error('FFmpeg não encontrado'), { code: 'FFMPEG_MISSING' });
   ffmpegPath = p;
   return p;
+}
+
+function denoiseFilter({ nrDb, noiseFloorDb }) {
+  const nr = r1(clamp(fin(nrDb, 0), 0.01, 24));
+  const nf = r1(clamp(fin(noiseFloorDb, -50), -80, -20));
+  return `afftdn=nr=${nr}:nf=${nf}:tn=1`;
 }
 
 /**
@@ -140,9 +149,12 @@ function sampleRate(file) {
 /** Normaliza parâmetros vindos do agente/inspector (valores fora da faixa são presos, chaves desconhecidas descartadas). */
 function normalize(v) {
   if (!v || typeof v !== 'object' || v.enabled === false) return v && v.enabled === false ? { enabled: false } : null;
+  const nf = fin(v.noiseFloorDb ?? v.denoiseFloorDb, -50);
   return {
     enabled: true,
     hpf: Math.round(clamp(fin(v.hpf, 80), 60, 140)),
+    denoise: Math.round(clamp(fin(v.denoise, 0), 0, 1) * 100) / 100,
+    noiseFloorDb: r1(clamp(nf, -80, -20)),
     mudFreq: Math.round(clamp(fin(v.mudFreq, 300), 150, 600)), mudGain: r1(clamp(fin(v.mudGain, 0), -8, 0)),
     deess: Math.round(clamp(fin(v.deess, 0.3), 0, 0.95) * 100) / 100, deessFreq: Math.round(clamp(fin(v.deessFreq, 0.4), 0, 1) * 100) / 100,
     ratio: r1(clamp(fin(v.ratio, 2.5), 1, 6)), thresholdDb: r1(clamp(fin(v.thresholdDb, -24), -50, 0)),
@@ -150,6 +162,7 @@ function normalize(v) {
     presenceFreq: Math.round(clamp(fin(v.presenceFreq, 3500), 2000, 6000)), presenceGain: r1(clamp(fin(v.presenceGain, 0), -6, 6)),
     airGain: r1(clamp(fin(v.airGain, 0), 0, 4)), makeupDb: r1(clamp(fin(v.makeupDb, 0), -12, 12)),
     ...(Number.isFinite(+v.previewShelfDb) ? { previewShelfDb: r1(clamp(+v.previewShelfDb, -12, 0)) } : {}),
+    ...(v.bypassPreview ? { bypassPreview: true } : {}),
     ...(v.reasons && typeof v.reasons === 'object' ? { reasons: Object.fromEntries(Object.entries(v.reasons).slice(0, 12).map(([k, x]) => [k, String(x).slice(0, 200)])) } : {}),
     ...(v.analyzedAt ? { analyzedAt: String(v.analyzedAt).slice(0, 40) } : {})
   };
@@ -161,6 +174,7 @@ function filters(v) {
   return require('./compositor').voiceChain(v).map(s => {
     switch (s.type) {
       case 'highpass': return `highpass=f=${s.freq}:p=${s.poles}`;
+      case 'denoise': return denoiseFilter(s);
       case 'peaking': return `equalizer=f=${s.freq}:t=q:w=${s.q.toFixed(1)}:g=${s.gainDb}`;
       case 'compressor': return `acompressor=threshold=${Math.pow(10, s.thresholdDb / 20).toFixed(5)}:ratio=${s.ratio}:attack=${s.attackMs}:release=${s.releaseMs}:knee=${s.knee}:detection=rms`;
       case 'deesser': return `deesser=i=${s.intensity}:m=${s.intensity}:f=${s.freq}:s=o`;
@@ -169,6 +183,80 @@ function filters(v) {
       default: return null;
     }
   }).filter(Boolean);
+}
+
+/**
+ * Mede perfil de ruído em janelas de 50 ms (pós-HPF): piso dos quadros quietos (p10 > -90 dBFS),
+ * mediana da fala ativa (p50), SNR, estacionariedade/IQR das janelas quietas (p25 - p05) e
+ * razão de chiado agudo (> 4 kHz). Evita aplicar denoise em fala limpa ou ruído intermitente.
+ */
+function measureNoiseProfile(files, preFilter = '') {
+  const { spawnSync } = require('node:child_process');
+  const { args, head } = inputArgs(files);
+  const SR = 48000;
+  const graph = `${head}${preFilter ? `${preFilter},` : ''}aresample=${SR},pan=mono|c0=c0[o]`;
+  const r = spawnSync(ffmpeg(), ['-hide_banner', '-nostats', ...args, '-filter_complex', graph, '-map', '[o]', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
+  if (r.status !== 0 || !r.stdout?.length) {
+    return { noiseFloorDb: -80, speechMedianDb: -80, snrDb: 99, quietSpreadDb: 99, audSpreadDb: 99, hissRatioDb: -20, afftdnFloorDb: -50, autoDenoise: 0, stationary: false };
+  }
+  const x = new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 4));
+  // Biquad passa-altas Butterworth 4 kHz em 48 kHz para medir energia de chiado agudo
+  const w0 = 2 * Math.PI * 4000 / SR;
+  const alpha = Math.sin(w0) / (2 * Math.SQRT1_2);
+  const cosw = Math.cos(w0);
+  const a0 = 1 + alpha;
+  const b0 = ((1 + cosw) / 2) / a0, b1 = -(1 + cosw) / a0, b2 = ((1 + cosw) / 2) / a0;
+  const a1 = (-2 * cosw) / a0, a2 = (1 - alpha) / a0;
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+
+  const win = 2400; // 50 ms @ 48 kHz
+  const fullWin = [];
+  const hfWin = [];
+  for (let i = 0; i + win <= x.length; i += win) {
+    let sf = 0, sh = 0;
+    for (let j = 0; j < win; j++) {
+      const s = x[i + j];
+      sf += s * s;
+      const y = b0 * s + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = s; y2 = y1; y1 = y;
+      sh += y * y;
+    }
+    fullWin.push(10 * Math.log10(sf / win + 1e-12));
+    hfWin.push(10 * Math.log10(sh / win + 1e-12));
+  }
+  const audIdx = [];
+  for (let i = 0; i < fullWin.length; i++) if (fullWin[i] > -90) audIdx.push(i);
+  if (audIdx.length < 4) {
+    return { noiseFloorDb: -80, speechMedianDb: -80, snrDb: 99, quietSpreadDb: 99, audSpreadDb: 99, hissRatioDb: -20, afftdnFloorDb: -50, autoDenoise: 0, stationary: false };
+  }
+  audIdx.sort((a, b) => fullWin[a] - fullWin[b]);
+  const audSorted = audIdx.map(i => fullWin[i]);
+  const noiseFloorDb = r1(pct(audSorted, 0.10));
+  const speech = audSorted.filter(v => v > noiseFloorDb + 6);
+  const speechMedianDb = r1(pct(speech.length >= 3 ? speech : audSorted, 0.50));
+  const snrDb = r1(speechMedianDb - noiseFloorDb);
+
+  // janelas quietas (20% inferiores > -90 dBFS): dispersão baixa indica ruído contínuo (ventoinha/chiado);
+  // dispersão alta indica respiração, música de fundo ou silêncio digital recortado
+  const quietCount = Math.max(4, Math.ceil(audIdx.length * 0.20));
+  const quietIdx = audIdx.slice(0, quietCount);
+  const quietVals = quietIdx.map(i => fullWin[i]);
+  const quietSpreadDb = r1(pct(quietVals, 0.75) - pct(quietVals, 0.05));
+  const audSpreadDb = r1(pct(audSorted, 0.25) - pct(audSorted, 0.05));
+  const hissDiffs = quietIdx.map(i => hfWin[i] - fullWin[i]).sort((a, b) => a - b);
+  const hissRatioDb = r1(pct(hissDiffs, 0.50));
+
+  const stationary = quietSpreadDb <= 8;
+  let autoDenoise = 0;
+  if (snrDb < 30 && noiseFloorDb > -58 && stationary) {
+    const snrNeed = clamp((30 - snrDb) / 13, 0, 1);
+    const stationarity = clamp(1 - Math.max(0, quietSpreadDb - 3) / 5, 0, 1);
+    const hissBoost = hissRatioDb > -14 ? 1.0 : hissRatioDb > -22 ? 0.88 : 0.75;
+    autoDenoise = Math.round(clamp(0.50 * snrNeed * stationarity * hissBoost, 0, 0.50) * 100) / 100;
+    if (autoDenoise < 0.04) autoDenoise = 0;
+  }
+  const afftdnFloorDb = r1(clamp(Math.min(speechMedianDb - 5.5, noiseFloorDb + 10.5), -80, -20));
+  return { noiseFloorDb, speechMedianDb, snrDb, quietSpreadDb, audSpreadDb, hissRatioDb, afftdnFloorDb, autoDenoise, stationary };
 }
 
 /** Mede a voz e deriva a cadeia; mede de novo com a cadeia aplicada e ajusta o ganho de compensação. */
@@ -184,6 +272,19 @@ function analyzeFiles(files, overrides) {
   const f0 = fundamental(files), ceiling = f0 ? clamp(Math.floor(f0.p10 * 0.8 / 5) * 5, 70, 100) : 90;
   const want = rel.sub60 > -20 ? 100 : rel.sub60 > -30 ? 90 : 80, hpf = Math.min(want, ceiling);
   reasons.hpf = `F0 ${f0 ? `p10 ${f0.p10} Hz / mediana ${f0.p50} Hz` : 'não estimada'}; energia < 60 Hz a ${rel.sub60} dB do corpo → ${hpf} Hz, 24 dB/oitava (teto ${ceiling} Hz para não afinar a fundamental)`;
+
+  const noise = measureNoiseProfile(files, `highpass=f=${hpf},highpass=f=${hpf}`);
+  let denoise = noise.autoDenoise;
+  const noiseFloorDb = Number.isFinite(+overrides.noiseFloorDb) ? r1(clamp(+overrides.noiseFloorDb, -80, -20)) : noise.afftdnFloorDb;
+  if (overrides.denoise === false) denoise = 0;
+  else if (typeof overrides.denoise === 'number' && Number.isFinite(overrides.denoise)) denoise = Math.round(clamp(overrides.denoise, 0, 1) * 100) / 100;
+  const nrDb = denoise > 0.01 ? r1(clamp(denoise * 24, 0.5, 24)) : 0;
+  const denoiseNote = overrides.denoise === false
+    ? 'desligado manualmente'
+    : (typeof overrides.denoise === 'number' ? `manual ${denoise} (${nrDb} dB em ${noiseFloorDb} dBFS)`
+      : (denoise > 0.01 ? `auto conservador ${denoise} (${nrDb} dB em ${noiseFloorDb} dBFS)` : 'desligado (fala limpa ou ruído não estacionário)'));
+  reasons.denoise = `SNR ${noise.snrDb} dB (piso ${noise.noiseFloorDb}, fala ${noise.speechMedianDb} dBFS), IQR ${noise.quietSpreadDb} dB, hiss ${noise.hissRatioDb} dB → ${denoiseNote}`;
+
   const mudGain = rel.mud > 5 ? -clamp(rel.mud - 5 + 1.5, 1.5, 4) : rel.mud > 2 ? -1.5 : 0;
   reasons.mud = `200–450 Hz a ${rel.mud} dB do corpo → ${mudGain ? `${r1(mudGain)} dB em 300 Hz` : 'sem corte (banda já contida)'}`;
   const ratio = before.lra > 9 ? 3 : before.lra > 6 ? 2.5 : 2;
@@ -191,10 +292,10 @@ function analyzeFiles(files, overrides) {
   reasons.compressor = `LRA ${before.lra} LU, RMS ${before.rmsDb} dBFS → ${ratio}:1 a partir de ${thresholdDb} dBFS (ataque 10 ms preserva consoantes)`;
   // de-esser: menor intensidade que leva os picos de sibilância (p98, 5–9 kHz) a ≤ +0,5 dB da mediana do corpo
   let deess = 0; const tried = [];
-  const pre = sibilancePeak(files, filters(normalize({ hpf, mudGain, ratio, thresholdDb, deess: 0 })).join(','), before.gate);
+  const pre = sibilancePeak(files, filters(normalize({ hpf, denoise, noiseFloorDb, mudGain, ratio, thresholdDb, deess: 0 })).join(','), before.gate);
   if (pre.peakDb > 0.5 && overrides.deess === undefined) {
     for (const i of [0.5, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85]) {
-      const m = sibilancePeak(files, [...filters(normalize({ hpf, mudGain, ratio, thresholdDb, deess: 0 })), `deesser=i=${i}:m=${i}:f=0.4:s=o`].join(','), before.gate); tried.push({ intensity: i, peakDb: m.peakDb, medianDb: m.medianDb }); deess = i;
+      const m = sibilancePeak(files, [...filters(normalize({ hpf, denoise, noiseFloorDb, mudGain, ratio, thresholdDb, deess: 0 })), `deesser=i=${i}:m=${i}:f=0.4:s=o`].join(','), before.gate); tried.push({ intensity: i, peakDb: m.peakDb, medianDb: m.medianDb }); deess = i;
       if (m.peakDb <= 0.5) break;
     }
   }
@@ -203,7 +304,10 @@ function analyzeFiles(files, overrides) {
   reasons.presence = `2–5 kHz a ${rel.presence} dB do corpo → ${presenceGain ? `+${presenceGain} dB em 3,5 kHz` : 'sem realce (voz já presente)'}`;
   const airGain = sr >= 32000 ? 1 : 0;
   reasons.air = sr >= 32000 ? `amostragem ${sr} Hz → shelf +1 dB em 10 kHz` : `amostragem ${sr} Hz não tem banda acima de ${sr / 2 / 1000} kHz → sem shelf de ar`;
-  let chain = normalize({ hpf, mudGain, deess, ratio, thresholdDb, attackMs: 10, releaseMs: 140, presenceGain, airGain, makeupDb: 0, ...overrides });
+  const cleanOverrides = { ...overrides };
+  delete cleanOverrides.denoise;
+  delete cleanOverrides.noiseFloorDb;
+  let chain = normalize({ hpf, denoise, noiseFloorDb, mudGain, deess, ratio, thresholdDb, attackMs: 10, releaseMs: 140, presenceGain, airGain, makeupDb: 0, ...cleanOverrides });
   const pass1 = measure(files, filters(chain).join(','), before.gate);
   const makeupDb = r1(clamp((before.integratedLufs ?? 0) - (pass1.integratedLufs ?? 0), -12, 12));
   reasons.makeup = `compensa ${makeupDb} dB para manter ${before.integratedLufs} LUFS (o master normaliza a entrega)`;
@@ -216,7 +320,80 @@ function analyzeFiles(files, overrides) {
     if (w !== null && wo !== null) chain = normalize({ ...chain, previewShelfDb: r1(clamp(w - wo, -12, 0)) });
   }
   const after = measure(files, filters(chain).join(','), before.gate);
-  return { sampleRate: sr, fundamental: fundamental(files), before, after, chain, filters: filters(chain) };
+  return { sampleRate: sr, fundamental: fundamental(files), noise, before, after, chain, filters: filters(chain) };
+}
+
+const denoiseJobs = new Map();
+const DENOISE_CACHE_KEEP = 16;
+
+/** Mantém só as versões usadas mais recentemente (cada ajuste do controle gera um WAV do tamanho da mídia). */
+function pruneDenoiseCache(cacheDir, keepFile) {
+  try {
+    const files = fs.readdirSync(cacheDir)
+      .filter(n => /^denoise_[a-f0-9]{16}\.wav$/.test(n))
+      .map(n => { const p = path.join(cacheDir, n); return { p, t: fs.statSync(p).mtimeMs }; })
+      .sort((a, b) => b.t - a.t);
+    for (const f of files.slice(DENOISE_CACHE_KEEP)) if (f.p !== keepFile) fs.rmSync(f.p, { force: true });
+  } catch {}
+}
+
+/**
+ * Gera e cacheia o WAV 48 kHz com exatamente o mesmo FFmpeg `afftdn` usado na exportação,
+ * preservando a mídia original em `raw/` 100% intacta.
+ */
+async function ensureDenoisedAudio(projectId, mediaName, opts = {}) {
+  const { storage } = require('./storage');
+  const { mediaService } = require('./media-service');
+  const srcFile = mediaService.resolveMediaFile(projectId, mediaName);
+  const nrDb = r1(clamp(fin(opts.nrDb, 0), 0.01, 24));
+  const noiseFloorDb = r1(clamp(fin(opts.noiseFloorDb, -50), -80, -20));
+  // identidade do arquivo: SHA do índice de mídia (já calculado na importação); sem ele, tamanho+mtime.
+  // Recalcular o SHA do arquivo inteiro a cada pedido custava segundos por movimento do controle.
+  let identity = null;
+  try { identity = mediaService.lookupMediaSync(projectId, mediaName)?.sha256 || null; } catch {}
+  if (!identity) { const st = fs.statSync(srcFile); identity = `${st.size}:${Math.round(st.mtimeMs)}`; }
+  const hash16 = crypto.createHash('sha256')
+    .update(`${srcFile}|${identity}|nr=${nrDb}|nf=${noiseFloorDb}|v=2`)
+    .digest('hex')
+    .slice(0, 16);
+  const cacheDir = path.join(storage.projectPaths(projectId).analysis, 'audio-cache');
+  const outFile = path.join(cacheDir, `denoise_${hash16}.wav`);
+  try {
+    if (fs.existsSync(outFile) && fs.statSync(outFile).size > 44) {
+      const now = new Date();
+      try { fs.utimesSync(outFile, now, now); } catch {}
+      return { file: outFile, cacheKey: hash16, nrDb, noiseFloorDb, cached: true };
+    }
+  } catch {}
+  if (denoiseJobs.has(outFile)) return denoiseJobs.get(outFile);
+
+  const job = (async () => {
+    await fsp.mkdir(cacheDir, { recursive: true });
+    const tmpFile = `${outFile}.${process.pid}.${Date.now()}.part.wav`;
+    const filter = `aresample=48000,${denoiseFilter({ nrDb, noiseFloorDb })}`;
+    try {
+      await new Promise((resolve, reject) => {
+        const proc = spawn(
+          ffmpeg(),
+          ['-hide_banner', '-loglevel', 'error', '-y', '-i', srcFile, '-vn', '-map', '0:a:0', '-af', filter, '-ac', '2', '-ar', '48000', '-c:a', 'pcm_s16le', tmpFile],
+          { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }
+        );
+        let err = '';
+        proc.stderr.on('data', d => { err = (err + d.toString('utf8')).slice(-600); });
+        proc.on('error', reject);
+        proc.on('close', code => code === 0 ? resolve() : reject(Object.assign(new Error(`FFmpeg denoise falhou (${code}): ${err}`), { code: 'VOICE_DENOISE_FAILED' })));
+      });
+      await fsp.rename(tmpFile, outFile);
+      pruneDenoiseCache(cacheDir, outFile);
+      return { file: outFile, cacheKey: hash16, nrDb, noiseFloorDb, cached: false };
+    } catch (err) {
+      await fsp.rm(tmpFile, { force: true }).catch(() => {});
+      throw err;
+    }
+  })().finally(() => denoiseJobs.delete(outFile));
+
+  denoiseJobs.set(outFile, job);
+  return job;
 }
 
 /** Escreve WAVs de comparação (cru e tratado) com a fala concatenada. */
@@ -235,4 +412,4 @@ function writePreviews(files, chain, dir) {
   return out;
 }
 
-module.exports = { analyze, measure, filters, normalize, writePreviews };
+module.exports = { analyze, measure, measureNoiseProfile, filters, denoiseFilter, normalize, ensureDenoisedAudio, writePreviews };

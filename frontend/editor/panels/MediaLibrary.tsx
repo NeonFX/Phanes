@@ -12,6 +12,7 @@ import { useEditorState } from '../bridge/store';
 import { Badge, Button, EmptyState, IconButton, Input, ProgressBar, SegmentedTabs, Thumbnail, Tooltip } from '../ds/components';
 import { ContextMenu, confirmDialog, type MenuItem } from '../ds/overlays';
 import { Icon } from '../ds/Icon';
+import { VoiceRecorder } from './VoiceRecorder';
 
 export interface MediaLibraryProps {
   variant: 'visual' | 'audio';
@@ -150,6 +151,7 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<Sort>(() => pref(`cs-lib-sort-${variant}`, 'recent'));
   const [view, setView] = useState<'grid' | 'list'>(() => pref('cs-lib-view', 'grid'));
+  const [recorderOpen, setRecorderOpen] = useState(false);
   const isAudio = variant === 'audio';
 
   const items = useMemo(() => {
@@ -171,6 +173,7 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
     <div className="cs-library" data-variant={variant}>
       <header className="cs-panel-head">
         <h2 title={isAudio ? 'Áudio' : 'Mídia do projeto'}><span className="cs-panel-head__title">{isAudio ? 'Áudio' : 'Mídia do projeto'}</span><span className="cs-panel-head__count">{items.all.length}</span></h2>
+        {isAudio && <Button size="sm" variant="subtle" icon="mic" aria-label="Gravar voz" title="Gravar voz pelo microfone" onClick={() => setRecorderOpen(true)}>Gravar voz</Button>}
         <Button size="sm" variant="primary" icon="upload" aria-label="Importar" title="Importar" onClick={() => onImport(accept)} loading={Boolean(importMessage)}>Importar</Button>
       </header>
       {items.all.length > 0 && (
@@ -207,6 +210,7 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
       {isAudio && <>
         <p className="cs-hint">Músicas vão para a faixa Música; narrações e efeitos podem ser soltos em qualquer faixa de áudio. Volume, fades e balanço ficam no painel de propriedades.</p>
         <Button size="sm" icon="detach" disabled={!canDetach} onClick={() => detachAudio()} title={canDetach ? undefined : 'Selecione um clipe de vídeo na timeline'}>Separar áudio do vídeo selecionado</Button>
+        <VoiceRecorder open={recorderOpen} onOpenChange={setRecorderOpen} />
       </>}
     </div>
   );

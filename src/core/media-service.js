@@ -296,7 +296,9 @@ class MediaService {
           cached = {
             ...(cached || {}),
             name,
-            displayName: name.replace(/^(m|seg)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
+            displayName: cached?.origin === 'recorded-voiceover' && cached.displayName
+              ? cached.displayName
+              : name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
             bytes: stat.size,
             mtimeMs: stat.mtimeMs,
             sha256: fp.sha256,
@@ -1014,6 +1016,170 @@ class MediaService {
       duration: probed.duration || duration,
       ...probed
     };
+  }
+
+  /**
+   * Importa uma gravação de voz (WAV ou WebM/Ogg binário) para `raw/` em WAV 48 kHz sem perdas,
+   * sonda metadados, gera waveform, marca origin='recorded-voiceover' e opcionalmente insere
+   * na timeline (ex.: faixa a1 no playhead) em 1 transação atômica reversível por undo.
+   */
+  async importRecordedVoiceover(projectId, payload, options = {}) {
+    const id = safeId(projectId);
+    if (!id || !storage.getProject(id)) {
+      throw Object.assign(new Error(`Projeto não encontrado: ${projectId}`), { statusCode: 404, code: 'PROJECT_NOT_FOUND' });
+    }
+    const paths = storage.projectPaths(id);
+    const hasBuffer = Buffer.isBuffer(payload) || payload instanceof Uint8Array;
+    const inputFilePath = !hasBuffer && payload && typeof payload === 'object' ? payload.filePath : null;
+    if (!hasBuffer && !inputFilePath) {
+      throw Object.assign(new Error('Payload de áudio vazio ou inválido'), { statusCode: 400, code: 'INVALID_AUDIO_PAYLOAD' });
+    }
+
+    const tempDir = path.join(paths.temp, 'voiceover-in');
+    await fsp.mkdir(tempDir, { recursive: true });
+    let tempInput = inputFilePath;
+    let ownsTempInput = false;
+    try {
+      if (hasBuffer) {
+        if (payload.length < 16) {
+          throw Object.assign(new Error('Áudio gravado vazio ou muito curto'), { statusCode: 400, code: 'INVALID_AUDIO_PAYLOAD' });
+        }
+        const ext = String(options.mimeType || '').includes('webm') ? '.webm' : String(options.mimeType || '').includes('ogg') ? '.ogg' : '.wav';
+        tempInput = path.join(tempDir, `${uid('in')}${ext}`);
+        await fsp.writeFile(tempInput, payload);
+        ownsTempInput = true;
+      } else {
+        const st = await fsp.stat(tempInput).catch(() => null);
+        if (!st || st.size < 16) {
+          throw Object.assign(new Error('Áudio gravado vazio ou muito curto'), { statusCode: 400, code: 'INVALID_AUDIO_PAYLOAD' });
+        }
+      }
+
+      const rawLabel = String(options.name || '').trim();
+      const baseSlug = cleanFileName(rawLabel || `locucao-${new Date().toISOString().slice(11, 19).replace(/:/g, '')}`)
+        .replace(/\.(wav|webm|ogg|mp3|m4a|aac|flac)$/i, '') || 'locucao';
+      const storedName = `${uid('vo')}_${baseSlug}.wav`;
+      const destPath = path.join(paths.raw, storedName);
+      const partPath = `${destPath}.${process.pid}.${Date.now()}.part.wav`;
+
+      try {
+        await runExecutable(
+          'ffmpeg',
+          ['-hide_banner', '-loglevel', 'error', '-y', '-i', tempInput, '-vn', '-map', '0:a:0', '-ar', '48000', '-c:a', 'pcm_s16le', partPath],
+          { timeout: 120000 }
+        );
+        await fsp.rename(partPath, destPath);
+      } catch (err) {
+        await fsp.rm(partPath, { force: true }).catch(() => {});
+        throw Object.assign(new Error(`Áudio gravado inválido ou incompatível: ${String(err.message || err).slice(0, 180)}`), { statusCode: 400, code: 'INVALID_AUDIO_PAYLOAD' });
+      }
+
+      const probed = await this.probeFile(destPath);
+      if (!probed.audio || !(probed.duration > 0.02)) {
+        await fsp.rm(destPath, { force: true }).catch(() => {});
+        throw Object.assign(new Error('Gravação sem áudio válido'), { statusCode: 400, code: 'INVALID_AUDIO_PAYLOAD' });
+      }
+
+      await this.listMedia(id);
+      const index = this.loadIndex(id);
+      const displayName = rawLabel ? rawLabel.slice(0, 100) : baseSlug;
+      if (index[storedName]) {
+        index[storedName].origin = 'recorded-voiceover';
+        index[storedName].recordedAt = new Date().toISOString();
+        index[storedName].displayName = displayName;
+        if (options.deviceLabel) index[storedName].deviceLabel = String(options.deviceLabel).slice(0, 140);
+        this.saveIndex(id, index);
+      }
+
+      let waveform = null;
+      try { waveform = await this.generateWaveform(id, storedName); } catch {}
+      try { require('./change-feed').publish(id, 'medias', { mediaName: storedName, origin: 'recorded-voiceover' }); } catch {}
+
+      let voiceTreatment = null;
+      if (options.treatVoice) {
+        try {
+          const vp = require('./voice-processing');
+          voiceTreatment = vp.analyze([destPath]);
+        } catch {}
+      }
+
+      let clip = null;
+      let timeline = null;
+      let revision = null;
+      if (options.autoPlace) {
+        const { timelineEngine } = require('./timeline-engine');
+        const tlNow = timelineEngine.getTimeline(id);
+        let trackId = options.trackId || 'a1';
+        if (!tlNow.tracks.some(t => t.id === trackId)) {
+          const fallback = tlNow.tracks.find(t => t.type === 'audio' && (t.role === 'voice' || t.id === 'a1')) || tlNow.tracks.find(t => t.type === 'audio');
+          if (fallback) trackId = fallback.id;
+        }
+        const start = Number.isFinite(+options.start) ? Math.max(0, +options.start) : null;
+        // nunca sobrepor uma fala existente: se a faixa pedida está ocupada nesse trecho (ou bloqueada),
+        // usa outra faixa de voz livre; sem nenhuma, cria uma faixa "Locução" na mesma transação
+        const pre = [];
+        if (start !== null) {
+          const end = start + probed.duration;
+          const free = t => t && t.type === 'audio' && !t.locked && !tlNow.clips.some(c => c.trackId === t.id && c.start < end - 0.005 && c.start + c.duration > start + 0.005);
+          const wanted = tlNow.tracks.find(t => t.id === trackId);
+          if (!free(wanted)) {
+            const alt = tlNow.tracks.find(t => t.id !== 'a2' && t.id !== 'a3' && !['music', 'sfx', 'ambience'].includes(t.role) && free(t));
+            if (alt) trackId = alt.id;
+            else {
+              trackId = `avo_${crypto.randomBytes(2).toString('hex')}`;
+              pre.push({ type: 'addTrack', trackId, name: 'Locução', trackType: 'audio', role: 'voice' });
+            }
+          }
+        }
+        const clipId = uid('clip');
+        const op = {
+          type: 'addClip',
+          clipId,
+          trackId,
+          mediaName: storedName,
+          label: displayName,
+          start,
+          inPoint: 0,
+          duration: probed.duration,
+          origin: 'recorded-voiceover',
+          ...(voiceTreatment?.chain ? { audio: { voice: { ...voiceTreatment.chain, enabled: true } } } : {})
+        };
+        const res = timelineEngine.applyOperations(id, [...pre, op], {
+          expectedRevision: options.expectedRevision,
+          client: options.client || 'web-ui',
+          transport: options.transport || 'rest-api',
+          tool: 'record_voiceover',
+          summary: `Locução gravada "${displayName}" inserida em ${trackId}`
+        });
+        timeline = res.timeline;
+        revision = res.revision;
+        clip = timeline.clips.find(c => c.id === clipId) || null;
+      }
+
+      storage.recordAudit({
+        client: options.client || 'web-ui',
+        transport: options.transport || 'rest-api',
+        tool: 'record_voiceover',
+        projectId: id,
+        status: 'ok',
+        summary: `Locução gravada importada: ${displayName} (${storedName}, ${probed.duration}s)${clip ? ` -> ${clip.trackId}@${clip.start}s` : ''}`
+      });
+
+      const listed = (await this.listMedia(id)).find(m => m.name === storedName) || index[storedName] || { name: storedName };
+      return {
+        ok: true,
+        projectId: id,
+        mediaName: storedName,
+        media: listed,
+        waveformSummary: waveform?.summary || null,
+        clip,
+        timeline,
+        revision,
+        voiceTreatment: voiceTreatment ? { chain: voiceTreatment.chain, before: voiceTreatment.before, after: voiceTreatment.after } : null
+      };
+    } finally {
+      if (ownsTempInput && tempInput) await fsp.rm(tempInput, { force: true }).catch(() => {});
+    }
   }
 }
 

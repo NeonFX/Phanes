@@ -433,16 +433,45 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
   const finals = [];
   const duck = timeline.settings.audioDucking;
   if (duck?.enabled && buses.voice.length && buses.music.length) {
+    const spec = compositor.duckingSpec ? compositor.duckingSpec(duck) : { mode: 'broadband' };
     mix(buses.voice, '[voicebus]');
     mix(buses.music, '[musicbus]');
-    filters.push('[voicebus]asplit=2[voiceout][voicesc]');
-    const threshold = Math.pow(10, (Number(duck.thresholdDb) || -24) / 20).toFixed(4);
-    const ratio = Math.max(2, Math.min(20, Math.abs(Number(duck.reductionDb) || 15) / 1.5)).toFixed(1);
-    const floor = Math.pow(10, Number(duck.minGainDb ?? duck.reductionDb ?? -15) / 20);
-    filters.push('[musicbus]asplit=2[musicdry][musicwet]');
-    filters.push(`[musicwet][voicesc]sidechaincompress=threshold=${threshold}:ratio=${ratio}:attack=${Number(duck.attackMs) || 80}:release=${Number(duck.releaseMs) || 350}:knee=1:detection=rms[compressed]`);
-    filters.push(`[musicdry][compressed]amix=inputs=2:weights='${floor} ${1-floor}':normalize=0:duration=longest[musicduck]`);
-    finals.push('[voiceout]', '[musicduck]', ...buses.other);
+    const appendCarveFilters = (musicIn, scIn, musicOut) => {
+      const threshold = Math.pow(10, spec.thresholdDb / 20).toFixed(4);
+      const carveRatio = (spec.carveRatio || 20).toFixed(1);
+      const w = (1 - spec.carveFloor).toFixed(6);
+      filters.push(`[${scIn}]asplit=2[${scIn}_1][${scIn}_2]`);
+      filters.push(`[${musicIn}]asplit=2[mdry][mbp_src]`);
+      filters.push(`[mbp_src]bandpass=f=${spec.carveFreqHz}:t=q:w=${spec.carveQ}:csg=0,asplit=2[mbp_dry][mbp_wet]`);
+      filters.push('[mbp_dry]volume=-1[mbp_neg]');
+      filters.push(`[mbp_wet][${scIn}_1]sidechaincompress=threshold=${threshold}:ratio=${carveRatio}:attack=${spec.attackMs}:release=${spec.releaseMs}:knee=1:detection=rms[mbp_sc1]`);
+      filters.push(`[mbp_sc1][${scIn}_2]sidechaincompress=threshold=${threshold}:ratio=${carveRatio}:attack=${spec.attackMs}:release=${spec.releaseMs}:knee=1:detection=rms[mbp_duck]`);
+      filters.push(`[mdry][mbp_neg][mbp_duck]amix=inputs=3:weights='1 ${w} ${w}':normalize=0:duration=longest[${musicOut}]`);
+      return threshold;
+    };
+    if (spec.mode === 'dynamic-eq') {
+      filters.push('[voicebus]asplit=2[voiceout][voicesc]');
+      appendCarveFilters('musicbus', 'voicesc', 'musicduck');
+      finals.push('[voiceout]', '[musicduck]', ...buses.other);
+    } else if (spec.mode === 'hybrid') {
+      filters.push('[voicebus]asplit=3[voiceout][voicesc_eq][voicesc_bb]');
+      const threshold = appendCarveFilters('musicbus', 'voicesc_eq', 'musiccarved');
+      const bbRatio = spec.broadbandRatio.toFixed(1);
+      const bbFloor = spec.broadbandFloor;
+      filters.push('[musiccarved]asplit=2[musicdry][musicwet]');
+      filters.push(`[musicwet][voicesc_bb]sidechaincompress=threshold=${threshold}:ratio=${bbRatio}:attack=${spec.attackMs}:release=${spec.releaseMs}:knee=1:detection=rms[compressed]`);
+      filters.push(`[musicdry][compressed]amix=inputs=2:weights='${bbFloor} ${1 - bbFloor}':normalize=0:duration=longest[musicduck]`);
+      finals.push('[voiceout]', '[musicduck]', ...buses.other);
+    } else {
+      filters.push('[voicebus]asplit=2[voiceout][voicesc]');
+      const threshold = Math.pow(10, (Number(duck.thresholdDb) || -24) / 20).toFixed(4);
+      const ratio = Math.max(2, Math.min(20, Math.abs(Number(duck.reductionDb) || 15) / 1.5)).toFixed(1);
+      const floor = Math.pow(10, Number(duck.minGainDb ?? duck.reductionDb ?? -15) / 20);
+      filters.push('[musicbus]asplit=2[musicdry][musicwet]');
+      filters.push(`[musicwet][voicesc]sidechaincompress=threshold=${threshold}:ratio=${ratio}:attack=${Number(duck.attackMs) || 80}:release=${Number(duck.releaseMs) || 350}:knee=1:detection=rms[compressed]`);
+      filters.push(`[musicdry][compressed]amix=inputs=2:weights='${floor} ${1-floor}':normalize=0:duration=longest[musicduck]`);
+      finals.push('[voiceout]', '[musicduck]', ...buses.other);
+    }
   } else {
     finals.push(...buses.voice, ...buses.music, ...buses.other);
   }

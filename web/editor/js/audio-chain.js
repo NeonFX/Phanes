@@ -54,10 +54,55 @@ export function buildVoiceNodes(ctx, stages) {
       // sem de-esser dinâmico no WebAudio: shelf com o efeito médio medido na análise da voz
       const f = ctx.createBiquadFilter(); f.type = 'highshelf'; f.frequency.value = 4500; f.gain.value = Number(s.previewShelfDb) || 0; nodes.push(f);
       skipped.push('deesser-dynamics');
+    } else if (s.type === 'denoise') {
+      // redução de ruído usa WAV cacheado pelo FFmpeg afftdn (paridade exata com a exportação)
+      skipped.push('denoise-cached');
     } else skipped.push(s.type);
   }
   for (let i = 0; i < nodes.length - 1; i++) nodes[i].connect(nodes[i + 1]);
   return { nodes, skipped };
+}
+
+/** Configura o nó BiquadFilterNode (peaking) no barramento da música para dynamic-eq/hybrid. */
+export function configureDuckingFilter(eqNode, spec = {}) {
+  if (!eqNode) return;
+  eqNode.type = 'peaking';
+  eqNode.frequency.value = Number.isFinite(+spec.carveFreqHz) ? +spec.carveFreqHz : 1200;
+  eqNode.Q.value = Number.isFinite(+spec.carveQ) ? +spec.carveQ : 1.4;
+  eqNode.gain.value = 0;
+}
+
+/** Calcula ganhos instantâneos de ducking (broadband + recorte vocal peaking) a partir do sinal de voz. */
+export function computeDuckingFrame(samples, spec, curBroadbandGain = 1, curCarveDb = 0) {
+  if (!spec?.enabled || !samples?.length) {
+    return { broadbandGain: 1, carveGainDb: 0, broadbandTau: 0.12, carveTau: 0.12 };
+  }
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  const db = 20 * Math.log10(Math.sqrt(sum / samples.length) + 1e-7);
+  const atk = (Number(spec.attackMs) || 80) / 1000 / 3;
+  const rel = (Number(spec.releaseMs) || 350) / 1000 / 3;
+
+  let broadbandGain = 1;
+  let broadbandTau = 0.12;
+  if (spec.broadbandEnabled) {
+    const excessB = Math.max(0, db - spec.thresholdDb);
+    const redB = excessB * (1 - 1 / Math.max(1.01, spec.broadbandRatio || 10));
+    broadbandGain = spec.broadbandFloor + (1 - spec.broadbandFloor) * Math.pow(10, -redB / 20);
+    broadbandTau = broadbandGain < curBroadbandGain ? atk : rel;
+  }
+
+  let carveGainDb = 0;
+  let carveTau = 0.12;
+  if (spec.carveEnabled) {
+    const excessC = Math.max(0, db - spec.thresholdDb);
+    const stages = Number(spec.carveStages) || 1;
+    const redC = excessC * (1 - 1 / Math.max(1.01, spec.carveRatio || 20)) * stages;
+    const gCarve = spec.carveFloor + (1 - spec.carveFloor) * Math.pow(10, -redC / 20);
+    carveGainDb = 20 * Math.log10(Math.max(1e-4, gCarve));
+    carveTau = carveGainDb < curCarveDb ? atk : rel;
+  }
+  return { broadbandGain, carveGainDb, broadbandTau, carveTau };
 }
 
 /** Limitador do master (mesmo teto da exportação). spec null = neutro. */

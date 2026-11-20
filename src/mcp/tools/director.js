@@ -10,6 +10,25 @@ const soundLibrary = require('../../core/sound-library');
 const graphicsLib = require('../../core/graphics');
 const { reviewEvidence } = require('../../core/review-evidence');
 const { getToolCapabilities } = require('../../integrations/tool-locator');
+const { DIRECTOR_TOOL_SCOPES } = require('../schemas/director');
+
+const SPEECH_EDIT_READ = new Set(['document', 'overdub-plan', 'overdub-preview']);
+const SPEECH_EDIT_EDIT = new Set(['cut', 'remove-pauses', 'remove-candidates', 'highlight-keyword', 'overdub-apply']);
+
+function directorActionScope(toolName, actionOrArgs) {
+  if (!Object.hasOwn(DIRECTOR_TOOL_SCOPES, toolName)) return null;
+  if (toolName === 'speech_edit') {
+    const action = typeof actionOrArgs === 'string' ? actionOrArgs : actionOrArgs?.action;
+    const dryRun = typeof actionOrArgs === 'object' && actionOrArgs?.dryRun === true;
+    if (dryRun || SPEECH_EDIT_READ.has(action)) return 'read';
+    if (SPEECH_EDIT_EDIT.has(action)) return 'edit';
+    return 'read';
+  }
+  if (toolName === 'audio_balance' && typeof actionOrArgs === 'object' && actionOrArgs?.dryRun === true) {
+    return 'read';
+  }
+  return DIRECTOR_TOOL_SCOPES[toolName];
+}
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fin = v => v !== null && v !== '' && Number.isFinite(Number(v));
@@ -180,7 +199,7 @@ function placeSounds(pid, items, timeline) {
   return require('../../core/sound-placement').placeSounds(pid, items, timeline, { spokenAt, profile: profileFor(pid) });
 }
 
-async function executeDirectorTool(toolName, args = {}, { clientName, transport } = {}) {
+async function executeDirectorTool(toolName, args = {}, { clientName, transport, scopes } = {}) {
   const pid = args.projectId;
   switch (toolName) {
     case 'media_get_overview':
@@ -196,6 +215,40 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport 
         return c;
       });
       return { ok: true, projectId: pid, medias: results, howToApply: 'No item do plano: removeDisfluencies: "recommended" (só "cut"), "high", "all" ou lista de IDs de candidatos; ou removeRanges com os intervalos "cut". snapToPhrases: true encaixa as bordas do item em silêncios.' };
+    }
+
+    case 'speech_edit': {
+      const action = args.action;
+      if (!SPEECH_EDIT_READ.has(action) && !SPEECH_EDIT_EDIT.has(action)) {
+        throw Object.assign(new Error(`Ação inválida em speech_edit: "${action}"`), { code: 'INVALID_ACTION' });
+      }
+      if (SPEECH_EDIT_EDIT.has(action) && args.dryRun !== true) {
+        require('../security').authorizeToolCall('timeline_apply_operations', scopes);
+      }
+      const { textEditingService } = require('../../core/text-editing-service');
+      const { overdubService } = require('../../core/overdub-service');
+      // testAudioPath é um gancho interno dos verificadores (lê um arquivo local arbitrário): nunca via MCP/REST
+      const { testAudioPath: _internalOnly, ...publicArgs } = args;
+      const ctx = { ...publicArgs, client: clientName, transport };
+      switch (action) {
+        case 'document':
+          return textEditingService.getDocument(pid, ctx);
+        case 'cut':
+          return textEditingService.cutRanges(pid, ctx);
+        case 'remove-pauses':
+          return textEditingService.removePauses(pid, ctx);
+        case 'remove-candidates':
+          return textEditingService.removeCandidates(pid, ctx);
+        case 'highlight-keyword':
+          return textEditingService.highlightKeyword(pid, ctx);
+        case 'overdub-plan':
+          return overdubService.plan(pid, ctx);
+        case 'overdub-preview':
+          return overdubService.preview(pid, ctx);
+        case 'overdub-apply':
+          return overdubService.apply(pid, ctx);
+      }
+      break;
     }
 
     case 'media_get_clip':
@@ -302,7 +355,22 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport 
     }
 
     case 'audio_balance': {
-      const r = await require('../../core/audio-balance').balance(pid, { preset: args.preset, treatVoice: args.treatVoice, voiceLufs: args.voiceLufs, music: args.music, effects: args.effects, master: args.master, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision, client: clientName, transport });
+      const r = await require('../../core/audio-balance').balance(pid, {
+        preset: args.preset,
+        treatVoice: args.treatVoice,
+        denoise: args.denoise,
+        voiceLufs: args.voiceLufs,
+        duckingMode: args.duckingMode,
+        carveDb: args.carveDb,
+        carveFreqHz: args.carveFreqHz,
+        music: args.music,
+        effects: args.effects,
+        master: args.master,
+        dryRun: args.dryRun === true,
+        expectedRevision: args.expectedRevision,
+        client: clientName,
+        transport
+      });
       return r;
     }
 
@@ -329,4 +397,4 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport 
   }
 }
 
-module.exports = { executeDirectorTool, spokenAt };
+module.exports = { executeDirectorTool, spokenAt, directorActionScope };

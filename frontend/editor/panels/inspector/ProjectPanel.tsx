@@ -1,12 +1,13 @@
 // Inspetor sem seleção: propriedades do projeto, direção criativa (legado em slot), mixagem e histórico.
 import { useEffect, useState } from 'react';
-import { Section, Button, Badge } from '../../ds/components';
+import { Section, Button, AsyncButton, Badge, Select } from '../../ds/components';
 import { confirmDialog } from '../../ds/overlays';
 import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtTime, fps, subscribe } from 'legacy:store';
 import { requestRender } from 'legacy:player';
 import { NumRow, Row, Seg, SelectRow, ToggleRow, Note } from './controls';
 import { send } from './edit';
 import { LegacySlot } from './LegacySlot';
+import '../studio-sound.css';
 
 declare global { interface Window { CSTimebase: { PRESETS: string[]; value(v: string): number; ffmpeg(v: unknown): string } } }
 
@@ -16,8 +17,34 @@ export function ProjectPanel({ revision }: { revision: string }) {
   const tl = state.timeline!;
   const st = tl.settings;
   const duck = st.audioDucking || {};
+  const duckMode = ['broadband', 'dynamic-eq', 'hybrid'].includes(String(duck.mode)) ? String(duck.mode) : 'broadband';
+  const [mixPreset, setMixPreset] = useState<'shorts' | 'youtube' | 'podcast' | 'cinematic'>(
+    st.aspectRatio === '9:16' ? 'shorts' : 'youtube'
+  );
   const audioTracks = sortedTracks().filter(t => t.type === 'audio' || t.type === 'video');
   const TB = window.CSTimebase;
+
+  const balanceMix = async () => {
+    if (!state.projectId) return;
+    try {
+      const res = await api<{ voiceAfter?: number; changes?: number }>('/creative/audio_balance', {
+        json: {
+          projectId: state.projectId,
+          preset: mixPreset,
+          duckingMode: duckMode,
+          ...(duck.carveDb !== undefined ? { carveDb: Number(duck.carveDb) } : {}),
+          ...(duck.carveFreqHz !== undefined ? { carveFreqHz: Number(duck.carveFreqHz) } : {}),
+          treatVoice: true,
+          expectedRevision: tl.revision
+        }
+      });
+      await reloadTimeline(true);
+      toast(`Mix balanceado (${mixPreset}${res.voiceAfter != null ? ` · voz ${res.voiceAfter} LUFS` : ''})`);
+    } catch (err) {
+      toast((err as Error).message || 'Não foi possível balancear o mix', true);
+    }
+  };
+
   return (
     <>
       <Section id="insp-project" title="Projeto">
@@ -35,12 +62,56 @@ export function ProjectPanel({ revision }: { revision: string }) {
         ))}
         <div className="cs-group-label">Ducking e loudness</div>
         <ToggleRow label="Abaixar a música quando houver narração" checked={Boolean(duck.enabled)} onChange={v => void commit({ type: 'configureDucking', enabled: v }, 'Ducking')} />
-        {duck.enabled && ([['thresholdDb', 'Limiar', -60, -1, 'dB', -24], ['reductionDb', 'Redução', -40, 0, 'dB', -15], ['minGainDb', 'Ganho mín.', -60, 0, 'dB', -15], ['attackMs', 'Attack', 1, 2000, 'ms', 80], ['releaseMs', 'Release', 20, 9000, 'ms', 500]] as const).map(([key, label, min, max, unit, def]) => (
-          <NumRow key={key} label={label} value={Number(duck[key] ?? def)} spec={{ min, max, step: 1, unit, reset: def, hardMin: min, hardMax: max }}
-            onLive={() => {}} onSend={(v, final) => send(`duck:${key}`, { type: 'configureDucking', [key]: v }, label, final)} />
-        ))}
+        {duck.enabled && (
+          <>
+            <Row label="Modo" hint="Volume reduz toda a música; EQ Dinâmico recorta só a faixa da voz preservando graves e agudos; Híbrido combina os dois.">
+              <Seg label="Modo de ducking" value={duckMode}
+                options={[['broadband', 'Volume'], ['dynamic-eq', 'EQ Dinâmico'], ['hybrid', 'Híbrido']]}
+                onPick={v => void commit({ type: 'configureDucking', enabled: true, mode: v }, `Ducking: ${v}`)} />
+            </Row>
+            <NumRow label="Limiar" value={Number(duck.thresholdDb ?? -24)} spec={{ min: -60, max: -1, step: 1, unit: 'dB', reset: -24, hardMin: -60, hardMax: -1 }}
+              onLive={() => {}} onSend={(v, final) => send('duck:thresholdDb', { type: 'configureDucking', thresholdDb: v }, 'Limiar', final)} />
+            {(duckMode === 'dynamic-eq' || duckMode === 'hybrid') && (
+              <>
+                <NumRow label="Recorte vocal" value={Number(duck.carveDb ?? -9)} spec={{ min: -24, max: 0, step: 0.5, digits: 1, unit: 'dB', reset: -9, hardMin: -24, hardMax: 0 }}
+                  onLive={() => {}} onSend={(v, final) => send('duck:carveDb', { type: 'configureDucking', carveDb: v }, 'Recorte vocal', final)} />
+                <NumRow label="Freq. vocal" value={Number(duck.carveFreqHz ?? 1200)} spec={{ min: 300, max: 4000, step: 50, digits: 0, unit: 'Hz', reset: 1200, hardMin: 300, hardMax: 4000 }}
+                  onLive={() => {}} onSend={(v, final) => send('duck:carveFreqHz', { type: 'configureDucking', carveFreqHz: v }, 'Frequência vocal', final)} />
+                <NumRow label="Q vocal" value={Number(duck.carveQ ?? 1.4)} spec={{ min: 0.4, max: 6, step: 0.1, digits: 1, reset: 1.4, hardMin: 0.4, hardMax: 6 }}
+                  onLive={() => {}} onSend={(v, final) => send('duck:carveQ', { type: 'configureDucking', carveQ: v }, 'Largura Q', final)} />
+              </>
+            )}
+            {(duckMode === 'broadband' || duckMode === 'hybrid') && (
+              <>
+                <NumRow label="Redução" value={Number(duck.reductionDb ?? (duckMode === 'hybrid' ? -5 : -15))}
+                  spec={{ min: -40, max: 0, step: 1, unit: 'dB', reset: duckMode === 'hybrid' ? -5 : -15, hardMin: -40, hardMax: 0 }}
+                  onLive={() => {}} onSend={(v, final) => send('duck:reductionDb', { type: 'configureDucking', reductionDb: v }, 'Redução', final)} />
+                <NumRow label="Ganho mín." value={Number(duck.minGainDb ?? duck.reductionDb ?? (duckMode === 'hybrid' ? -5 : -15))}
+                  spec={{ min: -60, max: 0, step: 1, unit: 'dB', reset: duckMode === 'hybrid' ? -5 : -15, hardMin: -60, hardMax: 0 }}
+                  onLive={() => {}} onSend={(v, final) => send('duck:minGainDb', { type: 'configureDucking', minGainDb: v }, 'Ganho mín.', final)} />
+              </>
+            )}
+            <NumRow label="Attack" value={Number(duck.attackMs ?? 80)} spec={{ min: 1, max: 2000, step: 1, unit: 'ms', reset: 80, hardMin: 1, hardMax: 2000 }}
+              onLive={() => {}} onSend={(v, final) => send('duck:attackMs', { type: 'configureDucking', attackMs: v }, 'Attack', final)} />
+            <NumRow label="Release" value={Number(duck.releaseMs ?? 500)} spec={{ min: 20, max: 9000, step: 10, unit: 'ms', reset: 500, hardMin: 20, hardMax: 9000 }}
+              onLive={() => {}} onSend={(v, final) => send('duck:releaseMs', { type: 'configureDucking', releaseMs: v }, 'Release', final)} />
+          </>
+        )}
         <ToggleRow label={`Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`} checked={Boolean(st.audioNormalize)} onChange={v => void commit({ type: 'setSettings', audioNormalize: v }, 'Normalizar loudness')} />
         <ToggleRow label="Proteção contra clipping (limiter)" checked={st.clippingProtection !== false} onChange={v => void commit({ type: 'setSettings', clippingProtection: v }, 'Proteção contra clipping')} />
+        <div className="cs-mix-quick">
+          <Select aria-label="Perfil de mixagem" value={mixPreset}
+            onChange={e => setMixPreset(e.target.value as 'shorts' | 'youtube' | 'podcast' | 'cinematic')}
+            options={[
+              { value: 'shorts', label: 'Shorts (−16)' },
+              { value: 'youtube', label: 'YouTube (−17)' },
+              { value: 'podcast', label: 'Podcast (−18)' },
+              { value: 'cinematic', label: 'Cinema (−20)' }
+            ]} />
+          <AsyncButton size="sm" variant="primary" icon="sparkles" disabled={!tl.clips.length} onRun={balanceMix}>
+            Balancear mix
+          </AsyncButton>
+        </div>
       </Section>
       <HistorySection revision={revision} />
     </>

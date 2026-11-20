@@ -100,6 +100,7 @@ function balance(pid, opts = {}) {
   if (opts.treatVoice) {
     const vp = require('./voice-processing');
     const chains = new Map();
+    const vpOverrides = opts.denoise !== undefined ? { denoise: opts.denoise } : {};
     report.treatment = [];
     for (const c of voiceClips) {
       if (c.audio?.levelLocked) continue;
@@ -108,7 +109,7 @@ function balance(pid, opts = {}) {
       if (!chains.has(c.mediaName)) {
         const file = fileOf(pid, c);
         let r = null;
-        try { if (file) r = vp.analyze([file]); } catch (e) { report.skipped.push({ clipId: c.id, reason: 'VOICE_ANALYSIS_FAILED', detail: String(e.message).slice(0, 160) }); }
+        try { if (file) r = vp.analyze([file], vpOverrides); } catch (e) { report.skipped.push({ clipId: c.id, reason: 'VOICE_ANALYSIS_FAILED', detail: String(e.message).slice(0, 160) }); }
         chains.set(c.mediaName, r);
         if (r) report.treatment.push({ mediaName: c.mediaName, before: r.before, after: r.after, chain: r.chain });
       }
@@ -148,7 +149,10 @@ function balance(pid, opts = {}) {
   const V = P.voiceLufs; // voz efetiva depois do balanceamento
 
   // 2) música e ambiente
+  const explicitMode = ['broadband', 'dynamic-eq', 'hybrid'].includes(opts.duckingMode) ? opts.duckingMode : null;
+  const activeMode = explicitMode || (['broadband', 'dynamic-eq', 'hybrid'].includes(tl.settings.audioDucking?.mode) ? tl.settings.audioDucking.mode : 'broadband');
   const duckDb = Math.abs(Number(tl.settings.audioDucking?.reductionDb ?? -12));
+  const effectiveDuckDb = activeMode === 'dynamic-eq' ? 2 : activeMode === 'hybrid' ? 5 : duckDb;
   for (const c of tl.clips) {
     const kind = classify(pid, tl, c);
     if (kind !== 'music' && kind !== 'ambience' && kind !== 'sfx') continue;
@@ -158,7 +162,7 @@ function balance(pid, opts = {}) {
     const tv = Number(tl.tracks.find(t => t.id === c.trackId)?.volume ?? 1);
     let vol = null, info = {};
     if (kind === 'music' && opts.music !== false) {
-      const g = levels.musicGain({ analysis: a, voiceLufs: V, under: P.musicUnder, duckDb });
+      const g = levels.musicGain({ analysis: a, voiceLufs: V, under: P.musicUnder, duckDb: effectiveDuckDb });
       if (g !== null) { vol = g / tv; info = { sourceLufs: a.integratedLufs, targetLufs: r1(V - P.musicUnder) }; report.music.push({ clipId: c.id, volume: r3(vol), ...info }); }
     } else if (kind === 'ambience' && opts.music !== false && Number.isFinite(a.integratedLufs)) {
       vol = Math.pow(10, ((V - 24) - a.integratedLufs) / 20) / tv;
@@ -173,7 +177,23 @@ function balance(pid, opts = {}) {
   // 3) ducking e master
   if (opts.master !== false) {
     ops.push({ type: 'setSettings', audioNormalize: true, loudnessTarget: P.master, truePeakMax: P.truePeak, clippingProtection: true });
-    if (report.music.length) ops.push({ type: 'configureDucking', enabled: true, reductionDb: -Math.max(8, duckDb || 12) });
+    if (report.music.length) {
+      if (explicitMode) {
+        const duckOp = {
+          type: 'configureDucking',
+          enabled: true,
+          mode: explicitMode,
+          ...(Number.isFinite(+opts.carveDb) ? { carveDb: -clamp(Math.abs(+opts.carveDb), 0, 24) } : {}),
+          ...(Number.isFinite(+opts.carveFreqHz) ? { carveFreqHz: Math.round(clamp(+opts.carveFreqHz, 300, 4000)) } : {})
+        };
+        if (explicitMode === 'broadband') duckOp.reductionDb = -Math.max(8, duckDb || 12);
+        else if (explicitMode === 'hybrid') { duckOp.reductionDb = -5; duckOp.minGainDb = -5; duckOp.thresholdDb = Math.min(-24, Math.round(V - 10)); }
+        else duckOp.thresholdDb = Math.min(-24, Math.round(V - 10));
+        ops.push(duckOp);
+      } else {
+        ops.push({ type: 'configureDucking', enabled: true, reductionDb: -Math.max(8, duckDb || 12) });
+      }
+    }
   }
   const out = {
     ok: true, preset, targets: { voiceLufs: V, musicUnderVoiceDb: P.musicUnder, master: P.master, truePeak: P.truePeak, effectOffsetsDb: levels.ROLE_OFFSETS },
