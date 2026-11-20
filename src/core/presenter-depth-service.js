@@ -26,7 +26,7 @@ const { mediaService } = require('./media-service');
 const compositor = require('./compositor');
 const timebase = require('./timebase');
 const vision = require('./vision-models');
-const { getToolCapabilities } = require('../integrations/tool-locator');
+const { getToolCapabilities, killProcessTree } = require('../integrations/tool-locator');
 
 const VERSION = 'depth-refine/1';
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -106,25 +106,35 @@ class PresenterDepthService {
 
   runWorker(req, label) {
     const job = async () => {
-      const dir = path.join(storage.projectPaths(req.projectId).temp, `vision-${crypto.randomBytes(5).toString('hex')}`);
-      fs.mkdirSync(dir, { recursive: true });
-      const reqFile = path.join(dir, 'request.json');
-      req.resultFile = path.join(dir, 'result.json');
-      req.outDir = req.outDir || dir;
-      fs.writeFileSync(reqFile, JSON.stringify(req));
-      this.active = { label, startedAt: Date.now(), task: req.task };
+      const release = req.delegate === 'GPU' ? require('./gpu-lease').acquire('vision') : null;
       try {
+        const dir = path.join(storage.projectPaths(req.projectId).temp, `vision-${crypto.randomBytes(5).toString('hex')}`);
+        fs.mkdirSync(dir, { recursive: true });
+        const reqFile = path.join(dir, 'request.json');
+        req.resultFile = path.join(dir, 'result.json');
+        req.outDir = req.outDir || dir;
+        fs.writeFileSync(reqFile, JSON.stringify(req));
+        this.active = { label, startedAt: Date.now(), task: req.task };
         await new Promise((resolve, reject) => {
           const child = spawn(process.execPath, [path.join(__dirname, 'vision-worker.js'), reqFile], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
           let err = ''; child.stderr.on('data', d => { err = (err + d).slice(-1500); });
-          const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('Análise de visão excedeu o tempo limite')); }, (req.timeoutSeconds || 900) * 1000 + 30000);
+          let expired = false;
+          const timer = setTimeout(() => { expired = true; killProcessTree(child); }, (req.timeoutSeconds || 900) * 1000 + 30000);
           child.on('error', e => { clearTimeout(timer); reject(e); });
-          child.on('close', () => { clearTimeout(timer); fs.existsSync(req.resultFile) ? resolve() : reject(new Error(`Worker de visão terminou sem resultado ${err.slice(-400)}`)); });
+          child.on('close', () => {
+            clearTimeout(timer);
+            if (expired) reject(new Error('Análise de visão excedeu o tempo limite'));
+            else if (fs.existsSync(req.resultFile)) resolve();
+            else reject(new Error(`Worker de visão terminou sem resultado ${err.slice(-400)}`));
+          });
         });
         const out = JSON.parse(fs.readFileSync(req.resultFile, 'utf8'));
         if (!out.ok) fail('DEPTH_ANALYSIS_FAILED', out.error || 'Falha na análise de visão');
         return { out, dir };
-      } finally { this.active = null; }
+      } finally {
+        this.active = null;
+        release?.();
+      }
     };
     const p = this.queue.then(job, job);
     this.queue = p.catch(() => {});

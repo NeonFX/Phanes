@@ -9,13 +9,14 @@ const VISUAL_ACTIONS = [
   'color-apply',
   'fx-apply',
   'adjustment-add', 'camera-apply', 'camera-presets', 'camera-preset-save',
-  'scopes', 'direction-context', 'direction-audition', 'direction-list', 'direction-get', 'direction-review'
+  'scopes', 'direction-context', 'direction-audition', 'direction-list', 'direction-get', 'direction-review',
+  'reframe-analyze', 'reframe-preview', 'reframe-apply', 'screen-list', 'screen-events', 'screen-zoom'
 ];
 
 const VISUAL_TOOL_DEFINITIONS = [
   {
     name: 'visual_pipeline',
-    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para direção autônoma, leia direction-context, use direction-audition com intenção e operações para ver Original/Proposta, então use direction-review com accept/reject e observação. Você pode preservar o original. Edição direta com color-apply, fx-apply, adjustment-add e camera-apply.',
+    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. A captura começa exclusivamente no desktop com consentimento do Windows.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'action'],
@@ -24,6 +25,23 @@ const VISUAL_TOOL_DEFINITIONS = [
         action: { type: 'string', enum: VISUAL_ACTIONS },
         expectedRevision: { type: 'string', description: 'Revisão base esperada (concorrência otimista)' },
         clipId: { type: 'string', description: 'ID do clipe ou camada de ajuste alvo' },
+        reframeId: { type: 'string', description: 'Plano retornado por reframe-analyze.' },
+        captureId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
+        segment: { type: 'integer', minimum: 1, maximum: 32 },
+        eventKind: { type: 'string', enum: ['move', 'left', 'right', 'scroll', 'scroll-x'] },
+        offset: { type: 'integer', minimum: 0 },
+        screenMode: { type: 'string', enum: ['click', 'follow'] },
+        highlight: { type: 'boolean', description: 'Em screen-zoom, adiciona destaques editáveis aos cliques.' },
+        format: { type: 'string', enum: ['9:16', '16:9', '1:1'], description: 'Proporção do projeto ao aplicar reframe de clipe inteiro. Omitir usa a atual.' },
+        content: { type: 'string', enum: ['auto', 'talking', 'interview', 'screen', 'gameplay', 'documentary'] },
+        layout: { type: 'string', enum: ['auto', 'crop', 'contain'] },
+        target: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1 }, description: 'Alvo manual [x,y,w,h] da fonte.' },
+        exclude: { type: 'array', maxItems: 12, items: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1 } } },
+        speaker: { type: 'string', description: 'Priorizar um falante com região registrada por speakers.' },
+        zoom: { type: 'number', description: 'Ampliação adicional entre 1 e 2.' },
+        margin: { type: 'number', description: 'Margem da câmera em fração do recorte, de .02 a .35.' },
+        lock: { type: 'boolean', description: 'Trava o recorte no primeiro enquadramento.' },
+        replace: { type: 'boolean', description: 'Substitui keyframes de posição/escala no trecho analisado.' },
         camera: {
           type: 'object',
           description: 'camera-apply: preset, savedPresetId, start/duration em segundos locais, easing, intensity (%), target {x,y} normalizado, from/to ou poses [{u,x,y,zoom,roll,blur,easing}] (u=0..1, x/y como fração do quadro, roll em graus e blur em px). trackId segue trajetória existente, depthPreset + backgroundClipId usa recorte e fundo independente. merge preserva pontos adicionais. reset remove canais de câmera.'
@@ -58,7 +76,7 @@ const VISUAL_TOOL_DEFINITIONS = [
         materialType: { type: 'string', description: 'Material para aplicar preferências editoriais pertinentes' },
         duration: { type: 'number', description: 'Duração em segundos (adjustment-add)' },
         trackId: { type: 'string', description: 'ID da faixa de ajuste ou visual (adjustment-add)' },
-        intensity: { type: 'number', description: 'Intensidade 0..100 da camada de ajuste (adjustment-add)' },
+        intensity: { type: 'number', description: '0..100 para adjustment-add. 0..1 controla velocidade e aceleração do reframe.' },
         blendMode: { type: 'string', description: 'Modo de mesclagem (normal, screen, multiply, overlay…)' },
         mask: { type: ['object', 'null'], description: 'Máscara opcional na camada de ajuste' },
         label: { type: 'string', description: 'Rótulo amigável (adjustment-add)' },

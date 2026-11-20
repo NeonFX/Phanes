@@ -564,3 +564,15 @@
 .cs-recipes__journal li label > time { color: var(--cs-text-3); font-family: var(--cs-mono); font-size: var(--cs-fs-2xs); }
 .cs-recipes__journal li.is-undone label { opacity: .5; cursor: default; }
 .cs-recipes__journal input[type=checkbox] { accent-color: var(--cs-accent); margin: 0; }
+.cs-advanced, .cs-advanced__result { display: grid; gap: 12px; min-width: 0; }
+.cs-advanced label { display: grid; gap: 5px; min-width: 0; }
+.cs-advanced__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
+.cs-advanced__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cs-advanced__code { width: 100%; resize: vertical; padding: 10px; border-radius: 6px; background: var(--cs-bg, #14151b); color: inherit; border: 1px solid var(--cs-border, #393942); font: 12px/1.55 monospace; }
+.cs-advanced__samples { display: flex; flex-wrap: wrap; gap: 8px; }
+.cs-advanced__samples img { width: 30%; height: 104px; object-fit: contain; }
+.cs-advanced__comparison { max-width: 100%; max-height: 315px; margin: 0 auto; object-fit: contain; }
+.cs-advanced__candidate { display: grid; gap: 8px; border: 1px solid var(--cs-border, #393942); border-radius: 8px; padding: 10px; }
+.cs-advanced__candidate p { margin: 0; }
+.cs-advanced label:has(> input[type="checkbox"]) { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
+.cs-advanced [role="alert"] { white-space: pre-wrap; color: var(--cs-danger, #f88); }

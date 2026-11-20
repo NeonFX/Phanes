@@ -6,6 +6,7 @@ import { useEditorState } from '../bridge/store';
 import { Button, IconButton, StatusDot, Tooltip } from '../ds/components';
 import { ActivityCenter } from './ActivityCenter';
 import { RecipesButton } from './RecipesDialog';
+import { AdvancedCreationButton } from './AdvancedCreation';
 
 export interface TopbarProps {
   onBack: () => void;
@@ -92,6 +93,7 @@ export function Topbar(props: TopbarProps) {
       <span className="cs-topbar__divider" />
       <ActivityCenter />
       <RecipesButton />
+      <AdvancedCreationButton />
       <IconButton icon="keyboard" label="Atalhos de teclado" onClick={props.onShortcuts} />
       <IconButton icon="settings" label="Configurações do Sistema, Whisper e MCP" onClick={() => openDesktopSettings('system')} />
       <Button size="sm" icon="history" onClick={props.onHistory} title="Histórico de revisões e snapshots do projeto">Histórico</Button>

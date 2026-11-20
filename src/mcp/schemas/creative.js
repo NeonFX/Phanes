@@ -46,6 +46,12 @@ Object.assign(CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_compositi
     force: { type: 'boolean', description: 'resync even when the sync state is not stale' },
     allowStaleSync: { type: 'boolean', description: 'attach/refresh a synced composition whose timeline words/markers/audio/anchor changed (default: refused with SYNC_STALE)' },
     quality: { type: 'string', enum: ['final', 'draft'] },
+    shader: { type: 'object', required: ['fragment'], properties: {
+      fragment: { type: 'string', maxLength: 8192, description: 'GLSL ES 300: vec4 effect(vec2 uv), with top-left normalized UV and built-in uniforms from creative_catalog capabilities.' },
+      inputs: { type: 'object', description: 'input, second and mask: {mediaName, kind: image|video, offset?}, from this project.' },
+      uniforms: { type: 'object', description: 'Named {type: float|vec2|vec3|vec4, value, keys?: [{time,value}]}. GLSL names are prefixed u_.' }
+    } },
+    backend: { type: 'string', enum: ['auto', 'software', 'hardware'], description: 'Hardware requires local opt-in and shared GPU lease. auto can fall back. Result reports actual renderer.' },
     parallel: { type: 'number', minimum: 1, maximum: 4, description: 'Concurrent sandboxed chunk workers (default 2 on 8+ cores)' },
     chunked: B,
     chunkSeconds: { type: 'number', minimum: 1, maximum: 30, description: 'Force block length (default adaptive: 4–8 s, about 2 blocks per lane). Without explicit parallel, scenes measured ≥ 250 ms/frame use at most 2 lanes' },

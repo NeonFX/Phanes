@@ -1588,7 +1588,7 @@ class StorageManager {
     };
 
     state.projects.unshift(project);
-    state.activeProjectId = project.id;
+    if (input.selectActive !== false) state.activeProjectId = project.id;
     this.projectPaths(project.id);
     this._writeProjectMetaMirror(project);
     this.saveStateSync();

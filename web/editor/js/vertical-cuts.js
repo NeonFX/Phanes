@@ -34,7 +34,7 @@ export function openVerticalCutsDialog({ projectId } = {}) {
   let data = null, error = null, loading = false, closed = false, creating = false, done = false;
   let cuts = [], startTouched = false;
   const sel = new Set(), titles = new Map(), results = new Map();
-  const plan = { start: tomorrow(), every: Number(lsGet('cs.vcuts.every', '1')), captions: lsGet('cs.vcuts.captions', '1') !== '0', board: lsGet('cs.vcuts.board', '1') !== '0' };
+  const plan = { start: tomorrow(), every: Number(lsGet('cs.vcuts.every', '1')), captions: false, board: lsGet('cs.vcuts.board', '1') !== '0' };
   if (!CADENCE.some(c => c[0] === plan.every)) plan.every = 1;
 
   const body = h('div', { class: 'vc' });

@@ -13,10 +13,10 @@ const VISUAL_EDIT_ACTIONS = new Set([
   'lut-delete',
   'color-apply',
   'fx-apply',
-  'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review'
+  'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review', 'reframe-apply', 'screen-zoom'
 ]);
 
-const VISUAL_RENDER_ACTIONS = new Set(['scopes', 'direction-audition']);
+const VISUAL_RENDER_ACTIONS = new Set(['scopes', 'direction-audition', 'reframe-analyze', 'reframe-preview']);
 
 function visualActionScope(toolName, action) {
   if (toolName !== 'visual_pipeline') return null;
@@ -51,6 +51,18 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
   const pid = args.projectId;
 
   switch (action) {
+    case 'screen-list':
+      return { recordings: require('../../core/screen-studio').recordings(pid) };
+    case 'screen-events':
+      return require('../../core/screen-studio').telemetry(pid, args);
+    case 'screen-zoom':
+      return require('../../core/screen-studio').zoom(pid, args, { client: context.clientName, transport: context.transport });
+    case 'reframe-analyze':
+      return require('../../core/continuous-reframe').analyze(pid, args);
+    case 'reframe-preview':
+      return require('../../core/continuous-reframe').preview(pid, args);
+    case 'reframe-apply':
+      return require('../../core/continuous-reframe').apply(pid, args, { client: context.clientName, transport: context.transport });
     case 'capabilities':
       return {
         ok: true,

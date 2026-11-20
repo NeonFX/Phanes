@@ -11,6 +11,7 @@ const { storage, uid, atomicWriteJsonSync, atomicWriteFileSync } = require('./st
 const { timelineEngine, resolveDimensions } = require('./timeline-engine');
 const { mediaService, computeFileSha256 } = require('./media-service');
 const { getToolCapabilities, killProcessTree, getInstallDir } = require('../integrations/tool-locator');
+const shader = require('./procedural-shader');
 const CATALOG_DIR = path.join(__dirname, '../assets/creative-catalog');
 const sha = b => crypto.createHash('sha256').update(b).digest('hex');
 function fileHashSync(file) {
@@ -33,6 +34,9 @@ const os = require('node:os');
 // Cada worker roda num Job com até 50% de CPU e 1,5 GiB: as faixas paralelas dependem de núcleos e RAM.
 // Medido (720p, 16 s, composição leve): 1 worker 17,6 s; 4 blocos/1 faixa 28,4 s; 2 faixas 17,2 s; 4 faixas 12,9 s.
 const defaultParallel = () => Math.max(1, Math.min(4, Math.floor(os.cpus().length / 3), Math.floor(os.totalmem() / (2.5 * 1024 ** 3))));
+const shaderRuntimePath = path.join(__dirname, '../assets/creative-runtime/procedural-shader.js');
+const hardwareEnabled = () => process.env.CREATIVE_STUDIO_CREATIVE_GPU === '1';
+const gpuBudgetMiB = () => Math.max(64, Math.min(512, Number(process.env.CREATIVE_STUDIO_CREATIVE_GPU_MIB) || 128));
 let catalog;
 function manifest() {
   if (!catalog) { catalog = readJson(path.join(CATALOG_DIR, 'catalog.json'), { version: 1, items: [] }); catalog.items.push(require('./professional-components').item); }
@@ -52,7 +56,7 @@ function projectDir(id) {
 function compDir(pid, id) { return path.join(projectDir(pid).compositions, validId(id)); }
 
 class CreativeEngine {
-  constructor() { this.running = new Map(); this.jobs = new Map(); this.live = new Map(); this.queue = Promise.resolve(); }
+  constructor() { this.running = new Map(); this.jobs = new Map(); this.live = new Map(); this.queue = Promise.resolve(); this.graphics = {}; }
   persistJob(job) { const file = path.join(projectDir(job.projectId).analysis, 'creative-jobs.json'); const rows = readJson(file, []).filter(j => j.id !== job.id); rows.unshift(job); atomicWriteJsonSync(file, rows.slice(0, 100)); }
   jobStatus(pid, id) { const job = this.jobs.get(id) || readJson(path.join(projectDir(pid).analysis, 'creative-jobs.json'), []).find(j => j.id === id); if (!job || job.projectId !== pid) fail('JOB_NOT_FOUND', 'Unknown composition job'); if (['running', 'queued'].includes(job.status)) { let alive = false; try { process.kill(job.pid, 0); alive = true; } catch {} if (!alive) { job.status = 'interrupted'; job.error = 'Owner process ended. Render again to resume from the content cache.'; this.persistJob(job); } } return this.liveProgress(job); }
   /** Assets aprovados cujo conteúdo mudou (cache do índice; ready() relê os arquivos). */
@@ -96,10 +100,14 @@ class CreativeEngine {
     return {
       version: 1, available: ready, modes: ['library', 'modular', 'code'], catalogCount: manifest().items.length,
       browser: Boolean(browserPath()), resourceSupervisor: Boolean(supervisorPath()),
+      gpu: { default: 'software', hardwareOptIn: hardwareEnabled(), maxConcurrent: 1, allocationBudgetMiB: gpuBudgetMiB(),
+        detection: 'Chromium SystemInfo in the isolated worker; effective renderer and devices reported on each result',
+        fallback: 'auto falls back to software; hardware reports failure if unavailable', observed: { ...this.graphics } },
       security: { chromiumSandbox: true, opaqueOrigin: true, network: 'declared local assets, embedded visual library and pinned runtime modules only (loopback, per-render token); no external network', nativeIPC: false, memoryMiB: 1536, cpuPercent: 50, processes: 20, deadlineSeconds: 600, supportedPlatforms: ['win32'], missingIsolation: 'execution blocked' },
       contract: {
         version: 'creative-composition/1', render: '__creativeRender(t,params), WAAPI, paused __timelines; hf-seek waitUntil supported',
         libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), 'utf8') + fs.readFileSync(path.join(__dirname, 'director-camera.js'), 'utf8')).slice(0, 12)}`, 'creative/kit': `creative-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, 'creative/media-frames': `media-frames/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/media-frames.js')) + fs.readFileSync(path.join(__dirname, 'media-frame-source.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
+        shaders: shader.contract, shaderRuntimeHash: sha(fs.readFileSync(shaderRuntimePath)),
         adapters: Object.values(adapters.ADAPTERS), embeddedAudio: 'Use canonical audio tracks', maxDurationSeconds: 120, maxFps: 240,
         context: 'window.__creativeContext = { timelineStart, timeOffset, duration, fps, words:[{text,start,end}] (tempo local), envelope:{fps,data(base64 u8)}, markers:[{label,time}], tracks:{id:{mediaName,samples:[[t,x,y,w,h,conf]]}} (sync.tracks) } — preenchido por sync na criação/atualização',
         kit: "import { ... } from 'creative/kit' — easing/bezier/spring, trilhas de keyframes, cue('palavra'), envelope, câmera 2D (foco em retângulo) e 3D (pinhole), revelação de palavras, traços progressivos; kit 2: springTrack/follow/followCamera, sequence/stagger com overlap, árvore de nós (node/drawTree/locate), parallax/toScreen/depthBlur, wipe/iris/clipBox, morph/boxMix/pathAt, layoutText/fitText/drawText/textOnPath, glow/shadowed/lightPool/vignette/grain, drawMedia/frameRegions/regionsAt (sync.regions), cueSpan/speechTimes; kit 3: phrases/captionLine (legenda cinética por frase no tempo da fala), cursorTrack/drawCursor, burst (partículas), deviceFrame/drawCover (material real em moldura), highlight/spotlight, rollDigits/stepAt, shake/squash, sheen/softShadow, shutter (motion blur por amostragem temporal). Técnicas com exemplos: creative_catalog action=techniques",
@@ -130,6 +138,7 @@ class CreativeEngine {
   source(pid, id) { this.get(pid, id); return fs.readFileSync(path.join(compDir(pid, id), 'index.html'), 'utf8'); }
   list(pid) { const dir = projectDir(pid).compositions; return fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() && /^[\w-]+$/.test(e.name)).map(e => readJson(path.join(dir, e.name, 'spec.json'), null)).filter(c => c?.engine === 'open-creative/1'); }
   async create(pid, input = {}) {
+    if (input.shader) input = shader.compositionInput(input);
     if (input.mode === 'library' && input.componentId === 'studio.signal-to-story') input = require('./professional-components').prepare(input);
     const paths = projectDir(pid), project = storage.getProject(pid);
     const projectTime = timelineEngine.getTimeline(pid).settings;
@@ -143,6 +152,10 @@ class CreativeEngine {
     const [defaultWidth, defaultHeight] = resolveDimensions(project.format || '16:9', project.resolution || '1080p');
     const spec = { engine: 'open-creative/1', version: 'creative-composition/1', id, projectId: pid, name: String(input.name || 'Composição original').slice(0, 160), mode, duration: number(input.duration ?? 4, .5, 120, 'duration'), fps: timebase.value(input.fpsRate ?? input.fps ?? projectTime.fpsRate ?? projectTime.fps ?? 30), fpsRate: timebase.rate(input.fpsRate ?? input.fps ?? projectTime.fpsRate ?? projectTime.fps ?? 30), width: number(input.width ?? defaultWidth, 64, 3840, 'width'), height: number(input.height ?? defaultHeight, 64, 2160, 'height'), parameters: clone(input.parameters || {}), parameterSchema: clone(input.parameterSchema || {}), assets: clone(input.assets || []), seed: number(input.seed ?? 12345, 0, 2147483647, 'seed'), createdAt: existing?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString(), rationale: String(input.rationale || '').slice(0, 2000), renderedMediaName: null, renderedVideoPath: null, review: null, createdBy: existing?.createdBy || input.client || 'mcp-client', updatedBy: input.client || 'mcp-client' };
     if (!Number.isInteger(spec.width) || !Number.isInteger(spec.height)) fail('INVALID_SPEC', 'Dimensions must be integers');
+    if (input.proceduralShader && mode === 'code' && (input.shader || existing?.proceduralShader && input.html === this.source(pid, id))) {
+      if (spec.width * spec.height > 1920 * 1080) fail('SHADER_BUDGET', 'Shader resolution exceeds 2,073,600 pixels.');
+      spec.proceduralShader = input.proceduralShader;
+    }
     if (Buffer.byteLength(stable(spec.parameters)) > 128 * 1024 || spec.assets.length > 40) fail('SPEC_TOO_LARGE', 'Parameter/asset budget exceeded');
     if (Buffer.byteLength(stable(spec.parameterSchema)) > 32 * 1024) fail('SCHEMA_TOO_LARGE', 'Parameter schema exceeds 32 KiB');
     if (Object.keys(spec.parameterSchema).length) {
@@ -527,6 +540,13 @@ class CreativeEngine {
   async render(pid, id, opts = {}) {
     if (!this.capabilities().available) fail('ISOLATION_UNAVAILABLE', 'Execution blocked: Windows supervisor and sandboxed Chromium are required', 503);
     const spec = this.get(pid, id), paths = projectDir(pid);
+    const choice = opts.backend || 'software';
+    if (!['software', 'hardware', 'auto'].includes(choice)) fail('INVALID_BACKEND', 'Expected software, hardware or auto');
+    // Conservative admission estimate for the canvas, compositor and texture staging.
+    // This is not a hard VRAM quota enforced by the OS for Chromium or arbitrary HTML.
+    const admitted = hardwareEnabled() && spec.width * spec.height * 4 * 10 <= gpuBudgetMiB() * 1024 ** 2;
+    if (choice === 'hardware' && !admitted) fail('GPU_UNAVAILABLE', 'Creative GPU must be enabled locally and the render must fit the configured allocation estimate.', 503);
+    const backend = choice !== 'software' && admitted ? 'hardware' : 'software';
     // render completo (o que vai para a timeline/MP4) na largura da composição; amostras rápidas em até 1280
     const draft = opts.quality === 'draft' || opts.draft === true;
     const width = draft ? Math.round(spec.width / 4) * 2 : Math.round(number(opts.width ?? Math.min(opts.stillsOnly ? 1280 : 1920, spec.width), 64, 1920, 'render width') / 2) * 2;
@@ -544,7 +564,11 @@ class CreativeEngine {
     if (compositionHash(spec, html) !== spec.sourceHash) fail('SOURCE_CHANGED', 'Composition source changed outside the editor. Save a new version and review it before rendering.', 409);
     // look: instantes escolhidos (só com stillsOnly); entram na chave de cache
     const lookTimes = opts.stillsOnly && Array.isArray(opts.times) && opts.times.length ? opts.times.map(Number).filter(Number.isFinite).slice(0, 16) : null;
-    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {}), ...(opts.mediaFrames === true ? { mediaFrames: true } : {}), worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))), adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))), libraries: this.capabilities().contract.libraries }));
+    const runtime = this.capabilities().contract;
+    const workerHash = sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js')));
+    const adapterHash = sha(fs.readFileSync(path.join(__dirname, 'creative-source.js')));
+    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {}), ...(opts.mediaFrames === true ? { mediaFrames: true } : {}),
+      backend, choice, browserBuild: fs.statSync(browserPath()).mtimeMs, worker: workerHash, adapter: adapterHash, libraries: runtime.libraries, shaderRuntime: runtime.shaderRuntimeHash }));
     const key = keyOf(start, end, opts.stillsOnly);
     const renderSpec = draft ? { ...spec, fps: spec.fps / 2, fpsRate: spec.fpsRate ? { num: spec.fpsRate.num, den: spec.fpsRate.den * 2 } : undefined } : spec;
     const dir = path.join(compDir(pid, id), 'cache', key); fs.mkdirSync(dir, { recursive: true });
@@ -567,16 +591,26 @@ class CreativeEngine {
     // mediaFrames: vídeos das composições decodificados sequencialmente (FFmpeg) em vez de seek por quadro; a
     // equivalência com o seek é conferida em cada bloco e, se falhar, o bloco volta ao seek. Experimental: só com mediaFrames=true (padrão desligado; instável sob o Job de memória, ganho medido insuficiente).
     const tools = getToolCapabilities();
-    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('./storage').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft };
+    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('./storage').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft, backend };
     // um worker isolado (Job do Windows) por intervalo; o resultado só vale se o processo terminar ok
     const runWorker = (reqFile, resFile) => new Promise((resolve, reject) => {
+      if (controller.signal.aborted) { reject(Object.assign(new Error('Composition job cancelled'), { code: 'CANCELLED' })); return; }
       const child = spawn(supervisorPath(), [process.execPath, path.join(__dirname, 'creative-render-worker.js'), reqFile], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = ''; child.stderr.on('data', b => { stderr = (stderr + b).slice(-3000); });
-      const stop = () => { killProcessTree(child); reject(Object.assign(new Error('Composition cancelled or deadline exceeded'), { code: 'CANCELLED' })); };
+      let stopped = false;
+      const stop = () => { stopped = true; killProcessTree(child); };
       const timeout = setTimeout(stop, 610000);
       controller.signal.addEventListener('abort', stop, { once: true });
       child.on('error', e => { clearTimeout(timeout); controller.signal.removeEventListener('abort', stop); reject(e); });
-      child.on('close', code => { clearTimeout(timeout); controller.signal.removeEventListener('abort', stop); const result = readJson(resFile, null); code === 0 && result?.ok ? resolve(result) : reject(Object.assign(new Error(result?.error || stderr || `Sandbox exited ${code}`), { code: 'COMPOSITION_RENDER_FAILED', diagnostics: result?.diagnostics, timing: result?.timing })); });
+      child.on('close', code => {
+        clearTimeout(timeout); controller.signal.removeEventListener('abort', stop);
+        try {
+          const result = readJson(resFile, null);
+          if (stopped) fail('CANCELLED', 'Composition cancelled or deadline exceeded');
+          if (code === 0 && result?.ok) resolve(result);
+          else reject(Object.assign(new Error(result?.error || stderr || `Sandbox exited ${code}`), { code: 'COMPOSITION_RENDER_FAILED', diagnostics: result?.diagnostics, timing: result?.timing }));
+        } catch (e) { reject(e); }
+      });
     });
     const frameCount = Math.ceil((end - start) * renderSpec.fps - 1e-7);
     // Blocos custam ~2–3 s cada (sandbox novo + verificação de determinismo): só compensam com faixas paralelas
@@ -596,7 +630,7 @@ class CreativeEngine {
     // 2 s mediram pior que 4 s com 2 faixas (119 s vs 111 s). Mínimo 4 s; até 8 s para ~2 blocos por faixa. chunkSeconds força.
     const chunkSeconds = Number(opts.chunkSeconds) > 0 ? Math.max(1, Math.min(30, Number(opts.chunkSeconds))) : Math.max(CHUNK_SECONDS, Math.min(8, Math.round((end - start) / (lanes * 2) * 2) / 2));
     const chunkFrames = Math.max(1, Math.round(chunkSeconds * renderSpec.fps));
-    const chunked = !opts.stillsOnly && opts.chunked !== false && frameCount > chunkFrames * 1.25 && (opts.chunked === true || lanes > 1 || (end - start) > 20);
+    const chunked = backend === 'software' && !opts.stillsOnly && opts.chunked !== false && frameCount > chunkFrames * 1.25 && (opts.chunked === true || lanes > 1 || (end - start) > 20);
     if (!chunked) atomicWriteJsonSync(requestFile, { ...baseRequest, start, end, outputFile, resultFile, framesDir: dir, stillsOnly: Boolean(opts.stillsOnly), times: lookTimes });
     const outH = Math.round(spec.height * width / spec.width / 2) * 2;
     const live = { t0: Date.now(), renderStart: null, phase: 'queued', quality: draft ? 'draft' : 'final', width, height: outH, fps: renderSpec.fps, chunked, parallel: 1, chunks: chunked ? [] : [{ i: 0, a: start, b: end, frames: opts.stillsOnly ? 0 : frameCount, file: path.join(dir, 'progress.json'), state: 'pending' }] };
@@ -638,7 +672,7 @@ class CreativeEngine {
       const sum = k => results.reduce((acc, x) => acc + (x.timing?.[k] || 0), 0);
       const frames = results.flatMap(x => x.diagnostics.frames);
       const merged = { ok: true, chunked: true,
-        diagnostics: { errors: [], deniedRequests: [], frames: [frames[0], frames[Math.floor(frames.length / 2)], frames[frames.length - 1]].filter(Boolean), deterministic: results.every(x => x.diagnostics.deterministic), rasterNoise: results.flatMap(x => x.diagnostics.rasterNoise || []), checkedSamples: frames.length, textSpans: results.some(x => x.diagnostics.textSpans) ? require('./text-timing').mergeSpans(results.flatMap(x => x.diagnostics.textSpans || []), 2.5 / renderSpec.fps) : undefined },
+        diagnostics: { errors: [], deniedRequests: [], backend: results[0].diagnostics.backend, frames: [frames[0], frames[Math.floor(frames.length / 2)], frames[frames.length - 1]].filter(Boolean), deterministic: results.every(x => x.diagnostics.deterministic), rasterNoise: results.flatMap(x => x.diagnostics.rasterNoise || []), checkedSamples: frames.length, textSpans: results.some(x => x.diagnostics.textSpans) ? require('./text-timing').mergeSpans(results.flatMap(x => x.diagnostics.textSpans || []), 2.5 / renderSpec.fps) : undefined },
         contract: results[0].contract, frameCount: results.reduce((acc, x) => acc + (x.frameCount || 0), 0), bytes: fs.statSync(outputFile).size, outputHash: fileHashSync(outputFile),
         chunks: chunks.map((c, i) => ({ index: i, start: +c.a.toFixed(3), end: +c.b.toFixed(3), evidenceId: c.key, cached: reused.has(i), seconds: results[i].timing ? Math.round(results[i].timing.totalMs / 100) / 10 : null })),
         timing: { parallel, chunks: chunks.length, rendered: todo.length, launchMs: sum('launchMs'), loadMs: sum('loadMs'), seekMs: sum('seekMs'), captureMs: sum('captureMs'), resizeMs: sum('resizeMs'), encodeWaitMs: sum('encodeWaitMs'), frames: sum('frames'), workerMs: sum('totalMs'), wallMs: 0 } };
@@ -649,14 +683,40 @@ class CreativeEngine {
     };
     const run = async () => {
       const t0 = Date.now();
+      let release, fallback = choice === 'auto' && !admitted ? 'GPU desativada localmente ou acima da estimativa de alocação.' : null;
       try {
         if (controller.signal.aborted) fail('CANCELLED', 'Composition job cancelled');
         job.status = 'running'; this.persistJob(job);
         live.phase = 'render'; live.renderStart = Date.now();
         if (chunked) await runChunks();
-        else { const lc = live.chunks[0]; fs.rmSync(lc.file, { force: true }); lc.state = 'running'; lc.startedAt = Date.now(); try { await runWorker(requestFile, resultFile); lc.state = 'done'; } catch (e) { lc.state = 'failed'; lc.error = e.message.slice(0, 400); throw e; } }
+        else {
+          const lc = live.chunks[0];
+          fs.rmSync(lc.file, { force: true });
+          lc.state = 'running'; lc.startedAt = Date.now();
+          try {
+            try {
+              if (backend === 'hardware') release = require('./gpu-lease').acquire('creative-render');
+              await runWorker(requestFile, resultFile);
+            } catch (e) {
+              if (backend !== 'hardware' || choice !== 'auto' || controller.signal.aborted || e.code === 'CANCELLED' ||
+                !/GPU_BUSY|Hardware WebGL2 unavailable|WebGL2 unavailable|context lost|GPU process|Target closed|Browser disconnected|Failed to launch/i.test(`${e.code} ${e.message}`)) throw e;
+              fallback = e.message;
+              release?.(); release = null;
+              const request = readJson(requestFile, null);
+              fs.rmSync(resultFile, { force: true });
+              atomicWriteJsonSync(requestFile, { ...request, backend: 'software' });
+              await runWorker(requestFile, resultFile);
+            }
+            lc.state = 'done';
+          } catch (e) {
+            lc.state = 'failed'; lc.error = e.message.slice(0, 400); throw e;
+          }
+        }
         live.phase = 'finalize';
         const result = { ...readJson(resultFile, {}), evidenceId: key, sourceHash: spec.sourceHash, jobId, start, end, width, draft, fps: renderSpec.fps, videoPath: opts.stillsOnly ? null : outputFile, renderSeconds: (Date.now() - t0) / 1000 };
+        if (fallback) result.diagnostics.backend = { ...result.diagnostics.backend, fallback };
+        job.backend = result.diagnostics.backend;
+        if (job.backend?.mode) this.graphics[job.backend.mode] = { ...job.backend, observedAt: new Date().toISOString() };
         result.readability = this.readability(pid, spec, result) || undefined;
         atomicWriteJsonSync(resultFile, result);
         const currentSpec = this.get(pid, id);
@@ -666,7 +726,7 @@ class CreativeEngine {
         if (!opts.stillsOnly && result.timing?.msPerFrame) { try { atomicWriteJsonSync(statsFile, { ...readJson(statsFile, {}), [draft ? 'draft' : 'final']: { msPerFrame: result.timing.msPerFrame, at: new Date().toISOString() } }); } catch {} }
         job.status = 'completed'; return result;
       } catch (e) { job.status = controller.signal.aborted ? 'cancelled' : 'failed'; job.error = e.message; job.failedChunk = e.chunk || null; job.cachedChunks = live.chunks.filter(c => c.state === 'done' || c.state === 'cached').length; throw e; }
-      finally { this.running.delete(key); setTimeout(() => this.live.delete(jobId), 60000).unref?.(); job.completedAt = new Date().toISOString(); this.persistJob(job); fs.rmSync(requestFile, { force: true }); fs.rmSync(leaseFile, { force: true }); }
+      finally { release?.(); this.running.delete(key); setTimeout(() => this.live.delete(jobId), 60000).unref?.(); job.completedAt = new Date().toISOString(); this.persistJob(job); fs.rmSync(requestFile, { force: true }); fs.rmSync(leaseFile, { force: true }); }
     };
     const promise = this.queue.then(run); this.queue = promise.catch(() => {});
     this.running.set(key, { promise, controller, job });
@@ -729,6 +789,7 @@ class CreativeEngine {
   }
   attach(pid, id, opts = {}) {
     const spec = this.ready(pid, id);
+    if (spec.proceduralShader && !opts.expectedRevision) fail('REVISION_REQUIRED', 'expectedRevision is required to attach a shader');
     // Uma composição pode entrar em vários trechos (intercalada com o apresentador): segments [{ start, inPoint, duration, trackId? }]
     const segs = Array.isArray(opts.segments) && opts.segments.length ? opts.segments : [{ start: opts.start, inPoint: opts.inPoint, duration: opts.duration }];
     if (segs.length > 40) fail('INVALID_SEGMENTS', 'At most 40 segments per attach');

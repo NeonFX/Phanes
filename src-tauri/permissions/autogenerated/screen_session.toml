@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-screen-session"
+description = "Enables the screen_session command without any pre-configured scope."
+commands.allow = ["screen_session"]
+
+[[permission]]
+identifier = "deny-screen-session"
+description = "Denies the screen_session command without any pre-configured scope."
+commands.deny = ["screen_session"]

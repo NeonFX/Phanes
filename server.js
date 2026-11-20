@@ -1237,6 +1237,21 @@ function createHttpServer(options = {}) {
       // Validação de Host/Origin para todas as rotas locais
       validateHttpOriginAndHost(req);
 
+      // The capture process lives in Tauri. This route only consumes its
+      // completed, project-bound manifest from the app data directory.
+      if (pathname === '/api/screen-studio' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pid = safeId(body.projectId);
+        if (!pid) return sendError(res, 400, 'Projeto inválido');
+        const screen = require('./src/core/screen-studio');
+        if (body.action === 'pending') return sendJson(res, 200, { pending: screen.pending(pid) });
+        if (body.action === 'import') {
+          const result = await require('./src/core/agent-context').run({ clientName: 'desktop-user', transport: 'web' }, () => screen.importRecording(pid, body));
+          return sendJson(res, 200, result);
+        }
+        return sendError(res, 404, 'Ação do Screen Studio inválida');
+      }
+
       // Manual controls and MCP share the same authorization, validation and
       // canonical operations. No arbitrary backend command/tool dispatch.
       if (pathname.startsWith('/api/creative/') && req.method === 'POST') {
@@ -2446,7 +2461,8 @@ function createHttpServer(options = {}) {
         const { tool, ...args } = body;
         if (!require('./src/mcp/schemas/finishing').FINISHING_TOOL_NAMES.includes(tool)) return sendJson(res, 400, { error: 'Ferramenta de acabamento inválida' });
         // imagens em base64 são para o agente; a interface busca os arquivos pela rota própria
-        const { _images, _audio, ...out } = (await require('./src/mcp/tools').executeMcpTool(tool, args, { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit'] })) || {};
+        const scopes = tool === 'vertical_cuts' ? ['read', 'edit', 'render'] : ['read', 'edit'];
+        const { _images, _audio, ...out } = (await require('./src/mcp/tools').executeMcpTool(tool, args, { clientName: 'web-ui', transport: 'web', scopes })) || {};
         return sendJson(res, 200, out);
       }
       // LUT de cor do projeto (.cube) para o preview aplicar a mesma tabela da exportação

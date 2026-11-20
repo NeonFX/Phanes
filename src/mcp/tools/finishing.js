@@ -1,8 +1,12 @@
 'use strict';
 const { FINISHING_TOOL_NAMES } = require('../schemas/finishing');
 const names = new Set(FINISHING_TOOL_NAMES);
-const READ = { audio_treatment: ['analyze', 'voice', 'status'], transcript_edit: ['get'], thumbnail_studio: ['frames', 'list'], vertical_cuts: ['propose', 'list'], color_grade: ['luts', 'measure'], stabilize: ['analyze', 'status'], recipes: ['list', 'get', 'journal'] };
-function finishingActionScope(name, action) { return names.has(name) ? ((READ[name] || []).includes(action) ? 'read' : 'edit') : null; }
+const READ = { audio_treatment: ['analyze', 'voice', 'status'], transcript_edit: ['get'], thumbnail_studio: ['frames', 'list'], vertical_cuts: ['propose', 'list', 'shorts-analyze', 'shorts-list'], color_grade: ['luts', 'measure'], stabilize: ['analyze', 'status'], recipes: ['list', 'get', 'journal'] };
+function finishingActionScope(name, action) {
+  if (!names.has(name)) return null;
+  if (name === 'vertical_cuts' && ['shorts-export', 'shorts-cancel'].includes(action)) return 'render';
+  return (READ[name] || []).includes(action) ? 'read' : 'edit';
+}
 
 const need = (v, field) => { if (v === undefined || v === null || v === '') throw Object.assign(new Error(`Falta ${field}`), { code: 'INVALID_ARGUMENTS' }); return v; };
 
@@ -40,8 +44,27 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
   if (name === 'vertical_cuts') {
     const vc = require('../../core/vertical-cuts');
     if (args.action === 'propose') return vc.propose(pid, args);
-    if (args.action === 'create') return vc.create(pid, args, who);
+    if (args.action === 'create') {
+      if (args.captions === true) {
+        const block = require('../../core/editorial-preferences').editorialPreferences.captionBlock(pid, 'full', { reason: args.captionReason, userAction: ctx.transport === 'web' });
+        if (block) throw Object.assign(new Error(block.message), { code: block.code, statusCode: 409 });
+      }
+      return vc.create(pid, args, who);
+    }
     if (args.action === 'list') return vc.list(pid);
+    const shorts = require('../../core/multi-shorts');
+    if (args.action === 'shorts-analyze') {
+      if (args.analyzeMedia) require('../security').authorizeToolCall('render_preview', ctx.scopes);
+      return shorts.analyze(pid, args);
+    }
+    if (args.action === 'shorts-propose') return shorts.propose(pid, args);
+    if (args.action === 'shorts-decide') return shorts.decide(pid, args, who);
+    if (args.action === 'shorts-create') return shorts.derive(pid, args, who);
+    if (args.action === 'shorts-list') return shorts.list(pid, args);
+    if (args.action === 'shorts-export' || args.action === 'shorts-cancel') {
+      require('../security').authorizeToolCall(args.action === 'shorts-export' ? 'render_export' : 'render_cancel', ctx.scopes);
+      return shorts.batch(pid, args, who);
+    }
   }
   throw Object.assign(new Error(`Ação desconhecida: ${name}.${args.action}`), { code: 'INVALID_ARGUMENTS' });
 }

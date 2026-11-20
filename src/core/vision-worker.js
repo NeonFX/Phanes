@@ -160,7 +160,7 @@ async function runPage(req, opts, frameProvider, onMask) {
     browser = await puppeteer.launch({
       executablePath: req.browserPath, headless: true, pipe: true, protocolTimeout: 60000,
       env: Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'LOCALAPPDATA', 'USERPROFILE'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
-      args: ['--enable-sandbox', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=1', '--js-flags=--max-old-space-size=768', ...(req.delegate === 'GPU' ? ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=d3d11'] : ['--disable-gpu']), '--disable-background-timer-throttling', '--disable-renderer-backgrounding']
+      args: ['--enable-sandbox', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=1', '--js-flags=--max-old-space-size=768', ...(req.delegate === 'GPU' ? ['--enable-gpu'] : ['--disable-gpu']), '--disable-background-timer-throttling', '--disable-renderer-backgrounding']
     });
     const page = await browser.newPage();
     await page.setRequestInterception(true);

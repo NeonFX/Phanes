@@ -33,6 +33,8 @@
     "allow-open-file-default",
     "allow-copy-file-to-path",
     "allow-restart-backend",
-    "allow-notify-user"
+    "allow-notify-user",
+    "allow-screen-sources",
+    "allow-screen-session"
   ]
 }

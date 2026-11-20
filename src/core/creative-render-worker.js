@@ -29,6 +29,7 @@ async function main(requestFile) {
     const token = crypto.randomBytes(24).toString('hex');
     const nonce = crypto.randomBytes(24).toString('hex');
     const files = new Map([
+      ['runtime/procedural-shader.js', { path: path.join(__dirname, '../assets/creative-runtime/procedural-shader.js'), mime: 'text/javascript' }],
       ['runtime/gsap.js', { path: require.resolve('gsap/dist/gsap.min.js'), mime: 'text/javascript' }],
       ['runtime/three.module.js', { path: path.join(path.dirname(require.resolve('three')), 'three.module.js'), mime: 'text/javascript' }],
       ['runtime/three.core.js', { path: path.join(path.dirname(require.resolve('three')), 'three.core.js'), mime: 'text/javascript' }],
@@ -100,10 +101,34 @@ async function main(requestFile) {
     // No --no-sandbox, --disable-web-security, file access, extensions, inherited
     // profile, CDP TCP listener, Node bindings or native host APIs.
     const tLaunch = Date.now(); progress('launch', 0, 0, true);
+    const hardware = req.backend === 'hardware';
     browser = await puppeteer.launch({ executablePath: req.browserPath, headless: true, pipe: true, protocolTimeout: 15000, dumpio: Boolean(TRACE),
       env: Object.fromEntries(['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH', 'LOCALAPPDATA', 'USERPROFILE'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
-      args: ['--enable-sandbox', '--deterministic-mode', '--disable-lcd-text', '--font-render-hinting=none', '--disable-threaded-animation', '--disable-threaded-scrolling', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=128', '--force-color-profile=srgb', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-gpu-shader-disk-cache', ...(req.chromeArgs || [])] });
+      args: ['--enable-sandbox', '--deterministic-mode', '--disable-lcd-text', '--font-render-hinting=none', '--disable-threaded-animation', '--disable-threaded-scrolling', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run', '--disable-default-apps', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=128', '--force-color-profile=srgb', '--disable-gpu-shader-disk-cache',
+        ...(hardware ? ['--enable-gpu'] : ['--use-gl=angle', '--use-angle=swiftshader'])] });
     const page = await browser.newPage();
+    const gpuSession = await browser.target().createCDPSession();
+    try {
+      const { gpu } = await gpuSession.send('SystemInfo.getInfo');
+      const renderer = String(gpu.auxAttributes?.glRenderer || '');
+      const webgl2 = hardware ? await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        const gl = canvas.getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+        const extension = gl?.getExtension('WEBGL_debug_renderer_info');
+        const actual = extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : null;
+        gl?.getExtension('WEBGL_lose_context')?.loseContext();
+        return { available: Boolean(gl), renderer: actual };
+      }) : { status: gpu.featureStatus?.webgl2 || 'unknown' };
+      diagnostics.backend = { mode: hardware ? 'hardware' : 'software', renderer, webgl2, devices: gpu.devices.map(d => ({
+        vendorId: d.vendorId, deviceId: d.deviceId, deviceString: d.deviceString, driverVersion: d.driverVersion
+      })) };
+      if (hardware && (!renderer || /swiftshader|warp|basic render|software|llvmpipe/i.test(`${renderer} ${webgl2.renderer || ''}`) || !webgl2.available)) {
+        throw new Error('Hardware WebGL2 unavailable under Chromium GPU restrictions');
+      }
+    } catch (error) {
+      if (hardware) throw new Error(`Hardware WebGL2 unavailable: ${error.message}`);
+      diagnostics.backend = { mode: 'software', probeError: error.message };
+    } finally { await gpuSession.detach().catch(() => {}); }
     timing.launchMs = Date.now() - tLaunch; const tLoad = Date.now(); progress('load', 0, 0, true);
     page.setDefaultTimeout(10000);
     // rascunho: a página é rasterizada direto na largura reduzida (captura/PNG ~4x mais baratos); o final continua 1:1
@@ -118,7 +143,7 @@ async function main(requestFile) {
     page.on('pageerror', e => { if (diagnostics.errors.length < 30) diagnostics.errors.push(e.message); });
     if (TRACE) page.on('console', m => { try { fs.appendFileSync(path.join(req.framesDir, 'mf-trace.log'), `${Date.now()} page: ${m.text()}
 `); } catch {} });
-    await page.goto(`${host}/host`, { waitUntil: 'networkidle0' });
+    await page.goto(`${host}/host`, { waitUntil: 'load' });
     const frame = page.frames().find(f => f.url() === `${host}/composition`);
     if (!frame) throw new Error('Sandbox frame unavailable');
     const layerFrames = [];
@@ -461,7 +486,9 @@ async function main(requestFile) {
     if (diagnostics.errors.length || diagnostics.deniedRequests.length) throw new Error('Composition failed during render; see diagnostics');
     // intervalos de visibilidade de cada texto (tempo da composição; o fim inclui o último quadro)
     diagnostics.textSpans = [...closedSpans, ...textSpans.values()].map(o => ({ text: o.text.slice(0, 160), start: +o.start.toFixed(3), end: +(o.end + 1 / req.spec.fps).toFixed(3), px: Math.round(o.px) })).sort((a, b) => a.start - b.start).slice(0, 2000);
-    fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, frameCount: count, bytes: fs.statSync(req.outputFile).size, outputHash: sha(fs.readFileSync(req.outputFile)), timing: finishTiming() }));
+    const outputDigest = crypto.createHash('sha256');
+    for await (const block of fs.createReadStream(req.outputFile)) outputDigest.update(block);
+    fs.writeFileSync(req.resultFile, JSON.stringify({ ok: true, diagnostics, contract, frameCount: count, bytes: fs.statSync(req.outputFile).size, outputHash: outputDigest.digest('hex'), timing: finishTiming() }));
   } catch (e) { fail(e); process.exitCode = 1; }
   finally { encoder?.kill(); await browser?.close().catch(() => {}); server?.closeAllConnections(); server?.close(); }
 }

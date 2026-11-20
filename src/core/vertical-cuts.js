@@ -260,13 +260,15 @@ async function createOne(pid, seg, opts, who) {
   const comp = require('./compositor');
   const sp = require('./style-profiles');
   const src = storage.getProject(pid);
-  const tl = timelineEngine.getTimeline(pid);
+  const tl = opts.sourceTimeline || timelineEngine.getTimeline(pid);
   const start = clamp(+seg.start, 0, tl.duration), end = clamp(+seg.end, start + 1, tl.duration);
   const picked = clipsIn(tl, start, end);
   if (!picked.some(c => c.mediaKind === 'video')) fail('NO_VIDEO', `O trecho ${clock(start)}–${clock(end)} não tem vídeo na timeline.`);
   const fps = tl.settings?.fps || src.fps || 30;
   const title = String(seg.title || '').trim().slice(0, 90) || `${src.title} · corte ${opts.index}`;
-  const p = storage.createProject({ title, format: '9:16', resolution: '1080p', fps, workspaceId: src.workspaceId, description: `Corte vertical de “${src.title}” (${clock(start)}–${clock(end)})` });
+  const p = storage.createProject({ id: opts.projectId, title, format: '9:16', resolution: '1080p', fps,
+    ...(opts.continuous ? { selectActive: false, type: 'short', stage: 'edicao', hook: seg.hook, targetDurationSeconds: end - start, fpsRate: tl.settings.fpsRate, editing: { shortOrigin: opts.origin } } : {}),
+    workspaceId: src.workspaceId, description: `Corte vertical de “${src.title}” (${clock(start)}–${clock(end)})` });
   const npid = p.id;
   const medias = [...new Set(picked.map(c => c.mediaName))];
   const linked = {}; for (const m of medias) linked[m] = carryMedia(pid, npid, m);
@@ -278,26 +280,62 @@ async function createOne(pid, seg, opts, who) {
   const aTrack = hasTrack('a1') ? 'a1' : ntl.tracks.find(t => t.type === 'audio')?.id;
 
   const ops = [], reframes = [];
+  const trackMap = new Map();
+  if (opts.continuous) {
+    ops.push({ type: 'setSettings', audioNormalize: opts.audioNormalize !== false,
+      clippingProtection: true, loudnessTarget: tl.settings.loudnessTarget });
+    for (const tr of (tl.tracks || []).filter(tr => picked.some(c => c.trackId === tr.id))) {
+      if (hasTrack(tr.id)) {
+        trackMap.set(tr.id, tr.id);
+        ops.push({ type: 'updateTrack', trackId: tr.id, muted: tr.muted, volume: tr.volume });
+      } else {
+        const trackId = `short-${trackMap.size}`;
+        trackMap.set(tr.id, trackId);
+        ops.push({ type: 'addTrack', trackId, kind: tr.type, name: tr.name || 'Mídia', role: tr.role, index: tr.index, muted: tr.muted, volume: tr.volume });
+      }
+    }
+  }
   // áudio destacado do próprio vídeo (linkedTo): no corte volta para dentro do clipe de vídeo, com os ajustes dele
   const linkedAudio = new Map(picked.filter(c => c.linkedTo && c.type === 'audio').map(c => [c.linkedTo, c]));
   const pickedIds = new Set(picked.map(c => c.id));
+  const derivedIds = new Map(picked.map(c => [c.id, `vc${crypto.randomBytes(4).toString('hex')}`]));
   for (const c of picked) {
-    if (c.type === 'audio' && c.linkedTo && pickedIds.has(c.linkedTo)) continue;
+    if (!opts.continuous && c.type === 'audio' && c.linkedTo && pickedIds.has(c.linkedTo)) continue;
     const a = Math.max(c.start, start), b = Math.min(c.start + c.duration, end);
-    const id = `vc${crypto.randomBytes(4).toString('hex')}`;
-    const inPoint = comp.sourceTime({ ...c, speedRamp: undefined }, a - c.start);
+    const id = derivedIds.get(c.id);
+    const inPoint = comp.sourceTime(opts.continuous ? c : { ...c, speedRamp: undefined }, a - c.start);
     const isVideo = c.type !== 'audio' && c.mediaKind === 'video';
-    const au = isVideo && linkedAudio.has(c.id) ? { ...(linkedAudio.get(c.id).audio || {}), muted: false } : c.audio;
-    ops.push({ type: 'addMedia', clipId: id, mediaName: c.mediaName, trackId: isVideo ? vTrack : aTrack, start: r3(a - start), duration: r3(b - a), inPoint: r3(inPoint), speed: c.speed || 1,
+    const au = !opts.continuous && isVideo && linkedAudio.has(c.id) ? { ...(linkedAudio.get(c.id).audio || {}), muted: false } : c.audio;
+    ops.push({ type: 'addMedia', clipId: id, mediaName: c.mediaName, trackId: opts.continuous ? trackMap.get(c.trackId) : isVideo ? vTrack : aTrack, start: r3(a - start), duration: r3(b - a), inPoint: r3(inPoint), speed: c.speed || 1,
       transform: isVideo ? { fit: 'cover', x: 0, y: 0, scale: 1 } : undefined, audio: au, ...(c.video ? { video: c.video } : {}), ...(c.color ? { color: c.color } : {}) });
-    if (au?.cleanup || au?.voice) ops.push({ type: 'setClip', clipId: id, props: { audio: { ...(au.cleanup ? { cleanup: au.cleanup } : {}), ...(au.voice ? { voice: au.voice } : {}) } } });
+    const ramp = opts.continuous && c.speedRamp ? require('./timeline-ops-ext').sliceRamp(c, (a - c.start) / c.duration, (b - c.start) / c.duration) : null;
+    if (ramp || au?.cleanup || au?.voice) ops.push({ type: 'setClip', clipId: id, props: {
+      ...(ramp ? { speedRamp: ramp } : {}), ...(au?.cleanup || au?.voice ? { audio: { ...(au.cleanup ? { cleanup: au.cleanup } : {}), ...(au.voice ? { voice: au.voice } : {}) } } : {})
+    } });
     if (isVideo) reframes.push({ id, clip: c, a, b, inPoint });
   }
-  timelineEngine.applyOperations(npid, ops, { client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `Corte vertical de ${clock(start)}–${clock(end)}` });
+  timelineEngine.applyOperations(npid, ops, { expectedRevision: ntl.revision, client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `Corte vertical de ${clock(start)}–${clock(end)}` });
 
   // reenquadramento contínuo pelo rosto
   const kops = []; const report = { method: null, samples: 0, faceShare: 0, moves: 0, seconds: 0 };
   const t0 = Date.now(); // tempo do reenquadramento (vai no resultado)
+  if (opts.continuous) {
+    report.method = 'auto-reframe';
+    report.clips = [];
+    const reframe = require('./continuous-reframe');
+    for (const clip of reframes) {
+      try {
+        const plan = await reframe.analyze(npid, { clipId: clip.id, ...opts.reframe }, { evidenceProjectId: pid });
+        reframe.apply(npid, { reframeId: plan.id, expectedRevision: plan.revision }, who);
+        report.clips.push({ clipId: clip.id, layout: plan.layout, observations: plan.observations });
+      } catch (error) {
+        report.clips.push({ clipId: clip.id, error: error.message });
+        const latest = timelineEngine.getTimeline(npid);
+        timelineEngine.applyOperations(npid, [{ type: 'setTransform', clipId: clip.id, transform: { fit: 'contain' } }],
+          { ...who, expectedRevision: latest.revision, tool: 'vertical_cuts', summary: 'Preservar quadro inteiro para revisão' });
+      }
+    }
+  } else {
   const byMedia = new Map();
   for (const r of reframes) {
     const span = r.b - r.a;
@@ -334,11 +372,12 @@ async function createOne(pid, seg, opts, who) {
     report.samples += pathR.total; report.faceShare += pathR.found; report.moves += pathR.moves;
   }
   report.faceShare = report.samples ? r3(report.faceShare / report.samples) : 0;
+  }
   report.seconds = r3((Date.now() - t0) / 1000);
 
   // legendas verticais palavra a palavra (as palavras do longo, no tempo do corte)
   let captions = 0;
-  if (opts.captions !== false) {
+  if (opts.captions === true) {
     const te = require('./transcript-editing');
     const words = te.words(pid, tl).filter(w => (w.start + w.end) / 2 >= start && (w.start + w.end) / 2 <= end);
     const chunks = []; let cur = [];
@@ -351,18 +390,19 @@ async function createOne(pid, seg, opts, who) {
     }
     flush();
     if (chunks.length) {
-      let profile = null; try { profile = sp.resolveProfile('shorts-vertical', null, src.workspaceId); } catch {}
+      let profile = null; try { if (!opts.continuous) profile = sp.resolveProfile('shorts-vertical', null, src.workspaceId); } catch {}
       const cs = profile ? sp.captionStyle(profile, { width: W, height: H }) : null;
       const list = chunks.map(ch => {
         const s0 = Math.max(0, ch[0].start - start), e0 = Math.min(end - start, ch[ch.length - 1].end - start + 0.06);
         return { text: ch.map(w => w.text).join(' '), start: r3(s0), duration: r3(Math.max(0.25, e0 - s0)), words: ch.map(w => ({ w: w.text, t: r3(Math.max(0, w.start - start - s0)), d: r3(Math.max(0.05, w.end - w.start)) })) };
       });
       for (let i = 0; i < list.length - 1; i++) { const gap = list[i + 1].start - list[i].start; if (list[i].duration > gap) list[i].duration = r3(Math.max(0.2, gap - 0.02)); }
-      timelineEngine.applyOperations(npid, [{ type: 'addCaptions', trackId: 'cap1', replaceExisting: true, stylePreset: 'caption', ...(cs ? { style: cs.style, transform: cs.transform } : {}), captions: list }], { client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `${list.length} legendas do corte` });
+      timelineEngine.applyOperations(npid, [{ type: 'addCaptions', trackId: 'cap1', replaceExisting: true, stylePreset: 'caption', ...(cs ? { style: cs.style, transform: cs.transform } : {}), captions: list }],
+        { expectedRevision: timelineEngine.getTimeline(npid).revision, client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `${list.length} legendas do corte` });
       captions = list.length;
     }
   }
-  if (kops.length) timelineEngine.applyOperations(npid, kops, { client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `Reenquadramento pelo rosto (${report.moves} movimentos)` });
+  if (kops.length) timelineEngine.applyOperations(npid, kops, { expectedRevision: timelineEngine.getTimeline(npid).revision, client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `Reenquadramento pelo rosto (${report.moves} movimentos)` });
 
   // cartão com data no Quadro (Calendário)
   let card = null;
@@ -445,4 +485,4 @@ async function poster(pid, t) {
   return out;
 }
 
-module.exports = { propose, create, list, poster, cameraPath, mergeRanges, nearestSample, sentencesOf, VERSION };
+module.exports = { propose, create, createOne, list, poster, clipsIn, cameraPath, mergeRanges, nearestSample, faceSamples, sentencesOf, VERSION };

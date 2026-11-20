@@ -80,7 +80,7 @@ class CaptionService {
   }
 
   /** Transcreve uma mídia (com cache em analysis/<nome>.whisper.json). */
-  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress } = {}) {
+  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress, localFilesOnly } = {}) {
     const status = this.whisperStatus();
     if (!status.available) {
       throw new Error('Faster-Whisper não está disponível. Instale com: .venv\\Scripts\\python -m pip install faster-whisper (ou importe um arquivo SRT).');
@@ -94,27 +94,45 @@ class CaptionService {
       try { return JSON.parse(await fsp.readFile(outFile, 'utf8')); } catch {}
     }
     const script = path.resolve(__dirname, '..', '..', 'transcribe_json.py');
-    const tmp = `${outFile}.${process.pid}.tmp`;
+    const tmp = `${outFile}.${uid('whisper')}.tmp`;
     const pyArgs = [script, filePath, tmp, language, selectedModel];
+    if (localFilesOnly) {
+      if (!resolvedModel?.path) throw Object.assign(new Error('Instale um modelo local de transcrição em Configurações para analisar esta mídia.'), { code: 'WHISPER_MODEL_LOCAL_REQUIRED' });
+      pyArgs.push('--local-files-only');
+    }
     if (resolvedModel?.path) {
       pyArgs.push('--model-dir', resolvedModel.path);
     }
-    await runExecutable(status.python, pyArgs, {
-      timeout: 2 * 60 * 60 * 1000,
-      signal,
-      env: {
-        PYTHONIOENCODING: 'utf-8',
-        PYTHONUTF8: '1',
-        CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg',
-        CREATIVE_STUDIO_WHISPER_MODELS_DIR: resolveWhisperModelsDir()
-      },
-      onStdoutLine: line => {
-        const m = /^PROGRESS\s+([0-9.]+)/.exec(line.trim());
-        if (m && onProgress) onProgress(Math.min(1, +m[1]), null);
-        else if (onProgress && line.trim()) onProgress(null, line.trim().slice(0, 160));
+    let release;
+    const requestedDevice = process.env.CREATIVE_STUDIO_WHISPER_DEVICE || 'auto';
+    if (requestedDevice !== 'cpu') {
+      try { release = require('./gpu-lease').acquire('whisper'); }
+      catch (error) {
+        if (error.code !== 'GPU_BUSY') throw error;
+        pyArgs.push('--device', 'cpu');
       }
-    });
-    await fsp.rename(tmp, outFile);
+    }
+    try {
+      await runExecutable(status.python, pyArgs, {
+        timeout: 2 * 60 * 60 * 1000,
+        signal,
+        env: {
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUTF8: '1',
+          CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg',
+          CREATIVE_STUDIO_WHISPER_MODELS_DIR: resolveWhisperModelsDir()
+        },
+        onStdoutLine: line => {
+          const m = /^PROGRESS\s+([0-9.]+)/.exec(line.trim());
+          if (m && onProgress) onProgress(Math.min(1, +m[1]), null);
+          else if (onProgress && line.trim()) onProgress(null, line.trim().slice(0, 160));
+        }
+      });
+      await fsp.rename(tmp, outFile);
+    } finally {
+      release?.();
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+    }
     return JSON.parse(await fsp.readFile(outFile, 'utf8'));
   }
 

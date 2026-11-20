@@ -95,24 +95,36 @@ const FINISHING_TOOL_DEFINITIONS = [{
 }, {
   name: 'vertical_cuts',
   description:
+    'Multi-Shorts: shorts-analyze combina narrativa, contexto, observações visuais e áudio existentes. Use analyzeMedia=true para iniciar análise de mídia ou shorts-propose com trechos justificados. ' +
+    'shorts-create exige expectedRevision, planId e candidateIds ou delegate=true, usa Auto-Reframe e cria projetos independentes. shorts-decide rejeita ou restaura candidatos. shorts-list acompanha os projetos e shorts-export enfileira ou retoma itens escolhidos; shorts-cancel cancela itens individuais. Legendas exigem captions=true e decisão editorial. ' +
     'Cortes verticais (9:16) derivados do vídeo longo, já distribuídos no Calendário. ' +
     'propose lê a fala da timeline e devolve trechos que fecham sozinhos (começam numa frase depois de pausa, terminam no fim de frase), com o gancho (primeira frase), o texto e uma pontuação declarada (sinais de gancho no texto, densidade, fim fechado, pausas, hesitações). A pontuação NÃO entende o assunto: leia os ganchos e escolha, ou mande os seus trechos. ' +
-    'create faz, para cada trecho, um projeto 9:16 derivado: mídia por hardlink (sem copiar), clipes do trecho como estão no longo (cortes, limpeza e voz), reenquadramento contínuo pelo rosto (detector a 4 amostras/s, 2 em trechos longos, rosto principal por continuidade, zona morta e movimentos suaves → keyframes de x; sem detector, pela pele, e o resultado diz qual), legendas verticais palavra a palavra e um cartão no Quadro com data (schedule: start AAAA-MM-DD e everyDays; ou due por trecho). Leva ~5–20 s por corte (o detector lê o trecho em sequência). ' +
+    'create faz um projeto 9:16 com mídia vinculada quando possível, reenquadramento e cartão no Quadro. Legendas são opcionais. ' +
     'list mostra os cortes já feitos deste projeto. Nada é publicado: cada corte é um projeto para revisar e exportar.',
   inputSchema: {
     type: 'object', required: ['action', 'projectId'], additionalProperties: false,
     properties: {
-      action: { type: 'string', enum: ['propose', 'create', 'list'] },
+      action: { type: 'string', enum: ['propose', 'create', 'list', 'shorts-analyze', 'shorts-propose', 'shorts-decide', 'shorts-create', 'shorts-list', 'shorts-export', 'shorts-cancel'] },
       projectId: { ...S, description: 'o projeto do vídeo longo' },
       count: { type: 'integer', minimum: 1, maximum: 12, description: 'propose: quantos trechos (padrão 5)' },
       minSeconds: N, maxSeconds: N, targetSeconds: N,
       segments: {
         type: 'array', maxItems: 10, description: 'create: trechos na timeline do longo',
-        items: { type: 'object', required: ['start', 'end'], additionalProperties: false, properties: { start: N, end: N, title: S, due: { ...S, description: 'AAAA-MM-DD' }, hook: S } }
+        items: { type: 'object', required: ['start', 'end'], additionalProperties: false, properties: { start: N, end: N, title: S, due: { ...S, description: 'AAAA-MM-DD' }, hook: S, reason: S, review: S } }
       },
       schedule: { type: ['object', 'boolean'], description: 'create: { start: AAAA-MM-DD (padrão amanhã), everyDays (padrão 1) } ou false para não pôr data' },
-      captions: { ...B, description: 'create: legendas verticais (padrão true)' },
-      board: { ...B, description: 'create: cartão no Quadro (padrão true)' }
+      captions: { ...B, description: 'Legendas completas apenas por decisão explícita (padrão false).' },
+      captionReason: S,
+      board: { ...B, description: 'create: cartão no Quadro (padrão true)' },
+      planId: S, expectedRevision: S, mediaName: S, direction: S, analyzeMedia: B, delegate: B,
+      decision: { type: 'string', enum: ['reject', 'restore'] },
+      audioNormalize: { ...B, description: 'Normalização no derivado. Padrão true em shorts-create.' },
+      candidateIds: { type: 'array', maxItems: 12, uniqueItems: true, items: S },
+      content: { type: 'string', enum: ['auto', 'talking', 'interview', 'screen', 'gameplay', 'documentary'] },
+      layout: { type: 'string', enum: ['auto', 'crop', 'contain'] },
+      resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
+      fps: { type: 'integer', minimum: 12, maximum: 120 },
+      names: { type: 'object', additionalProperties: { type: 'string', maxLength: 150 } }
     }
   }
 }, {

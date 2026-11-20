@@ -121,7 +121,7 @@ const SPEECH_END = WORDS[WORDS.length - 1].end;
     let made;
     await check('create: projeto 9:16 por hardlink, clipes do trecho com a limpeza, câmera segue o rosto em keyframes, legendas, cartões com datas', async () => {
       await assert.rejects(call({ action: 'create', projectId: pid, segments: [{ start: 12, end: 27 }] }, { ...agent, scopes: ['read'] }), /Permissão negada|escopo|scope/i);
-      made = await call({ action: 'create', projectId: pid, segments: [{ start: 12, end: 27, title: 'Erro número dois' }, { start: 30, end: 42 }], schedule: { start: '2027-01-10', everyDays: 3 } });
+      made = await call({ action: 'create', projectId: pid, segments: [{ start: 12, end: 27, title: 'Erro número dois' }, { start: 30, end: 42 }], schedule: { start: '2027-01-10', everyDays: 3 }, captions: true, captionReason: 'Exercitar o fluxo explícito de legendas na prova técnica.' });
       assert.equal(made.cuts.length, 2);
       assert.equal(calls.length, 2, 'uma leitura do detector por corte (uma mídia de vídeo)');
       const [a, b] = made.cuts;

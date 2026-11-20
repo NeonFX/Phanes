@@ -1,0 +1,339 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { storage, uid, atomicWriteJsonSync } = require('./storage');
+const { timelineEngine } = require('./timeline-engine');
+const { mediaService } = require('./media-service');
+const { mediaIntelligenceService: intelligence } = require('./media-intelligence-service');
+const { renderService } = require('./render-service');
+const { sceneSemantics } = require('./scene-semantics');
+const { editorialPreferences } = require('./editorial-preferences');
+const { sentencesOf, createOne, clipsIn } = require('./vertical-cuts');
+const compositor = require('./compositor');
+
+const BEGIN_DEPENDENT = /^(?:e|mas|então|isso|esse|essa|porque|portanto|também|aí|ou seja|por isso|além disso|nesse caso|dessa forma|como eu (?:disse|falei)|and|but|so|this|that|because|also|in other words|in that case|for that reason|as i said)\b/iu;
+const END_OPEN = /\?$|(?:no próximo|a seguir|next time|after the break|vou explicar)\b/iu;
+const GENERIC = new Set('esse essa isso eles elas deles nelas como para pela pelo muito mostra agora vamos quando sobre onde todo tudo então assim podem pode você that this what with there where will would have then they them because about from really which more'.split(' '));
+const activeCreates = new Set();
+const fail = (code, msg, status = 400) => { throw Object.assign(new Error(msg), { code, statusCode: status }); };
+const seconds = x => Math.round(x * 1000) / 1000;
+const terms = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || []).filter(w => !GENERIC.has(w)));
+const common = (a, b) => [...a].filter(w => b.has(w)).length;
+const similarity = (a, b) => common(a, b) / Math.max(1, Math.min(a.size, b.size));
+const overlaps = (a, b) => a.start < b.end && a.end > b.start;
+
+function directory(pid) {
+  if (!storage.getProject(pid)) fail('SHORTS_PROJECT', 'Projeto de origem não encontrado.', 404);
+  return path.join(storage.projectPaths(pid).analysis, 'multi-shorts');
+}
+
+function file(pid, id) {
+  if (!/^shorts-[a-f0-9]{12}$/.test(id || '')) fail('SHORTS_PLAN', 'Plano de Shorts inválido.');
+  return path.join(directory(pid), `${id}.json`);
+}
+
+function save(pid, plan) {
+  const destination = file(pid, plan.id);
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  atomicWriteJsonSync(destination, plan);
+}
+
+function load(pid, id) {
+  try { return JSON.parse(fs.readFileSync(file(pid, id), 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') fail('SHORTS_PLAN', 'Plano de Shorts ausente.', 404); throw error; }
+}
+
+async function sourceTimeline(pid, base, mediaName) {
+  if (!mediaName) return base;
+  const media = (await mediaService.listMedia(pid)).find(item => item.name === mediaName && item.video && !item.isImage);
+  if (!media?.duration) fail('SHORTS_MEDIA', 'Escolha um arquivo de vídeo do projeto.');
+  const trackId = base.tracks.find(t => t.type === 'video' && t.role === 'main')?.id || 'v1';
+  return { ...base, duration: media.duration, markers: [],
+    clips: [{ id: 'short-source', type: 'media', mediaKind: 'video', mediaName, trackId, start: 0, inPoint: 0, duration: media.duration, speed: 1 }] };
+}
+
+function signalContext(pid, timeline) {
+  const visual = new Map();
+  const clips = clipsIn(timeline, 0, timeline.duration);
+  const annotations = sceneSemantics.decorateMap(pid);
+  for (const name of new Set(clips.map(c => c.mediaName))) {
+    const raw = sceneSemantics.scenes(pid, { mediaNames: [name] });
+    const scenes = raw.map(({ seg, record }) => {
+      const item = annotations.get(seg.id);
+      const observation = sceneSemantics.fresh(item, record) ? item.observed : null;
+      return { start: seg.start, end: seg.end, id: seg.id, text: observation?.summary || seg.description || '',
+        quality: seg.quality?.technicalScore,
+        events: (seg.audio?.events || []).slice(0, 5) };
+    });
+    const turns = require('./speaker-turns').speakerTurns.get(pid, name)?.turns || [];
+    visual.set(name, { scenes, turns, audio: intelligence.loadRecord(pid, name)?.audio });
+  }
+  const project = storage.getProject(pid);
+  const script = [
+    ...(Array.isArray(project.scenes) ? project.scenes.flatMap(s => [s.title, s.name, s.label]) : []),
+    ...require('./organizer').listScripts({ projectId: pid }).slice(0, 4).flatMap(s => [s.title, s.excerpt])
+  ].filter(s => typeof s === 'string').slice(0, 40);
+  const retention = require('./retention').retention.projectProfile(pid);
+  const prefs = editorialPreferences.digest(pid);
+  return { visual, clips, prefs, markers: timeline.markers || [], script, retention };
+}
+
+function evaluateWindow(sentences, startIndex, endIndex, target, timeline, context, directionTerms) {
+  const rows = sentences.slice(startIndex, endIndex + 1), first = rows[0], last = rows.at(-1);
+  if (!last.closed || END_OPEN.test(last.text) || BEGIN_DEPENDENT.test(first.text) || first.text.split(/\s+/).length < 4) return null;
+  const before = sentences[startIndex - 1], after = sentences[endIndex + 1];
+  const start = Math.max(0, first.start - Math.min(.15, Math.max(0, (first.start - (before?.end || 0)) / 2)));
+  const end = Math.min(timeline.duration, last.end + Math.min(.25, Math.max(0, ((after?.start || timeline.duration) - last.end) / 2)));
+  const span = { start, end };
+  const videos = context.clips.filter(c => c.mediaKind === 'video' && overlaps(span, { start: c.start, end: c.start + c.duration }));
+  if (!videos.length) return null;
+  let covered = 0, lastVideo = start;
+  for (const clip of videos.sort((a, b) => a.start - b.start)) {
+    const edge = Math.min(end, clip.start + clip.duration);
+    covered += Math.max(0, edge - Math.max(clip.start, lastVideo));
+    lastVideo = Math.max(edge, lastVideo);
+  }
+  if (covered < .75 * (end - start)) return null;
+  const opening = terms(first.text), ending = terms(last.text);
+  const text = rows.map(s => s.text).join(' ');
+  const topic = terms(text);
+  const n = last.to - first.from + 1;
+  if (topic.size < 5 || n < 14) return null;
+  const pause = rows.slice(1).reduce((s, row) => s + Math.max(0, row.gapBefore - 1.05), 0);
+  if (pause > (end - start) * .23) return null;
+  const markers = context.markers.filter(m => m.time >= start && m.time <= end).map(m => m.label).filter(Boolean).slice(0, 8);
+  const scenes = [], speakers = new Set();
+  let acousticEvents = 0, quality = [];
+  for (const clip of videos) {
+    const source = context.visual.get(clip.mediaName);
+    const range = { start: compositor.sourceTime(clip, Math.max(0, start - clip.start)), end: compositor.sourceTime(clip, Math.min(clip.duration, end - clip.start)) };
+    for (const scene of source.scenes.filter(s => overlaps(s, range))) {
+      if (scene.text) scenes.push(scene.text);
+      if (Number.isFinite(scene.quality)) quality.push(scene.quality);
+      acousticEvents += scene.events.length;
+    }
+    acousticEvents += (source.audio?.transients || []).filter(e => (e.t ?? e.time) >= range.start && (e.t ?? e.time) <= range.end).length;
+    for (const turn of source.turns.filter(t => overlaps(t, range))) speakers.add(`${clip.mediaName}:${turn.speaker}`);
+  }
+  const connection = common(opening, ending) + rows.slice(1).reduce((sum, row, i) => sum + Number(common(terms(rows[i].text), terms(row.text)) > 0), 0);
+  const expansion = Math.min(.6, (rows.length - 1) * .18);
+  const questionResolved = /\?$/.test(first.text) && rows.length >= 3 && last.text.length >= 32;
+  const intent = common(terms(`${text} ${markers.join(' ')} ${scenes.join(' ')}`), directionTerms);
+  const score = expansion + (questionResolved ? .3 : 0) + Math.min(.45, connection * .16) + Math.min(.4, intent * .09) +
+    (scenes.length ? .12 : 0) + (markers.length ? .12 : 0) + Math.min(.12, acousticEvents * .025) +
+    Math.max(0, .25 - Math.abs(last.end - first.start - target) / target / 3) - pause * .07;
+  return { ...span, title: first.text.slice(0, 88), hook: first.text.slice(0, 200), payoff: last.text.slice(0, 240),
+    text: text.slice(0, 1000), topic, score, words: n, scenes: [...new Set(scenes)].slice(0, 6), speakers: speakers.size,
+    quality: quality.length ? Math.min(...quality) : null, markers, acousticEvents, connection, questionResolved,
+    contextBefore: before?.text.slice(0, 240) || '', contextAfter: after?.text.slice(0, 240) || '' };
+}
+
+function candidates(words, timeline, context, args) {
+  const rows = sentencesOf(words);
+  const min = args.minSeconds ?? 18, max = args.maxSeconds ?? 58;
+  if (!(min >= 8 && max <= 180 && max > min)) fail('SHORTS_DURATION', 'Duração mínima de 8 s e máxima de 180 s.');
+  const target = Math.min(max, Math.max(min, args.targetSeconds ?? 35));
+  const direction = terms([args.direction, context.prefs.goal, context.prefs.style, context.prefs.pace, ...context.script].filter(Boolean).join(' '));
+  const scored = [];
+  for (let a = 0; a < rows.length; a++) {
+    if (a > 0 && (rows[a - 1].end > rows[a].start + .03 || !rows[a - 1].closed && rows[a].gapBefore < .45)) continue;
+    for (let b = a + 1; b < rows.length; b++) {
+      const d = rows[b].end - rows[a].start;
+      if (d > max) break;
+      if (d < min) continue;
+      const result = evaluateWindow(rows, a, b, target, timeline, context, direction);
+      if (result && result.score >= .28 && result.end - result.start <= max) scored.push(result);
+    }
+  }
+  const selected = [];
+  for (const option of scored.sort((a, b) => b.score - a.score || a.start - b.start)) {
+    if (selected.length >= (args.count ?? 6)) break;
+    if (selected.some(p => overlaps(p, option) || similarity(p.topic, option.topic) > .60)) continue;
+    selected.push(option);
+  }
+  return selected.sort((a, b) => a.start - b.start).map(({ score, topic, connection, questionResolved, quality, ...r }) => ({
+    ...r, id: uid('candidate'), start: seconds(r.start), end: seconds(r.end), duration: seconds(r.end - r.start),
+    topics: [...topic].slice(0, 12), reasons: [
+      'Início e desfecho em frases completas.',
+      ...(questionResolved ? ['Abre uma pergunta e termina com uma resposta candidata.'] : []),
+      ...(connection ? ['Há vocabulário relacionado ao longo do trecho.'] : []),
+      ...(r.scenes.length ? ['Há observações visuais disponíveis para revisão.'] : []),
+      ...(r.speakers > 1 ? ['Há turnos de diferentes falantes.'] : []),
+      ...(r.markers.length ? ['O trecho coincide com marcadores da timeline.'] : [])
+    ],
+    review: [r.contextBefore ? 'Confira se a frase anterior precisa entrar.' : null,
+      !connection ? 'Verifique se o final desenvolve o assunto da abertura.' : null,
+      !r.scenes.length ? 'Confira o assunto visual e a necessidade de material complementar.' : null,
+      quality !== null ? 'Consulte a avaliação técnica das cenas na inteligência de mídia.' : null,
+      context.retention?.id ? `Revise o ritmo conforme o perfil editorial ${context.retention.id}.` : null].filter(Boolean)
+  }));
+}
+
+async function analyze(pid, args) {
+  const base = timelineEngine.getTimeline(pid);
+  const timeline = await sourceTimeline(pid, base, args.mediaName);
+  if (args.analyzeMedia) {
+    const names = [...new Set(clipsIn(timeline, 0, timeline.duration).map(c => c.mediaName))].slice(0, 8);
+    if (!names.length) fail('SHORTS_MEDIA', 'Importe ou selecione um vídeo longo.');
+    const analysis = await intelligence.startAnalysis(pid, { mediaNames: names, transcribe: true, localFilesOnly: true,
+      whisperModel: require('./storage').getDesktopSettings().whisperDefaultModel });
+    return { analysis, note: 'Acompanhe com media_intelligence status. Após concluir, analise os Shorts.' };
+  }
+  const words = args.mediaName
+    ? intelligence.wordsInRange(pid, args.mediaName, 0, timeline.duration).map(w => ({ ...w, text: w.word }))
+    : require('./transcript-editing').words(pid, timeline);
+  if (words.length < 20) fail('SHORTS_TRANSCRIPT', 'Há pouca fala transcrita. Use analyzeMedia ou informe trechos com justificativa.');
+  const context = signalContext(pid, timeline);
+  const found = candidates(words, timeline, context, args);
+  return storePlan(pid, timeline, args, found);
+}
+
+function storePlan(pid, timeline, args, found) {
+  const media = [...new Set(clipsIn(timeline, 0, timeline.duration).map(c => c.mediaName))];
+  const plan = { id: uid('shorts'), revision: timeline.revision, mediaName: args.mediaName || null, sourceDuration: timeline.duration,
+    fingerprints: Object.fromEntries(media.map(name => [name, mediaService.fingerprintOf(pid, name)])), direction: String(args.direction || '').slice(0, 600),
+    candidates: found, results: {}, decisions: {}, createdAt: new Date().toISOString() };
+  save(pid, plan);
+  return present(plan);
+}
+
+async function propose(pid, args) {
+  const base = timelineEngine.getTimeline(pid), timeline = await sourceTimeline(pid, base, args.mediaName);
+  if (!args.segments?.length) fail('SHORTS_SEGMENTS', 'Informe trechos e justificativas editoriais.');
+  const found = [];
+  for (const seg of args.segments) {
+    if (!(seg.start >= 0 && seg.end <= timeline.duration && seg.end - seg.start >= 8 && seg.end - seg.start <= 180) || !seg.reason?.trim()) {
+      fail('SHORTS_SEGMENTS', 'Cada trecho precisa de limites válidos (8–180 s) e uma justificativa.');
+    }
+    if (found.some(p => overlaps(p, seg))) fail('SHORTS_OVERLAP', 'Escolha trechos sem sobreposição.');
+    if (!clipsIn(timeline, seg.start, seg.end).some(c => c.mediaKind === 'video')) fail('SHORTS_MEDIA', 'Um trecho não contém vídeo.');
+    found.push({ id: uid('candidate'), title: String(seg.title || 'Corte vertical').slice(0, 88), start: seg.start, end: seg.end,
+      duration: seconds(seg.end - seg.start), hook: String(seg.hook || '').slice(0, 200),
+      reasons: [seg.reason.slice(0, 700)], review: seg.review ? [seg.review.slice(0, 500)] : [], author: 'directed' });
+  }
+  return storePlan(pid, timeline, args, found);
+}
+
+function present(plan) {
+  return { ...plan, candidates: plan.candidates.map(c => {
+    const result = plan.results[c.id];
+    const job = result?.jobId ? renderService.getJob(result.jobId) : null;
+    return { ...c, ...result, decision: plan.decisions?.[c.id]?.decision, ...(job ? { export: { id: job.id, status: job.status, progress: job.progress, step: job.step,
+      outputName: job.outputName, outputPath: job.outputPath, verified: job.status === 'completed' && Boolean(job.outputPath && fs.existsSync(job.outputPath)),
+      error: job.error, outputMeta: job.outputMeta } } : {}) };
+  }) };
+}
+
+function list(pid, args) {
+  if (args.planId) return present(load(pid, args.planId));
+  const dir = directory(pid);
+  return { plans: fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^shorts-[a-f0-9]{12}\.json$/.test(name)).map(name => {
+    const p = load(pid, name.slice(0, -5));
+    return { id: p.id, createdAt: p.createdAt, mediaName: p.mediaName, count: p.candidates.length };
+  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 25) : [] };
+}
+
+function selected(plan, args, delegate = false) {
+  const available = delegate ? plan.candidates.filter(c => plan.decisions?.[c.id]?.decision !== 'reject') : plan.candidates;
+  const ids = args.candidateIds || (delegate && args.delegate === true ? available.map(c => c.id) : []);
+  if (!ids.length || ids.some(id => !available.some(c => c.id === id))) fail('SHORTS_SELECTION', 'Selecione os trechos disponíveis ou autorize a seleção delegada.');
+  return available.filter(c => ids.includes(c.id));
+}
+
+function verifySource(pid, plan, expected) {
+  const timeline = timelineEngine.getTimeline(pid);
+  if (!expected || expected !== plan.revision || timeline.revision !== expected ||
+    Object.entries(plan.fingerprints).some(([name, fp]) => mediaService.fingerprintOf(pid, name) !== fp)) {
+    fail('SHORTS_STALE', 'A revisão ou as fontes mudaram. Gere os candidatos novamente.', 409);
+  }
+  return timeline;
+}
+
+function decide(pid, args, who) {
+  const plan = load(pid, args.planId);
+  const candidates = selected(plan, args);
+  verifySource(pid, plan, args.expectedRevision);
+  if (!['reject', 'restore'].includes(args.decision)) fail('SHORTS_DECISION', 'Use reject ou restore para os candidatos selecionados.');
+  plan.decisions ||= {};
+  for (const c of candidates) {
+    if (plan.results[c.id]?.projectId || activeCreates.has(`${pid}:${plan.id}`)) fail('SHORTS_DECISION', 'O candidato já está em processamento ou foi gerado.', 409);
+    if (args.decision === 'restore') delete plan.decisions[c.id];
+    else plan.decisions[c.id] = { decision: 'reject', by: who.client, at: new Date().toISOString() };
+  }
+  save(pid, plan);
+  return present(plan);
+}
+
+async function derive(pid, args, who) {
+  const plan = load(pid, args.planId);
+  const items = selected(plan, args, true);
+  const lock = `${pid}:${plan.id}`;
+  if (activeCreates.has(lock)) fail('SHORTS_BUSY', 'Este plano já está em processamento.', 409);
+  const base = verifySource(pid, plan, args.expectedRevision);
+  if (args.captions === true) {
+    const blocked = editorialPreferences.captionBlock(pid, 'full', { reason: args.captionReason });
+    if (blocked) fail(blocked.code, blocked.message, 409);
+  }
+  activeCreates.add(lock);
+  try {
+    const timeline = await sourceTimeline(pid, base, plan.mediaName);
+    for (const item of items) {
+      if (item.id in plan.results) continue;
+      verifySource(pid, plan, args.expectedRevision);
+      const projectId = 'proj-' + createHash('sha256').update(`${pid}:${plan.id}:${item.id}`).digest('hex').slice(0, 20);
+      const origin = { projectId: pid, revision: plan.revision, planId: plan.id, candidateId: item.id, from: item.start, to: item.end,
+        mediaName: plan.mediaName, rationale: item.reasons };
+      const receipt = path.join(directory(pid), `derive-${projectId}.lock`);
+      let fd;
+      try { fd = fs.openSync(receipt, 'wx'); }
+      catch (error) { if (error.code === 'EEXIST') fail('SHORTS_BUSY', 'Já existe uma geração em andamento para este trecho.', 409); throw error; }
+      try {
+        if (storage.getProject(projectId)) fail('SHORTS_INTERRUPTED', 'A geração anterior foi interrompida. Abra o projeto parcial para revisar.', 409);
+        const output = await createOne(pid, item, { projectId, sourceTimeline: timeline, origin, continuous: true, board: false, audioNormalize: args.audioNormalize,
+          captions: args.captions === true, reframe: { content: args.content || 'auto', layout: args.layout || 'auto' } }, who);
+        const settings = editorialPreferences.digest(pid);
+        editorialPreferences.set(projectId, { captions: settings.captions, goal: settings.goal, pace: settings.pace, style: settings.style,
+          intensity: settings.intensity, textPolicy: settings.textPolicy, restrictions: settings.restrictions }, { source: 'user', by: who.client });
+        const current = load(pid, plan.id);
+        current.results[item.id] = { ...output, status: 'ready' };
+        save(pid, current); Object.assign(plan.results, current.results);
+        require('./change-feed').publish(pid, 'creative', { kind: 'short-derived', planId: plan.id, projectId });
+      } catch (error) {
+        const current = load(pid, plan.id);
+        current.results[item.id] = { status: 'failed', error: error.message, projectId: storage.getProject(projectId) ? projectId : undefined };
+        save(pid, current); Object.assign(plan.results, current.results);
+      } finally {
+        fs.closeSync(fd);
+        fs.unlinkSync(receipt);
+      }
+    }
+    return present(load(pid, plan.id));
+  } finally { activeCreates.delete(lock); }
+}
+
+function batch(pid, args, who) {
+  const plan = load(pid, args.planId), chosen = selected(plan, args);
+  for (const item of chosen) {
+    const result = plan.results[item.id];
+    if (!result || result.status !== 'ready') continue;
+    const job = result.jobId ? renderService.getJob(result.jobId) : null;
+    if (args.action === 'shorts-cancel') {
+      if (job && ['queued', 'running'].includes(job.status)) renderService.cancelJob(job.id);
+    } else if (!job || !['queued', 'running', 'completed'].includes(job.status) || job.status === 'completed' && !fs.existsSync(job.outputPath || '')) {
+      try {
+        const options = { mode: 'export', resolution: args.resolution || result.exportOptions?.resolution || '1080p',
+          fps: args.fps || result.exportOptions?.fps, outputFileName: args.names?.[item.id] || result.exportOptions?.outputFileName,
+          client: who.client, transport: who.transport };
+        const enqueued = renderService.enqueueRenderJob(result.projectId, options);
+        enqueued.completionPromise.catch(() => {});
+        Object.assign(result, { jobId: enqueued.job.id, exportOptions: options, exportError: null });
+      } catch (error) { result.exportError = error.message; }
+    }
+  }
+  save(pid, plan);
+  return present(plan);
+}
+
+module.exports = { analyze, propose, decide, derive, batch, list };

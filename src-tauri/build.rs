@@ -15,6 +15,8 @@ const APP_COMMANDS: &[&str] = &[
     "copy_file_to_path",
     "restart_backend",
     "notify_user",
+    "screen_sources",
+    "screen_session",
 ];
 
 fn main() {

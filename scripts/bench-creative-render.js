@@ -3,7 +3,7 @@
 // Mede parede, fases do worker (seek, captura, quadros de mídia), pico de RAM dos processos do render,
 // CPU média do sistema e disco do cache de quadros de mídia. Workspace isolado por variáveis de ambiente.
 //   node scripts/bench-creative-render.js --storage <ws> --appdata <ad> --project <pid> --comp <id>
-//        [--start s --end s] [--draft] [--parallel n] [--media-frames] [--chunked false] [--label nome] [--out arquivo.jsonl] [--fresh]
+//        [--start s --end s] [--draft] [--parallel n] [--backend software|auto|hardware] [--gpu-metrics] [--label nome] [--out arquivo.jsonl] [--fresh]
 // --fresh apaga o cache de render desta composição (não o cache de quadros de mídia) antes de medir.
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const { execFile } = require('node:child_process');
@@ -30,6 +30,16 @@ function treeMemory() {
 const cpuSnap = () => os.cpus().reduce((a, c) => { const t = c.times; a.idle += t.idle; a.total += t.user + t.nice + t.sys + t.idle + t.irq; return a; }, { idle: 0, total: 0 });
 const dirSize = d => { let n = 0; try { for (const e of fs.readdirSync(d, { withFileTypes: true })) n += e.isDirectory() ? dirSize(path.join(d, e.name)) : fs.statSync(path.join(d, e.name)).size; } catch {} return n; };
 
+function gpuMetrics() {
+  if (!arg('gpu-metrics')) return Promise.resolve(null);
+  return new Promise(resolve => execFile('nvidia-smi', ['--query-gpu=index,utilization.gpu,memory.used', '--format=csv,noheader,nounits'],
+    { windowsHide: true, timeout: 2000 }, (error, stdout) => {
+      if (error) return resolve(null);
+      resolve(stdout.trim().split(/\r?\n/).map(line => line.split(',').map(s => Number(s.trim())))
+        .filter(row => row.length === 3 && row.every(Number.isFinite)));
+    }));
+}
+
 (async () => {
   const pid = arg('project'), id = arg('comp');
   const compCache = path.join(projectDir(pid).compositions, id, 'cache');
@@ -41,10 +51,22 @@ const dirSize = d => { let n = 0; try { for (const e of fs.readdirSync(d, { with
   if (arg('end') !== undefined) opts.end = Number(arg('end'));
   if (arg('draft')) opts.quality = 'draft';
   if (arg('parallel')) opts.parallel = Number(arg('parallel'));
+  if (arg('backend')) opts.backend = arg('backend');
   if (arg('media-frames')) opts.mediaFrames = true; // experimental, off by default
   if (arg('chunked') === 'false') opts.chunked = false;
   let peak = 0, samples = 0; let stop = false;
-  const sampler = (async () => { while (!stop) { const m = await treeMemory(); if (m) { peak = Math.max(peak, m); samples++; } await new Promise(r => setTimeout(r, 1500)); } })();
+  const gpus = {};
+  const sampler = (async () => {
+    while (!stop) {
+      const [memory, devices] = await Promise.all([treeMemory(), gpuMetrics()]);
+      if (memory) { peak = Math.max(peak, memory); samples++; }
+      for (const [index, utilization, used] of devices || []) {
+        const entry = gpus[index] ||= { samples: 0, utilization: 0, peakUsedMiB: 0 };
+        entry.samples++; entry.utilization += utilization; entry.peakUsedMiB = Math.max(entry.peakUsedMiB, used);
+      }
+      await new Promise(r => setTimeout(r, 1500));
+    }
+  })();
   const c0 = cpuSnap(), t0 = Date.now();
   let result, error;
   try { result = await creativeEngine.render(pid, id, opts); } catch (e) { error = e; }
@@ -54,6 +76,10 @@ const dirSize = d => { let n = 0; try { for (const e of fs.readdirSync(d, { with
     ok: !error, error: error?.message?.slice(0, 600), cached: Boolean(result?.cached),
     wallMs: wall, cpuBusyPct: Math.round(100 * (1 - (c1.idle - c0.idle) / (c1.total - c0.total))), cpus: os.cpus().length,
     peakTreeWorkingSetMB: Math.round(peak / 1048576), memSamples: samples,
+    graphicsBackend: result?.diagnostics?.backend || error?.diagnostics?.backend || null,
+    gpuSystemSamples: Object.fromEntries(Object.entries(gpus).map(([index, row]) => [index, {
+      samples: row.samples, meanUtilizationPct: +(row.utilization / row.samples).toFixed(1), peakUsedMiB: row.peakUsedMiB
+    }])),
     timing: result?.timing || error?.timing || null, media: result?.diagnostics?.media || null,
     mediaCacheMB: { before: +(mediaBefore / 1048576).toFixed(1), after: +(dirSize(mediaCache) / 1048576).toFixed(1) },
     evidenceId: result?.evidenceId, outputHash: result?.outputHash, frameCount: result?.frameCount, videoPath: result?.videoPath

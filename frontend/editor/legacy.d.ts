@@ -34,7 +34,7 @@ declare module 'legacy:store' {
 
   export type Keyframe = { t: number; v: number; e?: string };
   export interface Clip {
-    id: string; trackId: string; type?: string; mediaName?: string; start: number; duration: number;
+    id: string; trackId: string; type?: string; mediaKind?: string; mediaName?: string; start: number; duration: number;
     label?: string; text?: string; compositionId?: string; component?: string; groupId?: string;
     freeze?: boolean; speed?: number; speedRamp?: { points: Array<{ t: number; speed: number }>; preset?: string } | null;
     transform: { x: number; y: number; scale: number; rotation: number; opacity: number; fit?: string; [k: string]: any };
@@ -123,6 +123,8 @@ declare module 'legacy:store' {
   export function emit(name: StoreEvent, detail?: unknown): void;
   export function api<T = any>(path: string, options?: ApiOptions): Promise<T>;
   export function apiUrl(path: string): string;
+  export function isTauriDesktop(): boolean;
+  export function tauriInvoke<T = any>(command: string, args?: Record<string, unknown>): Promise<T>;
   export function resolveApiOrigin(): Promise<string>;
   export function toast(msg: unknown, isError?: boolean): void;
   export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error' }) => void) | null): void;
@@ -144,6 +146,10 @@ declare module 'legacy:store' {
   export function openDesktopSettings(tab?: string): unknown;
   export function selectedClips(): Clip[];
   export function clipKind(clip: Clip): string;
+}
+
+declare module 'legacy:organizer' {
+  export function openTeleprompter(script: { id: string; title: string; body: string }): void;
 }
 
 declare module 'legacy:icons' {

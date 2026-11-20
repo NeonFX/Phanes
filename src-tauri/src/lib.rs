@@ -2,6 +2,7 @@ pub mod backend;
 pub mod deps;
 pub mod notify;
 pub mod paths;
+mod screen_studio;
 
 use backend::{query_active_jobs, BackendSupervisor};
 use deps::{log_desktop, run_preflight, DepsPreflight};
@@ -49,10 +50,14 @@ pub struct AppState {
     pub last_normal_bounds: Mutex<WindowBounds>,
     pub closing_confirmed: AtomicBool,
     pub close_prompt_open: AtomicBool,
+    screen: Mutex<screen_studio::ScreenStudio>,
 }
 
 impl AppState {
     pub fn shutdown_if_running(&self) {
+        if let Ok(mut screen) = self.screen.lock() {
+            screen.shutdown();
+        }
         self.backend.shutdown();
     }
 }
@@ -815,6 +820,7 @@ pub fn run() {
         last_normal_bounds: Mutex::new(initial_bounds.clone()),
         closing_confirmed: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
+        screen: Mutex::new(screen_studio::ScreenStudio::default()),
     };
 
     let app = tauri::Builder::default()
@@ -832,7 +838,9 @@ pub fn run() {
             open_file_default,
             copy_file_to_path,
             restart_backend,
-            notify_user
+            notify_user,
+            screen_studio::screen_sources,
+            screen_studio::screen_session
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
@@ -891,15 +899,16 @@ pub fn run() {
                                 let state = app_clone.state::<AppState>();
                                 let port_opt = state.backend.port();
 
-                                let mut should_close = true;
+                                let capturing = state.screen.lock().map(|screen| screen.busy()).unwrap_or(false);
+                                let mut jobs_count = if capturing { 1 } else { 0 };
                                 if let Some(port) = port_opt {
                                     let jobs = query_active_jobs(port);
                                     if jobs.has_active_jobs {
-                                        let hwnd = hwnd_raw.map(|v| v as *mut c_void as HWND);
-                                        should_close =
-                                            confirm_close_with_active_jobs(hwnd, jobs.active_count);
+                                        jobs_count += jobs.active_count;
                                     }
                                 }
+                                let should_close = jobs_count == 0 || confirm_close_with_active_jobs(
+                                    hwnd_raw.map(|v| v as *mut c_void as HWND), jobs_count);
 
                                 if should_close {
                                     capture_and_save_bounds(&win_clone, &state);

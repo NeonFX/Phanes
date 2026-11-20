@@ -499,7 +499,8 @@ class MediaIntelligenceService {
     const model = ['base', 'small', 'medium', 'large-v3'].includes(opts.whisperModel) ? opts.whisperModel : 'small';
     const run = async () => {
       if (signal?.aborted) throw abortError();
-      const result = await captionService.transcribeFile(projectId, mediaName, { language, model, signal, onProgress: p => { if (p !== null) onProgress?.(p); } });
+      const result = await captionService.transcribeFile(projectId, mediaName, { language, model, signal, localFilesOnly: opts.localFilesOnly,
+        onProgress: p => { if (p !== null) onProgress?.(p); } });
       return { result, file: `${path.basename(mediaName)}.whisper.${model}.${language}.json`, model, language };
     };
     const next = this.whisperChain.then(run, run);
@@ -990,6 +991,7 @@ class MediaIntelligenceService {
       transcribe: opts.transcribe !== false,
       language: opts.language || 'auto',
       whisperModel: opts.whisperModel || opts.model || 'small',
+      localFilesOnly: opts.localFilesOnly === true,
       force: Boolean(opts.force),
       sceneThreshold: opts.sceneThreshold,
       noiseDb: opts.noiseDb,
