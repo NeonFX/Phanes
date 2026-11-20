@@ -24,6 +24,7 @@ import {
   cleanUiErrorMessage,
 } from './store.js';
 import { directorPanel } from './director.js';
+import { productionRunView } from './production-run.js';
 
 const EDITORIAL_TAGS = [
   { id: 'hook', label: 'Hook', tone: 'hook' },
@@ -46,6 +47,7 @@ const INTEL_FILTERS = [
 
 const AGENT_TABS = [
   { id: 'overview', label: 'Resumo' },
+  { id: 'run', label: 'Produção' },
   { id: 'plan', label: 'Plano' },
   { id: 'activity', label: 'Atividade' },
   { id: 'qa', label: 'Revisão' },
@@ -1385,6 +1387,19 @@ function buildAgentEmptyCard() {
         {
           type: 'button',
           class: 'btn sm',
+          title: 'Pedido, autonomia e orçamento para o agente produzir o vídeo',
+          onclick: () => {
+            agent.subTab = 'run';
+            renderAgentView();
+          },
+        },
+        h('span', {}, 'Produção'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn sm',
           onclick: () => openDesktopSettings('mcp'),
         },
         svgIcon(SVG.settings, 13),
@@ -1794,7 +1809,7 @@ function renderAgentView() {
   if (!agentHost) return;
   const st = agent.status;
   const phaseLabel = st?.phase ? (PHASE_LABELS[st.phase] || st.phase) : 'Monitor';
-  const showEmptyOnly = Boolean(st && isProductionCompletelyEmpty() && !agent.error);
+  const showEmptyOnly = Boolean(st && isProductionCompletelyEmpty() && !agent.error && agent.subTab !== 'run');
 
   const header = h(
     'div',
@@ -1855,7 +1870,8 @@ function renderAgentView() {
     );
 
     let tabContent;
-    if (agent.subTab === 'plan') tabContent = buildPlanTab();
+    if (agent.subTab === 'run') tabContent = productionRunView();
+    else if (agent.subTab === 'plan') tabContent = buildPlanTab();
     else if (agent.subTab === 'activity') tabContent = buildActivityTab();
     else if (agent.subTab === 'qa') tabContent = buildQaTab();
     else if (agent.subTab === 'exports') tabContent = buildExportsTab();

@@ -21,6 +21,7 @@ Caminhos
 - 2+ pessoas falando: speakers action=detect → frame.
 - Motion a partir de roteiro: retention blueprint → script-check → voice_narration (pt-BR: Chatterbox, se instalado) → creative_direction plan → creative_composition.
 - Sempre no fim: som → mixagem → auditoria → render_export → qa_analyze_export.
+- Produção autônoma: creative_production; referências: creative_reference blueprint-* (guia §11).
 - Do usuário (guia §6, §8–9): kanban_board, script_documents, publishing (você propõe; só ele aprova), thumbnail_studio, vertical_cuts. Mexa só a pedido.
 
 Retenção (régua do gênero; abaixo, explicação/short/anúncio)
@@ -34,7 +35,7 @@ Som é metade do vídeo
 - Composições: declare os beats (creative_composition action=events) ou deixe o Studio medi-los no render aprovado. Depois sound_design apply (mode vem do brief): SFX no impacto, riser antes dos beats fortes, trilha (music=auto), drop-out nas revelações.
 - audio_treatment na voz gravada; audio_balance depois do sound design; sound_design action=audit antes do export: verdict "ready".
 - Escute: render_preview em range curto.
-- Direção visual: visual_pipeline direction-context recupera cena, fala, preferências, rastreio e direção de arte. Declare a intenção e o que precisa permanecer legível. direction-audition renderiza original e proposta no mesmo tempo usando operações canônicas. Inspecione os pares e, para decisões de ritmo, o trecho renderizado. Em direction-review, registre o que viu e escolha accept ou reject. Considere preservar o original. Use creative_direction para comparar takes completos.
+- Direção visual: visual_pipeline direction-* (guia §3b).
 
 Visual de nível profissional (autoria livre é o caminho principal)
 - Cenas prontas (editorial_director, gráficos nativos) são o PISO. Para o nível das referências, escreva a composição: creative_composition mode=code com Canvas/DOM/SVG, GSAP ou Three.js ('creative/kit', 'creative/stage'). creative_catalog action=techniques lista mecanismos; action=resources kind=visual-asset lista modelos 3D, personagens, ícones e HDRIs CC0.
@@ -43,8 +44,7 @@ Visual de nível profissional (autoria livre é o caminho principal)
 - Kit 4 (vocabulário, não padrão): neon, drawText hot, scribble, wheel, plane3d. Frase-chave no apresentador: presenter_fx effect=keyword.
 - No render final, retention action=visual mede escala, contraste e quadros parados.
 - Uma ideia por cena, construída em estados, com um elemento dominante. Objetos persistem e evoluem em vez de virar slides. Uma cor de ênfase. Texto grande, na tela pelo tempo de leitura.
-- Movimento com intenção: antecipação, overshoot no assentamento, câmera que acompanha. Nada parado por mais de ~2 s num insert.
-- Composições são funções puras de t (creative/kit: seg, win, ease, spring, cue, words): nada de estado entre quadros.
+- Movimento com intenção e composições como funções puras de t: guia §4.
 
 Verificação
 - Renderize em qualidade final, olhe os quadros (sheet), aprove com sourceHash+evidenceId e faça attach/refresh com expectedRevision.
@@ -148,7 +148,14 @@ Níveis: **clean** (cortar erros e pausas mortas, nivelar a voz, exportar — na
 - **Cor da gravação real (color_grade).** luts lista as LUTs .cube da biblioteca e do projeto (inclui looks iniciais originais "Phanes - …"; import traz o .cube do usuário); apply com intensity 0–1 (comece em 0,4–0,7 e olhe com render_frame) — preview e exportação usam a mesma tabela. match iguala planos a uma referência (outro clipe ou imagem) e grava a LUT, com a distância de look antes e depois; measure dá a leitura de cor sem mudar nada. Um look por peça, não um por clipe.
 - **Câmera tremida (stabilize).** analyze mede a tremida (recommendation diz se vale estabilizar); apply gera o derivado estabilizado (vid.stab) que o preview e a exportação usam — mode tripé para câmera que deveria estar parada, suave para movimento intencional; zoom fixo esconde as bordas. status acompanha a geração; remove volta ao original.
 
+## 3b. Direção visual por audição
+- visual_pipeline direction-context recupera cena, fala, preferências, rastreio e direção de arte. Declare a intenção e o que precisa permanecer legível.
+- direction-audition renderiza original e proposta no mesmo tempo usando operações canônicas. Inspecione os pares e, para decisões de ritmo, o trecho renderizado.
+- Em direction-review, registre o que viu e escolha accept ou reject. Considere preservar o original. Use creative_direction para comparar takes completos.
+
 ## 4. Movimento
+- Movimento com intenção: antecipação, overshoot no assentamento, câmera que acompanha. Nada parado por mais de ~2 s num insert.
+- Composições são funções puras de t (creative/kit: seg, win, ease, spring, cue, words): nada de estado entre quadros.
 - Antecipação → ação → assentamento (spring/overshoot); velocidade alta com motion blur; câmera com leve deriva/push que acompanha o foco.
 - Encadeie: a saída de um estado é a entrada do próximo (match de forma/posição). Evite cortar para um layout novo sem continuidade.
 - Nenhum quadro parado por mais de ~2 s dentro de um insert sem motivo editorial (referência: p90 de 1,5 s; mediana 0).
@@ -220,6 +227,21 @@ A ferramenta publishing leva o vídeo exportado às redes do usuário. Ela não 
 ## 10. Receitas (repetir um tratamento em outro projeto)
 - O programa anota as chamadas que mudam cada projeto (recipes journal), com os clipes que cada passo criou. capture transforma passos escolhidos numa receita: referências viram seletores ({{clips:video}}, {{clip:first:audio}}) ou o resultado de um passo anterior ({{step:N.created}}); o que não tem seletor fica marcado como não portátil e é pulado.
 - run aplica em outro projeto: dryRun primeiro (mostra o que cada passo faria), depois para no primeiro erro e retoma com startAt. params ({{param:nome}}) deixam a receita ajustável (intensidade, texto, cor).
-- Receita é atalho para tratamento repetido (limpeza de voz + LUT + mix do canal, abertura da série), não um molde: depois de aplicar, olhe o resultado e ajuste ao material novo. Só salve ou rode receitas a pedido do usuário.`;
+- Receita é atalho para tratamento repetido (limpeza de voz + LUT + mix do canal, abertura da série), não um molde: depois de aplicar, olhe o resultado e ajuste ao material novo. Só salve ou rode receitas a pedido do usuário.
+
+## 11. Produção autônoma (creative_production) e referências (creative_reference)
+Você é o diretor; a ferramenta guarda o estado, aplica a autonomia e o orçamento que o usuário aprovou e mede. Nada aqui é receita: decida pela intenção de cada trecho.
+- **start** com o pedido do usuário (goal.instruction), autonomia e orçamento. propose = só planejar; first-cut = estrutura editável; direct-review = tratamento visual/sonoro e revisão; produce-export = exportar (exige a frase do usuário em userApproval). O gateway recusa o que a autonomia não cobre (AUTONOMY_LIMIT) e para quando o orçamento acaba (PRODUCTION_BUDGET_EXHAUSTED). Leituras continuam liberadas. Mande idempotencyKey em mutações que você pode repetir depois de uma falha: a repetição devolve o resultado gravado.
+- **inventory** antes de qualquer decisão. Feche as lacunas que importam (transcrição, cenas, semântica). Sem semântica, B-roll vira coincidência de palavras.
+- **plan** em níveis. level=video: objetivo, público, narrativa, linguagem, ritmo global, continuidade, identidade sonora e visual. level=sequence: função narrativa de cada bloco (ancore por citação). Cenas são beats do creative_direction com sequenceId. O detalhe (keyframes, sincronia) vive na timeline. Detalhe e execute UMA sequência, revise, e só então a próxima.
+- **decide** registra cada decisão relevante: narrativeGoal, evidence (o que você leu, viu ou ouviu), visualIntent, technique {approach, capabilities}, rationale, alternatives, speechRelation, expectedResult. demonstrates=true exige material real importado; composição autoral ilustra, não comprova. Sem material adequado: outro trecho, gráfico autoral declarado como ilustração, assets autorizados, need-asset, ou manter a cena original. Depois de executar com as ferramentas de sempre, **link** liga os clipes/composições à decisão.
+- Revisão: **creative_review packet** do trecho (MP4 + WAV reais, tiras, folha de movimentos, medições de imagem e som, contexto editorial, e o que a evidência NÃO prova). Julgue e registre com creative_direction **assess** (keep | adjust | rebuild + causes). Rebuild troca a abordagem: decide supersedes=<id> change=rebuild whyRebuild=… A mesma técnica com outros números é adjust (REBUILD_SAME_APPROACH). Use loop-start/step/close com orçamento. Se nenhuma tentativa melhorar, mantenha a versão anterior e diga por quê.
+- A mesma causa em vários trechos (assessments.systemic) aponta para uma capacidade, não para a cena. Nunca corrija um vídeo com exceção de código.
+- Camadas: a fala editável (texto, citações, medições) só é lida na v1 e nas faixas de áudio. Fundo sob a fala vai numa faixa nova (addTrack entra abaixo da pilha); por cima, v2+. SPEECH_OFF_BASE no pacote avisa fala audível fora da base. Plano vertical num 16:9: com pessoa, fundo do próprio clipe sobre o ambiente (nunca o rosto ampliado); sem pessoa, cover sobre a região que a frase cita.
+- Produção iniciada pela interface: identifique-se com configure model=<id>. Sem autonomia de export, deliver entrega o estado editável e exige notes.
+- **resume** depois de reinício, falha ou edição do usuário. Edições manuais do usuário são decisões dele: não desfaça.
+- **deliver** com o jobId do export e o qa_analyze_export. A timeline continua editável. **sample** guarda trechos curtos (bruto, primeira edição, revisada) para avaliação humana. Avaliação humana só pela interface: você nunca se declara avaliador humano.
+- **metrics/report**: dados operacionais e o que foi decidido, revisado e limitado. Número de efeitos não é qualidade.
+- Referência (opcional): o vídeo precisa ser do usuário ou ter uso autorizado; não baixe de plataformas. **blueprint-measure** mede a linguagem. Olhe a folha e trechos. **blueprint-save** separa observações verificáveis (tempo ou medida) de interpretações (basedOn + confidence). **adapt** mode follow-language | adapt | free com as características escolhidas. Reinterprete o princípio; nunca recrie a metáfora, as cenas, o texto ou a trilha. **compare** mede forma, não qualidade. **detach** remove a influência.`;
 
 module.exports = { SERVER_INSTRUCTIONS, TIER_S_GUIDE };

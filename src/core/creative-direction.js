@@ -487,4 +487,4 @@ class CreativeDirection {
     return { ...r, a: { ...r.a, take: a.id, label: a.label }, b: { ...r.b, take: b.id, label: b.label }, clipDiff: diff };
   }
 }
-module.exports = { creativeDirection: new CreativeDirection(), sentences };
+module.exports = { creativeDirection: new CreativeDirection(), sentences, locateQuote: locate };

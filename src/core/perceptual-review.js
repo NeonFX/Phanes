@@ -133,11 +133,22 @@ function speechChecks(pid, start, end) {
       if (w.start < srcOut - .02 && w.end > srcOut + .02 && b <= end + .01) clipped.push({ t: r3(b), word: String(w.word).trim(), clipId: c.id, edge: 'out', cutInsideBy: r3(w.end - srcOut) });
     }
   }
+  // fala AUDÍVEL fora da base: vídeo em outra faixa, com som, cuja mídia tem fala no trecho. A exportação
+  // toca esse som, mas a edição pelo texto e as medições de fala só leem v1/áudio (B-roll é mudo por padrão).
+  const offBase = [];
+  for (const c of tl.clips) {
+    const tr = tracks.get(c.trackId);
+    if (!tr || tr.type !== 'video' || tr.id === 'v1' || tr.muted || c.linkedTo || c.linkedAudioId || !c.mediaName || c.mediaKind === 'image' || c.type === 'graphic' || c.audio?.muted || (c.audio?.volume ?? 1) <= 0.01) continue;
+    if (c.start + c.duration < start || c.start > end) continue;
+    const srcIn = c.inPoint || 0, srcOut = srcIn + compositor.sourceSpan(c);
+    let n = 0; try { n = mi.wordsInRange(pid, c.mediaName, srcIn, srcOut).length; } catch {}
+    if (n) offBase.push({ t: r3(Math.max(start, c.start)), clipId: c.id, trackId: c.trackId, words: n });
+  }
   // pausas internas longas (respiro x ar morto: medição, o agente decide)
   const gaps = [];
   const sorted = [...words].sort((x, y) => x.start - y.start);
   for (let i = 1; i < sorted.length; i++) { const g = sorted[i].start - sorted[i - 1].end; if (g > 1.2) gaps.push({ start: sorted[i - 1].end, end: sorted[i].start, seconds: r3(g) }); }
-  return { words, clipped, gaps };
+  return { words, clipped, gaps, offBase };
 }
 
 /** Extrai quadros (JPEG) de um trecho para uma pasta temporária. */
@@ -180,6 +191,30 @@ async function strips(file, outDir, base, { fps, cols = 6, rows = 3, width = 128
     }
     return out;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+/**
+ * Evidência sonora do trecho renderizado: loudness integrado/pico, curva RMS a 10 Hz, silêncios,
+ * saltos bruscos de nível em pontos de edição (corte sonoro seco) e um WAV curto para clientes que
+ * escutam. Medições, não julgamento da mixagem.
+ */
+function audioEvidence(file, outDir, id, offset, edits) {
+  const { audioOf } = require('./reference-blueprint');
+  const dur = probeDuration(file) || 0;
+  const a = audioOf(file, 0, Math.max(0.5, dur));
+  if (!a) return { present: false, note: 'O trecho renderizado não tem áudio.' };
+  const flags = [], curve = a.curve || [];
+  const at = t => curve[Math.max(0, Math.min(curve.length - 1, Math.round((t - offset) * 10)))];
+  if (a.truePeak !== null && a.truePeak > -0.5) flags.push({ code: 'AUDIO_CLIPPING', kind: 'technical', severity: 'warning', t: offset, detail: `Pico verdadeiro ${a.truePeak} dBTP (> −0,5).` });
+  for (const s of a.silences || []) if (s.seconds >= 1.2) flags.push({ code: 'AUDIO_SILENCE', kind: 'heuristic', severity: 'info', t: r3(offset + (s.start || 0)), detail: `${s.seconds} s abaixo de −45 dBFS. Silêncio intencional ou buraco na mixagem?` });
+  if (edits) {
+    const { tl, start, end } = edits, tracks = new Map(tl.tracks.map(t => [t.id, t])), pts = new Set();
+    for (const c of tl.clips) { const tr = tracks.get(c.trackId); if (!tr || tr.muted || c.audio?.muted || c.type === 'graphic' || (tr.type !== 'audio' && !c.mediaName)) continue; for (const e of [c.start, c.start + c.duration]) if (e > start + 0.15 && e < end - 0.15) pts.add(r3(e)); }
+    for (const e of pts) { const before = at(e - 0.15), after = at(e + 0.1); if (before === undefined || after === undefined) continue; const jump = after - before; if (Math.abs(jump) >= 15 && Math.max(before, after) > -38) flags.push({ code: 'AUDIO_ABRUPT_EDGE', kind: 'heuristic', severity: 'warning', t: e, detail: `Nível muda ${jump > 0 ? '+' : ''}${jump.toFixed(1)} dB em ~0,25 s na borda de clipe em ${e} s (corte sonoro seco?). Fade/J-L ou intencional?` }); }
+  }
+  let wav = null;
+  try { wav = path.join(outDir, `${id}.wav`); run(['-y', '-i', file, '-vn', '-ac', '1', '-ar', '22050', wav]); } catch { wav = null; }
+  return { present: true, lufs: a.lufs, truePeak: a.truePeak, lra: a.lra, silenceShare: a.silenceShare, onsetsPerMinute: a.onsetsPerMinute, dynamicsDb: a.dynamicsP90minusP10, curve10Hz: curve.length <= 600 ? curve : undefined, silences: a.silences, wav, flags, notJudged: ['inteligibilidade da voz', 'equilíbrio voz/música', 'adequação da música', 'função dos efeitos sonoros'] };
 }
 
 class PerceptualReview {
@@ -236,6 +271,11 @@ class PerceptualReview {
         if (cells.length) movementSheet = await sheet(cells, 5, path.join(dir, `${id}-movements.jpg`));
       } catch {} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
+    // áudio do MESMO render: o que o espectador ouve (medições; julgar a mixagem continua exigindo escuta)
+    let audio = null;
+    if (input.audio !== false) { try { audio = audioEvidence(keep, dir, id, input.file ? 0 : start, input.file ? null : { tl, start, end }); } catch (e) { audio = { error: String(e.message || e).slice(0, 200) }; } }
+    for (const f of audio?.flags || []) flags.push(f);
+    for (const o of speech?.offBase || []) flags.push({ code: 'SPEECH_OFF_BASE', kind: 'technical', severity: 'warning', t: o.t, detail: `${o.clipId} (${o.trackId}) toca ${o.words} palavra(s) de fala, mas a fala editável só lê v1/áudio: edição pelo texto, cortes por citação e estas medições não a veem. Fala na v1; camadas visuais acima ou numa faixa de fundo (addTrack fica abaixo).` });
     for (const g of speech?.gaps || []) flags.push({ code: 'LONG_SPEECH_GAP', kind: 'heuristic', severity: 'info', t: g.start, detail: `${g.seconds} s sem fala entre ${g.start} e ${g.end}.` });
     const record = {
       id, at: new Date().toISOString(), start: input.file ? 0 : start, end: input.file ? (probeDuration(keep) || 0) : end,
@@ -243,6 +283,7 @@ class PerceptualReview {
       video: keep, jobId: job?.id || null, analysisFps: fps,
       measurements: { frames: frames.length, cuts: motion.cuts, motionMean: motion.motionMean, motionP90: motion.motionP90, flashes: motion.flashes, stillStretches: motion.still, blackRuns: motion.blackRuns, cutsPerMinute: +(motion.cuts.length / Math.max(1e-6, (end - start) / 60)).toFixed(2), words: speech?.words.length ?? null, speechGaps: speech?.gaps || null },
       motionCurve: frames.map(f => [f.t, f.motion]),
+      audio: audio ? { ...audio, flags: undefined } : null,
       flags, strips: sheets.map(s => ({ ...s, file: s.file })), movements, movementSheet,
       cost: { renderAndCopyMs: renderMs, analysisMs: Date.now() - t0 - renderMs },
       notJudged: NOT_JUDGED,
@@ -250,6 +291,35 @@ class PerceptualReview {
     };
     atomicWriteJsonSync(path.join(dir, `${id}.json`), record);
     return record;
+  }
+  /**
+   * Pacote de evidência para o julgamento do MODELO sobre um trecho: o render real (MP4 + WAV), tiras
+   * temporais, folha de movimentos, medições de imagem e som, e o contexto editorial do trecho (fala,
+   * intenções dos beats, decisões da produção, preferências, legendas, proteções). Diz o que esta
+   * evidência prova e o que não prova para o cliente declarado (clientCan {video, audio}).
+   */
+  async packet(pid, input = {}) {
+    const o = input.observationId ? this.get(pid, input.observationId) : await this.observe(pid, input);
+    const tl = timelineEngine.getTimeline(pid), s = o.start, e = o.end;
+    let words = []; try { words = require('./creative-direction').sentences(require('./review-evidence').reviewEvidence.editedWords(Object.assign(tl, { projectId: pid })).filter(w => w.end > s && w.start < e).sort((a, b) => a.start - b.start)); } catch {}
+    let beats = []; try { beats = require('./creative-direction').creativeDirection.plan(pid).beats.filter(b => b.end > s && b.start < e).map(b => ({ id: b.id, start: b.start, end: b.end, intents: b.intents, treatment: b.treatment, reviewCriteria: b.reviewCriteria, status: b.status })); } catch {}
+    let decisions = []; try { const run = require('./autonomous-production').autonomousProduction.active(pid); decisions = (run?.decisions || []).filter(d => !['superseded', 'dropped'].includes(d.execution) && ((d.range && d.range.end > s && d.range.start < e) || beats.some(b => b.id === d.beatId))).map(d => ({ id: d.id, narrativeGoal: d.narrativeGoal, visualIntent: d.visualIntent, approach: d.technique?.approach, expectedResult: d.expectedResult, speechRelation: d.speechRelation })); } catch {}
+    let prefs = null; try { prefs = require('./editorial-preferences').editorialPreferences.digest(pid); } catch {}
+    const captions = tl.clips.filter(c => (c.type === 'caption' || c.type === 'captions') && c.start < e && c.start + c.duration > s).length;
+    const can = { video: input.clientCan?.video === true, audio: input.clientCan?.audio === true };
+    const proves = ['ordem e conteúdo dos quadros nos instantes das tiras', 'medições de movimento, cortes, flashes, pretos e paradas', 'loudness, picos, silêncios e saltos de nível em bordas de clipe', 'palavras cortadas por bordas de clipe'];
+    const doesNot = [];
+    if (!can.video) doesNot.push('naturalidade do movimento e timing de animação (tiras estáticas + curva de movimento são indício, não prova; assista ao MP4 se puder)');
+    if (!can.audio) doesNot.push('inteligibilidade da voz, equilíbrio voz/música e função dos efeitos (a curva de nível não substitui escuta; ouça o WAV se puder)');
+    doesNot.push('legibilidade de texto em movimento (sem OCR)', 'se a mensagem ficou clara para um espectador real', 'aprovação humana');
+    return {
+      observationId: o.id, range: { start: s, end: e }, revision: o.revision,
+      files: { video: o.video, audio: o.audio?.wav || null, strips: o.strips.map(x => x.file), movementSheet: o.movementSheet },
+      measurements: o.measurements, audio: o.audio ? { ...o.audio, curve10Hz: undefined } : null, flags: o.flags,
+      context: { speech: words, beats, decisions, preferences: prefs, captionClips: captions, protectedRanges: require('./range-protection').active(tl).filter(r => r.end > s && r.start < e) },
+      evidenceLimits: { clientCan: can, proves, doesNotProve: doesNot },
+      judge: 'Responda olhando/ouvindo a evidência: narrativa, composição, qualidade visual, movimento, tipografia, áudio, originalidade/adequação. Registre com creative_direction assess (evidence.observationId=' + o.id + ', verdict keep|adjust|rebuild, causes). Diga o que não pôde julgar.'
+    };
   }
   get(pid, id) { const r = readJson(path.join(obsDir(pid), `${String(id).replace(/[^\w-]/g, '')}.json`), null); if (!r) fail('OBSERVATION_NOT_FOUND', 'Observação não encontrada'); return r; }
   list(pid) { const d = obsDir(pid); return fs.readdirSync(d).filter(f => f.endsWith('.json')).map(f => { const r = readJson(path.join(d, f), null); return r && { id: r.id, at: r.at, start: r.start, end: r.end, revision: r.revision, label: r.label, flags: r.flags.length }; }).filter(Boolean).sort((a, b) => String(b.at).localeCompare(String(a.at))); }

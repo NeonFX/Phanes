@@ -1019,6 +1019,7 @@ TOOL_DEFINITIONS.push(...require('./depth').DEPTH_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./voice').VOICE_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./workflow').WORKFLOW_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./direction').DIRECTION_TOOL_DEFINITIONS);
+TOOL_DEFINITIONS.push(...require('./autonomy').AUTONOMY_TOOL_DEFINITIONS);
 // Organização pessoal: quadro kanban e roteiros (as mesmas operações das telas Quadro e Roteiros).
 TOOL_DEFINITIONS.push(...require('./organizer').ORGANIZER_TOOL_DEFINITIONS);
 // Publicação nas redes do usuário: o agente propõe, o usuário aprova na página Publicação.

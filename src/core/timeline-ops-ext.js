@@ -613,8 +613,9 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'setClipProps': {
       const clip = findClip(timeline, op.clipId, 'edição de propriedades');
       assertUnlocked(timeline, clip);
-      const props = op.props || op.properties || op;
+      const props = op.props || op.properties || op.patch || op;
       const changed = applyClipPatch(clip, props);
+      if (!changed.length && Object.keys(props).some(k => !['type', 'clipId', 'op', 'id'].includes(k))) throw new Error(`setClip em "${clip.id}": nenhuma propriedade reconhecida (use props/patch com transform, style, audio, color…)`);
       return `Propriedades atualizadas em "${clip.id}" (${changed.join(', ') || 'nenhuma'})`;
     }
 

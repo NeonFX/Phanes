@@ -43,7 +43,7 @@ function describeResult(result) {
 /** Ponto de entrada das tools MCP: autoriza, executa e registra a operação recebida no projeto. */
 async function executeMcpTool(toolName, args = {}, context = {}) {
   const started = Date.now();
-  const scopeOf = () => { try { return require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./finishing').finishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./visual').visualActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read'; } catch { return 'read'; } };
+  const scopeOf = () => { try { return require('./autonomy').autonomyActionScope(toolName, args.action) || require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./finishing').finishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./visual').visualActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read'; } catch { return 'read'; } };
   const readOnly = !args || typeof args.projectId !== 'string' ? true : scopeOf() === 'read';
   const log = (ok, extra) => {
     if (!args || typeof args.projectId !== 'string') return;
@@ -61,8 +61,17 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
   const mutating = toolName !== 'timeline_get' && args && typeof args.projectId === 'string' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(toolName);
   let beforeIds = null;
   if (mutating && args.includeTimeline !== true) { try { beforeIds = new Set(timelineEngine.getTimeline(args.projectId).clips.map(c => c.id)); } catch {} }
+  // produção autônoma ativa no projeto: autonomia, orçamento e idempotência aplicados aqui (não por boa vontade do agente)
+  let prodToken = null;
+  const prod = () => require('../../core/autonomous-production').autonomousProduction;
   try {
+    if (args && typeof args.projectId === 'string') {
+      const g = prod().guard(args.projectId, toolName, args, scopeOf(), require('../../core/agent-context').describe(context));
+      if (g?.replay) { log(true, { summary: 'repetição idempotente (nada reexecutado)' }); return g.replay; }
+      prodToken = g;
+    }
     const result = await require('../../core/agent-context').run(context, () => runMcpTool(toolName, args, context));
+    if (prodToken) { try { prod().after(args.projectId, prodToken, toolName, args, result, true); } catch {} }
     // A timeline inteira (centenas de KB num vídeo longo) só volta quando pedida: a resposta traz
     // revisão, duração, contagens e os clipes criados/removidos; timeline_get continua completo.
     if (beforeIds && result && typeof result === 'object' && result.timeline && Array.isArray(result.timeline.clips)) {
@@ -83,6 +92,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     if (journalPre && !result?.dryRun) { try { require('../../core/recipes').record(journalPre, result && typeof result === 'object' ? { ...result, note: result.note || describeResult(result) } : result); } catch {} }
     return result;
   } catch (err) {
+    if (prodToken) { try { prod().after(args.projectId, prodToken, toolName, args, null, false); } catch {} }
     log(false, { error: String(err.message || err).slice(0, 300) });
     throw err;
   }
@@ -133,6 +143,8 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   if (finishingResult !== undefined) return finishingResult;
   const voiceResult = await require('./voice').executeVoiceTool(toolName, args, context);
   if (voiceResult !== undefined) return voiceResult;
+  const autonomyResult = await require('./autonomy').executeAutonomyTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (autonomyResult !== undefined) return autonomyResult;
   const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (workflowResult !== undefined) return workflowResult;
   // garante o cache de capacidades sem travar o event loop (o caminho síncrono usa spawnSync)

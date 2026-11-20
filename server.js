@@ -1261,7 +1261,8 @@ function createHttpServer(options = {}) {
           ...require('./src/mcp/schemas/visual').VISUAL_TOOL_DEFINITIONS,
           ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS,
           ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS,
-          ...require('./src/mcp/schemas/direction').DIRECTION_TOOL_DEFINITIONS
+          ...require('./src/mcp/schemas/direction').DIRECTION_TOOL_DEFINITIONS,
+          ...require('./src/mcp/schemas/autonomy').AUTONOMY_TOOL_DEFINITIONS
         ].map(t => t.name));
         allowed.add('speech_edit');
         allowed.add('audio_balance');
@@ -2782,6 +2783,18 @@ function createHttpServer(options = {}) {
           res.setHeader('content-disposition', `attachment; filename="${nice}"`);
         }
         return await streamFileWithRange(req, res, finalFile, downloadName);
+      }
+
+      // Amostras curtas de uma produção autônoma (bruto, primeira edição, revisada) para avaliação humana.
+      // Só arquivos registrados na própria execução, dentro da pasta do projeto.
+      if (pathname === '/api/production/sample' && req.method === 'GET') {
+        const projectId = url.searchParams.get('project') || '';
+        if (!/^[\w-]+$/.test(projectId) || !storage.getProject(projectId)) return sendError(res, 404, 'Projeto não encontrado');
+        const { autonomousProduction } = require('./src/core/autonomous-production');
+        let file = null;
+        try { file = autonomousProduction.sampleFile(projectId, url.searchParams.get('run') || undefined, url.searchParams.get('sample') || ''); } catch { file = null; }
+        if (!file) return sendError(res, 404, 'Amostra não encontrada');
+        return await streamFileWithRange(req, res, file, path.basename(file));
       }
 
       if (pathname === '/api/composition' && req.method === 'GET') {

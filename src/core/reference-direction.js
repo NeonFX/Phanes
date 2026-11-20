@@ -45,4 +45,5 @@ class ReferenceDirection {
     const profile = { id: uid('reference'), mediaName: media.name, referenceHash: await computeFileSha256(mediaService.resolveMediaFile(pid, media.name)), name: String(input.name || 'Direção derivada de referência').slice(0, 160), reviewer: String(input.reviewer).slice(0, 120), observations, direction: input.direction, measured: input.measured === false ? null : await this.measure(pid, { mediaName: media.name }).catch(() => null), createdAt: new Date().toISOString(), judgment: 'External agent observations, not measured retention or predicted engagement', rights: 'Techniques only; no transfer of source asset/brand/music rights' }; data.profiles.push(profile); atomicWriteJsonSync(fileOf(pid), data); return { ok: true, profile };
   }
 }
+Object.assign(ReferenceDirection.prototype, require('./reference-blueprint').blueprintMethods);
 module.exports = { referenceDirection: new ReferenceDirection() };

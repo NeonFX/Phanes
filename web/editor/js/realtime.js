@@ -106,7 +106,7 @@ function handlers(source) {
     clearTimeout(mediaTimer);
     mediaTimer = setTimeout(() => refreshMedias().catch(() => {}), 120);
   });
-  source.addEventListener('creative', e => { const d = parse(e); if (fresh(d)) emit('creative-changed', d.compositionId ? { compositionId: d.compositionId } : {}); });
+  source.addEventListener('creative', e => { const d = parse(e); if (fresh(d)) emit('creative-changed', { ...(d.compositionId ? { compositionId: d.compositionId } : {}), ...(d.kind ? { kind: d.kind } : {}), ...(d.runId ? { runId: d.runId } : {}) }); });
   source.addEventListener('jobs', e => { const d = parse(e); if (fresh(d)) emit('jobs-changed', d); });
   source.onerror = () => {
     // EventSource tenta sozinho, mas sem backoff e sem reconciliar; assumimos o controle

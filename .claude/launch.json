@@ -89,6 +89,15 @@
         "server.js"
       ],
       "port": 4196
+    },
+    {
+      "name": "phanes-block-d-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/block-d/proof-a/qa.env",
+        "server.js"
+      ],
+      "port": 4197
     }
   ]
 }

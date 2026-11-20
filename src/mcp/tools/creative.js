@@ -22,7 +22,7 @@ async function preview(file, max = 720) {
 function creativeActionScope(name, action) {
   if (!toolNames.has(name)) return null;
   if (['render', 'cancel'].includes(action) && ['creative_composition', 'creative_review'].includes(name)) return 'render';
-  return { creative_catalog: ['qualify'], creative_composition: ['create', 'update', 'review', 'attach', 'refresh', 'revert', 'resync'], creative_assets: ['register', 'select', 'generation-request'], creative_preferences: ['propose', 'activate', 'reject', 'retire', 'undo'], creative_reference: ['analyze', 'save'], creative_review: ['begin', 'correct', 'close'], creative_interchange: ['export'] }[name]?.includes(action) ? 'edit' : 'read';
+  return { creative_catalog: ['qualify'], creative_composition: ['create', 'update', 'review', 'attach', 'refresh', 'revert', 'resync'], creative_assets: ['register', 'select', 'generation-request'], creative_preferences: ['propose', 'activate', 'reject', 'retire', 'undo'], creative_reference: ['analyze', 'save', 'blueprint-measure', 'blueprint-save', 'blueprint-update', 'blueprint-delete', 'adapt', 'detach'], creative_review: ['begin', 'correct', 'close'], creative_interchange: ['export'] }[name]?.includes(action) ? 'edit' : 'read';
 }
 async function executeCreativeTool(name, args, context) {
   if (!toolNames.has(name)) return undefined;
@@ -107,6 +107,19 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'list') return refs.list(pid);
     if (action === 'profiles') { const direction = require('../../core/motion-direction'); const list = direction.listProfiles(pid); return args.profileId ? { profile: list.find(p => p.id === args.profileId) || fail('PROFILE_NOT_FOUND', 'Unknown direction profile') } : { profiles: list.map(p => ({ id: p.id, name: p.name, source: p.source, rhythm: p.rhythm })), usage: 'Read one profile with profileId, plan with its decisionRules, then set creative_plan direction.referenceProfile so validation audits the compiled shots against it. For 3D, compositions can import { createStage, ... } from "creative/stage".' }; }
     if (action === 'measure') return refs.measure(pid, args);
+    if (action === 'blueprints') return refs.blueprints(pid);
+    if (action === 'blueprint-get') return { blueprint: refs.blueprintGet(pid, args.blueprintId) };
+    if (action === 'compare') { render(); return refs.compareResult(pid, args); }
+    if (['blueprint-measure', 'blueprint-save', 'blueprint-update', 'blueprint-delete', 'adapt', 'detach'].includes(action)) {
+      edit();
+      const actor = require('../../core/agent-context').current() || require('../../core/agent-context').describe(context);
+      if (action === 'blueprint-measure') { const r = await refs.blueprintMeasure(pid, args); return { ...r, _images: r.measure.sheet ? [await preview(r.measure.sheet, 1600)] : [] }; }
+      if (action === 'blueprint-save') return refs.blueprintSave(pid, args, actor);
+      if (action === 'blueprint-update') return refs.blueprintUpdate(pid, args, actor);
+      if (action === 'blueprint-delete') return refs.blueprintDelete(pid, args);
+      if (action === 'adapt') return refs.adapt(pid, args, actor);
+      if (action === 'detach') return refs.detach(pid, args, actor);
+    }
     if (action === 'inspect') { const result = await refs.inspect(pid, args); return { ...result, _images: result.frames.map(f => image(fs.readFileSync(f.file), 'image/jpeg')) }; }
     edit();
     if (action === 'save') return refs.save(pid, { ...args, reviewer: args.reviewer || context.clientName });
@@ -125,8 +138,22 @@ async function executeCreativeTool(name, args, context) {
       const r = await vf.framing(pid, safe);
       return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] };
     }
-    if (['observe', 'observation', 'observations', 'compare'].includes(action)) {
+    if (['observe', 'observation', 'observations', 'compare', 'packet'].includes(action)) {
       const pr = require('../../core/perceptual-review').perceptualReview;
+      if (action === 'packet') {
+        if (!args.observationId) render();
+        const pk = await pr.packet(pid, args);
+        const imgs = await Promise.all([...pk.files.strips.slice(0, Math.max(1, Math.min(4, +args.imageLimit || 3))), ...(pk.files.movementSheet ? [pk.files.movementSheet] : [])].map(f => preview(f, 1600)));
+        let audio = [];
+        if (args.includeAudio && pk.files.audio) {
+          try {
+            const os = require('node:os'), path = require('node:path'), mp3 = path.join(os.tmpdir(), `pk-${pk.observationId}.mp3`);
+            require('node:child_process').spawnSync(require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path, ['-y', '-loglevel', 'error', '-i', pk.files.audio, '-ac', '1', '-b:a', '64k', mp3], { windowsHide: true });
+            audio = [{ data: fs.readFileSync(mp3).toString('base64'), mimeType: 'audio/mpeg' }]; fs.rmSync(mp3, { force: true });
+          } catch {}
+        }
+        return { ...pk, _images: imgs, _audio: audio };
+      }
       if (action === 'observations') return { observations: pr.list(pid) };
       if (action === 'observation') { const o = pr.get(pid, args.observationId); return { ...o, motionCurve: undefined, _images: await Promise.all(o.strips.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(s => preview(s.file, 1600))) }; }
       if (action === 'compare') { const r = await pr.compare(pid, args); return { ...r, _images: [await preview(r.file, 1400)] }; }
