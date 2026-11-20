@@ -678,8 +678,10 @@ class StorageManager {
       revisions: path.join(base, 'timeline', 'revisions'),
       snapshots: path.join(base, 'timeline', 'snapshots'),
       compositions: path.join(base, 'compositions'),
+      luts: path.join(base, 'luts'),
       temp: path.join(base, 'temp'),
       exports: path.join(base, 'exports'),
+      luts: path.join(base, 'luts'),
       legacyOutputs: path.join(base, 'outputs')
     };
     for (const d of [paths.base, paths.raw, paths.proxies, paths.analysis, paths.timeline, paths.revisions, paths.snapshots, paths.compositions, paths.temp, paths.exports]) {
@@ -1701,7 +1703,7 @@ class StorageManager {
     const srcPaths = this.projectPaths(source.id);
     const dstPaths = this.projectPaths(newId);
 
-    for (const key of ['raw', 'legacyMedia', 'proxies', 'analysis', 'compositions']) {
+    for (const key of ['raw', 'legacyMedia', 'proxies', 'analysis', 'compositions', 'luts']) {
       if (fs.existsSync(srcPaths[key])) {
         copyDirRecursiveSync(srcPaths[key], dstPaths[key]);
       }

@@ -446,6 +446,8 @@ async function main() {
 
     const dynRecov1200 = Math.abs(toneDb(expDyn, 1200, 3.6, 0.35) - baseQuiet.f1200);
     assert.ok(dynRecov1200 < 0.6, `Dynamic-EQ não recuperou 1200 Hz após a fala (desvio=${dynRecov1200.toFixed(2)} dB)`);
+    const dynTail1200 = Math.abs(toneDb(expDyn, 1200, 3.88, 0.1) - baseQuiet.f1200);
+    assert.ok(dynTail1200 < 0.6, `Dynamic-EQ alterou 1200 Hz no fim da exportação (desvio=${dynTail1200.toFixed(2)} dB)`);
 
     // 3b) Preview WebAudio (Edge headless) do BiquadFilterNode peaking vs Export Dynamic-EQ
     const duckSpecDyn = C.duckingSpec(tlDyn.settings.audioDucking);
@@ -529,6 +531,7 @@ async function main() {
       dynamicEqSilentDeviationDb: silentDeviation,
       dynamicEqDropsDb: { f100: +dynDrop100.toFixed(2), f1200: +dynDrop1200.toFixed(2), f8000: +dynDrop8000.toFixed(2) },
       dynamicEqRecoveryDiffDb: +dynRecov1200.toFixed(3),
+      dynamicEqTailDiffDb: +dynTail1200.toFixed(3),
       dynamicEqPreviewParityDb: dynPreviewParity,
       hybridDropsDb: { f100: +hybDrop100.toFixed(2), f1200: +hybDrop1200.toFixed(2) },
       broadbandDropsDb: { f100: +bbDrop100.toFixed(2), f1200: +bbDrop1200.toFixed(2), f8000: +bbDrop8000.toFixed(2) }

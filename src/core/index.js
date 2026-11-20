@@ -17,6 +17,8 @@ const { mediaIntelligenceService } = require('./media-intelligence-service');
 const { productionService } = require('./production-service');
 const { creativePlanService } = require('./creative-plan-service');
 const compositor = require('./compositor');
+const colorPipeline = require('./color-pipeline');
+const { lutService } = require('./lut-service');
 const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
 const { publishAdapter } = require('../integrations/publish-adapter');
 
@@ -47,6 +49,8 @@ module.exports = {
   productionService,
   creativePlanService,
   compositor,
+  colorPipeline,
+  lutService,
   getToolCapabilities,
   runExecutable,
   publishAdapter

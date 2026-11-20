@@ -164,7 +164,9 @@ function normalize(v) {
     ...(Number.isFinite(+v.previewShelfDb) ? { previewShelfDb: r1(clamp(+v.previewShelfDb, -12, 0)) } : {}),
     ...(v.bypassPreview ? { bypassPreview: true } : {}),
     ...(v.reasons && typeof v.reasons === 'object' ? { reasons: Object.fromEntries(Object.entries(v.reasons).slice(0, 12).map(([k, x]) => [k, String(x).slice(0, 200)])) } : {}),
-    ...(v.analyzedAt ? { analyzedAt: String(v.analyzedAt).slice(0, 40) } : {})
+    ...(v.analyzedAt ? { analyzedAt: String(v.analyzedAt).slice(0, 40) } : {}),
+    // ponto de partida escolhido (predefinição ou "auto"); some quando o ajuste fino muda um parâmetro
+    ...(typeof v.preset === 'string' && /^[a-z][a-z-]{0,23}$/.test(v.preset) ? { preset: v.preset } : {})
   };
 }
 

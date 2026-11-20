@@ -15,7 +15,7 @@ import { scriptTab } from './script-tab.js';
 import { hasIsland, islandHost } from './islands.js';
 
 const TABS = [
-  ['media', 'media', 'Mídia'], ['script', 'doc', 'Roteiro'], ['audio', 'audio', 'Áudio'], ['voices', 'mic', 'Vozes IA'], ['text', 'text', 'Texto'],
+  ['media', 'media', 'Mídia'], ['script', 'doc', 'Roteiro'], ['transcript', 'transcript', 'Transcrição'], ['audio', 'audio', 'Áudio'], ['voices', 'mic', 'Vozes IA'], ['text', 'text', 'Texto'],
   ['captions', 'captions', 'Legendas'], ['graphics', 'shapes', 'Gráficos'], ['sounds', 'wave', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
   ['direction', 'clapper', 'Direção'], ['creative', 'layers', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
 ];
@@ -47,7 +47,7 @@ let whisper = null;
 let transDur = 0.5;
 const motionDraft = {
   template: 'cinematic-title',
-  text: 'Creative Studio',
+  text: 'Phanes',
   subtitle: 'Motor editorial 2D/3D em camada',
   eyebrow: 'DESTAQUE',
   beforeLabel: 'ANTES',
@@ -180,6 +180,13 @@ function head(title, ...actions) { return h('div', { class: 'lib-head' }, h('b',
 function importNote() { return importMsg ? h('div', { class: 'note' }, importMsg) : null; }
 
 // Ilhas React das abas Mídia/Áudio: o React é dono do hospedeiro; aqui só passamos props (contrato).
+/** Transcrição: editar pelo texto (ilha React; sem o pacote React, aponta para a Inteligência). */
+function transcriptTab() {
+  const host = islandHost('transcript', {});
+  if (host) { host.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0'; return host; }
+  return h('div', { class: 'note' }, 'A edição pelo texto precisa da interface nova. Abra Inteligência para ver a transcrição.');
+}
+
 function libraryIsland(variant) {
   return islandHost(variant === 'audio' ? 'audio-library' : 'media-library', {
     variant,
@@ -498,8 +505,8 @@ function motionTab() {
         json: {
           template: motionDraft.template,
           name: motionDraft.text || tpl.name,
-          text: motionDraft.text || 'Creative Studio',
-          title: motionDraft.text || 'Creative Studio',
+          text: motionDraft.text || 'Phanes',
+          title: motionDraft.text || 'Phanes',
           subtitle: motionDraft.subtitle,
           eyebrow: motionDraft.eyebrow,
           tag: motionDraft.eyebrow,
@@ -564,7 +571,7 @@ function render() {
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
-  const fn = { media: mediaTab, script: scriptTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, script: scriptTab, transcript: transcriptTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;
@@ -603,7 +610,7 @@ export function mountLibrary(root) {
   mountIntelligence();
   onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction', 'transcript'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
   on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });

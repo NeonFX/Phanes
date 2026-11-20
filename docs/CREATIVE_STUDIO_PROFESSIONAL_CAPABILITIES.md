@@ -1,6 +1,6 @@
-# Creative Studio — Capacidades profissionais de edição (15/11/2026)
+# Phanes — Capacidades profissionais de edição (15/11/2026)
 
-**Escopo.** Evoluir o Creative Studio para que agentes editem gravações reais de 5–15 min com qualidade profissional e pouca intervenção manual. A referência `references/benchmark-editing.mp4` (15:27, 1920×1080, 23,976 fps) foi estudada como **mapa de capacidades**, não como algo a copiar: nenhum asset, cena, texto ou identidade dela entrou no repositório.
+**Escopo.** Evoluir o Phanes para que agentes editem gravações reais de 5–15 min com qualidade profissional e pouca intervenção manual. A referência `references/benchmark-editing.mp4` (15:27, 1920×1080, 23,976 fps) foi estudada como **mapa de capacidades**, não como algo a copiar: nenhum asset, cena, texto ou identidade dela entrou no repositório.
 
 **Método.** Estudo da referência (folhas de quadros a cada 15 s, sequências de 2 s a 10 fps em 5 trechos, detecção de cena, loudness) → leitura do código e da exposição via MCP/UI → priorização das lacunas → implementação no Creative Engine, no MCP, na biblioteca sonora e no editor → testes focados. Evidência local em `.qa/capabilities/` (ignorado pelo git). Complementa o mapa editorial em [CREATIVE_STUDIO_BENCHMARK_EDITING.md](CREATIVE_STUDIO_BENCHMARK_EDITING.md).
 

@@ -1,5 +1,5 @@
 /*
- * Creative Studio — Compositor compartilhado (navegador + Node).
+ * Phanes — Compositor compartilhado (navegador + Node).
  *
  * Este módulo é a ÚNICA implementação de "como um instante da timeline vira imagem".
  * O preview do editor web e a exportação final (render-service) chamam renderFrame()
@@ -7,7 +7,9 @@
  *
  * Não depende de DOM: recebe um CanvasRenderingContext2D e um "env" com:
  *   env.width / env.height  → tamanho do canvas de saída em pixels
- *   env.getFrame(clip, sourceTime, layer) → { image, width, height } | null
+ *   env.getFrame(clip, sourceTime, layer) → { image, width, height, region?, snap? } | null
+ *     width/height são as dimensões naturais da mídia. Com region { x, y, w, h } (fração da mídia), a imagem
+ *     cobre só essa janela, já no tamanho de tela (exportação); snap = a posição está parada neste instante.
  *   env.createCanvas(w, h)  → canvas auxiliar (offscreen)
  *   env.maxKeySize          → (opcional) limite do lado maior ao processar chroma key
  */
@@ -17,13 +19,16 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const VISUAL_TRACK_TYPES = ['video', 'overlay', 'text', 'caption'];
+  const VISUAL_TRACK_TYPES = ['video', 'overlay', 'adjustment', 'text', 'caption'];
   const OVERLAP_TRANSITIONS = ['dissolve', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'whipleft', 'whipright', 'blurdissolve'];
   const TRANSITION_TYPES = ['none', 'dissolve', 'fade', ...OVERLAP_TRANSITIONS.slice(1), 'flash'];
   const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down'];
   const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'lighter'];
   const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather', 'depth', 'tiltX', 'tiltY'];
-  const EFFECT_TYPES = ['blur', 'grayscale', 'sepia', 'invert', 'hue', 'vignette'];
+  const EFFECT_TYPES = [
+    'blur', 'grayscale', 'sepia', 'invert', 'hue', 'vignette',
+    'film-grain', 'halation', 'bloom', 'chromatic-aberration', 'vignette-pro', 'light-leak', 'motion-blur', 'lens-distortion', 'vhs-crt'
+  ];
 
   const TEXT_PRESETS = {
     minimal: {
@@ -75,39 +80,122 @@
     return graphicsLib;
   }
 
+  let colorLib = null;
+  function colorPipeline() {
+    if (colorLib) return colorLib;
+    try {
+      if (typeof module === 'object' && module.exports && typeof require === 'function') colorLib = require('./color-pipeline');
+    } catch { /* sem módulo */ }
+    if (!colorLib && typeof self !== 'undefined' && self.CSColorPipeline) colorLib = self.CSColorPipeline;
+    if (!colorLib && typeof globalThis !== 'undefined' && globalThis.CSColorPipeline) colorLib = globalThis.CSColorPipeline;
+    return colorLib;
+  }
+
+  let opticalLib = null;
+  function opticalFx() {
+    if (opticalLib) return opticalLib;
+    try {
+      if (typeof module === 'object' && module.exports && typeof require === 'function') opticalLib = require('./optical-fx');
+    } catch { /* sem módulo */ }
+    if (!opticalLib && typeof self !== 'undefined' && self.CSOpticalFx) opticalLib = self.CSOpticalFx;
+    if (!opticalLib && typeof globalThis !== 'undefined' && globalThis.CSOpticalFx) opticalLib = globalThis.CSOpticalFx;
+    return opticalLib;
+  }
+
   const KINETIC_MODES = ['none', 'highlight', 'reveal', 'pop', 'karaoke', 'heat'];
 
   const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
+  const easeIn = p => p * p * p;
   const easeOut = p => 1 - Math.pow(1 - p, 3);
   const easeInOut = p => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+  // área da velocidade 'ease' das rampas (quadrática de entrada e saída)
+  const easePrimitive = p => p <= 0.5 ? 2 * p ** 3 / 3 : -p + 2 * p * p - 2 * p ** 3 / 3 + 1 / 6;
   const chromaCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 
   /* ---------- Keyframes ---------- */
+
+  const BASE_KF_BOUNDS = {
+    x: [-20000, 20000], y: [-20000, 20000], scale: [0.01, 20], rotation: [-3600, 3600],
+    opacity: [0, 1], volume: [0, 4],
+    'mask.x': [-1, 1], 'mask.y': [-1, 1], 'mask.w': [0.02, 3], 'mask.h': [0.02, 3], 'mask.feather': [0, 300],
+    depth: [-10, 10], tiltX: [-85, 85], tiltY: [-85, 85],
+    'adjustment.intensity': [0, 100],
+    'color.exposure': [-100, 100], 'color.brightness': [-100, 100], 'color.contrast': [-100, 100],
+    'color.temperature': [-100, 100], 'color.tint': [-100, 100], 'color.saturation': [-100, 100],
+    'color.vibrance': [-100, 100], 'color.highlights': [-100, 100], 'color.shadows': [-100, 100],
+    'color.whites': [-100, 100], 'color.blacks': [-100, 100], 'color.gamma': [0.2, 3.0], 'color.lutIntensity': [0, 100],
+    'camera.zoom': [0.2, 8], 'camera.panX': [-20000, 20000], 'camera.panY': [-20000, 20000],
+    'camera.roll': [-360, 360], 'camera.blur': [0, 48]
+  };
+
+  function isAnimatableProp(name) {
+    if (!name || typeof name !== 'string') return false;
+    if (Object.hasOwn(BASE_KF_BOUNDS, name)) return true;
+    return /^fx\.[\w-]{1,40}\.(amount|radius|threshold|shift|shutterAngle|position|size|midpoint|feather)$/.test(name);
+  }
+
+  function keyframeBounds(name) {
+    if (Object.hasOwn(BASE_KF_BOUNDS, name)) return BASE_KF_BOUNDS[name];
+    if (/^fx\.[\w-]+\.amount$/.test(name)) return [0, 100];
+    if (/^fx\.[\w-]+\.radius$/.test(name)) return [1, 80];
+    if (/^fx\.[\w-]+\.(threshold|position|feather)$/.test(name)) return [0, 1];
+    if (/^fx\.[\w-]+\.shift$/.test(name)) return [0, 40];
+    if (/^fx\.[\w-]+\.shutterAngle$/.test(name)) return [45, 360];
+    if (/^fx\.[\w-]+\.size$/.test(name)) return [0.5, 4];
+    if (/^fx\.[\w-]+\.midpoint$/.test(name)) return [0.05, 0.95];
+    return null;
+  }
+
+  // Curvas de movimento (src/core/motion.js): require no Node, global CSMotion no navegador. Sem o módulo, ficam as
+  // três curvas antigas (linear, ease, hold), para nenhuma página que carregue só o compositor quebrar.
+  let motionLib = null;
+  const LEGACY_MOTION = {
+    ease: (e, p) => (p <= 0 ? 0 : p >= 1 ? 1 : e === 'hold' ? 0 : e === 'ease' ? easeInOut(p) : p),
+    integral: (e, p) => (e === 'hold' ? 0 : e === 'ease' ? easePrimitive(clamp(p)) : clamp(p) ** 2 / 2),
+    pathEnabled: () => false,
+    normalizeBlur: v => (v && v.enabled !== false ? { shutter: 180, samples: 12 } : null)
+  };
+  function motion() {
+    if (motionLib) return motionLib;
+    try {
+      if (typeof module === 'object' && module.exports && typeof require === 'function') motionLib = require('./motion');
+    } catch { /* sem módulo */ }
+    if (!motionLib && typeof self !== 'undefined' && self.CSMotion) motionLib = self.CSMotion;
+    if (!motionLib && typeof globalThis !== 'undefined' && globalThis.CSMotion) motionLib = globalThis.CSMotion;
+    return motionLib || LEGACY_MOTION;
+  }
 
   function interpolateKeyframes(list, t, fallback) {
     if (!Array.isArray(list) || !list.length) return fallback;
     if (t <= list[0].t) return list[0].v;
     const last = list[list.length - 1];
     if (t >= last.t) return last.v;
-    for (let i = 0; i < list.length - 1; i++) {
-      const a = list[i];
-      const b = list[i + 1];
-      if (t >= a.t && t <= b.t) {
-        const span = b.t - a.t;
-        if (span <= 0) return b.v;
-        let p = (t - a.t) / span;
-        if (a.e === 'hold') return a.v;
-        if (a.e === 'ease') p = easeInOut(p);
-        return a.v + (b.v - a.v) * p;
-      }
-    }
-    return last.v;
+    let lo = 0, hi = list.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (list[mid].t <= t) lo = mid; else hi = mid; }
+    const a = list[lo], b = list[lo + 1];
+    const span = b.t - a.t;
+    if (span <= 0) return b.v;
+    if (a.e === 'hold') return a.v;
+    return a.v + (b.v - a.v) * motion().ease(a.e, (t - a.t) / span);
   }
 
-  function baseValue(clip, prop) {
+  /**
+   * Posição do clipe em localT. Com clip.motionPath suave (x e y nos mesmos instantes), segue a curva pelos pontos;
+   * senão, cada eixo interpola sozinho (trajetória reta entre keyframes). angle: direção do movimento (para orient).
+   */
+  function position(clip, localT) {
+    const M = motion();
+    if (M.pathEnabled(clip)) {
+      const p = M.pathPosition(clip, localT);
+      return { x: p.x, y: p.y, angle: clip.motionPath.orient ? p.angle + num(clip.motionPath.orientOffset) : 0 };
+    }
+    return { x: prop(clip, 'x', localT), y: prop(clip, 'y', localT), angle: 0 };
+  }
+
+  function baseValue(clip, propName) {
     const tr = clip.transform || {};
-    switch (prop) {
+    switch (propName) {
       case 'x': return num(tr.x);
       case 'y': return num(tr.y);
       case 'scale': return num(tr.scale, 1);
@@ -117,11 +205,30 @@
       case 'depth': return num(clip.depth);
       case 'tiltX': return num(tr.tiltX);
       case 'tiltY': return num(tr.tiltY);
+      case 'adjustment.intensity': return num(clip.adjustment?.intensity, 100);
       default:
-        if (prop.startsWith('mask.')) {
-          const k = prop.slice(5);
+        if (propName.startsWith('mask.')) {
+          const k = propName.slice(5);
           const defaults = { x: 0, y: 0, w: 0.6, h: 0.6, feather: 0 };
           return num(clip.mask?.[k], defaults[k] ?? 0);
+        }
+        if (propName.startsWith('color.')) {
+          const k = propName.slice(6);
+          if (k === 'gamma') return num(clip.color?.gamma, 1);
+          if (k === 'lutIntensity') return num(clip.color?.lut?.intensity, 100);
+          return num(clip.color?.[k], 0);
+        }
+        if (propName.startsWith('fx.')) {
+          const parts = propName.split('.');
+          const fxId = parts[1];
+          const field = parts[2];
+          const fx = (clip.effects || []).find(f => f && f.id === fxId);
+          if (!fx) return 0;
+          if (field === 'amount') return num(fx.amount, 50);
+          return num(fx.params?.[field], 0);
+        }
+        if (propName.startsWith('camera.')) {
+          return propName === 'camera.zoom' ? 1 : 0;
         }
         return 0;
     }
@@ -140,18 +247,19 @@
     return pts && pts.length >= 2 ? pts : null;
   }
 
-  // One curve and its exact integral drive video, audio, captions and browser playback.
-  const easePrimitive = p => p <= 0.5 ? 2 * p ** 3 / 3 : -p + 2 * p * p - 2 * p ** 3 / 3 + 1 / 6;
+  // One curve and its integral drive video, audio, captions and browser playback (motion.integral: exact for
+  // linear/hold/ease, tabulated for the other curves — the same table on both sides).
   function curveIntegral(clip, u) {
     const pts = rampPoints(clip);
     if (!pts) return u * (num(clip.speed, 1) || 1);
     let sum = 0;
     if (u < 0) return u * pts[0].speed;
+    const M = motion();
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i], b = pts[i + 1], span = b.t - a.t;
       if (span <= 0 || u <= a.t) continue;
       const p = clamp((u - a.t) / span);
-      const area = a.e === 'hold' ? 0 : a.e === 'linear' ? p * p / 2 : easePrimitive(p);
+      const area = a.e === 'ease' ? easePrimitive(p) : M.integral(a.e, p);
       sum += span * (a.speed * p + (b.speed - a.speed) * area);
     }
     if (u > pts[pts.length - 1].t) sum += (u - pts[pts.length - 1].t) * pts[pts.length - 1].speed;
@@ -168,7 +276,8 @@
       const a = pts[i], b = pts[i + 1];
       if (u < b.t) {
         const p = clamp((u - a.t) / Math.max(1e-12, b.t - a.t));
-        const e = a.e === 'hold' ? 0 : a.e === 'linear' ? p : p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2;
+        // 'ease' na velocidade é a derivada da área (quadrática de entrada e saída), como antes
+        const e = a.e === 'ease' ? (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2) : motion().ease(a.e, p);
         return a.speed + (b.speed - a.speed) * e;
       }
     }
@@ -257,11 +366,11 @@
         let transition = null;
         const ti = clip.transitionIn;
         if (ti && ti.type && ti.type !== 'none' && ti.duration > 0 && lt < ti.duration) {
-          transition = { type: ti.type, p: clamp(lt / ti.duration) };
+          transition = { type: ti.type, p: clamp(lt / ti.duration), duration: ti.duration };
           if (OVERLAP_TRANSITIONS.includes(ti.type)) {
             const prev = clips.find(o => o !== clip && Math.abs(o.start + o.duration - clip.start) < 0.045);
             if (prev) {
-              layers.push({ clip: prev, track, localT: t - prev.start, tail: true, tailType: ti.type, tailP: transition.p, transition: null });
+              layers.push({ clip: prev, track, localT: t - prev.start, tail: true, tailType: ti.type, tailP: transition.p, tailDur: ti.duration, transition: null });
             }
           }
         }
@@ -269,6 +378,26 @@
       }
     }
     return orderByDepth(layers);
+  }
+
+  function subjectSourceLayer(timeline, layer) {
+    const t = layer.clip.start + layer.localT;
+    let src = timeline.clips.find(c => c.id === layer.clip.subject?.sourceClipId);
+    const covers = c => t >= c.start - 1e-6 && t < c.start + c.duration;
+    if (src && !src.freeze && !covers(src)) src = timeline.clips.find(c => c.mediaName === src.mediaName && c.trackId === src.trackId && !c.disabled && covers(c));
+    if (!src) return null;
+    return { clip: src, track: null, localT: clamp(t - src.start, 0, src.duration), tail: false, transition: null };
+  }
+
+  function collectDecodeLayers(timeline, t) {
+    const layers = collectLayers(timeline, t);
+    const active = new Set(layers.map(layer => layer.clip.id));
+    for (const layer of layers.slice()) {
+      if (!layer.clip.subject) continue;
+      const source = subjectSourceLayer(timeline, layer);
+      if (source && !active.has(source.clip.id)) { layers.push(source); active.add(source.clip.id); }
+    }
+    return layers;
   }
 
   /** Clipes cujo áudio deve tocar em t (inclui vídeos com áudio). */
@@ -299,20 +428,27 @@
 
   /* ---------- Estado visual do clipe em um instante ---------- */
 
-  function evalState(timeline, layer) {
+  function evalState(timeline, layer, includeCamera = true) {
     const c = layer.clip;
     const lt = layer.localT;
     const d = c.duration;
     const W = timeline.settings.width;
     const H = timeline.settings.height;
+    const pos = position(c, lt);
     const st = {
-      x: prop(c, 'x', lt),
-      y: prop(c, 'y', lt),
+      x: pos.x,
+      y: pos.y,
       scale: prop(c, 'scale', lt),
-      rotation: prop(c, 'rotation', lt),
+      rotation: prop(c, 'rotation', lt) + pos.angle,
       alpha: clamp(prop(c, 'opacity', lt)),
       dx: 0, dy: 0, sm: 1, wipe: null, flash: 0, blur: 0
     };
+    if (includeCamera && !c.subject) {
+      st.dx = prop(c, 'camera.panX', lt);
+      st.dy = prop(c, 'camera.panY', lt);
+      st.sm = prop(c, 'camera.zoom', lt);
+      st.rotation += prop(c, 'camera.roll', lt);
+    }
 
     const vf = c.video || {};
     if (num(vf.fadeIn) > 0) st.alpha *= clamp(lt / vf.fadeIn);
@@ -632,19 +768,156 @@
 
   /* ---------- Cor, efeitos, chroma key e máscara ---------- */
 
-  function filterString(clip, S, extraBlur) {
-    const col = clip.color || {};
+  const COLOR_KF_PROPS = [
+    'exposure', 'brightness', 'contrast', 'temperature', 'tint',
+    'saturation', 'vibrance', 'highlights', 'shadows', 'whites', 'blacks', 'gamma'
+  ];
+
+  function evalClipColor(clip, lt) {
+    const col = clip.color;
+    const kf = clip.keyframes;
+    let hasKf = false;
+    if (kf) {
+      for (const k of COLOR_KF_PROPS) {
+        if (kf[`color.${k}`]?.length) { hasKf = true; break; }
+      }
+      if (!hasKf && kf['color.lutIntensity']?.length) hasKf = true;
+    }
+    if (!hasKf) return col || {};
+    const cp = colorPipeline();
+    const out = cp ? cp.normalizeColor(col || {}) : { ...(col || {}) };
+    for (const k of COLOR_KF_PROPS) {
+      const list = kf[`color.${k}`];
+      if (list && list.length) out[k] = interpolateKeyframes(list, lt, num(out[k], k === 'gamma' ? 1 : 0));
+    }
+    if (kf['color.lutIntensity']?.length && out.lut) {
+      out.lut = { ...out.lut, intensity: clamp(interpolateKeyframes(kf['color.lutIntensity'], lt, num(out.lut.intensity, 100)), 0, 100) };
+    }
+    return out;
+  }
+
+  function needsColorGrade(clip, effectiveColor, env) {
+    if (env.bypassAllVisual || env.bypassColorClipId === clip.id) return false;
+    const cp = colorPipeline();
+    if (!cp) return false;
+    return effectiveColor && effectiveColor.enabled !== false && !cp.isLegacyColor(effectiveColor) && !cp.isColorIdentity(effectiveColor);
+  }
+
+  function applyColorPass(tc, clip, effectiveColor, env, vp) {
+    const cp = colorPipeline();
+    if (!cp || !needsColorGrade(clip, effectiveColor, env)) return;
+    const rx = Math.max(0, Math.floor(vp.ox));
+    const ry = Math.max(0, Math.floor(vp.oy));
+    const rw = Math.max(1, Math.min(env.width - rx, Math.ceil(vp.W * vp.S)));
+    const rh = Math.max(1, Math.min(env.height - ry, Math.ceil(vp.H * vp.S)));
+    const img = tc.getImageData(rx, ry, rw, rh);
+    const lutId = effectiveColor.lut?.id;
+    const lut = lutId ? (env.getLut?.(lutId) || cp.getBuiltInLut(lutId)) : null;
+    if (env.qualityReport) {
+      if (env.interactive) env.qualityReport.reduced = true;
+      if (lutId && effectiveColor.lut.enabled !== false && !lut) env.qualityReport.lutPending = true;
+    }
+    const splitX = env.compareSplitClipId === clip.id && Number.isFinite(env.compareSplitX) ? env.compareSplitX : null;
+    cp.applyColorToImageData(img, effectiveColor, {
+      lut,
+      interactive: Boolean(env.interactive),
+      splitX
+    });
+    tc.putImageData(img, rx, ry);
+  }
+
+  function evalClipEffects(clip, lt) {
+    const list = clip.effects;
+    if (!Array.isArray(list) || !list.length) return [];
+    const kf = clip.keyframes;
+    if (!kf) return list;
+    return list.map(fx => {
+      if (!fx || !fx.id) return fx;
+      let copy = null;
+      const amtKey = `fx.${fx.id}.amount`;
+      if (kf[amtKey]?.length) {
+        copy = { ...fx, amount: clamp(interpolateKeyframes(kf[amtKey], lt, num(fx.amount, 50)), 0, 100) };
+      }
+      if (fx.params) {
+        for (const pk of Object.keys(fx.params)) {
+          const pKey = `fx.${fx.id}.${pk}`;
+          if (kf[pKey]?.length) {
+            copy = copy || { ...fx };
+            copy.params = { ...fx.params, ...(copy.params || {}), [pk]: interpolateKeyframes(kf[pKey], lt, fx.params[pk]) };
+          }
+        }
+      }
+      return copy || fx;
+    });
+  }
+
+  function computeMotionBlurVelocity(timeline, layer, st, evaluatedEffects) {
+    const hasMb = evaluatedEffects.some(f => f && f.enabled !== false && f.type === 'motion-blur' && num(f.amount, 50) > 0.01);
+    if (!hasMb) return null;
+    const fps = num(timeline.settings?.fps, 30) || 30;
+    const dt = 1 / fps;
+    const lt = layer.localT;
+    const t0 = Math.max(0, lt - dt * 0.5);
+    const t1 = Math.min(layer.clip.duration, lt + dt * 0.5);
+    const span = Math.max(1e-4, t1 - t0);
+    const s0 = evalState(timeline, { ...layer, localT: t0 });
+    const s1 = evalState(timeline, { ...layer, localT: t1 });
+    const scaleFactor = dt / span;
+    const dx = ((s1.x + s1.dx) - (s0.x + s0.dx)) * scaleFactor;
+    const dy = ((s1.y + s1.dy) - (s0.y + s0.dy)) * scaleFactor;
+    const dScale = ((s1.scale * s1.sm) - (s0.scale * s0.sm)) / Math.max(0.01, st.scale * st.sm) * scaleFactor;
+    const dRot = (s1.rotation - s0.rotation) * scaleFactor;
+    return { dx, dy, dScale, dRot };
+  }
+
+  function applyOpticalFxPass(tc, timeline, layer, st, evaluatedEffects, env, vp) {
+    if (env.bypassAllVisual) return;
+    const ox = opticalFx();
+    if (!ox || !ox.hasOpticalEffects(evaluatedEffects)) return;
+    const clip = layer.clip;
+    const rx = Math.max(0, Math.floor(vp.ox));
+    const ry = Math.max(0, Math.floor(vp.oy));
+    const rw = Math.max(1, Math.min(env.width - rx, Math.ceil(vp.W * vp.S)));
+    const rh = Math.max(1, Math.min(env.height - ry, Math.ceil(vp.H * vp.S)));
+    const img = tc.getImageData(rx, ry, rw, rh);
+
+    const mb = evaluatedEffects.find(f => f && f.enabled !== false && f.type === 'motion-blur' && num(f.amount, 50) > 0.01);
+    let velocity = mb ? computeMotionBlurVelocity(timeline, layer, st, evaluatedEffects) : null;
+    if (velocity) {
+      velocity = { ...velocity, dx: velocity.dx * vp.S, dy: velocity.dy * vp.S,
+        cx: (vp.W / 2 + st.x + st.dx) * vp.S + vp.ox - rx,
+        cy: (vp.H / 2 + st.y + st.dy) * vp.S + vp.oy - ry };
+    }
+    ox.applyEffectsToImageData(img, evaluatedEffects, {
+      frameTime: clip.start + layer.localT,
+      fps: num(timeline.settings?.fps, 30) || 30,
+      scale: vp.S,
+      interactive: Boolean(env.interactive),
+      qualityReport: env.qualityReport || null,
+      velocity
+    });
+    tc.putImageData(img, rx, ry);
+  }
+
+  function legacyGrade(clip, lt, env) {
+    const col = evalClipColor(clip, lt);
+    return !env.bypassAllVisual && env.bypassColorClipId !== clip.id && col.enabled !== false && (!colorPipeline() || colorPipeline().isLegacyColor(col)) ? col : {};
+  }
+
+  function filterString(S, extraBlur, col, effects, env) {
     const parts = [];
     if (extraBlur > 0.2) parts.push(`blur(${(extraBlur * S).toFixed(2)}px)`);
-    const b = num(col.brightness) / 100;
-    const ex = num(col.exposure) / 100;
-    const con = num(col.contrast) / 100;
-    const sat = num(col.saturation) / 100;
-    const bright = (1 + b * 0.6) * Math.pow(2, ex);
-    if (Math.abs(bright - 1) > 0.002) parts.push(`brightness(${bright.toFixed(3)})`);
-    if (con) parts.push(`contrast(${(1 + con * 0.8).toFixed(3)})`);
-    if (sat) parts.push(`saturate(${Math.max(0, 1 + sat).toFixed(3)})`);
-    for (const fx of clip.effects || []) {
+    if (col) {
+      const b = num(col.brightness) / 100;
+      const ex = num(col.exposure) / 100;
+      const con = num(col.contrast) / 100;
+      const sat = num(col.saturation) / 100;
+      const bright = (1 + b * 0.6) * Math.pow(2, ex);
+      if (Math.abs(bright - 1) > 0.002) parts.push(`brightness(${bright.toFixed(3)})`);
+      if (con) parts.push(`contrast(${(1 + con * 0.8).toFixed(3)})`);
+      if (sat) parts.push(`saturate(${Math.max(0, 1 + sat).toFixed(3)})`);
+    }
+    for (const fx of env.bypassAllVisual ? [] : effects) {
       if (fx.enabled === false) continue;
       const a = num(fx.amount, 50) / 100;
       if (fx.type === 'blur') parts.push(`blur(${(a * 30 * S).toFixed(2)}px)`);
@@ -656,8 +929,8 @@
     return parts.length ? parts.join(' ') : 'none';
   }
 
-  function vignetteAmount(clip) {
-    const fx = (clip.effects || []).find(f => f.type === 'vignette' && f.enabled !== false);
+  function vignetteAmount(effects) {
+    const fx = effects.find(f => f.type === 'vignette' && f.enabled !== false);
     return fx ? num(fx.amount, 50) / 100 : 0;
   }
 
@@ -824,20 +1097,19 @@
     const clip = layer.clip;
     const { W, H, S, ox, oy } = vp;
     const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2, cy: H / 2, w: W, h: H, rotation: 0, tail: layer.tail, isText: false, isGraphic: false };
-    const t = clip.start + layer.localT;
-    let src = (timeline.clips || []).find(c => c.id === clip.subject.sourceClipId);
-    // clipe-base dividido depois do efeito: usa o pedaço da mesma mídia/faixa que cobre o instante
-    if (src && !src.freeze && (t < src.start || t >= src.start + src.duration)) src = (timeline.clips || []).find(c => c.mediaName === src.mediaName && c.trackId === src.trackId && !c.disabled && t >= c.start && t < c.start + c.duration) || src;
-    if (!src || !env.createCanvas || !env.getFrame) return box;
-    const srcLt = t - src.start;
-    if (!src.freeze && (srcLt < -1e-6 || srcLt >= src.duration)) return box;
+    const sLayer = subjectSourceLayer(timeline, layer);
+    if (!sLayer || !env.createCanvas || !env.getFrame) return box;
+    const src = sLayer.clip;
     const own = evalState(timeline, layer);
     if (own.alpha <= 0.001) return box;
-    const sLayer = { clip: src, track: null, localT: clamp(srcLt, 0, src.duration), tail: false, transition: null };
     const frame = env.getFrame(src, sourceTime(src, sLayer.localT), sLayer);
     const matte = env.getFrame(clip, sourceTime(clip, layer.localT), layer);
     if (!frame || !matte) return box;
     const sst = evalState(timeline, sLayer);
+    sst.x += prop(clip, 'camera.panX', layer.localT);
+    sst.y += prop(clip, 'camera.panY', layer.localT);
+    sst.sm *= prop(clip, 'camera.zoom', layer.localT);
+    sst.rotation += prop(clip, 'camera.roll', layer.localT);
     const { bw, bh } = mediaBox(src, frame, W, H);
     const sc = Math.max(0.001, sst.scale * sst.sm);
     const iso = env.scratch ? env.scratch('subject') : env.createCanvas(env.width, env.height);
@@ -852,13 +1124,17 @@
     c2.rotate((sst.rotation * Math.PI) / 180);
     c2.scale(sc, sc);
     c2.imageSmoothingEnabled = true; c2.imageSmoothingQuality = env.smoothing || 'high';
-    c2.filter = filterString(src, S, 0);
+    c2.filter = filterString(S, 0, legacyGrade(src, sLayer.localT, env), evalClipEffects(src, sLayer.localT), env);
     c2.drawImage(frame.image, cl * frame.width, ct * frame.height, Math.max(1, frame.width * (1 - cl - cr)), Math.max(1, frame.height * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb));
     c2.filter = 'none';
+    const srcColor = evalClipColor(src, sLayer.localT);
+    applyColorPass(c2, src, srcColor, env, vp);
     c2.globalCompositeOperation = 'destination-in';
     c2.drawImage(matte.image, cl * matte.width, ct * matte.height, Math.max(1, matte.width * (1 - cl - cr)), Math.max(1, matte.height * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb));
     c2.restore();
     c2.globalCompositeOperation = 'source-over';
+    applyColorPass(c2, clip, evalClipColor(clip, layer.localT), env, vp);
+    applyOpticalFxPass(c2, timeline, layer, own, evalClipEffects(clip, layer.localT), env, vp);
     const ol = clip.video?.outline;
     if (ol && num(ol.width) > 0) stampOutline(env, ctx, iso, num(ol.width) * S, ol.color, own.alpha);
     const sh = num(clip.video?.shadow);
@@ -866,6 +1142,8 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = own.alpha;
     if (sh > 0) { ctx.shadowColor = 'rgba(0,0,0,0.55)'; ctx.shadowBlur = sh * S; ctx.shadowOffsetY = sh * 0.25 * S; }
+    const defocus = prop(clip, 'camera.blur', layer.localT) * S;
+    if (defocus > 0.2) ctx.filter = `blur(${defocus.toFixed(2)}px)`;
     ctx.drawImage(iso, 0, 0);
     ctx.restore();
     return box;
@@ -909,9 +1187,96 @@
     ctx.restore();
   }
 
+  function drawAdjustmentLayer(ctx, timeline, layer, env, vp) {
+    const clip = layer.clip;
+    const lt = layer.localT;
+    const { W, H, S, ox, oy } = vp;
+    const st = evalState(timeline, layer);
+    const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2, cy: H / 2, w: W, h: H, rotation: 0, tail: layer.tail, isText: false, isGraphic: false, isAdjustment: true };
+    if (env.bypassAllVisual || !env.createCanvas || !ctx.canvas) return box;
+
+    const adjIntensity = clamp(prop(clip, 'adjustment.intensity', lt) / 100, 0, 1);
+    const totalAlpha = clamp(st.alpha * adjIntensity);
+    if (totalAlpha <= 0.001) return box;
+
+    const effectiveColor = evalClipColor(clip, lt);
+    const evaluatedEffects = evalClipEffects(clip, lt);
+    const hasColorGrade = needsColorGrade(clip, effectiveColor, env);
+    const oxLib = opticalFx();
+    const hasOptical = Boolean(oxLib && oxLib.hasOpticalEffects(evaluatedEffects));
+    const filterStr = filterString(S, st.blur, legacyGrade(clip, lt, env), evaluatedEffects, env);
+    const vig = vignetteAmount(evaluatedEffects);
+
+    if (!hasColorGrade && !hasOptical && filterStr === 'none' && !vig) return box;
+
+    const adjCanvas = env.scratch ? env.scratch('adjWork') : env.createCanvas(env.width, env.height);
+    const ac = adjCanvas.getContext('2d', { willReadFrequently: true });
+    ac.setTransform(1, 0, 0, 1, 0, 0);
+    ac.globalAlpha = 1;
+    ac.globalCompositeOperation = 'source-over';
+    ac.filter = 'none';
+    ac.clearRect(0, 0, env.width, env.height);
+    if (filterStr !== 'none') ac.filter = filterStr;
+    ac.drawImage(ctx.canvas, 0, 0);
+    ac.filter = 'none';
+
+    if (hasColorGrade) applyColorPass(ac, clip, effectiveColor, env, vp);
+    if (hasOptical) applyOpticalFxPass(ac, timeline, layer, st, evaluatedEffects, env, vp);
+    if (vig) {
+      ac.save();
+      ac.setTransform(S, 0, 0, S, ox, oy);
+      ac.translate(W / 2, H / 2);
+      ac.globalCompositeOperation = 'source-atop';
+      const rad = Math.hypot(W, H) / 2;
+      const g = ac.createRadialGradient(0, 0, rad * (0.75 - vig * 0.45), 0, 0, rad);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, `rgba(0,0,0,${(0.35 + vig * 0.6).toFixed(3)})`);
+      ac.fillStyle = g;
+      ac.fillRect(-W / 2, -H / 2, W, H);
+      ac.restore();
+    }
+
+    const mask = clip.mask && clip.mask.enabled !== false && clip.mask.type ? clip.mask : null;
+    if (mask) {
+      const mCanvas = env.scratch ? env.scratch('mask') : env.createCanvas(env.width, env.height);
+      const mc = mCanvas.getContext('2d');
+      mc.setTransform(1, 0, 0, 1, 0, 0);
+      mc.filter = 'none';
+      mc.globalCompositeOperation = 'source-over';
+      mc.clearRect(0, 0, env.width, env.height);
+      mc.save();
+      const feather = Math.max(0, prop(clip, 'mask.feather', lt)) * S;
+      mc.filter = feather > 0.2 ? `blur(${feather.toFixed(2)}px)` : 'none';
+      mc.setTransform(S, 0, 0, S, ox, oy);
+      mc.translate(W / 2 + st.x + st.dx, H / 2 + st.y + st.dy);
+      mc.rotate((st.rotation * Math.PI) / 180);
+      mc.scale(Math.max(0.001, st.scale * st.sm), Math.max(0.001, st.scale * st.sm));
+      maskPath(mc, mask, clip, lt, W, H);
+      mc.fillStyle = '#fff';
+      mc.fill();
+      mc.restore();
+      mc.filter = 'none';
+      ac.save();
+      ac.setTransform(1, 0, 0, 1, 0, 0);
+      ac.globalCompositeOperation = mask.invert ? 'destination-out' : 'destination-in';
+      ac.drawImage(mCanvas, 0, 0);
+      ac.restore();
+    }
+
+    const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = totalAlpha;
+    ctx.globalCompositeOperation = blend;
+    ctx.drawImage(adjCanvas, 0, 0);
+    ctx.restore();
+    return box;
+  }
+
   function drawLayer(ctx, timeline, layer, env, vp) {
     const clip = layer.clip;
     if (clip.subject) return drawSubject(ctx, timeline, layer, env, vp);
+    if (clip.type === 'adjustment') return drawAdjustmentLayer(ctx, timeline, layer, env, vp);
     const lt = layer.localT;
     const { W, H, S, ox, oy } = vp;
     const st = evalState(timeline, layer);
@@ -937,29 +1302,168 @@
       bh = box.bh;
     }
 
-    const sc = Math.max(0.001, st.scale * st.sm);
-    const cx = W / 2 + st.x + st.dx;
-    const cy = H / 2 + st.y + st.dy;
-    const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2 + st.x, cy: H / 2 + st.y, w: bw * st.scale, h: bh * st.scale, rotation: st.rotation, tail: layer.tail, isText, isGraphic };
+    const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2 + st.x + st.dx, cy: H / 2 + st.y + st.dy, w: bw * st.scale * st.sm, h: bh * st.scale * st.sm, rotation: st.rotation, tail: layer.tail, isText, isGraphic };
     if (clip.backdrop) drawBackdrop(ctx, env, vp, clip.backdrop, lt, clip.duration);
     if ((!isText && !isGraphic && !frame) || st.alpha <= 0.001) return box;
     if (isGraphic && !graphics()) return box;
-
-    const mask = clip.mask && clip.mask.enabled !== false && clip.mask.type ? clip.mask : null;
-    const temp = num(clip.color?.temperature) / 100;
-    const vig = vignetteAmount(clip);
-    const iso = Boolean(mask || temp || vig) && env.createCanvas;
-    const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
 
     if (!isText && !isGraphic && clip.chromaKey && clip.chromaKey.enabled && env.createCanvas) {
       frame = applyChromaKey(env, frame, clip.chromaKey);
     }
 
+    const L = { timeline, layer, clip, isText, isGraphic, frame, textLayout, bw, bh };
+    const samples = motionSamples(ctx, timeline, layer, env, vp, st, L);
+    if (samples) drawBlurred(ctx, env, vp, samples, L);
+    else paintLayer(ctx, env, vp, L, st, lt);
+
+    if (st.flash > 0) {
+      ctx.save();
+      ctx.setTransform(S, 0, 0, S, ox, oy);
+      ctx.globalAlpha = st.flash;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+    return box;
+  }
+
+  /* ---------- Desfoque de movimento (obturador) ---------- */
+
+  const scratchCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function scratchCanvas(env, name, w, h) {
+    if (env.scratch) {
+      const c = env.scratch(name, w, h), cv = c && (c.canvas || c);
+      if (cv && cv.width === w && cv.height === h) return cv;
+    }
+    let m = scratchCache ? scratchCache.get(env) : null;
+    if (!m) { m = new Map(); if (scratchCache) scratchCache.set(env, m); }
+    let cv = m.get(name);
+    if (!cv || cv.width !== w || cv.height !== h) { cv = env.createCanvas(w, h); m.set(name, cv); }
+    return cv;
+  }
+  function resetCtx(c2) {
+    c2.setTransform(1, 0, 0, 1, 0, 0); c2.globalAlpha = 1; c2.globalCompositeOperation = 'source-over'; c2.filter = 'none';
+  }
+
+  /** Cantos da caixa da camada em pixels do canvas, no estado st. */
+  function layerCorners(st, bw, bh, vp) {
+    const { W, H, S, ox, oy } = vp;
+    const sc = Math.max(0.001, st.scale * st.sm), r = (st.rotation * Math.PI) / 180, cs = Math.cos(r), sn = Math.sin(r);
+    const cx = W / 2 + st.x + st.dx, cy = H / 2 + st.y + st.dy, hw = (bw * sc) / 2, hh = (bh * sc) / 2;
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: ox + S * (cx + a * hw * cs - b * hh * sn), y: oy + S * (cy + a * hw * sn + b * hh * cs) }));
+  }
+
+  /** A mesma camada dt segundos adiante (transição e cauda acompanham; o quadro da mídia é o mesmo). */
+  function shiftLayer(layer, dt) {
+    const clip = layer.clip;
+    let lt = layer.localT + dt;
+    if (!layer.tail) lt = clamp(lt, 0, Math.max(0, num(clip.duration) - 1e-6));
+    const out = { ...layer, localT: lt };
+    if (layer.transition) out.transition = { ...layer.transition, p: clamp(lt / Math.max(1e-6, num(layer.transition.duration, 1))) };
+    if (layer.tail) out.tailP = clamp(num(layer.tailP) + (lt - layer.localT) / Math.max(1e-6, num(layer.tailDur, 1)));
+    return out;
+  }
+
+  /**
+   * Amostras do obturador aberto em volta do instante (clip.motionBlur { shutter°, samples }): só o movimento da
+   * camada (posição, escala, giro, trajetória, transições, animação interna de gráficos e texto cinético), como o
+   * desfoque de movimento das camadas nos editores profissionais. Parada (< 0,75 px no obturador) não amostra.
+   */
+  function motionSamples(ctx, timeline, layer, env, vp, st, L) {
+    const clip = layer.clip;
+    if (!clip.motionBlur || env.motionBlur === false || !ctx.canvas || !env.createCanvas) return null;
+    const mb = motion().normalizeBlur(clip.motionBlur);
+    if (!mb) return null;
+    const fps = num(timeline.settings.fps, 30) || 30;
+    const open = mb.shutter / 360 / fps;
+    const ends = [-open / 2, open / 2].map(dt => evalState(timeline, shiftLayer(layer, dt)));
+    const a = layerCorners(ends[0], L.bw, L.bh, vp), b = layerCorners(ends[1], L.bw, L.bh, vp), mid = layerCorners(st, L.bw, L.bh, vp);
+    let travel = 0;
+    for (let i = 0; i < 4; i++) travel = Math.max(travel, Math.hypot(a[i].x - mid[i].x, a[i].y - mid[i].y) + Math.hypot(b[i].x - mid[i].x, b[i].y - mid[i].y));
+    if (!L.isGraphic && !(L.textLayout && L.textLayout.kinetic) && travel < 0.75) return null;
+    const cap = Math.max(2, Math.min(mb.samples, num(env.motionBlurSamples, 32) || 32));
+    const n = L.isGraphic || (L.textLayout && L.textLayout.kinetic) ? cap : Math.max(2, Math.min(cap, Math.ceil(travel / 1.5)));
+    // amostras mais espaçadas que 2 px deixariam cópias visíveis: um desfoque leve em cada uma fecha o intervalo
+    const gap = travel / n, soften = gap > 2 ? (gap * 0.35) / Math.max(1e-6, vp.S) : 0;
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      const l = shiftLayer(layer, open * ((k + 0.5) / n - 0.5));
+      const s = evalState(timeline, l);
+      if (soften) s.blur += soften;
+      out.push({ layer: l, st: s });
+    }
+    return out;
+  }
+
+  /**
+   * Média das amostras compostas sobre o fundo real: cada amostra é desenhada sobre uma cópia do que já está no
+   * quadro (opaco) e entra numa média corrida (1/k). Média de imagens opacas é exata no source-over, então o que
+   * fica parado sai idêntico, sem o escurecimento de somar 1/N em 8 bits, e o modo de mesclagem continua valendo.
+   */
+  function drawBlurred(ctx, env, vp, samples, L) {
+    const cv = ctx.canvas, w = cv.width, h = cv.height;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, maxBlur = 0;
+    for (const s of samples) {
+      for (const p of layerCorners(s.st, L.bw, L.bh, vp)) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+      maxBlur = Math.max(maxBlur, s.st.blur);
+    }
+    let fx = 0;
+    for (const f of L.clip.effects || []) if (f.enabled !== false && f.type === 'blur') fx += (num(f.amount, 50) / 100) * 30;
+    const deco = L.clip.video || {};
+    const m = vp.S * (3 * (maxBlur + fx) + 2 * num(deco.shadow) + num(deco.borderWidth) + 12) + (L.isText ? 0.25 * Math.hypot(x1 - x0, y1 - y0) : 0) + 2;
+    let rx = Math.max(0, Math.floor(x0 - m)), ry = Math.max(0, Math.floor(y0 - m));
+    let rw = Math.min(w, Math.ceil(x1 + m)) - rx, rh = Math.min(h, Math.ceil(y1 + m)) - ry;
+    if (L.isGraphic || !Number.isFinite(rw + rh)) { rx = 0; ry = 0; rw = w; rh = h; }
+    if (rw <= 0 || rh <= 0) return;
+    const bg = scratchCanvas(env, 'mb-bg', w, h), comp = scratchCanvas(env, 'mb-comp', w, h), acc = scratchCanvas(env, 'mb-acc', w, h);
+    const bx = bg.getContext('2d'), cx2 = comp.getContext('2d'), ax = acc.getContext('2d');
+    // cópias pelo recorte com o canvas inteiro: no Skia, drawImage com retângulo de origem parcial mistura em baixa
+    // precisão e a média corrida escurecia os tons escuros (10 → 1 em 16 amostras); assim sai exata
+    const within = (c2, fn) => { c2.save(); resetCtx(c2); c2.beginPath(); c2.rect(rx, ry, rw, rh); c2.clip(); fn(); c2.restore(); };
+    within(bx, () => { bx.clearRect(rx, ry, rw, rh); bx.drawImage(cv, 0, 0); });
+    for (let k = 0; k < samples.length; k++) {
+      within(cx2, () => {
+        cx2.clearRect(rx, ry, rw, rh);
+        cx2.drawImage(bg, 0, 0);
+        paintLayer(cx2, env, vp, L, samples[k].st, samples[k].layer.localT);
+      });
+      within(ax, () => {
+        if (k === 0) ax.clearRect(rx, ry, rw, rh);
+        ax.globalAlpha = 1 / (k + 1);
+        ax.drawImage(comp, 0, 0);
+      });
+    }
+    ctx.save();
+    resetCtx(ctx);
+    ctx.beginPath(); ctx.rect(rx, ry, rw, rh); ctx.clip();
+    ctx.drawImage(acc, 0, 0);
+    ctx.restore();
+  }
+
+  /** Desenha a camada (já com quadro, layout e estado) em ctx. */
+  function paintLayer(ctx, env, vp, L, st, lt) {
+    const { timeline, layer, clip, isText, isGraphic, frame, textLayout, bw, bh } = L;
+    const { W, H, S, ox, oy } = vp;
+    const sc = Math.max(0.001, st.scale * st.sm);
+    const cx = W / 2 + st.x + st.dx;
+    const cy = H / 2 + st.y + st.dy;
+    const mask = clip.mask && clip.mask.enabled !== false && clip.mask.type ? clip.mask : null;
+    const effectiveColor = evalClipColor(clip, lt);
+    const evaluatedEffects = evalClipEffects(clip, lt);
+    const hasColorGrade = needsColorGrade(clip, effectiveColor, env);
+    const oxLib = opticalFx();
+    const hasOptical = !env.bypassAllVisual && Boolean(oxLib && oxLib.hasOpticalEffects(evaluatedEffects));
+    const legacy = legacyGrade(clip, lt, env);
+    const temp = num(legacy.temperature) / 100;
+    const vig = env.bypassAllVisual ? 0 : vignetteAmount(evaluatedEffects);
+    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig) && env.createCanvas;
+    const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
+
     let tc = ctx;
     let isoCanvas = null;
     if (iso) {
       isoCanvas = env.scratch ? env.scratch('iso') : env.createCanvas(env.width, env.height);
-      tc = isoCanvas.getContext('2d');
+      tc = isoCanvas.getContext('2d', { willReadFrequently: true });
       tc.setTransform(1, 0, 0, 1, 0, 0);
       tc.globalAlpha = 1;
       tc.globalCompositeOperation = 'source-over';
@@ -990,7 +1494,7 @@
       tc.globalCompositeOperation = blend;
     }
     setLayerTransform(tc);
-    tc.filter = filterString(clip, S, st.blur);
+    tc.filter = filterString(S, st.blur + prop(clip, 'camera.blur', lt), legacy, evaluatedEffects, env);
     if (isGraphic) {
       tc.translate(-W / 2, -H / 2);
       graphics().draw(tc, clip, lt, W, H);
@@ -1019,6 +1523,18 @@
       const tiltX = prop(clip, 'tiltX', lt), tiltY = prop(clip, 'tiltY', lt);
       if (Math.abs(tiltX) > 0.05 || Math.abs(tiltY) > 0.05) {
         drawTilted(tc, frame.image, cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb), tiltX, tiltY);
+      } else if (frame.region) {
+        // janela da mídia já recortada e escalada pelo decodificador; o recorte do clipe vem do outline acima
+        const rg = frame.region, iw = frame.image.width, ih = frame.image.height;
+        const kx = S * sc * bw * rg.w / iw, ky = S * sc * bh * rg.h / ih;
+        if (Math.abs(st.rotation) < 0.01 && Math.abs(kx - 1) < 0.002 && Math.abs(ky - 1) < 0.002) {
+          // 1:1 com a tela: cópia sem reamostrar; parada, cai no pixel inteiro (desloca < 0,5 px, fica nítida)
+          let X = ox + S * cx + S * sc * (rg.x - 0.5) * bw, Y = oy + S * cy + S * sc * (rg.y - 0.5) * bh;
+          if (frame.snap) { X = Math.round(X); Y = Math.round(Y); }
+          tc.setTransform(1, 0, 0, 1, 0, 0);
+          tc.imageSmoothingQuality = 'low';
+          tc.drawImage(frame.image, X, Y);
+        } else tc.drawImage(frame.image, 0, 0, iw, ih, (rg.x - 0.5) * bw, (rg.y - 0.5) * bh, rg.w * bw, rg.h * bh);
       } else tc.drawImage(
         frame.image,
         cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)),
@@ -1031,6 +1547,12 @@
     tc.restore();
 
     if (iso) {
+      if (hasColorGrade) {
+        applyColorPass(tc, clip, effectiveColor, env, vp);
+      }
+      if (hasOptical) {
+        applyOpticalFxPass(tc, timeline, { ...layer, localT: lt }, st, evaluatedEffects, env, vp);
+      }
       if (temp) {
         tc.save();
         tc.setTransform(1, 0, 0, 1, 0, 0);
@@ -1080,16 +1602,6 @@
       ctx.drawImage(isoCanvas, 0, 0);
       ctx.restore();
     }
-
-    if (st.flash > 0) {
-      ctx.save();
-      ctx.setTransform(S, 0, 0, S, ox, oy);
-      ctx.globalAlpha = st.flash;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, W, H);
-      ctx.restore();
-    }
-    return box;
   }
 
   /**
@@ -1114,6 +1626,14 @@
     for (const layer of collectLayers(timeline, t)) {
       const b = drawLayer(ctx, timeline, layer, env, vp);
       if (b && !b.tail) boxes.push(b);
+    }
+    if (env.compareSplitClipId && Number.isFinite(env.compareSplitX)) {
+      const sx = vp.ox + vp.W * vp.S * clamp(env.compareSplitX, 0, 1);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(Math.round(sx) - 1, vp.oy, 2, vp.H * vp.S);
+      ctx.restore();
     }
     ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1217,9 +1737,10 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
-    clamp, interpolateKeyframes, baseValue, prop, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
-    productionDuration, audioBus, localTimeForSource, collectLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame,
+    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
+    isAnimatableProp, keyframeBounds,
+    clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
+    productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
     voiceChain, duckingSpec, masterLimiter
   };
 });

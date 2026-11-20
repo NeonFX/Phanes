@@ -1,4 +1,4 @@
-# Creative Studio — integração das referências visuais (`reposreferences/`)
+# Phanes — integração das referências visuais (`reposreferences/`)
 
 Data: 2026-11-16. Escopo: estudar os cinco repositórios de `reposreferences/`, extrair **conhecimento visual** (não só código), evoluir o Creative Engine/Creative Kit com primitivas combináveis, melhorar a percepção de mídia real e a revisão temporal, e provar com um antes/depois real de ~28 s do vídeo da prova anterior (`.qa/autodirector/proof/final.mp4`).
 
@@ -8,11 +8,11 @@ Regra deste documento: **"integrado"** só para o que roda no produto e foi exer
 
 ## 1. Repositórios
 
-| Repositório | O que é | Stack | Técnicas relevantes | Sobreposição com o Creative Studio |
+| Repositório | O que é | Stack | Técnicas relevantes | Sobreposição com o Phanes |
 |---|---|---|---|---|
 | `hyperframes/` | Renderizador HTML→vídeo com contrato de seek, registro de ~450 blocos/componentes, CLI e skills | TypeScript, Puppeteer, GSAP/WAAPI | contrato determinístico de seek, adapters de animação (WAAPI), blocos de transição/tipografia/câmera | Alta: o contrato `creative-composition/1` já é compatível; 457 itens já importados como catálogo `draft` (trabalho anterior) |
 | `herk-edit-kit-main/` | Kit editorial para agentes: filosofia de movimento, biblioteca de estilos, 15 skills | Markdown + HTML/CSS/JS de exemplo | `MOTION_PHILOSOPHY.md` (motivo antes de efeito, sobreposição, hierarquia), cards e estilos | Alta: 406 itens já no catálogo; skills comparadas em `CREATIVE_STUDIO_CAPABILITY_AUDIT.md` |
-| `motion-canvas-main/` | Biblioteca de animação procedural por código (geradores, árvore de nós, sinais) | TypeScript, Canvas 2D, Vite | árvore de nós com transformações compostas, tweens encadeados com sobreposição, `spring`, morph de formas, câmera como nó | Média: o Creative Studio não tinha árvore de nós nem sequências como dados |
+| `motion-canvas-main/` | Biblioteca de animação procedural por código (geradores, árvore de nós, sinais) | TypeScript, Canvas 2D, Vite | árvore de nós com transformações compostas, tweens encadeados com sobreposição, `spring`, morph de formas, câmera como nó | Média: o Phanes não tinha árvore de nós nem sequências como dados |
 | `motion3js-main/` | Playbook de motion com Three.js (cena 3D, câmera, luz) | Three.js, Markdown | dolly/órbita, profundidade/parallax, luz como direção de olhar | Baixa–média: Three.js já disponível no sandbox; faltavam parallax 2D e desfoque por profundidade |
 | `Motion-Graphics-MAX/` | Pacote comercial de motion (guia PDF, kit, looks, SFX, exemplos) | HTML/CSS/JS, áudio | linguagem de looks (luz, grão, vinheta), ritmo de revelação, kinetic type | Média como **estudo**; licença proíbe redistribuição |
 

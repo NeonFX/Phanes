@@ -13,7 +13,7 @@ const item = {
   purpose: 'process', description: 'A persistent audio object becomes text, two connected cuts and a reviewed result. HyperFrames WAAPI + SVG traveler; no GSAP or network.',
   tags: ['diagram', 'flow', 'process', 'transformation', 'narrative', 'waveform'], formats: ['16:9'], duration: { min: 15, max: 30 },
   width: 1920, height: 1080, version: '1.0.0', status: 'compatible', sourceFile: '../creative-runtime/signal-to-story.html',
-  source: 'Creative Studio original + https://github.com/heygen-com/hyperframes', commit: 'e426ce4eb44517db3f65105f1e05cb7b762cd950', license: 'Original scene; Apache-2.0 traveler and WAAPI',
+  source: 'Phanes original + https://github.com/heygen-com/hyperframes', commit: 'e426ce4eb44517db3f65105f1e05cb7b762cd950', license: 'Original scene; Apache-2.0 traveler and WAAPI',
   upstreamFile: 'registry/components/offset-path-traveler/offset-path-traveler.html',
   dependencies: ['hyperframes-waapi', 'hyperframes-path-traveler'],
   editable: ['source', 'title', 'eyebrow', 'phrase', 'cues', 'steps', 'details', 'palette'],

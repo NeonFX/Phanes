@@ -9,8 +9,12 @@
  */
 const { uid, safeId } = require('./storage');
 const compositor = require('./compositor');
+const colorPipeline = require('./color-pipeline');
+const opticalFx = require('./optical-fx');
 const graphicsLib = require('./graphics');
 const direction = require('./motion-direction');
+const directorCamera = require('./director-camera');
+const motionLib = require('./motion');
 
 const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
@@ -39,12 +43,37 @@ function normAnimation(input = {}, prev = {}) {
   return { in: side(input.in, prev.in), out: side(input.out, prev.out) };
 }
 
+// LUT de cor 3D (.cube na pasta luts/ do projeto): { name, intensity 0..1 }; null remove
+const LUT_NAME = /^[\w .()+-]{1,80}\.cube$/i;
+function normLut(v) {
+  if (v === null || v === false) return null;
+  if (typeof v === 'string') v = { name: v };
+  if (!v || typeof v !== 'object') return undefined;
+  const name = String(v.name || '').trim();
+  if (!LUT_NAME.test(name) || name.startsWith('.')) throw new Error(`Nome de LUT inválido: "${name}" (use o nome do arquivo .cube listado em color_grade luts)`);
+  return { name, intensity: Math.round(clamp(fin(v.intensity, 1), 0, 1) * 1000) / 1000 };
+}
+
 function normColor(input = {}, prev = {}) {
-  const out = {};
-  for (const k of ['brightness', 'contrast', 'saturation', 'temperature', 'exposure']) {
-    out[k] = clamp(Math.round(fin(input[k] ?? prev[k], 0)), -100, 100);
+  const lut = input.lut === undefined ? prev.lut : input.lut?.id ? input.lut : normLut(input.lut);
+  if (colorPipeline.isLegacyColor(input) && colorPipeline.isLegacyColor(prev)) {
+    const out = {};
+    for (const key of colorPipeline.LEGACY_COLOR_KEYS) out[key] = clamp(Math.round(fin(input[key] ?? prev[key])), -100, 100);
+    if (input.enabled !== undefined || prev.enabled !== undefined) out.enabled = (input.enabled ?? prev.enabled) !== false;
+    if (lut) out.lut = lut;
+    return out;
   }
-  return out;
+  return colorPipeline.normalizeColor({ ...input, ...(input.lut !== undefined ? { lut } : {}) }, prev);
+}
+
+function fillLut(projectId, raw, previous) {
+  if (raw == null) return null;
+  const ref = typeof raw === 'string' ? { id: raw } : { ...raw };
+  const id = ref.id || previous?.id;
+  const entry = require('./lut-service').lutService.get(projectId, id);
+  if (!entry) throw Object.assign(new Error(`LUT não encontrado no projeto: ${id || 'sem ID'}`), { code: 'LUT_NOT_FOUND' });
+  return { name: entry.meta.name, inputRange: entry.meta.inputRange, colorSpace: entry.meta.colorSpace,
+    ...(id === previous?.id ? previous : {}), ...ref, id };
 }
 
 const STYLE_NUMERIC = {
@@ -107,11 +136,7 @@ function normWords(list, duration) {
 }
 
 function normEffects(list) {
-  if (!Array.isArray(list)) return [];
-  return list
-    .filter(f => f && EFFECT_TYPES.includes(f.type))
-    .slice(0, 8)
-    .map(f => ({ type: f.type, amount: clamp(Math.round(fin(f.amount, 50)), 0, 100), enabled: f.enabled !== false }));
+  return opticalFx.normalizeEffects(list);
 }
 
 function normMask(input, prev = {}) {
@@ -150,11 +175,17 @@ function normChromaKey(input, prev = {}) {
   };
 }
 
+// rampas de velocidade aceitam qualquer curva que não passe de 0..1 (overshoot daria velocidade fora da faixa)
+function rampEasing(e) {
+  const key = motionLib.normalize(e, 'ease');
+  return motionLib.overshoots(key) ? 'ease' : key;
+}
+
 function normSpeedRamp(input) {
   const pts = input && Array.isArray(input.points) ? input.points : null;
   if (!pts || pts.length < 2) { if (input) throw new Error('Rampa exige ao menos dois pontos'); return null; }
   const points = pts
-    .map(p => ({ t: clamp(fin(p.t), 0, 1), speed: clamp(fin(p.speed, 1), 0.1, 8), e: ['linear', 'ease', 'hold'].includes(p.e) ? p.e : 'ease' }))
+    .map(p => ({ t: clamp(fin(p.t), 0, 1), speed: clamp(fin(p.speed, 1), 0.1, 8), e: rampEasing(p.e ?? p.easing) }))
     .sort((a, b) => a.t - b.t)
     .slice(0, 16);
   points[0].t = 0;
@@ -179,14 +210,17 @@ function normMeta(v, maxChars = 6000) {
   return JSON.parse(json);
 }
 
+
 function normKeyframeList(list, prop, duration) {
   if (!Array.isArray(list)) return [];
-  const [lo, hi] = KF_LIMITS[prop];
+  const bounds = compositor.keyframeBounds ? compositor.keyframeBounds(prop) : KF_LIMITS[prop];
+  if (!bounds) throw new Error(`Propriedade não animável: "${prop}"`);
+  const [lo, hi] = bounds;
   const out = [];
   for (const k of list) {
     const t = round(clamp(fin(k.t ?? k.time), 0, duration));
     const v = clamp(fin(k.v ?? k.value), lo, hi);
-    const e = ['linear', 'ease', 'hold'].includes(k.e || k.easing) ? (k.e || k.easing) : 'linear';
+    const e = motionLib.normalize(k.e ?? k.easing, 'linear');
     const existing = out.find(o => Math.abs(o.t - t) < 0.0005);
     if (existing) { existing.v = v; existing.e = e; } else out.push({ t, v: Math.round(v * 10000) / 10000, e });
   }
@@ -294,15 +328,21 @@ function applyClipPatch(clip, p = {}) {
     if (a.muteOnSpeedRamp !== undefined) clip.audio.muteOnSpeedRamp = Boolean(a.muteOnSpeedRamp);
     for (const k of ['preservePitch', 'loop', 'fitToVideo', 'levelLocked']) if (a[k] !== undefined) clip.audio[k] = Boolean(a[k]);
     if (a.voice !== undefined) { const v = require('./voice-processing').normalize(a.voice); if (v) clip.audio.voice = v; }
+    if (a.cleanup !== undefined) { const v = require('./audio-cleanup').normalize(a.cleanup); if (v) clip.audio.cleanup = v; }
     mark('audio');
   }
   if (p.video) {
     const v = { ...clip.video, ...p.video };
     clip.video = { fadeIn: clamp(fin(v.fadeIn), 0, 30), fadeOut: clamp(fin(v.fadeOut), 0, 30), borderWidth: clamp(fin(v.borderWidth), 0, 40), borderColor: color(v.borderColor, '#ffffff'), radius: clamp(fin(v.radius), 0, 300), shadow: clamp(fin(v.shadow), 0, 100) };
     if (v.outline && fin(v.outline.width) > 0) clip.video.outline = { width: clamp(fin(v.outline.width), 0, 60), color: color(v.outline.color, '#ffffff') };
+    if (v.stabilize !== undefined) { const s = require('./stabilize').normalize(v.stabilize); if (s && s.enabled !== false) clip.video.stabilize = s; }
     mark('video');
   }
   if (p.color) { clip.color = normColor(p.color, clip.color); mark('color'); }
+  if (p.adjustment && typeof p.adjustment === 'object') {
+    clip.adjustment = { intensity: clamp(fin(p.adjustment.intensity, clip.adjustment?.intensity ?? 100), 0, 100) };
+    mark('adjustment');
+  }
   if (p.style) { clip.style = normStyle(p.style, clip.style); mark('style'); }
   if (p.animation) { clip.animation = normAnimation(p.animation, clip.animation); mark('animation'); }
   if (p.blendMode !== undefined) { clip.blendMode = BLEND_MODES.includes(p.blendMode) ? p.blendMode : 'normal'; mark('blendMode'); }
@@ -320,6 +360,9 @@ function applyClipPatch(clip, p = {}) {
   if (p.depth !== undefined) { if (p.depth === null) delete clip.depth; else clip.depth = clamp(fin(p.depth), -10, 10); mark('depth'); }
   if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
   if (p.backdrop !== undefined) { const bd = normBackdrop(p.backdrop); if (bd) clip.backdrop = bd; else delete clip.backdrop; mark('backdrop'); }
+  // desfoque de movimento por obturador e trajetória curva (src/core/motion.js); null/false remove
+  if (p.motionBlur !== undefined) { const mb = motionLib.normalizeBlur(p.motionBlur); if (mb) clip.motionBlur = mb; else delete clip.motionBlur; mark('motionBlur'); }
+  if (p.motionPath !== undefined) { const mp = motionLib.normalizePath(p.motionPath); if (mp) clip.motionPath = mp; else delete clip.motionPath; mark('motionPath'); }
   if (p.subject !== undefined) {
     if (p.subject === null) delete clip.subject;
     else { const m = normMeta(p.subject, 1200); if (!m?.sourceClipId) throw new Error('subject.sourceClipId é obrigatório'); clip.subject = m; }
@@ -635,6 +678,34 @@ function executeExtendedOperation(engine, timeline, op) {
       return `${(clip.effects || []).length} efeito(s) encadeado(s) em "${clip.id}"`;
     }
 
+    case 'setColor': {
+      const clip = findClip(timeline, op.clipId, 'cor');
+      assertUnlocked(timeline, clip);
+      if (clip.type === 'audio') throw new Error('Correção de cor só se aplica a clipes visuais');
+      if (typeof op.enabled === 'boolean' && !op.color && !op.look && !op.reset && op.lut === undefined && colorPipeline.isLegacyColor(clip.color)) {
+        clip.color = { ...(clip.color || {}), enabled: op.enabled };
+        return `Correção de cor ${op.enabled ? 'ativada' : 'desativada'}`;
+      }
+      let base = op.reset ? colorPipeline.defaultColor() : colorPipeline.normalizeColor(clip.color || {});
+      if (op.look) {
+        const look = colorPipeline.getBuiltInLook(String(op.look));
+        if (!look) throw new Error(`Look cinematográfico desconhecido: "${op.look}"`);
+        base = colorPipeline.normalizeColor({ ...look.color, lookId: look.id });
+      }
+      const patch = {};
+      if (op.color && typeof op.color === 'object') Object.assign(patch, op.color);
+      for (const k of ['enabled', 'lookId', 'gamma', 'lift', 'gammaWheel', 'gain', ...colorPipeline.COLOR_SLIDERS_100]) {
+        if (op[k] !== undefined) patch[k] = op[k];
+      }
+      const rawLut = op.lut !== undefined ? op.lut : patch.lut;
+      if (rawLut !== undefined) patch.lut = fillLut(timeline.projectId, rawLut, base.lut);
+      clip.color = colorPipeline.normalizeColor(patch, base);
+      if (op.reset && clip.keyframes) for (const key of Object.keys(clip.keyframes)) if (key.startsWith('color.')) delete clip.keyframes[key];
+      return op.reset
+        ? `Cor redefinida em "${clip.id}"`
+        : `Correção de cor atualizada em "${clip.id}"${clip.color.lookId ? ` (look ${clip.color.lookId})` : ''}${clip.color.lut ? ` [LUT ${clip.color.lut.id} ${clip.color.lut.intensity}%]` : ''}`;
+    }
+
     case 'duplicateClip': {
       const clip = findClip(timeline, op.clipId, 'duplicação');
       assertUnlocked(timeline, clip);
@@ -666,8 +737,9 @@ function executeExtendedOperation(engine, timeline, op) {
       const copy = clone(src);
       copy.id = uid(src.type === 'text' ? 'txt' : src.type === 'caption' ? 'cap' : 'clip');
       copy.trackId = track.id;
-      copy.type = ['media', 'audio', 'text', 'caption', 'composition', 'graphic'].includes(src.type) ? src.type : 'media';
+      copy.type = ['media', 'audio', 'text', 'caption', 'composition', 'graphic', 'adjustment'].includes(src.type) ? src.type : 'media';
       if (copy.type === 'graphic') copy.params = graphicsLib.normalizeParams(copy.component, copy.params || {});
+      if (copy.type === 'adjustment') copy.adjustment = { intensity: clamp(fin(src.adjustment?.intensity, 100), 0, 100) };
       copy.start = round(op.start ?? src.start);
       copy.duration = Math.max(0.1, round(src.duration));
       copy.inPoint = round(src.inPoint);
@@ -678,7 +750,10 @@ function executeExtendedOperation(engine, timeline, op) {
       const kfs = copy.keyframes || {};
       copy.keyframes = {};
       for (const [prop, list] of Object.entries(kfs)) {
-        if (KEYFRAME_PROPS.includes(prop)) { const n = normKeyframeList(list, prop, copy.duration); if (n.length) copy.keyframes[prop] = n; }
+        if (compositor.isAnimatableProp ? compositor.isAnimatableProp(prop) : KEYFRAME_PROPS.includes(prop)) {
+          const n = normKeyframeList(list, prop, copy.duration);
+          if (n.length) copy.keyframes[prop] = n;
+        }
       }
       applyClipPatch(copy, { transform: copy.transform || {}, audio: copy.audio || {}, video: copy.video || {}, color: copy.color || {}, style: copy.style || {}, animation: copy.animation || {}, blendMode: copy.blendMode || 'normal', effects: copy.effects || [], mask: copy.mask || null, chromaKey: copy.chromaKey || null, speedRamp: copy.speedRamp || null });
       timeline.clips.push(copy);
@@ -821,7 +896,8 @@ function executeExtendedOperation(engine, timeline, op) {
       const clip = findClip(timeline, op.clipId, 'keyframe');
       assertUnlocked(timeline, clip);
       const prop = op.property || op.prop;
-      if (!KEYFRAME_PROPS.includes(prop)) throw new Error(`Propriedade não animável: "${prop}". Use: ${KEYFRAME_PROPS.join(', ')}`);
+      const okProp = compositor.isAnimatableProp ? compositor.isAnimatableProp(prop) : KEYFRAME_PROPS.includes(prop);
+      if (!okProp) throw new Error(`Propriedade não animável: "${prop}".`);
       const t = op.time !== undefined ? fin(op.time) - clip.start : fin(op.t);
       if (!clip.keyframes) clip.keyframes = {};
       const merged = [...(clip.keyframes[prop] || []).filter(k => Math.abs(k.t - t) > 0.02), { t, v: op.value ?? op.v, e: op.easing || op.e }];
@@ -831,6 +907,7 @@ function executeExtendedOperation(engine, timeline, op) {
 
     case 'removeKeyframe': {
       const clip = findClip(timeline, op.clipId, 'keyframe');
+      assertUnlocked(timeline, clip);
       const prop = op.property || op.prop;
       const list = clip.keyframes?.[prop];
       if (!list || !list.length) throw new Error(`O clipe "${clip.id}" não possui keyframes de ${prop}`);
@@ -847,6 +924,7 @@ function executeExtendedOperation(engine, timeline, op) {
 
     case 'moveKeyframe': {
       const clip = findClip(timeline, op.clipId, 'keyframe');
+      assertUnlocked(timeline, clip);
       const prop = op.property || op.prop;
       const list = clip.keyframes?.[prop];
       if (!list || !list[op.index]) throw new Error('Keyframe não encontrado');
@@ -867,7 +945,8 @@ function executeExtendedOperation(engine, timeline, op) {
       if (!clip.keyframes || op.replace) clip.keyframes = {};
       let total = 0;
       for (const [prop, list] of Object.entries(input)) {
-        if (!KEYFRAME_PROPS.includes(prop)) throw new Error(`Propriedade não animável: "${prop}"`);
+        const okProp = compositor.isAnimatableProp ? compositor.isAnimatableProp(prop) : KEYFRAME_PROPS.includes(prop);
+        if (!okProp) throw new Error(`Propriedade não animável: "${prop}"`);
         const base = op.replace || op.replaceProperty !== false ? [] : (clip.keyframes[prop] || []);
         const norm = normKeyframeList([...base, ...(Array.isArray(list) ? list : [])], prop, clip.duration);
         if (norm.length) clip.keyframes[prop] = norm; else delete clip.keyframes[prop];
@@ -876,8 +955,85 @@ function executeExtendedOperation(engine, timeline, op) {
       return `${total} keyframe(s) aplicados em "${clip.id}" (${Object.keys(input).join(', ')})`;
     }
 
+    case 'setCamera': {
+      const clip = findClip(timeline, op.clipId, 'câmera');
+      assertUnlocked(timeline, clip);
+      if (clip.type === 'audio' || (!clip.mediaName && !clip.graphic)) throw new Error('Selecione um clipe de imagem, vídeo ou composição');
+      const spec = op.camera || {};
+      const { width, height } = timeline.settings;
+      const channels = Object.keys(directorCamera.FIELDS).map(k => `camera.${k}`);
+      if (spec.reset) {
+        for (const key of channels) if (clip.keyframes) delete clip.keyframes[key];
+        return `Movimento de câmera removido de ${clip.label || clip.id}`;
+      }
+      const write = (target, keys) => executeExtendedOperation(engine, timeline, {
+        type: 'applyKeyframes', clipId: target.id, keyframes: keys, replaceProperty: spec.merge !== true
+      });
+      if (spec.savedPresetId) {
+        write(clip, require('./camera-presets').keys(timeline.projectId, spec.savedPresetId, spec, clip, timeline.settings));
+        return `Movimento salvo aplicado em ${clip.label || clip.id}`;
+      }
+      if (spec.trackId) {
+        const track = require('./motion-track').motionTrack.load(timeline.projectId, spec.trackId);
+        if (!track || track.mediaName !== clip.mediaName) throw new Error('Selecione um rastreamento da mídia deste clipe');
+        if (clip.subject) throw new Error('Tracking de câmera exige o clipe da mídia original');
+        const [w, h] = track.grid;
+        const fit = clip.transform?.fit;
+        const k = fit === 'cover' ? Math.max(width / w, height / h) : Math.min(width / w, height / h);
+        const bw = fit === 'fill' ? width : w * k, bh = fit === 'fill' ? height : h * k;
+        const zoom = clamp(fin(spec.zoom, 1.22), 1, 3);
+        const strength = clamp(fin(spec.intensity, 100) / 100, 0, 1);
+        const factor = 1 + (zoom - 1) * strength;
+        const x = clamp(fin(spec.target?.x, 0.5), 0, 1), y = clamp(fin(spec.target?.y, 0.5), 0, 1);
+        const usable = track.samples.filter(s => !s.weak && s.conf >= 0.55 && s.t >= compositor.sourceTime(clip, 0) && s.t <= compositor.sourceTime(clip, clip.duration));
+        if (usable.length < 2) throw new Error('O rastreamento não tem amostras confiáveis suficientes no clipe');
+        const step = Math.max(1, Math.ceil(usable.length / 190));
+        const samples = usable.filter((_, i) => i % step === 0 || i === usable.length - 1);
+        const keys = { 'camera.panX': [], 'camera.panY': [], 'camera.zoom': [] };
+        for (const [i, s] of samples.entries()) {
+          const t = compositor.localTimeForSource(clip, s.t);
+          const st = compositor.evalState(timeline, { clip, localT: t }, false);
+          const angle = st.rotation * Math.PI / 180;
+          const scale = st.scale * st.sm * factor;
+          const ug = (s.x + s.w / 2 - 0.5) * bw * scale, vg = (s.y + s.h / 2 - 0.5) * bh * scale;
+          const dx = (x - 0.5) * width - st.x - st.dx - (ug * Math.cos(angle) - vg * Math.sin(angle));
+          const dy = (y - 0.5) * height - st.y - st.dy - (ug * Math.sin(angle) + vg * Math.cos(angle));
+          // Restrict camera offsets to the available overscan. Loss of confidence holds the last reliable frame.
+          const maxX = Math.max(0, (bw * scale - width) / 2), maxY = Math.max(0, (bh * scale - height) / 2);
+          const e = (samples[i + 1]?.t ?? s.t) - s.t > Math.max(0.22, step * 2 / track.fps) ? 'hold' : 'linear';
+          keys['camera.panX'].push({ t, v: clamp(dx * strength, -maxX, maxX), e });
+          keys['camera.panY'].push({ t, v: clamp(dy * strength, -maxY, maxY), e });
+          keys['camera.zoom'].push({ t, v: factor, e });
+        }
+        write(clip, keys);
+        return `Câmera segue ${track.label || track.id} em ${clip.label || clip.id}`;
+      }
+      if (spec.depthPreset) {
+        if (!Object.hasOwn(directorCamera.DEPTH, spec.depthPreset)) throw new Error('Movimento de profundidade desconhecido');
+        const preset = directorCamera.DEPTH[spec.depthPreset];
+        if (!clip.subject) throw new Error('Selecione o clipe de recorte do apresentador');
+        const bg = findClip(timeline, spec.backgroundClipId, 'fundo de câmera');
+        const src = findClip(timeline, clip.subject.sourceClipId, 'fonte do recorte');
+        assertUnlocked(timeline, bg);
+        if (!bg.mediaName || bg.subject || bg.disabled || bg.mediaName === src.mediaName) throw new Error('Use uma mídia de fundo independente e visível, sem o sujeito gravado');
+        const from = Math.max(clip.start, bg.start), to = Math.min(clip.start + clip.duration, bg.start + bg.duration);
+        if (to - from < 0.12) throw new Error('O fundo e o recorte devem se sobrepor na timeline');
+        const stack = compositor.collectLayers(timeline, from + 0.01).map(l => l.clip.id);
+        if (!stack.includes(bg.id) || stack.indexOf(bg.id) >= stack.indexOf(clip.id) || stack.indexOf(src.id) > stack.indexOf(bg.id)) throw new Error('Coloque o fundo atrás do recorte e à frente da fonte original, ou oculte a faixa da fonte');
+        const start = Math.min(to - 0.04, from + Math.max(0, fin(spec.start)));
+        const duration = clamp(fin(spec.duration, to - start), 0.04, to - start);
+        for (const [target, pair] of [[clip, preset.foreground], [bg, preset.background]]) {
+          write(target, directorCamera.curves({ start: start - target.start, duration, intensity: spec.intensity, easing: spec.easing, from: pair[0], to: pair[1] }, target.duration, width, height));
+        }
+        return `Câmera 2,5D: ${preset.label}`;
+      }
+      write(clip, directorCamera.curves(spec, clip.duration, width, height));
+      return `Câmera aplicada em ${clip.label || clip.id}`;
+    }
+
     case 'clearKeyframes': {
       const clip = findClip(timeline, op.clipId, 'keyframes');
+      assertUnlocked(timeline, clip);
       const prop = op.property || op.prop;
       const many = Array.isArray(op.properties) ? op.properties : null;
       if (many) { for (const p of many) if (clip.keyframes) delete clip.keyframes[p]; }
@@ -912,6 +1068,95 @@ function executeExtendedOperation(engine, timeline, op) {
       timeline.tracks.splice(idx, 1);
       timeline.tracks.sort((a, b) => a.index - b.index).forEach((t, i) => { t.index = i; });
       return `Faixa "${op.trackId}" removida`;
+    }
+
+    case 'reorderTrack': {
+      const ordered = [...timeline.tracks].sort((a, b) => a.index - b.index);
+      const curIdx = ordered.findIndex(t => t.id === op.trackId);
+      if (curIdx === -1) throw new Error(`Faixa não encontrada: ${op.trackId}`);
+      let targetIdx = curIdx;
+      if (Number.isInteger(op.index)) targetIdx = clamp(op.index, 0, ordered.length - 1);
+      else if (op.direction === 'up') targetIdx = Math.max(0, curIdx - 1);
+      else if (op.direction === 'down') targetIdx = Math.min(ordered.length - 1, curIdx + 1);
+      const [moved] = ordered.splice(curIdx, 1);
+      ordered.splice(targetIdx, 0, moved);
+      ordered.forEach((t, i) => { t.index = i; });
+      return `Faixa "${moved.name}" movida para posição ${targetIdx + 1}`;
+    }
+
+    case 'addAdjustmentLayer': {
+      let track = op.trackId ? timeline.tracks.find(t => t.id === op.trackId) : null;
+      if (op.trackId && !track) throw new Error(`Faixa de destino não encontrada: ${op.trackId}`);
+      if (track && !isVisualTrack(track)) throw new Error('Camada de ajuste não pode ir para faixa de áudio');
+      if (!track) {
+        track = timeline.tracks.find(t => t.type === 'adjustment' && !t.locked);
+        if (!track) {
+          // Insere acima de ov1/v2/v1 e abaixo de tx1/cap1 para afetar vídeo/overlays sem cobrir legendas por padrão
+          const overlays = timeline.tracks.filter(t => t.type === 'overlay' || t.type === 'video').sort((a, b) => a.index - b.index);
+          const insertAt = overlays.length ? overlays[0].index : 2;
+          for (const t of timeline.tracks) if (t.index >= insertAt) t.index += 1;
+          track = { id: safeId(op.trackId) || 'adj1', name: 'Camada de Ajuste', type: 'adjustment', role: 'adjustment', index: insertAt, muted: false, hidden: false, locked: false, volume: 1.0 };
+          timeline.tracks.push(track);
+        }
+      }
+      if (track.locked) throw new Error(`A faixa "${track.name}" está bloqueada para edição`);
+      const start = round(op.start ?? 0);
+      const defaultDur = timeline.duration > 0.2 ? Math.max(0.5, timeline.duration - start) : 5;
+      const duration = Math.max(0.1, round(op.duration ?? defaultDur));
+      let initColor = colorPipeline.defaultColor();
+      if (op.look) {
+        const lk = colorPipeline.getBuiltInLook(String(op.look));
+        if (!lk) throw new Error(`Look cinematográfico desconhecido: "${op.look}"`);
+        initColor = colorPipeline.normalizeColor({ ...lk.color, lookId: lk.id });
+      }
+      if (op.color) initColor = colorPipeline.normalizeColor(op.color, initColor);
+      const lut = op.lut !== undefined ? op.lut : op.color?.lut;
+      if (lut !== undefined) initColor = colorPipeline.normalizeColor({ lut: fillLut(timeline.projectId, lut, initColor.lut) }, initColor);
+
+      const clip = {
+        id: safeId(op.clipId || op.id) || uid('adj'),
+        trackId: track.id,
+        type: 'adjustment',
+        mediaName: null,
+        label: String(op.label || op.name || (op.look ? `Ajuste · ${op.look}` : 'Camada de Ajuste')).slice(0, 100),
+        start,
+        duration,
+        inPoint: 0,
+        speed: 1,
+        transform: { scale: 1, x: 0, y: 0, rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },
+        transitionIn: normTransition(),
+        transitionOut: normTransition(),
+        audio: { volume: 1, muted: true, fadeIn: 0, fadeOut: 0, pan: 0 },
+        adjustment: { intensity: clamp(fin(op.intensity, 100), 0, 100) },
+        color: initColor,
+        effects: normEffects(op.effects || []),
+        blendMode: BLEND_MODES.includes(op.blendMode) ? op.blendMode : 'normal',
+        mask: op.mask ? normMask(op.mask) : null,
+        video: op.video ? { fadeIn: clamp(fin(op.video.fadeIn), 0, 30), fadeOut: clamp(fin(op.video.fadeOut), 0, 30), borderWidth: 0, borderColor: '#ffffff', radius: 0, shadow: 0 } : undefined,
+        keyframes: {},
+        notes: String(op.notes || '').slice(0, 300)
+      };
+      if (op.disabled) clip.disabled = true;
+      timeline.clips.push(clip);
+      return `Camada de Ajuste "${clip.label}" (${clip.id}) adicionada em ${clip.start}s por ${clip.duration}s na faixa ${track.id}`;
+    }
+
+    case 'setAdjustment': {
+      const clip = findClip(timeline, op.clipId, 'camada de ajuste');
+      assertUnlocked(timeline, clip);
+      if (clip.type !== 'adjustment') throw new Error('O clipe selecionado não é uma camada de ajuste');
+      const patch = {};
+      if (op.intensity !== undefined) patch.adjustment = { intensity: op.intensity };
+      if (op.adjustment) patch.adjustment = op.adjustment;
+      if (op.color !== undefined) patch.color = op.color;
+      if (op.effects !== undefined) patch.effects = op.effects;
+      if (op.mask !== undefined) patch.mask = op.mask;
+      if (op.blendMode !== undefined) patch.blendMode = op.blendMode;
+      if (op.disabled !== undefined) patch.disabled = op.disabled;
+      if (op.label !== undefined) patch.label = op.label;
+      if (op.video !== undefined) patch.video = op.video;
+      applyClipPatch(clip, patch);
+      return `Camada de Ajuste "${clip.id}" atualizada`;
     }
 
     case 'updateMarker': {
@@ -1124,6 +1369,80 @@ function executeExtendedOperation(engine, timeline, op) {
         timeline.clips.push(JSON.parse(JSON.stringify(raw)));
       }
       return `${clips.length} clipe(s) restaurado(s), ${remove.size} substituído(s)`;
+    }
+
+    case 'removeTimeRanges': {
+      // Corte por tempo em TODAS as faixas (edição pela transcrição): o que fala e o que se vê no mesmo
+      // instante sai junto e tudo depois anda para trás — a sincronia entre faixas é preservada.
+      // Vídeo e voz são divididos nas bordas e o meio sai; o que acompanha o tempo (trilha, efeitos,
+      // textos, gráficos, imagens) só encolhe; legendas perdem as palavras cortadas.
+      let ranges = (Array.isArray(op.ranges) ? op.ranges : []).slice(0, 2000)
+        .map(r => ({ start: round(fin(r?.start, NaN)), end: round(fin(r?.end, NaN)) }))
+        .filter(r => Number.isFinite(r.start) && Number.isFinite(r.end) && r.end - r.start >= 0.01)
+        .sort((a, b) => a.start - b.start);
+      if (!ranges.length) throw new Error('removeTimeRanges exige "ranges": [{ start, end }] com pelo menos 10 ms');
+      ranges = ranges.reduce((out, r) => { const last = out[out.length - 1]; if (last && r.start <= last.end + 0.005) last.end = Math.max(last.end, r.end); else out.push({ ...r }); return out; }, []);
+      const tracks = new Map(timeline.tracks.map(t => [t.id, t]));
+      const locked = timeline.tracks.filter(t => t.locked && timeline.clips.some(c => c.trackId === t.id && c.start + c.duration > ranges[0].start + 1e-6));
+      if (locked.length) throw new Error(`Faixa bloqueada: ${locked.map(t => t.name || t.id).join(', ')}. Desbloqueie para cortar sem perder a sincronia.`);
+      const eps = 1e-6;
+      const splits = c => {
+        const tr = tracks.get(c.trackId);
+        return Boolean(c.mediaName) && c.mediaKind !== 'image' && !c.freeze && c.type !== 'caption' && c.type !== 'text' && c.type !== 'graphic'
+          && (tr?.type === 'video' || (tr?.type === 'audio' && compositor.audioBus(tr, timeline.settings?.audioDucking) === 'voice'));
+      };
+      const drop = ids => { const set = new Set(ids); timeline.clips = timeline.clips.filter(c => !set.has(c.id) && !(c.linkedTo && set.has(c.linkedTo))); };
+      // âncoras das legendas saem: este corte já ajusta o texto; bindCaptions refaz as âncoras no fim
+      for (const c of timeline.clips) if (c.type === 'caption') delete c.sourceAnchor;
+      const moveT = (t, r) => (t <= r.start ? t : t >= r.end ? t - (r.end - r.start) : r.start);
+      let cut = 0, shrunk = 0, removed = 0, captions = 0;
+      for (const r of [...ranges].reverse()) {
+        const len = r.end - r.start;
+        // 1) divide vídeo e voz nas bordas (o áudio destacado é dividido junto pelo splitClipAt)
+        for (const edge of [r.start, r.end]) {
+          for (const c of [...timeline.clips]) {
+            if (c.linkedTo || !splits(c) || !(c.start < edge - eps && c.start + c.duration > edge + eps)) continue;
+            const second = splitClipAt(timeline, c, edge, uid('clip'));
+            // emenda sem estalo: 12 ms de fade nas bordas do corte
+            if (edge === r.start && c.audio) c.audio = { ...c.audio, fadeOut: Math.max(fin(c.audio.fadeOut), 0.012) };
+            if (edge === r.end && second.audio) second.audio = { ...second.audio, fadeIn: Math.max(fin(second.audio.fadeIn), 0.012) };
+            cut++;
+          }
+        }
+        // 2) o que está dentro do trecho sai; o que atravessa encolhe; legendas perdem palavras
+        const gone = [];
+        for (const c of timeline.clips) {
+          const s = c.start, e = c.start + c.duration;
+          if (e <= r.start + eps || s >= r.end - eps || c.linkedTo) continue;
+          if (s >= r.start - eps && e <= r.end + eps) { gone.push(c.id); continue; }
+          if (c.type === 'caption' && Array.isArray(c.words) && c.words.length) {
+            const ns = moveT(s, r), ne = moveT(e, r);
+            const words = c.words.filter(w => { const mid = s + w.t + w.d / 2; return mid < r.start || mid > r.end; })
+              .map(w => ({ ...w, t: round(Math.max(0, moveT(s + w.t, r) - ns)) }));
+            if (!words.length || ne - ns < 0.05) { gone.push(c.id); continue; }
+            c.start = round(ns); c.duration = round(ne - ns); c.words = words.map(w => ({ ...w, d: round(Math.min(w.d, Math.max(0.04, c.duration - w.t))) }));
+            c.text = words.map(w => w.w).join(' ');
+            captions++;
+            continue;
+          }
+          // trilha, efeitos, textos, imagens: encolhe (a trilha continua do mesmo ponto, sem pulo)
+          const ns = s < r.start ? s : r.start;
+          const nd = round(Math.max(1 / 240, c.duration - (Math.min(e, r.end) - Math.max(s, r.start))));
+          c.start = round(ns); c.duration = nd; // começa no corte: toca do mesmo ponto da origem, na emenda
+          if (c.keyframes) for (const [k, list] of Object.entries(c.keyframes)) { c.keyframes[k] = list.filter(kf => kf.t <= nd + 0.001); if (!c.keyframes[k].length) delete c.keyframes[k]; }
+          shrunk++;
+        }
+        removed += gone.length;
+        drop(gone);
+        // 3) tudo depois do trecho anda para trás
+        for (const c of timeline.clips) if (c.start >= r.end - eps) c.start = round(c.start - len);
+        if (Array.isArray(timeline.markers)) {
+          timeline.markers = timeline.markers.filter(m => !(m.time > r.start + eps && m.time < r.end - eps));
+          for (const m of timeline.markers) if (m.time >= r.end - eps) m.time = round(m.time - len);
+        }
+      }
+      const total = ranges.reduce((n, r) => n + r.end - r.start, 0);
+      return `${ranges.length} trecho(s) removido(s) (${Math.round(total * 100) / 100}s): ${cut} corte(s), ${removed} clipe(s) fora, ${shrunk} encolhido(s), ${captions} legenda(s) ajustada(s)`;
     }
 
     case 'shiftClips': {

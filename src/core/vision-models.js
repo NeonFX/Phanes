@@ -59,7 +59,7 @@ function status() {
 
 function download(url, file, expectedBytes) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'CreativeStudio/1.0' } }, res => {
+    const req = https.get(url, { headers: { 'User-Agent': 'Phanes/1.0' } }, res => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) { res.resume(); return download(res.headers.location, file, expectedBytes).then(resolve, reject); }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode} ao baixar ${path.basename(file)}`)); }
       const out = fs.createWriteStream(file);

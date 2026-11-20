@@ -895,8 +895,8 @@ export function openExportPackageModal(project) {
       const picked = await desktopPickPath({
         mode: 'save',
         title: 'Salvar pacote do projeto',
-        defaultName: `${projectId}.creative-studio.zip`,
-        filters: [['Pacote Creative Studio', ['zip']]]
+        defaultName: `${projectId}.phanes.zip`,
+        filters: [['Pacote Phanes', ['zip']]]
       });
       if (!picked) return;
       outputPath = picked;
@@ -1014,7 +1014,7 @@ export function openExportPackageModal(project) {
             class: 'field',
             value: outputPath,
             disabled: exporting,
-            placeholder: `Pasta de exportações · ${estimate?.defaultFileName || `${projectId}.creative-studio.zip`}`,
+            placeholder: `Pasta de exportações · ${estimate?.defaultFileName || `${projectId}.phanes.zip`}`,
             'aria-label': 'Onde salvar o pacote',
             oninput: e => { outputPath = e.target.value; }
           }),
@@ -1116,8 +1116,8 @@ export function openImportPackageModal({ onImported, openEditor, initialPath = '
     try {
       const picked = await desktopPickPath({
         mode: 'file',
-        title: 'Escolher pacote do Creative Studio',
-        filters: [['Pacote Creative Studio', ['zip']]]
+        title: 'Escolher pacote do Phanes',
+        filters: [['Pacote Phanes', ['zip']]]
       });
       if (!picked) return;
       await inspectZip(picked);
@@ -1218,7 +1218,7 @@ export function openImportPackageModal({ onImported, openEditor, initialPath = '
             type: 'text',
             class: 'field',
             value: packagePath,
-            placeholder: 'Arquivo .zip do Creative Studio',
+            placeholder: 'Arquivo .zip do Phanes',
             'aria-label': 'Arquivo do pacote',
             disabled: inspecting || importing,
             oninput: e => { packagePath = e.target.value; }

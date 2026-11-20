@@ -1,6 +1,6 @@
 # Open Creative Engine
 
-O Creative Studio mantém Tauri, Node, Faster-Whisper, FFmpeg/NVENC, compositor Canvas e a timeline canônica. O agente conectado pelo MCP decide narrativa e estilo; o Core fornece medidas, contratos, execução e evidências. Não há modelo criativo interno nem API paga obrigatória.
+O Phanes mantém Tauri, Node, Faster-Whisper, FFmpeg/NVENC, compositor Canvas e a timeline canônica. O agente conectado pelo MCP decide narrativa e estilo; o Core fornece medidas, contratos, execução e evidências. Não há modelo criativo interno nem API paga obrigatória.
 
 ## Reutilização e catálogo
 

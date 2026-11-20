@@ -83,6 +83,8 @@ async function executeDepthTool(name, args, context = {}) {
     }
     if (!pid) fail('PROJECT_REQUIRED', `retention action=${action} exige projectId`);
     if (action === 'audit') return retention.audit(pid, { format: args.format, targets: args.targets, genre: args.genre, level: args.level });
+    if (action === 'emphasis') return require('../../core/speech-emphasis').emphasis(pid, { from: args.start ?? 0, to: args.end ?? Infinity, limit: args.limit ?? 40, minScore: args.minScore ?? 0.35 });
+    if (action === 'hook') return require('../../core/speech-emphasis').hook(pid, { limit: args.limit ?? 6 });
     if (action === 'reframe') return retention.reframe(pid, { format: args.format, minHold: args.minHold, maxStatic: args.maxStatic, levels: args.levels, point: args.point, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision, client: ctx.clientName || 'retention' });
     if (action === 'visual') return require('../../core/visual-craft').visualCraft.audit(pid, { compositionId: args.compositionId, mediaName: args.mediaName, start: args.start, end: args.end, format: args.format === 'ad' || args.format === 'short' ? 'ad' : args.format ? 'insert' : undefined, targets: args.targets });
   }

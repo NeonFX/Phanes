@@ -1,4 +1,4 @@
-# Creative Studio — Biblioteca unificada, paridade MCP/editor e distribuição (15/11/2026)
+# Phanes — Biblioteca unificada, paridade MCP/editor e distribuição (15/11/2026)
 
 Complementa [CREATIVE_STUDIO_PROFESSIONAL_CAPABILITIES.md](CREATIVE_STUDIO_PROFESSIONAL_CAPABILITIES.md) (§11). Aqui está o contrato da biblioteca, o caminho de cada recurso até o app instalado e o que a interface manual e o agente compartilham.
 
@@ -82,8 +82,8 @@ As interfaces são diferentes; o estado de produto é o mesmo.
 
 | Arquivo | SHA-256 |
 |---|---|
-| `dist/Creative Studio Setup.exe` (342,2 MB) | `86c42cd8888ed53373719b7f9a5e4c0206e0557b44095cfda378e2d9a493abe0` |
-| `build-runtime/Creative Studio.exe` | `229bc648bf53ef6628089f23eceb94ed8373988b576e34b57b40f7d0b3623031` |
+| `dist/Phanes Setup.exe` (342,2 MB) | `86c42cd8888ed53373719b7f9a5e4c0206e0557b44095cfda378e2d9a493abe0` |
+| `build-runtime/Phanes.exe` | `229bc648bf53ef6628089f23eceb94ed8373988b576e34b57b40f7d0b3623031` |
 | `build-runtime/creative-studio-mcp.exe` | `d6fe8833008c718796f1dd3086eda5d8c7c5b292708fd811ae5dc9f9e9a92178` |
 | `build-runtime/creative-studio-sandbox.exe` | `d59a915b18b5138dfafb7bc296b89f4c6603bc4d14e8a5ec6648d5f6db088d43` |
 | `sound-packs/catalog.json` | `239cf92b220cf7273e1fb3067aada2bc64e4b280b0a29e9ef162ff0383f5ea64` |
@@ -104,7 +104,7 @@ As interfaces são diferentes; o estado de produto é o mesmo.
   - render, revisão, inserção e exportação/importação de pacote.
 - `npm run desktop:verify -- --static-only` **6/6**.
 
-**Na janela real do app** (`build-runtime/Creative Studio.exe`, os mesmos binários e runtime embutidos no instalador):
+**Na janela real do app** (`build-runtime/Phanes.exe`, os mesmos binários e runtime embutidos no instalador):
 - Isolamento:
   - dados em `.qa/desktop-iso/run-*/appdata`, perfil WebView2 próprio;
   - nenhuma instalação, projeto ou atalho do usuário tocado.

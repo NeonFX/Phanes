@@ -1,6 +1,11 @@
-﻿; Creative Studio Desktop — Windows Installer (NSIS 3 / MUI2)
-; Outputs: dist\Creative Studio Setup.exe
+﻿; Phanes (antes Creative Studio) — Windows Installer (NSIS 3 / MUI2)
+; Outputs: dist\Phanes Setup.exe
 ; Este arquivo é UTF-8 com BOM (necessário para os textos acentuados).
+;
+; Renomeação: a chave de desinstalação, a pasta de dados (%LOCALAPPDATA%\CreativeStudio) e os
+; binários MCP/sandbox mantêm os nomes antigos — atualizar sobre uma instalação existente cai
+; na mesma pasta (InstallDirRegKey) e as configurações MCP dos clientes continuam válidas.
+; A seção principal remove o executável, o desinstalador e os atalhos com o nome antigo.
 ;
 ; Identidade visual: páginas de boas-vindas/conclusão e cabeçalho escuros com dourado,
 ; bitmaps próprios em scripts\installer-assets (gerados por generate.py) e páginas
@@ -18,8 +23,11 @@ ManifestDPIAware true
   !define RUNTIME_SOURCE "..\build-runtime"
 !endif
 
-!define PRODUCT_NAME "Creative Studio"
-!define PRODUCT_PUBLISHER "Creative Studio"
+!define PRODUCT_NAME "Phanes"
+!define PRODUCT_PUBLISHER "Phanes"
+!define PRODUCT_EXE "Phanes.exe"
+!define UNINSTALL_EXE "Uninstall Phanes.exe"
+!define LEGACY_NAME "Creative Studio"
 !define PRODUCT_TAGLINE "Edição de vídeo profissional e produção por agentes"
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CreativeStudio"
 !define WEBVIEW2_CLIENT_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -40,11 +48,11 @@ ManifestDPIAware true
 Name "${PRODUCT_NAME}"
 !ifdef PREVIEW_ONLY
   ; Build de pré-visualização: mesmas telas, sem empacotar o runtime (apenas para revisar o visual).
-  OutFile "..\dist\Creative Studio Setup (preview).exe"
+  OutFile "..\dist\Phanes Setup (preview).exe"
 !else
-  OutFile "..\dist\Creative Studio Setup.exe"
+  OutFile "..\dist\Phanes Setup.exe"
 !endif
-InstallDir "$LOCALAPPDATA\Programs\Creative Studio"
+InstallDir "$LOCALAPPDATA\Programs\Phanes"
 InstallDirRegKey HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 ShowInstDetails hide
@@ -87,7 +95,7 @@ VIAddVersionKey "LegalCopyright" "© ${PRODUCT_PUBLISHER}"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "O ${PRODUCT_NAME} será instalado na pasta abaixo. Para usar outro local, clique em Procurar."
 !define MUI_FINISHPAGE_TITLE "${PRODUCT_NAME} está pronto"
 !define MUI_FINISHPAGE_TEXT "A instalação foi concluída. Os atalhos foram criados no Menu Iniciar e na Área de Trabalho.$\r$\n$\r$\nNa primeira execução, o aplicativo guia você pela configuração de pastas, transcrição e integração MCP."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\Creative Studio.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Abrir o ${PRODUCT_NAME} agora"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -195,7 +203,7 @@ Function EnsureWebView2
 
   DetailPrint "Microsoft Edge WebView2 Runtime não encontrado; tentando instalador oficial..."
   ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_ICONINFORMATION "O Microsoft Edge WebView2 Runtime é necessário para a interface do Creative Studio.$\r$\n$\r$\nDeseja baixar e instalar o WebView2 Runtime agora?" IDYES download_wv2
+    MessageBox MB_YESNO|MB_ICONINFORMATION "O Microsoft Edge WebView2 Runtime é necessário para a interface do ${PRODUCT_NAME}.$\r$\n$\r$\nDeseja baixar e instalar o WebView2 Runtime agora?" IDYES download_wv2
     DetailPrint "Instalação do WebView2 ignorada pelo usuário."
     Return
   ${EndIf}
@@ -217,19 +225,25 @@ download_wv2:
   ${EndIf}
 FunctionEnd
 
-Function StopRunningInstances
-  nsExec::Exec 'cmd /C tasklist /FI "IMAGENAME eq Creative Studio.exe" /NH | find /I "Creative Studio.exe"'
+!macro STOP_APP IMAGE
+  nsExec::Exec 'cmd /C tasklist /FI "IMAGENAME eq ${IMAGE}" /NH | find /I "${IMAGE}"'
   Pop $0
   ${If} $0 == 0
     ${IfNot} ${Silent}
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "O ${PRODUCT_NAME} está aberto no momento.$\r$\nClique em OK para fechar o aplicativo e continuar a instalação." IDOK +2
       Abort
     ${EndIf}
-    DetailPrint "Fechando o Creative Studio em execução..."
-    nsExec::Exec 'taskkill /F /T /IM "Creative Studio.exe"'
+    DetailPrint "Fechando o ${PRODUCT_NAME} em execução..."
+    nsExec::Exec 'taskkill /F /T /IM "${IMAGE}"'
     Pop $1
     Sleep 800
   ${EndIf}
+!macroend
+
+Function StopRunningInstances
+  !insertmacro STOP_APP "${PRODUCT_EXE}"
+  ; versões anteriores ao nome Phanes
+  !insertmacro STOP_APP "${LEGACY_NAME}.exe"
 
   nsExec::Exec 'cmd /C tasklist /FI "IMAGENAME eq creative-studio-mcp.exe" /NH | find /I "creative-studio-mcp.exe"'
   Pop $0
@@ -259,7 +273,7 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-Section "Creative Studio Desktop" SecMain
+Section "Phanes" SecMain
   SectionIn RO
 
   ${If} $QaInstall != "1"
@@ -274,7 +288,10 @@ Section "Creative Studio Desktop" SecMain
   ${EndIf}
 
   SetOutPath "$INSTDIR"
-  File "${RUNTIME_SOURCE}\Creative Studio.exe"
+  ; executável e desinstalador do nome anterior (atualização sobre Creative Studio)
+  Delete "$INSTDIR\${LEGACY_NAME}.exe"
+  Delete "$INSTDIR\Uninstall ${LEGACY_NAME}.exe"
+  File "${RUNTIME_SOURCE}\${PRODUCT_EXE}"
   File "${RUNTIME_SOURCE}\creative-studio-mcp.exe"
   File "${RUNTIME_SOURCE}\creative-studio-sandbox.exe"
 
@@ -284,7 +301,7 @@ Section "Creative Studio Desktop" SecMain
   File /r "${RUNTIME_SOURCE}\runtime\*.*"
 !endif
 
-  WriteUninstaller "$INSTDIR\Uninstall Creative Studio.exe"
+  WriteUninstaller "$INSTDIR\${UNINSTALL_EXE}"
 
   ${If} $QaInstall == "1"
     FileOpen $0 "$INSTDIR\qa-install.marker" w
@@ -295,10 +312,15 @@ Section "Creative Studio Desktop" SecMain
 
   ; Shortcuts (current user)
   SetShellVarContext current
-  CreateDirectory "$SMPROGRAMS\Creative Studio"
-  CreateShortcut "$SMPROGRAMS\Creative Studio\Creative Studio.lnk" "$INSTDIR\Creative Studio.exe" "" "$INSTDIR\Creative Studio.exe" 0
-  CreateShortcut "$SMPROGRAMS\Creative Studio\Desinstalar Creative Studio.lnk" "$INSTDIR\Uninstall Creative Studio.exe" "" "$INSTDIR\Uninstall Creative Studio.exe" 0
-  CreateShortcut "$DESKTOP\Creative Studio.lnk" "$INSTDIR\Creative Studio.exe" "" "$INSTDIR\Creative Studio.exe" 0
+  ; atalhos do nome anterior
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\${LEGACY_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\Desinstalar ${LEGACY_NAME}.lnk"
+  RMDir "$SMPROGRAMS\${LEGACY_NAME}"
+  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
+  CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
+  CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\${PRODUCT_EXE}" "" "$INSTDIR\${PRODUCT_EXE}" 0
+  CreateShortcut "$SMPROGRAMS\${PRODUCT_NAME}\Desinstalar ${PRODUCT_NAME}.lnk" "$INSTDIR\${UNINSTALL_EXE}" "" "$INSTDIR\${UNINSTALL_EXE}" 0
+  CreateShortcut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${PRODUCT_EXE}" "" "$INSTDIR\${PRODUCT_EXE}" 0
 
   ; Add/Remove Programs (HKCU per-user)
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -306,9 +328,9 @@ Section "Creative Studio Desktop" SecMain
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "UninstallString" '"$INSTDIR\Uninstall Creative Studio.exe"'
-  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall Creative Studio.exe" /S'
-  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$INSTDIR\Creative Studio.exe,0"
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "UninstallString" '"$INSTDIR\${UNINSTALL_EXE}"'
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\${UNINSTALL_EXE}" /S'
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$INSTDIR\${PRODUCT_EXE},0"
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "EstimatedSize" $0
@@ -328,25 +350,33 @@ Section "Uninstall"
     Goto uninstall_payload
   ${EndIf}
 
-  nsExec::Exec 'taskkill /F /T /IM "Creative Studio.exe"'
+  nsExec::Exec 'taskkill /F /T /IM "${PRODUCT_EXE}"'
+  Pop $0
+  nsExec::Exec 'taskkill /F /T /IM "${LEGACY_NAME}.exe"'
   Pop $0
   nsExec::Exec 'taskkill /F /T /IM "creative-studio-mcp.exe"'
   Pop $0
   Sleep 500
 
-  ; Remove shortcuts
-  Delete "$SMPROGRAMS\Creative Studio\Creative Studio.lnk"
-  Delete "$SMPROGRAMS\Creative Studio\Desinstalar Creative Studio.lnk"
-  RMDir "$SMPROGRAMS\Creative Studio"
-  Delete "$DESKTOP\Creative Studio.lnk"
+  ; Remove shortcuts (nome atual e anterior)
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\Desinstalar ${PRODUCT_NAME}.lnk"
+  RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
+  Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\${LEGACY_NAME}.lnk"
+  Delete "$SMPROGRAMS\${LEGACY_NAME}\Desinstalar ${LEGACY_NAME}.lnk"
+  RMDir "$SMPROGRAMS\${LEGACY_NAME}"
+  Delete "$DESKTOP\${LEGACY_NAME}.lnk"
 
   ; Remove installed binaries & runtime
   uninstall_payload:
   RMDir /r "$INSTDIR\runtime"
-  Delete "$INSTDIR\Creative Studio.exe"
+  Delete "$INSTDIR\${PRODUCT_EXE}"
+  Delete "$INSTDIR\${LEGACY_NAME}.exe"
   Delete "$INSTDIR\creative-studio-mcp.exe"
   Delete "$INSTDIR\creative-studio-sandbox.exe"
-  Delete "$INSTDIR\Uninstall Creative Studio.exe"
+  Delete "$INSTDIR\${UNINSTALL_EXE}"
+  Delete "$INSTDIR\Uninstall ${LEGACY_NAME}.exe"
   Delete "$INSTDIR\qa-install.marker"
   RMDir "$INSTDIR"
 

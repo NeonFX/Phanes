@@ -6,10 +6,12 @@ const DEFAULT_SCOPES = ['read', 'edit', 'render', 'capture', 'publish'];
 
 const TOOL_REQUIRED_SCOPE = {
   ...require('./schemas/creative').CREATIVE_TOOL_SCOPES,
+  ...require('./schemas/visual').VISUAL_TOOL_SCOPES,
   ...require('./schemas/depth').DEPTH_TOOL_SCOPES,
   ...require('./schemas/voice').VOICE_TOOL_SCOPES,
   ...require('./schemas/organizer').ORGANIZER_TOOL_SCOPES,
   ...require('./schemas/publishing').PUBLISHING_TOOL_SCOPES,
+  ...require('./schemas/finishing').FINISHING_TOOL_SCOPES,
   ...require('./schemas/workflow').WORKFLOW_TOOL_SCOPES,
   ...require('./schemas/direction').DIRECTION_TOOL_SCOPES,
   ...require('./schemas/editor').EDITOR_TOOL_SCOPES,

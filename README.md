@@ -1,10 +1,12 @@
-# Creative Studio — Plataforma Profissional de Produção Audiovisual MCP-First
+# Phanes — Plataforma Profissional de Produção Audiovisual MCP-First
+
+> Antes chamado **Creative Studio**. A pasta de dados (`%LOCALAPPDATA%\CreativeStudio`), as variáveis `CREATIVE_STUDIO_*`, o lançador `creative-studio-mcp.exe`, os URIs `studio://` e o formato de pacote continuam com os nomes antigos, para que instalações, projetos e configurações MCP existentes sigam funcionando. A chave sugerida nas configurações MCP passou a ser `phanes`.
 
 Plataforma local de criação, edição multicamadas, motion graphics 2D/3D, mixagem de áudio, QA técnico e gerenciamento audiovisual com um **Servidor MCP Universal nativo (`stdio` e `Streamable HTTP`)**.
 
-O **Creative Studio** funciona para produções gerais de YouTube, documentários, tutoriais técnicos, trailers cinematográficos, reels/shorts, e traz a organização do criador (quadro kanban com calendário e roteiros com corte pelo roteiro) no mesmo programa.
+O **Phanes** funciona para produções gerais de YouTube, documentários, tutoriais técnicos, trailers cinematográficos, reels/shorts, e traz a organização do criador (quadro kanban com calendário e roteiros com corte pelo roteiro) no mesmo programa.
 
-> **Arquitetura MCP-First (Independente de Provedor de IA):** O Creative Studio **não** executa `codex`, `claude` ou LLMs internos. Em vez disso, expõe todas as suas capacidades audiovisuais pelo protocolo oficial **Model Context Protocol (`@modelcontextprotocol/sdk`)**, permitindo que qualquer agente ou cliente MCP externo (Claude Desktop, Codex, Cursor, Antigravity/Gemini ou clientes MCP customizados) inspecione mídias, transcreva e detecte cenas/silêncios, edite a timeline multicamadas, gere composições 2D/3D, aplique ducking de áudio, renderize MP4 e execute QA técnico.
+> **Arquitetura MCP-First (Independente de Provedor de IA):** O Phanes **não** executa `codex`, `claude` ou LLMs internos. Em vez disso, expõe todas as suas capacidades audiovisuais pelo protocolo oficial **Model Context Protocol (`@modelcontextprotocol/sdk`)**, permitindo que qualquer agente ou cliente MCP externo (Claude Desktop, Codex, Cursor, Antigravity/Gemini ou clientes MCP customizados) inspecione mídias, transcreva e detecte cenas/silêncios, edite a timeline multicamadas, gere composições 2D/3D, aplique ducking de áudio, renderize MP4 e execute QA técnico.
 
 ---
 
@@ -44,7 +46,7 @@ node src/mcp/stdio.js
 
 ## Aplicativo Desktop (Windows x64)
 
-O **Creative Studio Desktop** empacota a interface em shell nativo **Tauri 2 + Rust** (`Creative Studio.exe`) com um runtime 100% autocontido (Node.js, FFmpeg/FFprobe, Python 3.12 relocável + Faster-Whisper e `@napi-rs/canvas`), sem exigir instalações globais para o usuário final.
+O **Phanes** empacota a interface em shell nativo **Tauri 2 + Rust** (`Phanes.exe`) com um runtime 100% autocontido (Node.js, FFmpeg/FFprobe, Python 3.12 relocável + Faster-Whisper e `@napi-rs/canvas`), sem exigir instalações globais para o usuário final.
 
 - **Dados do usuário e projetos:** armazenados por padrão em `%LOCALAPPDATA%\CreativeStudio` (`config/`, `workspace/`, `models/whisper/`, `logs/`), preservados mesmo após atualização ou desinstalação.
 - **Lançador MCP nativo (`stdio`):** `creative-studio-mcp.exe` (subsystem console headless, sem janela gráfica) pronto para Claude Desktop, Codex e Cursor.
@@ -56,7 +58,7 @@ O **Creative Studio Desktop** empacota a interface em shell nativo **Tauri 2 + R
 # Prepara runtime autocontido em build-runtime/runtime/
 npm run desktop:stage
 
-# Compila binários Rust/Tauri + gera dist/Creative Studio Setup.exe (NSIS)
+# Compila binários Rust/Tauri + gera dist/Phanes Setup.exe (NSIS)
 npm run desktop:installer
 
 # Executa verificação E2E em diretório limpo com PATH mínimo do Windows
@@ -72,7 +74,7 @@ Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão
 
 ## Arquitetura em 4 Camadas Independentes
 
-1. **`Creative Studio Core` (`src/core/`)**
+1. **`Phanes Core` (`src/core/`)**
    - Persistência atômica multi-processo (`workspace/db/studio-state.json` no modo repositório ou `%LOCALAPPDATA%\CreativeStudio` no modo Desktop, usando `atomicWriteFileSync`/`atomicWriteJsonSync` com `.bak`) com sincronização automática entre processos `stdio` e `HTTP` e limpeza automática no startup de jobs órfãos (`running`/`queued` marcados como `'interrupted'`).
    - Múltiplos workspaces e projetos.
    - **Organização (`organizer.js`, `script-takes.js`)**: quadro kanban com prazos e agenda, roteiros em pastas com histórico de versões e o casamento roteiro × gravação (tomadas, falas que faltam, corte bruto).
@@ -87,20 +89,20 @@ Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão
    - **Inteligência de Mídia (`media-intelligence-service.js`)**: análise assíncrona com cache por arquivo e índice persistente de segmentos (cenas, fala, pausas, eventos de áudio e vídeo), com anotações feitas pelo agente.
    - **Produção por Agente (`creative-plan-service.js`, `production-service.js`)**: plano criativo persistente, validado contra o material real e aplicado à timeline em uma transação; estado de produção consultável/retomável e **limite de ciclos de revisão (`maxReviewCycles`) imposto no servidor** (`REVIEW_CYCLE_LIMIT_REACHED`, HTTP `409`).
 
-2. **`Creative Studio Web` (`web/editor/`, `frontend/editor/`)**
+2. **`Phanes Web` (`web/editor/`, `frontend/editor/`)**
    - Uma interface só, servida em `/editor` (a raiz `/` redireciona para ela): **Projetos**, **Quadro**, **Roteiros**, **Publicação**, **Agente**, **Modelos**, **Armazenamento** e **Sistema**, mais o editor de cada projeto. Módulos ES em `web/editor/js/` e ilhas React compiladas de `frontend/editor/` para `web/editor/app/` (`npm run ui:build`).
    - **Organização (`organizer.js`)**: quadro kanban com visão de **Calendário**, e roteiros de texto em pastas com briefing, histórico de versões e teleprompter. Tudo gravado pelo programa em `organizer/` no armazenamento local — sem dados de exemplo no código — e exposto aos agentes pelo MCP (`kanban_board`, `script_documents`). Veja [Organização: Quadro, Calendário e Roteiros](#organização-quadro-calendário-e-roteiros).
    - **Estação de Edição NLE (`Editor NLE & MCP`)**: ações rápidas de projeto (Novo, Fixar/Desafixar, Renomear `PATCH /api/projects/:id`, Duplicar, Arquivar e Excluir com backup), cabeçalho de diagnóstico completo (`FFmpeg`, `NVENC`, filtros `drawtext`/`subtitles`, `Faster-Whisper`, `HyperFrames` e transportes MCP `HTTP`/`stdio`), biblioteca de mídia com upload e análise com 1 clique, monitor de vídeo sincronizado, inspetor e **Timeline Multicamadas interativa**.
    - **Editor de Vídeo Dedicado (`/editor`)**: Gerenciador de Projetos com fixados, busca, ordenação, miniaturas e badges de integridade, modais de histórico/snapshots, reconexão de mídias ausentes, importação/exportação `.zip` e gerenciamento de armazenamento; no canvas/timeline, edição direta de vértices de máscara poligonal, curva de speed ramp interativa arrastável, copiar/colar keyframes (`Ctrl+Alt+C`/`Ctrl+Alt+V`), zoom do canvas, aba Motion 2D/3D na biblioteca, autosave com flush automático, sincronização em conflito de revisão (`409`) e restauração de snapshots no inspetor.
-   - **Painel de Conexões & Operações MCP**: exibe os snippets prontos para conectar qualquer cliente MCP (`stdio` e `Streamable HTTP`), catálogo das 149 tools, histórico de auditoria em tempo real e aprovações humanas pendentes.
+   - **Painel de Conexões & Operações MCP**: exibe os snippets prontos para conectar qualquer cliente MCP (`stdio` e `Streamable HTTP`), catálogo das 153 tools, histórico de auditoria em tempo real e aprovações humanas pendentes.
 
-3. **`Creative Studio MCP Server` (`src/mcp/`)**
+3. **`Phanes MCP Server` (`src/mcp/`)**
    - Implementado com `@modelcontextprotocol/sdk`:
-     - **149 Tools** (Workspaces/Projetos, Organização do usuário (quadro e roteiros), Portabilidade/Snapshots/Integridade, Mídia/Inteligência/Relink, Armazenamento, Plano Criativo/Produção, Timeline/Revisões, Motion 2D/3D, Áudio/Mixagem, Render/Revisão e Publicação).
+     - **153 Tools** (Workspaces/Projetos, Organização do usuário (quadro e roteiros), Portabilidade/Snapshots/Integridade, Mídia/Inteligência/Relink, Armazenamento, Plano Criativo/Produção, Timeline/Revisões, Motion 2D/3D, Áudio/Mixagem, Render/Revisão, Publicação e Acabamento).
      - **Resources (`studio://...`)** para leitura direta de projetos, timelines, revisões, relatórios de QA e capacidades.
      - **Prompts MCP reutilizáveis** (`autonomous-video-production`, `youtube-narrative-edit`, `cinematic-trailer-cut`, `contextual-selection-edit`).
 
-4. **`Creative Studio Integrations` (`src/integrations/`)**
+4. **`Phanes Integrations` (`src/integrations/`)**
    - Adaptadores desacoplados para `FFmpeg`/`FFprobe`, `HyperFrames`, OpenTimelineIO (`otio-adapter.js`) e pacotes de publicação (`publish-adapter.js`).
 
 ---
@@ -173,6 +175,31 @@ Limite honesto: essa trava vale para o MCP. A API HTTP local (`/api/publishing`)
 
 ---
 
+## Acabamento: áudio, edição pelo texto, miniaturas, cortes verticais e exportação
+
+Quatro ferramentas MCP (`audio_treatment`, `transcript_edit`, `thumbnail_studio`, `vertical_cuts`) e as telas que as usam. A interface chama as mesmas ferramentas por `POST /api/finishing`, então o que um agente faz aparece na tela. Tudo é local, e nada é publicado sem aprovação. Os detalhes, as medidas e os limites estão em [docs/CREATIVE_STUDIO_FINISHING.md](docs/CREATIVE_STUDIO_FINISHING.md).
+
+- **Tratamento de áudio** (Inspetor › **Tratamento**). Primeiro, a medida da gravação: fundo, fala, margem, zumbido e saturação. Depois vem a **Limpeza**: redução de ruído pelo perfil medido, fundo entre frases, zumbido 50/60 Hz, estalos e saturação. Por fim, a **Voz**: Auto, Natural, Podcast, Locução, Celular e ajuste fino. O ajuste vale para a gravação inteira ou só para o clipe, e **A/B** compara com o original. A limpeza vira um arquivo derivado em cache, alinhado amostra a amostra, que o preview e a exportação tocam igual. Ela não remove reverberação.
+- **Edição pelo texto** (Biblioteca › **Transcrição**). O texto é o que a timeline toca. Selecione palavras e aperte `Delete`: o corte vale para todas as faixas, com ripple e as bordas ajustadas à fala, e um `Ctrl+Z` desfaz. Hesitações ficam marcadas e saem num clique, e a busca anda pelo texto.
+- **Miniaturas** (**Publicar** › Miniatura › **Criar**). O agente, ou o próprio diálogo, compõe 2–3 candidatas 1280×720 com quadros do vídeo e o kit gráfico do projeto, em layouts distintos: lado a lado, quadro cheio e recorte. A pessoa escolhe no diálogo. `frames` devolve uma folha de contato para o agente olhar antes de escolher os tempos.
+- **Cortes verticais** (Editor › **Cortes**, ou menu do projeto › **Cortes verticais…**). O diálogo propõe trechos que fecham sozinhos, com gancho e pontuação declarada; os curtos, médios e longos ficam em abas. Cada corte vira um projeto 9:16 com a mídia por hardlink e a câmera que segue o rosto em keyframes suaves, com detector a 4 amostras/s. O corte ganha legendas verticais e um cartão com data no **Calendário**, e a série continua depois do último corte agendado.
+- **Exportação mais rápida.** Exportações com trabalho suficiente se dividem em até 3 trechos paralelos, em processos próprios. O áudio sai à parte e tudo é juntado sem recodificar. Se o caminho paralelo falhar, a exportação refaz em sequência. Num corte vertical, o FFmpeg recorta só a janela da mídia que aparece na tela e já a entrega no tamanho final, e o compositor a copia sem reamostrar. Num Ryzen 5 5600X com NVENC, um corte 9:16 de 31,7 s caiu de 39,9 s para 18,1 s em sequência e de 22,7 s para 15–17 s em trechos; um 16:9 1080p de 30 s caiu de 17,0 s para 14,1 s. Exportações curtas continuam em sequência. `CREATIVE_STUDIO_EXPORT_WORKERS=1` desliga a divisão e `CREATIVE_STUDIO_EXPORT_REGION=0`, a janela.
+
+Verificação: `npm run finishing:verify` (48 verificações, em armazenamento temporário). A interface foi conferida no executável em perfil isolado.
+
+## Onda 1: keyframes, cor, estabilização, fala, gancho, A/B e receitas
+
+- **Keyframes profissionais** (Inspetor › Keyframes e Movimento; MCP `timeline_set_motion`): editor de curva com famílias, spring, steps e Bézier com antecipação; motion blur por obturador; caminho suave por x/y com orientação.
+- **Cor** (Inspetor › **Look**; MCP `color_grade`): LUT `.cube` com intensidade, looks iniciais originais, importar o seu e igualar a cor a outro clipe — igual no preview (WebGL) e na exportação.
+- **Estabilização** (Inspetor › **Estabilização**; MCP `stabilize`): mede a tremida, gera o derivado vid.stab (tripé ou suave) e o preview passa a tocá-lo.
+- **Ênfase e gancho** (MCP `retention` `emphasis`/`hook`): onde a fala pesa, para decidir punch-ins, e quais frases abrem o vídeo frio, com o histórico das aberturas publicadas.
+- **Teste A/B** (**Publicar** › Teste A/B; MCP `publishing` `variants`/`test-*`): até 3 versões de título + miniatura para o "Testar e comparar" do YouTube; a vencedora vira preferência editorial proposta.
+- **Receitas** (barra superior › **Receitas**; MCP `recipes`): os passos de um projeto viram receita reaproveitável em outro.
+
+Detalhes e o que ainda não foi verificado: [docs/PHANES_WAVE1.md](docs/PHANES_WAVE1.md).
+
+---
+
 ## Gerenciador de Projetos, Portabilidade e Recuperação
 
 ### Gerenciador de Projetos
@@ -231,7 +258,7 @@ Toda limpeza passa por prévia obrigatória (`previewStorageCleanup` / `dryRun: 
 
 ## Produção autônoma por agente MCP
 
-Um cliente MCP externo pode levar gravações brutas até um vídeo exportado: analisar, planejar, montar a timeline, revisar (com teto de ciclos imposto pelo servidor via `REVIEW_CYCLE_LIMIT_REACHED`) e exportar. Na inicialização do servidor, jobs de render órfãos de execuções anteriores são marcados automaticamente como `interrupted` para retomada limpa. O Creative Studio fornece dados, ferramentas e execução; as decisões editoriais ficam no cliente. Não há modelo de IA interno nem execução de CLIs de agentes.
+Um cliente MCP externo pode levar gravações brutas até um vídeo exportado: analisar, planejar, montar a timeline, revisar (com teto de ciclos imposto pelo servidor via `REVIEW_CYCLE_LIMIT_REACHED`) e exportar. Na inicialização do servidor, jobs de render órfãos de execuções anteriores são marcados automaticamente como `interrupted` para retomada limpa. O Phanes fornece dados, ferramentas e execução; as decisões editoriais ficam no cliente. Não há modelo de IA interno nem execução de CLIs de agentes.
 
 O fluxo, as tools, o prompt de referência, o que está pronto e as limitações estão em [docs/AGENT_VIDEO_PRODUCTION.md](docs/AGENT_VIDEO_PRODUCTION.md).
 
@@ -254,6 +281,8 @@ O comando `npm run acceptance` roda o aceite (`scripts/agent-production-acceptan
 
 - [Build, Runtime Autocontido e Instalador Desktop](docs/DESKTOP_INSTALL_AND_BUILD.md)
 - [Produção de vídeo por agente MCP](docs/AGENT_VIDEO_PRODUCTION.md)
+- [Acabamento: áudio, edição pelo texto, miniaturas, cortes verticais e exportação](docs/CREATIVE_STUDIO_FINISHING.md)
+- [Onda 1: keyframes, cor, estabilização, fala, gancho, A/B e receitas](docs/PHANES_WAVE1.md)
 - [Editor de Vídeo — recursos, arquitetura e limitações](EDITOR_DE_VIDEO.md)
 - [Instruções de Uso e Conexão de Clientes MCP](file:///e:/Vscode/Creative-Studio/INSTRUCOES.md)
 - [Arquitetura Detalhada e Contratos MCP](file:///e:/Vscode/Creative-Studio/ARQUITETURA_E_PROXIMOS_PASSOS.md)

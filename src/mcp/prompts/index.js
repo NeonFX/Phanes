@@ -9,7 +9,7 @@ const AUTONOMOUS_PRODUCTION_PROMPT = (pid, brief, cycles, style) => `${DIRECTOR_
 Projeto: "${pid}". Instrução: ${brief}${style ? `
 Estilo pedido: ${style}` : ''}
 
-Você está conectado ao Creative Studio por MCP. O Creative Studio mede, guarda, renderiza e valida; as decisões editoriais são suas.
+Você está conectado ao Phanes por MCP. O Phanes mede, guarda, renderiza e valida; as decisões editoriais são suas.
 
 Regras
 - Só use mídias, segmentos, palavras e timecodes que as ferramentas devolveram. Nunca invente arquivos, sons ou tempos (sons vêm de sound_library_list).
@@ -63,7 +63,7 @@ const PROMPT_DEFINITIONS = [
     name: 'tier-s-production',
     description: 'Produção no padrão Tier S (nível das referências profissionais, sem copiá-las): mensagem, estrutura, sistema visual, composições com beats, sound design obrigatório (trilha, SFX por beat, riser/drop-out), mixagem, auditoria e entrega.',
     arguments: [
-      { name: 'projectId', description: 'ID do projeto no Creative Studio', required: true },
+      { name: 'projectId', description: 'ID do projeto no Phanes', required: true },
       { name: 'creativeBrief', description: 'Objetivo, público, mensagem e duração', required: false },
       { name: 'format', description: 'ad | short | motion | explainer | youtube (padrão ad)', required: false }
     ]
@@ -72,7 +72,7 @@ const PROMPT_DEFINITIONS = [
     name: 'autonomous-video-production',
     description: 'Diretor de IA: das gravações brutas e uma instrução ao MP4 final — análise progressiva, direção com perfil de estilo, plano, montagem/visual/áudio em passagens, revisão com evidências e exportação, tudo por ferramentas MCP.',
     arguments: [
-      { name: 'projectId', description: 'ID do projeto no Creative Studio', required: true },
+      { name: 'projectId', description: 'ID do projeto no Phanes', required: true },
       { name: 'creativeBrief', description: 'Objetivo, público, formato e duração desejados', required: false },
       { name: 'maxReviewCycles', description: 'Limite de ciclos de revisão (padrão 2)', required: false },
       { name: 'styleProfile', description: 'Perfil de estilo (youtube-dynamic, explainer-premium, documentary-cinematic, shorts-vertical ou próprio)', required: false }
@@ -80,9 +80,9 @@ const PROMPT_DEFINITIONS = [
   },
   {
     name: 'youtube-narrative-edit',
-    description: 'Fluxo completo para editar um vídeo narrativo de YouTube (5–15 min) usando as ferramentas MCP do Creative Studio.',
+    description: 'Fluxo completo para editar um vídeo narrativo de YouTube (5–15 min) usando as ferramentas MCP do Phanes.',
     arguments: [
-      { name: 'projectId', description: 'ID do projeto no Creative Studio', required: true },
+      { name: 'projectId', description: 'ID do projeto no Phanes', required: true },
       { name: 'creativeBrief', description: 'Instrução criativa do usuário', required: false }
     ]
   },
@@ -90,7 +90,7 @@ const PROMPT_DEFINITIONS = [
     name: 'cinematic-trailer-cut',
     description: 'Fluxo para construir um trailer cinematográfico de 30–60s sincronizado com batidas musicais e motion graphics 3D.',
     arguments: [
-      { name: 'projectId', description: 'ID do projeto no Creative Studio', required: true },
+      { name: 'projectId', description: 'ID do projeto no Phanes', required: true },
       { name: 'targetDuration', description: 'Duração desejada em segundos (ex.: 45)', required: false }
     ]
   },
@@ -108,23 +108,23 @@ function getPromptByName(name, args = {}) {
   const pid = args.projectId || '<projectId>';
   if (name === 'tier-s-production') {
     const format = ['ad', 'short', 'motion', 'explainer', 'youtube'].includes(args.format) ? args.format : 'ad';
-    return { description: 'Produção no padrão Tier S via Creative Studio MCP', messages: [{ role: 'user', content: { type: 'text', text: TIER_S_PROMPT(pid, args.creativeBrief || 'Peça clara, com ritmo, visual coeso e som profissional.', format) } }] };
+    return { description: 'Produção no padrão Tier S via Phanes MCP', messages: [{ role: 'user', content: { type: 'text', text: TIER_S_PROMPT(pid, args.creativeBrief || 'Peça clara, com ritmo, visual coeso e som profissional.', format) } }] };
   }
   if (name === 'autonomous-video-production') {
     return {
-      description: 'Produção autônoma de vídeo via Creative Studio MCP',
+      description: 'Produção autônoma de vídeo via Phanes MCP',
       messages: [{ role: 'user', content: { type: 'text', text: AUTONOMOUS_PRODUCTION_PROMPT(pid, args.creativeBrief || 'Vídeo claro e bem ritmado com o melhor do material disponível.', Number(args.maxReviewCycles) > 0 ? Number(args.maxReviewCycles) : 2, args.styleProfile) } }]
     };
   }
   if (name === 'youtube-narrative-edit') {
     return {
-      description: 'Edição narrativa completa via Creative Studio MCP',
+      description: 'Edição narrativa completa via Phanes MCP',
       messages: [
         {
           role: 'user',
           content: {
             type: 'text',
-            text: `Você está conectado ao Creative Studio MCP. Edite o projeto "${pid}".\nBriefing: ${args.creativeBrief || 'Narrativa envolvente, cortes sem silêncio, inserts que explicam (não decoram), texto na tela só onde ajudar, trilha e efeitos profissionais.'}\n\nLeia studio://guide/tier-s. Etapas:\n1. production_get_status; media_analyze_project; media_get_overview; speech_find_edit_candidates (hesitações, retomadas).\n2. editorial_director analyze → plan (blocos de argumento; cena narrativa só onde a fala precisa) ou creative_plan_create/validate/apply. Corte pausas e repetições (rough-cut).\n3. Inserts originais: creative_composition (code ou library) / creative_world para cenas contínuas, sincronizadas com a fala; render final, sheet, review, attach. Declare os beats sonoros (action=events).\n4. Texto: editorial_preferences antes de colocar fala na tela.\n5. Som: sound_design apply mode=explainer (apresentador limpo, inserts densos, trilha music=auto, riser e drop-out nos momentos) → audio_balance preset=youtube → sound_design audit = ready.\n6. render_preview com range nos inserts para ver e ouvir; qa_analyze_project; render_export; qa_analyze_export.`
+            text: `Você está conectado ao Phanes MCP. Edite o projeto "${pid}".\nBriefing: ${args.creativeBrief || 'Narrativa envolvente, cortes sem silêncio, inserts que explicam (não decoram), texto na tela só onde ajudar, trilha e efeitos profissionais.'}\n\nLeia studio://guide/tier-s. Etapas:\n1. production_get_status; media_analyze_project; media_get_overview; speech_find_edit_candidates (hesitações, retomadas).\n2. editorial_director analyze → plan (blocos de argumento; cena narrativa só onde a fala precisa) ou creative_plan_create/validate/apply. Corte pausas e repetições (rough-cut).\n3. Inserts originais: creative_composition (code ou library) / creative_world para cenas contínuas, sincronizadas com a fala; render final, sheet, review, attach. Declare os beats sonoros (action=events).\n4. Texto: editorial_preferences antes de colocar fala na tela.\n5. Som: sound_design apply mode=explainer (apresentador limpo, inserts densos, trilha music=auto, riser e drop-out nos momentos) → audio_balance preset=youtube → sound_design audit = ready.\n6. render_preview com range nos inserts para ver e ouvir; qa_analyze_project; render_export; qa_analyze_export.`
           }
         }
       ]
@@ -133,13 +133,13 @@ function getPromptByName(name, args = {}) {
 
   if (name === 'cinematic-trailer-cut') {
     return {
-      description: 'Produção de trailer cinematográfico via Creative Studio MCP',
+      description: 'Produção de trailer cinematográfico via Phanes MCP',
       messages: [
         {
           role: 'user',
           content: {
             type: 'text',
-            text: `Produza um trailer cinematográfico de ${args.targetDuration || 45}s no projeto "${pid}" usando o Creative Studio MCP (leia studio://guide/tier-s):\n1. media_analyze_project / media_detect_scenes para os planos; se houver trilha, audio_detect_beats (addMarkersToTimeline=true).\n2. Progressão de tensão (impacto inicial → escalada → clímax → assinatura) com timeline_apply_operations, cortes nos marcadores de batida.\n3. Títulos e endcard originais com creative_composition (code; render final, review, attach) e beats sonoros declarados (action=events: build antes do clímax, hit no título).\n4. sound_design apply mode=cinematic (riser → impacto, drop-out antes do título, cama bed-cinematic se não houver trilha) → audio_balance preset=cinematic → sound_design audit = ready.\n5. render_export e qa_analyze_export.`
+            text: `Produza um trailer cinematográfico de ${args.targetDuration || 45}s no projeto "${pid}" usando o Phanes MCP (leia studio://guide/tier-s):\n1. media_analyze_project / media_detect_scenes para os planos; se houver trilha, audio_detect_beats (addMarkersToTimeline=true).\n2. Progressão de tensão (impacto inicial → escalada → clímax → assinatura) com timeline_apply_operations, cortes nos marcadores de batida.\n3. Títulos e endcard originais com creative_composition (code; render final, review, attach) e beats sonoros declarados (action=events: build antes do clímax, hit no título).\n4. sound_design apply mode=cinematic (riser → impacto, drop-out antes do título, cama bed-cinematic se não houver trilha) → audio_balance preset=cinematic → sound_design audit = ready.\n5. render_export e qa_analyze_export.`
           }
         }
       ]

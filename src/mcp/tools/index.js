@@ -43,15 +43,20 @@ function describeResult(result) {
 /** Ponto de entrada das tools MCP: autoriza, executa e registra a operação recebida no projeto. */
 async function executeMcpTool(toolName, args = {}, context = {}) {
   const started = Date.now();
+  const scopeOf = () => { try { return require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./finishing').finishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./visual').visualActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read'; } catch { return 'read'; } };
+  const readOnly = !args || typeof args.projectId !== 'string' ? true : scopeOf() === 'read';
   const log = (ok, extra) => {
     if (!args || typeof args.projectId !== 'string') return;
     try {
       productionService.logActivity(args.projectId, {
         client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: toolName, ok,
-        readOnly: (require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read') === 'read' || undefined, ms: Date.now() - started, ...extra
+        readOnly: readOnly || undefined, ms: Date.now() - started, ...extra
       });
     } catch {}
   };
+  // diário das receitas: o que mudou o projeto, com os clipes referenciados já traduzidos em seletores
+  let journalPre = null;
+  if (!readOnly) { try { journalPre = require('../../core/recipes').before(args.projectId, toolName, args); } catch {} }
   // IDs de clipes antes de uma mutação: a resposta compacta informa o que foi criado/removido
   const mutating = toolName !== 'timeline_get' && args && typeof args.projectId === 'string' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(toolName);
   let beforeIds = null;
@@ -75,6 +80,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     const ignored = known && args && typeof args === 'object' ? Object.keys(args).filter(k => !Object.hasOwn(known, k)) : [];
     if (ignored.length && result && typeof result === 'object' && !Array.isArray(result) && !result.ignoredArguments) result.ignoredArguments = ignored;
     log(true, { revision: result?.revision && typeof result.revision === 'string' ? result.revision : undefined, summary: describeResult(result) });
+    if (journalPre && !result?.dryRun) { try { require('../../core/recipes').record(journalPre, result && typeof result === 'object' ? { ...result, note: result.note || describeResult(result) } : result); } catch {} }
     return result;
   } catch (err) {
     log(false, { error: String(err.message || err).slice(0, 300) });
@@ -123,6 +129,8 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   if (organizerResult !== undefined) return organizerResult;
   const publishingResult = await require('./publishing').executePublishingTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (publishingResult !== undefined) return publishingResult;
+  const finishingResult = await require('./finishing').executeFinishingTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (finishingResult !== undefined) return finishingResult;
   const voiceResult = await require('./voice').executeVoiceTool(toolName, args, context);
   if (voiceResult !== undefined) return voiceResult;
   const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });
@@ -138,6 +146,9 @@ async function runMcpTool(toolName, args = {}, context = {}) {
 
   const creative = await require('./creative').executeCreativeTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (creative !== undefined) return creative;
+
+  const visual = await require('./visual').executeVisualTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (visual !== undefined) return visual;
 
   const produced = await executeProductionTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (produced !== undefined) return produced;

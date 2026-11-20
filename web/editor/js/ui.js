@@ -37,6 +37,7 @@ export function openModal({ title, body, footer, onClose, width }) {
   const close = () => {
     if (closed) return;
     closed = true;
+    document.removeEventListener('keydown', lostFocusEsc, true);
     shade.remove();
     onClose?.();
     if (opener?.isConnected && !document.querySelector('.shade')) { try { opener.focus({ preventScroll: true }); } catch {} }
@@ -58,6 +59,15 @@ export function openModal({ title, body, footer, onClose, width }) {
   });
   // foco que escapa (clique fora com o ponteiro numa área não modal) volta para o diálogo
   shade.addEventListener('focusout', e => { if (!closed && e.relatedTarget && !shade.contains(e.relatedTarget) && !e.relatedTarget.closest?.('[role=dialog], [data-cs-modal], .menu, [data-radix-popper-content-wrapper]') && shade === [...document.querySelectorAll('.shade')].pop()) modal.focus(); });
+  // diálogo que se redesenha (ex.: Publicar) pode derrubar o foco no body: Esc ainda fecha o diálogo de cima
+  function lostFocusEsc(e) {
+    if (e.key !== 'Escape' || e.defaultPrevented || closed) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && a !== document.documentElement) return;
+    if (shade !== [...document.querySelectorAll('.shade')].pop() || document.querySelector('.menu, .pn-pop, [data-radix-popper-content-wrapper]')) return;
+    e.preventDefault(); close();
+  }
+  document.addEventListener('keydown', lostFocusEsc, true); // antes de quem fecha menus: um Esc fecha só o menu
   document.body.append(shade);
   // primeiro campo/controle do corpo; senão o próprio diálogo (o botão Fechar não é um bom foco inicial)
   queueMicrotask(() => {

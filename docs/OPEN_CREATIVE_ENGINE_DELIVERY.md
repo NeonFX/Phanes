@@ -7,12 +7,12 @@ Foi implementada e demonstrada uma camada aberta de composição integrada ao ed
 Na pasta `dist/creative-engine-demo/`:
 
 - `Recursos-naturais.mp4`: export final de 70,083 s, 1280×720, 24 fps, H.264 NVENC + AAC estéreo 48 kHz. Revisão canônica `revision-6`, job `job-e4e9800604cf`.
-- `Recursos-naturais-projeto.zip`: projeto completo, 53 clips, três composições, mídias e fontes. Exportou sem mídias ausentes (35 arquivos; tamanho exato no manifest.json da entrega). Importar como novo projeto pelo gerenciador de projetos do Creative Studio.
+- `Recursos-naturais-projeto.zip`: projeto completo, 53 clips, três composições, mídias e fontes. Exportou sem mídias ausentes (35 arquivos; tamanho exato no manifest.json da entrega). Importar como novo projeto pelo gerenciador de projetos do Phanes.
 - `Recursos-naturais.otio`: export opcional da revisão final; interoperabilidade de mídia/intervalos/lanes/gaps/speed, com metadados e avisos para recursos que outros editores não entendem. O ZIP nativo é a entrega de editabilidade integral.
 - `frames.png`: seis frames decodificados do MP4 final, incluindo card, cena 3D e lower third.
 - `evidence/`: chamadas MCP reais, revisões, plano, proveniência, medições de paridade/áudio, verificações técnicas e preservação do original. Caminhos absolutos nos logs registram a máquina da demonstração; não são dependências necessárias para abrir o ZIP.
 
-Instalador atualizado: `dist/Creative Studio Setup.exe`. O supervisor de recursos acompanha o desktop/MCP. Nenhuma gravação do usuário ou ambiente OTIO de QA foi incorporado ao instalador.
+Instalador atualizado: `dist/Phanes Setup.exe`. O supervisor de recursos acompanha o desktop/MCP. Nenhuma gravação do usuário ou ambiente OTIO de QA foi incorporado ao instalador.
 
 Conferência final: 20 hashes do manifesto do runtime foram verificados e os fontes atuais conferem com os arquivos empacotados. Instalador: 347.119.515 bytes, SHA-256 `6a94f45a6c8f5e681d2ea8531053476553428c598954933f4f1a3233e334e55a`. Também foi renderizado um frame aos 20 s de uma cópia isolada da timeline antiga de 52 clips/139,993 s; o conteúdo anterior foi preservado, incluindo suas legendas existentes. Isso verifica compatibilidade técnica nesse ponto, sem afirmar revisão integral do projeto antigo.
 

@@ -370,7 +370,7 @@ async function detect(req) {
   // Com tiles=true cada instante também é analisado em 9 recortes sobrepostos (metade do quadro), mapeados de volta.
   const tiles = [[0, 0, 1, 1]];
   if (req.tiles) for (const ty of [0, .25, .5]) for (const tx of [0, .25, .5]) tiles.push([tx, ty, .5, .5]);
-  const jobs = req.times.flatMap((t, ti) => tiles.map((tile, k) => ({ t, ti, tile, k })));
+  const jobs = (req.times || []).flatMap((t, ti) => tiles.map((tile, k) => ({ t, ti, tile, k })));
   const decode = (t, W, H) => new Promise(resolve => {
     const p = spawn(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-ss', t.toFixed(3), '-i', req.source, '-frames:v', '1', '-vf', `scale=${W}:${H}:flags=bilinear`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const c = []; p.stdout.on('data', d => c.push(d)); p.on('close', () => { const b = Buffer.concat(c); resolve(b.length >= W * H * 4 ? b.subarray(0, W * H * 4) : null); });
@@ -392,6 +392,36 @@ async function detect(req) {
     }
     return out;
   };
+  // range { start, end, fps }: amostras contínuas (reenquadramento) num ÚNICO FFmpeg sequencial, em vez de uma
+  // busca por instante — num trecho de 30 s a 4 amostras/s são 120 processos a menos.
+  // ranges [{ start, end }] + fps: vários trechos lidos em sequência na mesma página (um navegador só).
+  if ((req.range || req.ranges) && !req.tiles) {
+    const fps = Math.max(0.5, Math.min(12, Number(req.fps || req.range?.fps) || 4));
+    let left = 4000;
+    const plan = [];
+    for (const r of req.ranges || [req.range]) {
+      const n = Math.min(left, Math.max(1, Math.floor((r.end - r.start) * fps + 1e-6)));
+      if (n <= 0) break;
+      left -= n;
+      plan.push({ start: r.start, end: r.end, n, times: Array.from({ length: n }, (_, i) => +(r.start + i / fps).toFixed(3)) });
+    }
+    const total = plan.reduce((s, r) => s + r.n, 0);
+    let ri = 0, got = 0, reader = null;
+    const next = async () => {
+      while (ri < plan.length) {
+        const r = plan[ri];
+        if (got >= r.n) { reader?.close(); reader = null; ri++; got = 0; continue; }
+        if (!reader) reader = new RawReader(req.ffmpegPath, decodeArgs({ ...req, start: r.start, end: r.end, fps }, w, h, 'rgba'), w * h * 4);
+        got++;
+        return reader.read(); // null se o arquivo acabou antes: vira amostra vazia
+      }
+      return null;
+    };
+    try {
+      const { result } = await runPage(req, { task: 'detect', w, h, count: total }, next, () => {});
+      return { ok: true, times: plan.flatMap(r => r.times), faces: result, fps, seconds: (Date.now() - t0) / 1000 };
+    } finally { reader?.close(); }
+  }
   const provider = async i => { if (!cache.has(i)) cache.set(i, await grab(i)); const b = cache.get(i); cache.delete(i); return b; };
   const { result } = await runPage(req, { task: 'detect', w, h, count: jobs.length }, provider, () => {});
   if (!req.tiles) return { ok: true, times: req.times, faces: result, seconds: (Date.now() - t0) / 1000 };

@@ -6,6 +6,8 @@
 const P = { type: 'string', description: 'ID do projeto' };
 const REV = { type: 'string', description: 'Revisão base esperada (controle de concorrência otimista)' };
 const CLIP = { type: 'string', description: 'ID do clipe na timeline' };
+// curva do trecho que COMEÇA neste keyframe (src/core/motion.js); o mesmo vocabulário vale em applyKeyframes (e) e nas rampas
+const EASING = { type: 'string', description: 'Curva até o próximo keyframe: linear | hold | ease | <sine|quad|cubic|quart|quint|expo|circ|back|elastic|bounce>-<in|out|in-out> | back-out(1.7) overshoot | spring(0.3) mola (quique 0–0.8) | cubic-bezier(x1,y1,x2,y2) alças livres (y fora de 0–1 = antecipação/overshoot) | steps(n). Aliases: ease-in, ease-out, overshoot, anticipate, snap, smooth, spring.' };
 const def = (name, description, properties, required = []) => ({
   name,
   description,
@@ -38,7 +40,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline.', {
     clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, expectedRevision: REV
   }, ['clipId', 'edge', 'to']),
-  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {brightness,contrast,saturation,temperature,exposure de -100 a 100}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
+  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {enabled,lookId,exposure,brightness,contrast,temperature,tint,saturation,vibrance,highlights,shadows,whites,blacks,gamma,lift,gammaWheel,gain,lut}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
     clipId: CLIP, properties: { type: 'object' }, expectedRevision: REV
   }, ['clipId', 'properties']),
   def('timeline_set_volume', 'Define volume, mudo, fades e balanço de áudio de um clipe.', {
@@ -49,7 +51,7 @@ const EDITOR_TOOL_DEFINITIONS = [
     clipId: CLIP, speed: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'speed']),
   def('timeline_set_speed_ramp', 'Aplica rampa de velocidade por curva: pontos {t: 0..1 (posição no clipe), speed}. points=null remove a rampa. Clipes com rampa são exportados sem o áudio original.', {
-    clipId: CLIP, points: { type: ['array', 'null'], items: { type: 'object', properties: { t: { type: 'number' }, speed: { type: 'number' } } } }, expectedRevision: REV
+    clipId: CLIP, points: { type: ['array', 'null'], items: { type: 'object', properties: { t: { type: 'number' }, speed: { type: 'number' }, e: { type: 'string', description: 'Curva até o próximo ponto (mesmo vocabulário de easing; curvas com overshoot viram ease)' } } } }, expectedRevision: REV
   }, ['clipId']),
   def('timeline_freeze_frame', 'Insere um quadro congelado do clipe de vídeo no instante "at" da timeline.', {
     clipId: CLIP, at: { type: 'number' }, duration: { type: 'number' }, expectedRevision: REV
@@ -59,22 +61,25 @@ const EDITOR_TOOL_DEFINITIONS = [
     clipId: CLIP, transitionType: { type: 'string', enum: TRANSITIONS }, duration: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'transitionType']),
   def('timeline_set_keyframe', 'Cria ou atualiza um keyframe de uma propriedade animável no instante "time" (segundos a partir do início do clipe).', {
-    clipId: CLIP, property: { type: 'string', enum: KF_PROPS }, time: { type: 'number' }, value: { type: 'number' },
-    easing: { type: 'string', enum: ['linear', 'ease', 'hold'] }, expectedRevision: REV
+    clipId: CLIP, property: { type: 'string', description: 'Propriedade animável (x, y, scale, rotation, opacity, volume, mask.*, depth, tiltX, tiltY, adjustment.intensity, color.*, fx.<id>.*, camera.*, depth.*)' }, time: { type: 'number' }, value: { type: 'number' },
+    easing: EASING, expectedRevision: REV
   }, ['clipId', 'property', 'time', 'value']),
   def('timeline_remove_keyframe', 'Remove um keyframe (por índice ou instante). Sem índice/instante, limpa todos os keyframes da propriedade.', {
-    clipId: CLIP, property: { type: 'string', enum: KF_PROPS }, index: { type: 'number' }, time: { type: 'number' }, expectedRevision: REV
+    clipId: CLIP, property: { type: 'string', description: 'Propriedade animável (x, y, scale, rotation, opacity, volume, mask.*, depth, tiltX, tiltY, adjustment.intensity, color.*, fx.<id>.*, camera.*, depth.*)' }, index: { type: 'number' }, time: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'property']),
-  def('timeline_apply_keyframes', 'Aplica listas completas de keyframes: { propriedade: [{ t, v, e }] }. replace=true substitui todos os keyframes do clipe.', {
+  def('timeline_apply_keyframes', 'Aplica listas completas de keyframes: { propriedade: [{ t, v, e }] } (e = curva até o próximo keyframe, vocabulário de timeline_set_keyframe.easing). replace=true substitui todos os keyframes do clipe.', {
     clipId: CLIP, keyframes: { type: 'object' }, replace: { type: 'boolean' }, expectedRevision: REV
   }, ['clipId', 'keyframes']),
+  def('timeline_set_motion', 'Qualidade do movimento de uma camada (vídeo, imagem, texto ou gráfico), igual no preview e na exportação. motionBlur {shutter: graus 15–720 (180 = cinema), samples 2–32}: desfoque de movimento pelo obturador, só onde a camada anda (posição, escala, giro, trajetória, transições); true liga com o padrão, null desliga. motionPath {mode: smooth|linear, tension -1..1, orient, orientOffset}: com keyframes de x e y nos MESMOS instantes, a posição passa pelos pontos numa curva suave (arco) e a curva de cada keyframe dita o ritmo; orient gira a camada na direção do movimento; null volta à reta.', {
+    clipId: CLIP, motionBlur: { type: ['object', 'boolean', 'null'] }, motionPath: { type: ['object', 'null'] }, expectedRevision: REV
+  }, ['clipId']),
   def('timeline_set_mask', 'Define a máscara de um clipe: type rect|rounded|ellipse|polygon, x,y,w,h (frações da camada, centro em 0), rotation, feather, invert, points (polígono, -0.5..0.5). mask=null remove.', {
     clipId: CLIP, mask: { type: ['object', 'null'] }, expectedRevision: REV
   }, ['clipId']),
   def('timeline_set_chroma_key', 'Chroma key: color (#rrggbb), tolerance, softness e spill (0-100). chromaKey=null remove.', {
     clipId: CLIP, chromaKey: { type: ['object', 'null'] }, expectedRevision: REV
   }, ['clipId']),
-  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: blur|grayscale|sepia|invert|hue|vignette, amount 0-100}].', {
+  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: blur|grayscale|sepia|invert|hue|vignette|film-grain|halation|bloom|chromatic-aberration|vignette-pro|light-leak|motion-blur|lens-distortion|vhs-crt, amount 0-100, enabled, params, preset}].', {
     clipId: CLIP, blendMode: { type: 'string' }, opacity: { type: 'number' }, effects: { type: 'array', items: { type: 'object' } }, expectedRevision: REV
   }, ['clipId']),
   def('timeline_group_clips', 'Agrupa clipes (movem e são selecionados juntos) ou desagrupa com ungroup=true.', {

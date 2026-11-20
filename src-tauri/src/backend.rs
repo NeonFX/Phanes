@@ -496,7 +496,7 @@ fn start_backend_with_job(
 ) -> Result<BackendHandle, String> {
     let storage_root = paths.resolve_storage_root();
 
-    // Optional safe reuse of an already-healthy Creative Studio backend sharing the same storage root
+    // Optional safe reuse of an already-healthy Phanes backend sharing the same storage root
     if allow_reuse {
         if let Some(ep) = paths.read_runtime_endpoint() {
             if (PORT_MIN..=PORT_MAX).contains(&ep.port) {

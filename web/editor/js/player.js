@@ -1,13 +1,17 @@
 // Player: preview em tempo real composto com o MESMO compositor da exportação.
 // Nenhum MP4 é renderizado para pré-visualizar: vídeos/áudios tocam em elementos de mídia
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
-import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
+import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
+import { cleanSource, audioBypassed } from './clean-audio.js';
+import { lutFrame, setLutReadyHandler } from './lut-gl.js';
+import { stabSource } from './stabilize.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 const pool = new Map(); // clipId -> { el, mediaName, node, srcGain, fxInput, denoisedEl, denoisedNode, denoisedGain, gain, pan, lastUsed, freezeSnap }
 const images = new Map(); // mediaName -> HTMLImageElement
+const lutCache = new Map(); // lutId -> ParsedLut | 'loading' | 'error'
 let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, playBtn, zoomSel;
 let dirty = true;
 let boxes = [];
@@ -20,17 +24,68 @@ let monitorMuted = false;
 let clock = { wall: 0, at: 0 };
 let pickMode = null; // { type: 'color'|'region', cb, hint }
 let panX = 0, panY = 0;
+let colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
+let scopeSampleCanvas = null;
+let scopeSampleCtx = null;
+let qualityStatus;
+let playbackScale = 1;
+let frameCost = 0;
+let playbackSamples = 0;
+let resizePreview = false;
 const scratch = {};
 
+function fetchLutAsync(id) {
+  if (!state.projectId || !id || lutCache.has(id)) return;
+  const pid = state.projectId;
+  lutCache.set(id, 'loading');
+  resolveApiOrigin()
+    .then(() => fetch(apiUrl(`/projects/${encodeURIComponent(pid)}/luts/${encodeURIComponent(id)}/cube`), { cache: 'no-store' }))
+    .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); })
+    .then(text => {
+      if (state.projectId !== pid) return;
+      const cp = window.CSColorPipeline;
+      if (cp) {
+        lutCache.set(id, cp.parseCube(text, { name: id }));
+        if (lutCache.size > 24) {
+          const oldest = [...lutCache].find(([key, value]) => key !== id && value !== 'loading');
+          if (oldest) lutCache.delete(oldest[0]);
+        }
+        requestRender();
+      }
+    })
+    .catch(() => { if (state.projectId === pid) { lutCache.set(id, 'error'); requestRender(); } });
+}
+
 const env = {
-  width: 2, height: 2, maxKeySize: 640, smoothing: 'medium',
+  width: 2, height: 2, maxKeySize: 640, smoothing: 'medium', interactive: false,
+  qualityReport: { reduced: false },
+  bypassColorClipId: null, compareSplitClipId: null, compareSplitX: 0.5,
   createCanvas: (w, h2) => { const c = document.createElement('canvas'); c.width = w; c.height = h2; return c; },
   scratch: name => {
     let c = scratch[name];
-    if (!c || c.width !== env.width || c.height !== env.height) { c = scratch[name] = env.createCanvas(env.width, env.height); }
+    if (!c || c.width !== env.width || c.height !== env.height) {
+      c = scratch[name] = env.createCanvas(env.width, env.height);
+      if (name === 'iso' || name === 'adjWork') {
+        try { c.getContext('2d', { willReadFrequently: true }); } catch {}
+      }
+    }
     return c;
   },
-  getFrame: clip => {
+  getLut: id => {
+    if (!id) return null;
+    const cp = window.CSColorPipeline;
+    if (String(id).startsWith('builtin:')) return cp ? cp.getBuiltInLut(id) : null;
+    const v = lutCache.get(id);
+    if (v && v !== 'loading' && v !== 'error') return v;
+    if (!v) fetchLutAsync(id);
+    return null;
+  },
+  // LUT de cor (color.lut) entra aqui, no quadro de origem, como no decodificador da exportação
+  getFrame: clip => env.bypassColorClipId === clip.id ? rawFrame(clip) : lutFrame(clip, rawFrame(clip)),
+  getDims: clip => (clip.mediaWidth && clip.mediaHeight ? { width: clip.mediaWidth, height: clip.mediaHeight } : null)
+};
+
+function rawFrame(clip) {
     if (!clip.mediaName) return null;
     if (IMAGE_RE.test(clip.mediaName)) {
       const img = getImage(clip.mediaName);
@@ -42,9 +97,8 @@ const env = {
     }
     const el = entry?.el;
     return el && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
-  },
-  getDims: clip => (clip.mediaWidth && clip.mediaHeight ? { width: clip.mediaWidth, height: clip.mediaHeight } : null)
-};
+}
+setLutReadyHandler(() => requestRender());
 
 function getImage(name) {
   let img = images.get(name);
@@ -230,24 +284,26 @@ function syncDenoisedSource(entry, wantSrc) {
   else entry.denoisedTimer = setTimeout(apply, 250);
 }
 
-function ensureElement(clip) {
-  let entry = pool.get(clip.id);
-  if (entry && entry.mediaName !== clip.mediaName) { disposeEntry(clip.id); entry = null; }
+/** Elemento de mídia do clipe. `src` troca a origem (áudio limpo): vira um <audio> com chave própria. */
+function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
+  let entry = pool.get(key);
+  const want = src || vsrc || null; // src = áudio limpo (vira <audio>); vsrc = vídeo estabilizado
+  if (entry && (entry.mediaName !== clip.mediaName || (entry.srcOverride || null) !== want)) { disposeEntry(key); entry = null; }
   if (!entry) {
-    const isAudio = clip.type === 'audio';
+    const isAudio = clip.type === 'audio' || Boolean(src);
     const el = document.createElement(isAudio ? 'audio' : 'video');
     el.preload = 'auto';
     el.playsInline = true;
-    el.src = mediaUrl(clip.mediaName, !isAudio);
+    el.src = src || vsrc || mediaUrl(clip.mediaName, !isAudio);
     el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
     el.addEventListener('loadeddata', requestRender);
     el.addEventListener('canplay', requestRender);
     entry = {
-      el, mediaName: clip.mediaName, node: null, srcGain: null, fxInput: null,
+      el, mediaName: clip.mediaName, srcOverride: want, node: null, srcGain: null, fxInput: null,
       denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
       gain: null, pan: null, lastUsed: 0, seeking: false, denoisedSeeking: false, pendingSeek: null, freezeSnap: null
     };
-    pool.set(clip.id, entry);
+    pool.set(key, entry);
     connectAudio(entry);
   }
   entry.lastUsed = performance.now();
@@ -330,7 +386,7 @@ function syncMedia(t) {
   const tl = state.timeline;
   if (!tl) return;
   const needed = new Map();
-  for (const L of C.collectLayers(tl, t)) {
+  for (const L of C.collectDecodeLayers(tl, t)) {
     const c = L.clip;
     if (!c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     needed.set(c.id, { clip: c, lt: L.localT, gain: 0, tail: L.tail });
@@ -347,15 +403,28 @@ function syncMedia(t) {
     const ahead = c.start - t;
     if (ahead > 0 && ahead < 1.5) needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
   }
+  // áudio limpo pronto: o som sai do arquivo derivado (mesmas amostras, mesmo início); a imagem continua no vídeo
+  for (const [id, n] of [...needed]) {
+    const url = cleanSource(n.clip);
+    if (!url) continue;
+    needed.set(`${id}~clean`, { ...n, clean: url });
+    if (n.clip.type === 'audio') needed.delete(id); else n.gain = 0;
+  }
 
   const clampRate = (v, a, b) => Math.max(a, Math.min(b, v));
+  const bypass = audioBypassed();
   for (const [id, n] of needed) {
-    const entry = ensureElement(n.clip);
+    // vídeo estabilizado pronto: a imagem (e o som, se não houver áudio limpo) vem do derivado, que começa em `offset`
+    const stab = n.clean ? null : stabSource(n.clip);
+    const entry = ensureElement(n.clip, id, n.clean || null, stab?.url || null);
     const el = entry.el;
+    const off = stab ? stab.offset : 0;
     el.preservesPitch = n.clip.audio?.preservePitch !== false;
     // nunca busca além do último quadro (a cauda de uma transição segura o quadro final)
-    const maxT = (n.clip.mediaDuration || mediaByName(n.clip.mediaName)?.duration || Infinity) - 0.05;
-    const desired = Math.max(0, Math.min(C.sourceTime(n.clip, n.lt), maxT));
+    let maxT = (n.clip.mediaDuration || mediaByName(n.clip.mediaName)?.duration || Infinity) - 0.05;
+    if (stab) maxT = Math.min(maxT, stab.end - 0.05);
+    const desired = Math.max(0, Math.min(C.sourceTime(n.clip, n.lt), maxT) - off);
+    const inP = n.clip.inPoint - off;
     const spd = C.instantSpeed?.(n.clip, n.lt)
       ?? (n.clip.speedRamp
         ? C.speedAt(n.clip, n.clip.duration ? n.lt / n.clip.duration : 0)
@@ -365,8 +434,8 @@ function syncMedia(t) {
       && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
       && spd >= 0.25 && spd <= 4;
     routeEntry(entry, busOf(trackById(n.clip.trackId)));
-    const bypassed = isVoiceBypassed(n.clip);
-    const wantDenoisedSrc = denoisedAudioSrc(n.clip);
+    const bypassed = bypass || isVoiceBypassed(n.clip);
+    const wantDenoisedSrc = n.clean || cleanSource(n.clip) ? null : denoisedAudioSrc(n.clip);
     syncDenoisedSource(entry, wantDenoisedSrc);
     applyVoiceChain(entry, bypassed ? null : n.clip.audio?.voice);
     const denoisedReady = Boolean(
@@ -378,17 +447,17 @@ function syncMedia(t) {
     setGain(entry, state.playing && allowAudio ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
-      if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - n.clip.inPoint) < 0.08) {
+      if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
         const fc = env.createCanvas(el.videoWidth, el.videoHeight);
         fc.getContext('2d').drawImage(el, 0, 0, el.videoWidth, el.videoHeight);
         entry.freezeSnap = { inPoint: n.clip.inPoint, canvas: fc, width: el.videoWidth, height: el.videoHeight };
       }
       if (!state.playing || n.preroll || !entry.freezeSnap) {
         if (!el.paused) el.pause();
-        seek(entry, Math.max(0, Math.min(n.clip.inPoint, maxT)));
+        seek(entry, Math.max(0, Math.min(n.clip.inPoint, maxT) - off));
         syncAudioElement(entry.denoisedEl, false, Math.max(0, Math.min(n.clip.inPoint, maxT)), rate, n.clip.audio?.loop);
       } else {
-        const audioDesired = Math.max(0, Math.min(n.clip.inPoint + n.lt * rate, maxT));
+        const audioDesired = Math.max(0, Math.min(n.clip.inPoint + n.lt * rate, maxT) - off);
         if (el.playbackRate !== rate) el.playbackRate = rate;
         if (el.paused) {
           if (Math.abs(el.currentTime - audioDesired) > 0.06) { try { el.currentTime = audioDesired; } catch {} }
@@ -399,13 +468,13 @@ function syncMedia(t) {
         }
         if (entry.denoisedEl) {
           entry.denoisedEl.preservesPitch = el.preservesPitch;
-          syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, audioDesired), rate, n.clip.audio?.loop);
+          syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, audioDesired) + off, rate, n.clip.audio?.loop);
         }
       }
     } else if (!state.playing || n.preroll || n.clip.freeze) {
       if (!el.paused) el.pause();
       seek(entry, desired);
-      syncAudioElement(entry.denoisedEl, false, desired, rate, n.clip.audio?.loop);
+      syncAudioElement(entry.denoisedEl, false, desired + off, rate, n.clip.audio?.loop);
     } else {
       if (el.playbackRate !== rate) el.playbackRate = rate;
       if (el.paused) {
@@ -417,7 +486,7 @@ function syncMedia(t) {
       }
       if (entry.denoisedEl) {
         entry.denoisedEl.preservesPitch = el.preservesPitch;
-        syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, desired), rate, n.clip.audio?.loop);
+        syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, desired) + off, rate, n.clip.audio?.loop);
       }
     }
   }
@@ -427,7 +496,7 @@ function syncMedia(t) {
     if (!entry.el.paused) entry.el.pause();
     if (entry.denoisedEl && !entry.denoisedEl.paused) entry.denoisedEl.pause();
     setGain(entry, 0, 0);
-    if (!clipById(id) || (pool.size > 10 && now - entry.lastUsed > 8000)) disposeEntry(id);
+    if (!clipById(String(id).split('~')[0]) || (pool.size > 10 && now - entry.lastUsed > 8000)) disposeEntry(id);
   }
   updateMasterLimiter();
   updateDucking();
@@ -461,10 +530,37 @@ function tick() {
     dirty = true;
   }
   if (!dirty) return;
+  if (resizePreview) { resizePreview = false; layoutStage(); }
   dirty = false;
   syncMedia(state.playhead);
+  env.interactive = Boolean(state.busy || (state.playing && state.quality !== 'high'));
+  env.qualityReport = { reduced: false };
+  env.bypassColorClipId = colorCompare.mode === 'bypass' ? colorCompare.clipId : null;
+  env.compareSplitClipId = colorCompare.mode === 'split' ? colorCompare.clipId : null;
+  env.compareSplitX = colorCompare.splitX;
+  const begin = performance.now();
+  // desfoque de movimento: poucas amostras tocando (mantém a fluidez), todas no quadro parado (igual à exportação)
+  env.motionBlurSamples = state.playing ? (state.quality === 'low' ? 4 : 8) : 32;
   boxes = C.renderFrame(ctx, tl, state.playhead, env);
+  if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
+    frameCost += performance.now() - begin;
+    if (++playbackSamples === 6) {
+      const budget = 800 * frameDur();
+      if (frameCost / playbackSamples > budget) {
+        const factor = Math.sqrt(budget / (frameCost / playbackSamples));
+        playbackScale = Math.max(0.45, Math.floor(playbackScale * factor * 20) / 20);
+        resizePreview = true;
+      }
+      frameCost = 0;
+      playbackSamples = 0;
+    }
+  }
+  if (state.playing && state.quality === 'auto' && playbackScale < 1) env.qualityReport.reduced = true;
+  const missing = env.qualityReport.lutPending && [...lutCache.values()].includes('error');
+  const status = missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
+  if (qualityStatus.textContent !== status) qualityStatus.textContent = status;
   drawOverlay();
+  emit('rendered');
   if (tcEl) tcEl.innerHTML = `<b>${fmtTime(state.playhead, fps())}</b> / ${fmtTime(tl.duration, fps())}`;
 }
 
@@ -547,9 +643,11 @@ function layoutStage() {
   const q = { auto: Math.min(1.5, window.devicePixelRatio || 1), high: Math.max(1, window.devicePixelRatio || 1), medium: 0.6, low: 0.35 }[state.quality] || 1;
   let cw = Math.round(w * q);
   if (state.quality === 'auto' && cw > (z !== 'fit' && z > 1 ? tl.settings.width : 1280)) cw = z !== 'fit' && z > 1 ? tl.settings.width : 1280;
+  if (state.quality === 'auto' && state.playing) cw = Math.round(cw * playbackScale);
   cw = Math.max(160, Math.min(cw, tl.settings.width));
-  canvas.width = cw;
-  canvas.height = Math.round(cw / ratio);
+  if (canvas.width !== cw) canvas.width = cw;
+  const ch = Math.round(cw / ratio);
+  if (canvas.height !== ch) canvas.height = ch;
   env.width = canvas.width;
   env.height = canvas.height;
   env.smoothing = state.quality === 'low' ? 'low' : 'medium';
@@ -570,6 +668,7 @@ function toProject(ev) {
 function hitTest(pt) {
   for (let i = boxes.length - 1; i >= 0; i--) {
     const b = boxes[i];
+    if (b.isAdjustment && !state.selection.has(b.clipId)) continue;
     const track = trackById(b.trackId);
     if (track?.locked) continue;
     const a = (-b.rotation * Math.PI) / 180;
@@ -1050,6 +1149,43 @@ export function regionToClip(region, clip) {
 
 export const visibleBoxes = () => boxes;
 
+export function setColorCompare(next = {}) {
+  colorCompare = {
+    clipId: next.clipId ?? colorCompare.clipId ?? null,
+    mode: ['off', 'bypass', 'split'].includes(next.mode) ? next.mode : 'off',
+    splitX: Number.isFinite(+next.splitX) ? Math.max(0.05, Math.min(0.95, +next.splitX)) : 0.5
+  };
+  requestRender();
+}
+
+export function getColorCompare() {
+  return { ...colorCompare };
+}
+
+export function samplePreviewCanvas(maxW = 256) {
+  const tl = state.timeline;
+  if (!canvas || !tl || !canvas.width || !canvas.height) return null;
+  const vp = C.viewport(tl, env);
+  const w = Math.max(16, Math.min(maxW, Math.round(vp.W * vp.S)));
+  const h = Math.max(16, Math.round((w * vp.H) / Math.max(1, vp.W)));
+  if (!scopeSampleCanvas) {
+    scopeSampleCanvas = document.createElement('canvas');
+    scopeSampleCanvas.width = w;
+    scopeSampleCanvas.height = h;
+    scopeSampleCtx = scopeSampleCanvas.getContext('2d', { willReadFrequently: true });
+  } else if (scopeSampleCanvas.width !== w || scopeSampleCanvas.height !== h) {
+    scopeSampleCanvas.width = w;
+    scopeSampleCanvas.height = h;
+  }
+  scopeSampleCtx.clearRect(0, 0, w, h);
+  scopeSampleCtx.drawImage(canvas, vp.ox, vp.oy, vp.W * vp.S, vp.H * vp.S, 0, 0, w, h);
+  return scopeSampleCtx.getImageData(0, 0, w, h);
+}
+
+export function getPreviewQualityInfo() {
+  return { interactive: Boolean(env.interactive), reduced: Boolean(env.qualityReport?.reduced) };
+}
+
 /* ---------- Montagem ---------- */
 
 export function mountPlayer(root) {
@@ -1068,6 +1204,7 @@ export function mountPlayer(root) {
 
   playBtn = h('button', { class: 'play-btn', title: 'Reproduzir / pausar (Espaço)', onclick: togglePlay, html: icon('play') });
   tcEl = h('div', { class: 'tc' });
+  qualityStatus = h('span', { class: 'muted', title: 'Qualidade da prévia durante a edição e a reprodução' });
   const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
     ['16:9', '9:16', '1:1'].map(v => h('option', { value: v }, v)));
   const quality = h('select', { title: 'Qualidade do preview', onchange: e => { state.quality = e.target.value; localStorage.setItem('cs.editor.quality', state.quality); layoutStage(); } },
@@ -1087,7 +1224,7 @@ export function mountPlayer(root) {
   zoomSel.value = String(state.canvasZoom || 'fit');
   const vol = h('input', { type: 'range', class: 'vol', min: 0, max: 1, step: 0.01, value: 1, title: 'Volume de monitoramento', oninput: e => { monitorVolume = +e.target.value; if (master) master.gain.value = monitorMuted ? 0 : monitorVolume; requestRender(); } });
   const transport = h('div', { class: 'transport' },
-    tcEl, h('div', { class: 'sp' }),
+    tcEl, qualityStatus, h('div', { class: 'sp' }),
     h('button', { class: 'ib', title: 'Quadro anterior (←)', onclick: () => stepFrame(-1), html: icon('prev') }),
     playBtn,
     h('button', { class: 'ib', title: 'Próximo quadro (→)', onclick: () => stepFrame(1), html: icon('next') }),
@@ -1102,9 +1239,18 @@ export function mountPlayer(root) {
   on('timeline', () => { aspect.value = state.timeline.settings.aspectRatio; layoutStage(); });
   on('selection', requestRender);
   on('playhead', d => { if (!d?.playing) { if (state.playing && !d?.fromPlayer) clock = { wall: performance.now(), at: state.playhead }; requestRender(); } });
-  on('playstate', () => { playBtn.innerHTML = icon(state.playing ? 'pause' : 'play'); });
+  on('playstate', () => {
+    playBtn.innerHTML = icon(state.playing ? 'pause' : 'play');
+    playbackScale = 1;
+    frameCost = 0;
+    playbackSamples = 0;
+    resizePreview = true;
+  });
   on('livechange', requestRender);
+  on('clean-audio', requestRender);
+  on('stabilize', requestRender);
+  on('audio-bypass', requestRender);
   on('voice-ab', requestRender);
-  on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); });
+  on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); lutCache.clear(); colorCompare = { clipId: null, mode: 'off', splitX: 0.5 }; });
   requestAnimationFrame(loop);
 }

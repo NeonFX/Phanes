@@ -96,7 +96,7 @@ pub fn show(hwnd_raw: usize, title: &str, body: &str) -> Result<(), String> {
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     nid.uCallbackMessage = CALLBACK_MSG;
     nid.hIcon = icon;
-    copy_wide(&mut nid.szTip, "Creative Studio");
+    copy_wide(&mut nid.szTip, "Phanes");
     if !ICON_ADDED.load(Ordering::SeqCst) || ICON_HWND.load(Ordering::SeqCst) != hwnd_raw {
         remove_icon();
         if unsafe { Shell_NotifyIconW(NIM_ADD, &nid) } == 0 { return Err("o Windows não aceitou o aviso".into()); }

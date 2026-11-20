@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Diretor Editorial — planejamento por SIGNIFICADO, implementação ORIGINAL do Creative Studio.
+ * Diretor Editorial — planejamento por SIGNIFICADO, implementação ORIGINAL do Phanes.
  *
  * Diferente do storyboard por frase (direction-storyboard), aqui a unidade é o ARGUMENTO:
  *   1. analyze(): lê a fala editada inteira, marca o papel retórico de cada frase (gancho, tese,

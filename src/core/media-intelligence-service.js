@@ -1102,7 +1102,7 @@ class MediaIntelligenceService {
       }
     }
     const job = this.getJob(projectId, jobId);
-    return { ok: false, job, note: job?.status === 'running' ? 'O job está em execução em outro processo do Creative Studio; cancele pela mesma conexão que o iniciou.' : 'Nenhuma análise em execução.' };
+    return { ok: false, job, note: job?.status === 'running' ? 'O job está em execução em outro processo do Phanes; cancele pela mesma conexão que o iniciou.' : 'Nenhuma análise em execução.' };
   }
 
   /* ---------------------------------------------------------------- anotações editoriais */
@@ -1675,9 +1675,9 @@ class MediaIntelligenceService {
   }
 
   /** Monta uma única imagem (folha de contato) a partir de arquivos/buffers de quadros já extraídos. */
-  async sheetFromFiles(items, ratio = 9 / 16) {
+  async sheetFromFiles(items, ratio = 9 / 16, { columns } = {}) {
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
-    const cols = items.length <= 4 ? items.length : items.length <= 9 ? 3 : 4;
+    const cols = columns || (items.length <= 4 ? items.length : items.length <= 9 ? 3 : 4);
     const rows = Math.ceil(items.length / cols);
     const cw = 320;
     const ch = Math.round(cw * clamp(ratio, 0.4, 1.8));
@@ -1715,7 +1715,7 @@ class MediaIntelligenceService {
     const medias = await mediaService.listMedia(id);
     const ann = this.loadAnnotations(id);
     const items = medias.map(m => {
-      // sons gerados pela biblioteca do Creative Studio não são gravações: não precisam de análise
+      // sons gerados pela biblioteca do Phanes não são gravações: não precisam de análise
       if (/^lib-/.test(m.name)) return { mediaName: m.name, displayName: m.displayName || m.name, kind: m.kind, duration: m.duration || 0, analysis: 'library' };
       const fresh = this.freshness(id, m);
       const rec = fresh.record;

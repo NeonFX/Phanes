@@ -172,7 +172,7 @@ function compositionEditor(comp = null) {
 const prettyName = name => { const t = String(name || '').split('.').slice(-2).join(' · ').replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : String(name || ''); };
 const pretty = v => { const t = String(v || '').replace(/[-_]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : ''; };
 const NL = String.fromCharCode(10);
-const ORIGIN_LABEL = { herk: 'Herk Edit Kit', hyperframes: 'HyperFrames', 'studio-professional': 'Creative Studio' };
+const ORIGIN_LABEL = { herk: 'Herk Edit Kit', hyperframes: 'HyperFrames', 'studio-professional': 'Phanes' };
 const MODE_LABEL = { code: 'Código', library: 'Da biblioteca', modular: 'Camadas' };
 // O catálogo não traz prévia renderizada: a miniatura mostra o TIPO de composição (título, gráfico, lower-third…).
 const CAT_GLYPH = [[/section|title|chapter|intro|outro|brand|logo|heading/, 'title'], [/stat|data|chart|counter|number|metric/, 'bars'], [/lower-third/, 'lower'], [/label|callout|annotation|caption|quote|badge/, 'tag'],

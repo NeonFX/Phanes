@@ -18,7 +18,7 @@ export function liveRender(clip: Clip) { requestRender(); emit('livechange', { c
 
 let gestures = 0;
 export function begin() { gestures++; state.busy = true; }
-export function end() { gestures = Math.max(0, gestures - 1); if (!gestures) state.busy = false; }
+export function end() { gestures = Math.max(0, gestures - 1); if (!gestures) { state.busy = false; requestRender(); } }
 
 /** Envia operações com coalescência por chave. `final` = fim de gesto (envio quase imediato). */
 export function send(key: string, ops: Op | Op[], summary: string, final = true) {

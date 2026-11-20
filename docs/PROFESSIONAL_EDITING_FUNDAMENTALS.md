@@ -45,7 +45,7 @@ Verificadores reproduzíveis: `verify-editing-fundamentals.js`, `verify-editing-
 
 O runtime foi reconstruído com Node 24.15.0, FFmpeg 9.0.2, Python 3.12.3 e Faster-Whisper 1.2.1; `cargo build --release` e NSIS concluíram. Os 33 arquivos de produto alterados conferem por SHA-256 entre fonte e runtime preparado para distribuição. O manifesto contém cerca de 11 mil arquivos e aproximadamente 907,6 MB descompactados. `desktop-report.json` e `packaged-hashes.json` registram hashes, versões e instalador final.
 
-O executável `build-runtime/Creative Studio.exe --smoke-test` passou com `PATH` mínimo usando exclusivamente Node/Python/FFmpeg empacotados. O launcher `creative-studio-mcp.exe` respondeu com 134 ferramentas e criou um projeto em 30000/1001.
+O executável `build-runtime/Phanes.exe --smoke-test` passou com `PATH` mínimo usando exclusivamente Node/Python/FFmpeg empacotados. O launcher `creative-studio-mcp.exe` respondeu com 134 ferramentas e criou um projeto em 30000/1001.
 
 Houve **cliques nativos reais** com Computer Use (`@oai/sky`), em `desktop-workspace`/`desktop-appdata` isolados:
 
@@ -72,7 +72,7 @@ Evidências: `native-report.json`, `native-export.png`, `native-reopened.png`, `
 | MCP/REST | `src/mcp/schemas/{index,production,creative}.js`, `src/mcp/tools/{index,production}.js`, `server.js` |
 | Verificação | `scripts/verify-editing-{fundamentals,audio,portability,contracts,desktop}.js` |
 
-Instalador definitivo: `dist/Creative Studio Setup.exe`, **347.164.792 bytes (331,08 MiB)**. SHA-256: `79b571b1f2aef967baab668cee93dfecd54ab234eee6d6f8c1c16082f45f1bb0`. O resumo consolidado de evidências é `delivery-summary.json` na pasta de QA; esses metadados finais foram registrados após o empacotamento.
+Instalador definitivo: `dist/Phanes Setup.exe`, **347.164.792 bytes (331,08 MiB)**. SHA-256: `79b571b1f2aef967baab668cee93dfecd54ab234eee6d6f8c1c16082f45f1bb0`. O resumo consolidado de evidências é `delivery-summary.json` na pasta de QA; esses metadados finais foram registrados após o empacotamento.
 
 ## Limites
 

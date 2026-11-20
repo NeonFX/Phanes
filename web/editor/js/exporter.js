@@ -459,7 +459,7 @@ export function openExport() {
       type: 'text',
       class: 'field',
       value: opts.outputDir,
-      placeholder: 'Pasta de exportações padrão do Creative Studio',
+      placeholder: 'Pasta de exportações padrão do Phanes',
       oninput: e => {
         opts.outputDir = e.target.value;
         scheduleTargetCheck();

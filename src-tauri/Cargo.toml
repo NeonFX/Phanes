@@ -1,8 +1,8 @@
 [package]
 name = "creative-studio"
 version = "1.0.0"
-description = "Creative Studio Desktop — MCP-First Video Production & Motion Graphics Suite"
-authors = ["Creative Studio"]
+description = "Phanes — MCP-First Video Production & Motion Graphics Suite"
+authors = ["Phanes"]
 edition = "2021"
 build = "build.rs"
 

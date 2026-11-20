@@ -1,4 +1,4 @@
-# Creative Studio: direção criativa autoral (15/11/2026)
+# Phanes: direção criativa autoral (15/11/2026)
 
 Este documento mostra como o agente passa a dirigir um vídeo com liberdade real, sem um sistema paralelo. Tudo continua passando pela timeline canônica (`applyOperations`), pelo Creative Engine (sandbox Chromium com Job do Windows e iframe opaco) e pela porta de revisão (sourceHash + evidenceId). Nenhum projeto real foi alterado.
 
@@ -177,7 +177,7 @@ Verificação automatizada: `scripts/verify-creative-direction.js`, com 7 checks
 - "Cortes" detectados por movimento incluem movimentos rápidos de câmera; a flag é heurística.
 - Restaurar um take depois de um ripple gera avisos: os tempos absolutos do take são os de quando ele foi salvo.
 - A proteção bloqueia também efeitos sonoros e outras operações dentro da faixa. O usuário precisa conceder um grant temporário.
-- O Creative Studio desktop instalado é anterior a estas mudanças. O instalador não foi reconstruído.
+- O Phanes desktop instalado é anterior a estas mudanças. O instalador não foi reconstruído.
 - **Não foi validado com gravação real de apresentador filmado:** não existe material desse tipo autorizado no repositório. O Short usa narração e mundo gerado. A gravação de tela real (`.qa/editorial/inputs/pilot-raw.mp4`) segue disponível para a próxima validação.
 - Julgamento estético do Short: **pendente do usuário.** As notas de review registram o que o agente observou, não aprovação de gosto.
 

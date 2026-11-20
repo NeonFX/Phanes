@@ -20,7 +20,7 @@ const { SERVER_INSTRUCTIONS } = require('./guide');
 function createMcpServerInstance(sessionMeta = {}) {
   const server = new Server(
     {
-      name: 'creative-studio-mcp',
+      name: 'phanes',
       version: '1.0.0'
     },
     {

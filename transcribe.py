@@ -1,4 +1,4 @@
-"""Offline transcript generator for Creative Studio.
+"""Offline transcript generator for Phanes.
 Requires: pip install faster-whisper
 Usage: python transcribe.py <media_dir> <project_dir>
 """

@@ -4,10 +4,11 @@
 
 declare module 'legacy:store' {
   export type StoreEvent =
-    | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate'
+    | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate' | 'rendered'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
     | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab'
-    | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text';
+    | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
+    | 'clean-audio' | 'audio-bypass' | 'stabilize';
 
   export interface MediaItem {
     id?: string;
@@ -39,11 +40,13 @@ declare module 'legacy:store' {
     transform: { x: number; y: number; scale: number; rotation: number; opacity: number; fit?: string; [k: string]: any };
     audio: { volume: number; muted?: boolean; fadeIn?: number; fadeOut?: number; pan?: number; preservePitch?: boolean; fitToVideo?: boolean; loop?: boolean; [k: string]: any };
     video?: { fadeIn?: number; fadeOut?: number; radius?: number; borderWidth?: number; shadow?: number; [k: string]: any };
-    color?: Record<string, number>;
+    color?: Record<string, any>;
     style?: Record<string, any>;
     animation?: Record<string, { type: string; duration: number }>;
     transitionIn?: { type: string; duration: number } | null;
-    effects?: Array<{ type: string; amount: number; enabled?: boolean }>;
+    effects?: Array<{ id?: string; type: string; amount: number; enabled?: boolean; params?: Record<string, any>; preset?: string }>;
+    adjustment?: { intensity?: number };
+    subject?: { sourceClipId: string; segmentId?: string };
     blendMode?: string;
     mask?: { type: string; x: number; y: number; w: number; h: number; feather?: number; rotation?: number; invert?: boolean; enabled?: boolean; points?: number[][] } | null;
     chromaKey?: { enabled: boolean; color: string; tolerance: number; softness: number; spill: number } | null;
@@ -89,6 +92,7 @@ declare module 'legacy:store' {
     BLEND_MODES: string[]; EFFECT_TYPES: string[];
     TEXT_PRESETS: Record<string, { label: string; style: Record<string, unknown>; animation?: unknown }>;
     prop(clip: Clip, prop: string, t: number): number;
+    isAnimatableProp?(prop: string): boolean;
   };
   export type Op = { type: string; [k: string]: unknown };
   export function commit(ops: Op | Op[], summary?: string): Promise<Timeline | null>;
@@ -165,10 +169,36 @@ declare module 'legacy:timeline' {
 
 declare module 'legacy:player' {
   export function requestRender(): void;
+  export function play(): void;
+  export function pause(): void;
+  export function togglePlay(): void;
   export function startPick(mode: 'color' | 'region', hint: string, done: (v: any) => void): void;
   export function play(): void;
   export function pause(): void;
   export function setMonitorMute(muted: boolean): void;
+  export function regionToClip(region: { x: number; y: number; w: number; h: number }, clip: import('legacy:store').Clip): { x: number; y: number; w: number; h: number } | null;
+  export function setColorCompare(opts: { clipId?: string | null; mode?: 'off' | 'bypass' | 'split'; splitX?: number }): void;
+  export function getColorCompare(): { clipId: string | null; mode: 'off' | 'bypass' | 'split'; splitX: number };
+  export function samplePreviewCanvas(maxW?: number): ImageData | null;
+  export function getPreviewQualityInfo(): { interactive: boolean; reduced: boolean };
+}
+
+declare module 'legacy:clean-audio' {
+  export interface CleanState { status: 'off' | 'unknown' | 'missing' | 'queued' | 'rendering' | 'ready' | 'failed' | string; key?: string; progress?: number | null; error?: string; url?: string }
+  export function cleanupActive(spec: unknown): boolean;
+  export function cleanState(mediaName: string, spec: unknown): CleanState;
+  export function cleanSource(clip: import('legacy:store').Clip): string | null;
+  export function retryClean(mediaName: string, spec: unknown): CleanState;
+  export function audioBypassed(): boolean;
+  export function setAudioBypass(v: boolean): void;
+}
+
+declare module 'legacy:stabilize' {
+  export interface StabState { status: 'off' | 'unknown' | 'missing' | 'queued' | 'rendering' | 'ready' | 'failed' | string; key?: string; offset?: number; end?: number; progress?: number | null; error?: string; url?: string }
+  export function stabilizeActive(clip: import('legacy:store').Clip): boolean;
+  export function stabState(clip: import('legacy:store').Clip): StabState;
+  export function stabSource(clip: import('legacy:store').Clip): { url: string; offset: number; end: number } | null;
+  export function retryStabilize(clip: import('legacy:store').Clip): StabState;
 }
 
 declare module 'legacy:inspector' {

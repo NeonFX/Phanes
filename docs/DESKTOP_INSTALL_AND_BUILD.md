@@ -1,16 +1,16 @@
-# Creative Studio Desktop — Arquitetura, Build e Instalador Windows
+# Phanes — Arquitetura, Build e Instalador Windows
 
-Este documento descreve a arquitetura Desktop Windows do **Creative Studio** (Tauri 2 + Rust + backend Node.js autocontido + FFmpeg/Python/Faster-Whisper empacotados + cliente/servidor MCP nativo), bem como os comandos de build, empacotamento e verificação ponta a ponta.
+Este documento descreve a arquitetura Desktop Windows do **Phanes** (Tauri 2 + Rust + backend Node.js autocontido + FFmpeg/Python/Faster-Whisper empacotados + cliente/servidor MCP nativo), bem como os comandos de build, empacotamento e verificação ponta a ponta.
 
 ---
 
 ## 1. Arquitetura Desktop (Tauri 2 + Runtime Autocontido)
 
-O aplicativo Desktop empacota toda a pilha audiovisual em um único instalador Windows x64 (`Creative Studio Setup.exe`), eliminando a necessidade de o usuário final instalar Node.js, FFmpeg, FFprobe, Python ou pacotes Python manualmente.
+O aplicativo Desktop empacota toda a pilha audiovisual em um único instalador Windows x64 (`Phanes Setup.exe`), eliminando a necessidade de o usuário final instalar Node.js, FFmpeg, FFprobe, Python ou pacotes Python manualmente.
 
 ### Componentes principais
 
-1. **`Creative Studio.exe`** (`src-tauri/src/main.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/backend.rs`)
+1. **`Phanes.exe`** (`src-tauri/src/main.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/backend.rs`)
    - Shell desktop nativo em Rust + Tauri 2 utilizando **Microsoft Edge WebView2**.
    - Inicializa o diretório de dados em `%LOCALAPPDATA%\CreativeStudio` (ou `CREATIVE_STUDIO_APPDATA_DIR`), escolhe uma porta livre em `127.0.0.1:4177..4190`, inicia o backend Node empacotado com `CREATE_NO_WINDOW` (sem janela de console) sob supervisão de **Windows Job Object** (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) e navega a WebView assim que `GET /api/status` responde HTTP `200`.
    - Expõe comandos IPC nativos via `rfd` para seleção de pastas/arquivos (`pick_folder_dialog`, `pick_file_dialog`, `save_file_dialog`), abertura padrão no Windows (`open_file_default`, `reveal_in_explorer`) e cópia com proteção contra sobrescrita (`copy_file_to_path`).
@@ -32,7 +32,7 @@ O aplicativo Desktop empacota toda a pilha audiovisual em um único instalador W
 
 ## 2. Layout de Dados do Usuário (`%LOCALAPPDATA%\CreativeStudio`)
 
-Por padrão, o diretório de instalação (`%LOCALAPPDATA%\Programs\Creative Studio`) é somente leitura para o usuário em tempo de execução; todos os dados mutáveis ficam em `%LOCALAPPDATA%\CreativeStudio` (ou no caminho definido por `CREATIVE_STUDIO_APPDATA_DIR`):
+Por padrão, o diretório de instalação (`%LOCALAPPDATA%\Programs\Phanes`; atualizações sobre o antigo Creative Studio continuam em `%LOCALAPPDATA%\Programs\Creative Studio`, porque a chave de desinstalação `CreativeStudio` e a pasta de dados foram mantidas) é somente leitura para o usuário em tempo de execução; todos os dados mutáveis ficam em `%LOCALAPPDATA%\CreativeStudio` (ou no caminho definido por `CREATIVE_STUDIO_APPDATA_DIR`):
 
 ```text
 %LOCALAPPDATA%\CreativeStudio\
@@ -53,7 +53,7 @@ Por padrão, o diretório de instalação (`%LOCALAPPDATA%\Programs\Creative Stu
     mcp.log                   # Log diagnóstico do lançador stdio MCP
 ```
 
-> **Preservação de dados na desinstalação:** O desinstalador (`Uninstall Creative Studio.exe`) remove os binários instalados e atalhos, preservando `%LOCALAPPDATA%\CreativeStudio` por padrão para nunca apagar projetos do usuário sem confirmação explícita (e nunca em modo silencioso `/S`).
+> **Preservação de dados na desinstalação:** O desinstalador (`Uninstall Phanes.exe`) remove os binários instalados e atalhos, preservando `%LOCALAPPDATA%\CreativeStudio` por padrão para nunca apagar projetos do usuário sem confirmação explícita (e nunca em modo silencioso `/S`).
 
 ---
 
@@ -80,7 +80,7 @@ O `WhisperModelManager` (`src/core/whisper-model-manager.js`) gerencia os modelo
 
 ## 5. Integração MCP (`creative-studio-mcp.exe` e Streamable HTTP)
 
-O Creative Studio Desktop suporta simultaneamente dois transportes MCP sem exigir instalação global de Node.js:
+O Phanes suporta simultaneamente dois transportes MCP sem exigir instalação global de Node.js:
 
 ### Transporte `stdio` (Recomendado para clientes locais)
 
@@ -89,8 +89,8 @@ Aponte o cliente MCP (Claude Desktop, Codex, Cursor, etc.) para o executável in
 ```json
 {
   "mcpServers": {
-    "creative-studio": {
-      "command": "C:\\Users\\<SEU_USUARIO>\\AppData\\Local\\Programs\\Creative Studio\\creative-studio-mcp.exe",
+    "phanes": {
+      "command": "C:\\Users\\<SEU_USUARIO>\\AppData\\Local\\Programs\\Phanes\\creative-studio-mcp.exe",
       "args": []
     }
   }
@@ -117,8 +117,8 @@ Para compilar o aplicativo Desktop e o instalador Windows a partir do código-fo
 | Comando | Descrição |
 | --- | --- |
 | `npm run desktop:stage` | Prepara o runtime autocontido em `build-runtime/runtime/` e valida isolamento Python/Node com `PATH` mínimo. |
-| `npm run desktop:build` | Executa o staging, compila `src-tauri` (`cargo build --release`) e copia `Creative Studio.exe` e `creative-studio-mcp.exe` para `build-runtime/`. |
-| `npm run desktop:installer` | Executa o build completo e gera `dist/Creative Studio Setup.exe` via NSIS (`scripts/installer.nsi`). |
+| `npm run desktop:build` | Executa o staging, compila `src-tauri` (`cargo build --release`) e copia `Phanes.exe` e `creative-studio-mcp.exe` para `build-runtime/`. |
+| `npm run desktop:installer` | Executa o build completo e gera `dist/Phanes Setup.exe` via NSIS (`scripts/installer.nsi`). |
 | `npm run desktop:verify` | Executa a bateria ponta a ponta do instalador em pasta temporária com `PATH` isolado (`C:\Windows\System32;C:\Windows`) e AppData isolado. |
 | `npm run desktop:diagnose` | Executa o diagnóstico completo do `DependencyManager` no ambiente atual e imprime o manifesto JSON. |
 
@@ -134,7 +134,7 @@ Para compilar o aplicativo Desktop e o instalador Windows a partir do código-fo
 
 - `scripts/installer.nsi` (UTF-8 **com BOM**) aplica o tema escuro/dourado: páginas de boas-vindas e conclusão, cabeçalho e log de instalação usam a paleta do app; as páginas internas são escurecidas via `SetCtlColors`. Os botões Próximo/Cancelar continuam nativos do Windows (limite do NSIS sem plugins de terceiros).
 - Os bitmaps ficam em `scripts/installer-assets/` (`sidebar.bmp` 164×314, `header.bmp` 150×57) e são gerados a partir do ícone por `python scripts/installer-assets/generate.py` (requer Pillow). Rode novamente apenas se o ícone mudar.
-- Pré-visualização rápida das telas, sem empacotar o runtime: `makensis /DPREVIEW_ONLY scripts\installer.nsi` gera `dist/Creative Studio Setup (preview).exe`. Não avance além da página de pasta: o botão Instalar grava os executáveis de verdade.
+- Pré-visualização rápida das telas, sem empacotar o runtime: `makensis /DPREVIEW_ONLY scripts\installer.nsi` gera `dist/Phanes Setup (preview).exe`. Não avance além da página de pasta: o botão Instalar grava os executáveis de verdade.
 - A interface é servida pelo backend local (`http://127.0.0.1:<porta>`), que o Tauri trata como origem remota. Todo comando novo em `invoke_handler` precisa constar também em `APP_COMMANDS` (`src-tauri/build.rs`) e como `allow-<comando>` em `src-tauri/capabilities/default.json`; sem isso o `invoke` falha com "not allowed by ACL" e a UI cai silenciosamente no fallback REST (foi o que fazia o seletor de pastas abrir a árvore antiga do Windows).
 
 ## 7. Fluxo Nativo Desktop, Exportação e UX do Editor

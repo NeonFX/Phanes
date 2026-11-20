@@ -227,10 +227,31 @@ module.exports = function createAnalytics({ rootDir, readState, findAccount, pro
       ...(timelineChanged === null ? {} : { timelineChanged }), fetchedAt: report.fetchedAt, ...(report.stale ? { stale: true, staleReason: report.staleReason } : {}) };
   }
 
+  /**
+   * Aberturas dos vídeos já enviados, só com o que está em disco (sem rede): quanto do público ainda assistia no fim da
+   * introdução (30 s, ou 25% num vídeo curto) e no fim. Os retratos chegam quando alguém abre o desempenho do vídeo.
+   */
+  function openingHistory({ limit = 20 } = {}) {
+    const state = readState();
+    const out = [];
+    for (const pub of state.publications) {
+      if (pub.mode !== 'api' || !pub.remote?.id || !pub.accountId) continue;
+      const rep = read(path.join(dir(pub.accountId), `video-${path.basename(String(pub.remote.id))}.json`));
+      const points = rep?.retention?.points || [];
+      const duration = Number(rep?.durationSeconds) || 0;
+      if (!points.length || !duration) continue;
+      const ins = rep.retention.insights || insightsOf(points, duration);
+      if (!ins) continue;
+      out.push({ publicationId: pub.id, projectId: pub.projectId || null, videoId: rep.videoId, title: rep.title, publishedAt: rep.publishedAt || null, durationSeconds: duration,
+        views: rep.totals?.views || 0, intro: ins.intro, end: ins.end, firstDrop: ins.drops?.[0] || null, fetchedAt: rep.fetchedAt || null });
+    }
+    return out.sort((a, b) => String(b.publishedAt).localeCompare(String(a.publishedAt))).slice(0, Math.max(1, Math.min(60, limit)));
+  }
+
   /** Apaga os retratos de uma conta (ao desconectar). */
   function forgetAccount(accountId) { try { fs.rmSync(dir(accountId), { recursive: true, force: true }); } catch { /* nada a apagar */ } }
 
-  return { PERIODS, channelPerformance, videoPerformance, retentionFor, forgetAccount, insightsOf };
+  return { PERIODS, channelPerformance, videoPerformance, retentionFor, openingHistory, forgetAccount, insightsOf };
 };
 module.exports.insightsOf = insightsOf;
 module.exports.PERIODS = PERIODS;

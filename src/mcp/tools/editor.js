@@ -26,6 +26,13 @@ const OPS = {
     ? { type: 'clearKeyframes', clipId: a.clipId, properties: [a.property] }
     : { type: 'removeKeyframe', clipId: a.clipId, property: a.property, index: a.index, t: a.time }],
   timeline_apply_keyframes: a => [{ type: 'applyKeyframes', clipId: a.clipId, keyframes: a.keyframes, replace: Boolean(a.replace) }],
+  timeline_set_motion: a => {
+    const props = {};
+    if (a.motionBlur !== undefined) props.motionBlur = a.motionBlur;
+    if (a.motionPath !== undefined) props.motionPath = a.motionPath;
+    if (!Object.keys(props).length) throw new Error('Informe motionBlur e/ou motionPath');
+    return [{ type: 'setClip', clipId: a.clipId, props }];
+  },
   timeline_set_mask: a => [{ type: 'setMask', clipId: a.clipId, mask: a.mask ?? null }],
   timeline_set_chroma_key: a => [{ type: 'setChromaKey', clipId: a.clipId, chromaKey: a.chromaKey ?? null }],
   timeline_set_compositing: a => {

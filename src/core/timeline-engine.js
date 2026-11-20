@@ -62,7 +62,8 @@ function defaultAudioProps(overrides = {}) {
     playDuringFreeze: Boolean(overrides.playDuringFreeze),
     muteOnSpeedRamp: Boolean(overrides.muteOnSpeedRamp),
     preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo),
-    ...(overrides.voice ? { voice: require('./voice-processing').normalize(overrides.voice) } : {})
+    ...(overrides.voice ? { voice: require('./voice-processing').normalize(overrides.voice) } : {}),
+    ...(overrides.cleanup ? { cleanup: require('./audio-cleanup').normalize(overrides.cleanup) } : {})
   };
 }
 
@@ -324,9 +325,25 @@ class TimelineEngine {
       if (!timeline.history) timeline.history = { undo: [], redo: [] };
       if (!Array.isArray(timeline.markers)) timeline.markers = [];
       this.recomputeDuration(timeline);
+      this.fixTurnedMedia(id, timeline);
       return timeline;
     } catch (err) {
       return this._recoverCorruptedTimeline(id, file, err);
+    }
+  }
+
+  /**
+   * Clipes inseridos antes de o índice guardar as dimensões de exibição levam as do arquivo (celular em pé gravado
+   * deitado: 1920×1080 em vez de 1080×1920). Corrige na leitura, sem revisão nova, para o preview (getDims), o
+   * layout e a exportação verem a mídia em pé. Só troca o que bate exatamente com as dimensões do arquivo.
+   */
+  fixTurnedMedia(projectId, timeline) {
+    let turned;
+    try { turned = require('./media-service').mediaService.turnedMedia(projectId); } catch { return; }
+    if (!turned.size) return;
+    for (const c of timeline.clips || []) {
+      const e = c.mediaName ? turned.get(c.mediaName) : null;
+      if (e && c.mediaWidth === e.codedWidth && c.mediaHeight === e.codedHeight) { c.mediaWidth = e.width; c.mediaHeight = e.height; }
     }
   }
 
@@ -448,12 +465,13 @@ class TimelineEngine {
       add_track: 'addTrack',
       update_track: 'updateTrack',
       add_text: 'addText', set_clip: 'setClip', set_volume: 'setVolume', set_speed: 'setSpeed', set_speed_ramp: 'setSpeedRamp',
-      set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects',
+      set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects', set_color: 'setColor',
       duplicate_clip: 'duplicateClip', delete_clips: 'deleteClips', trim_edge: 'trimEdge', freeze_frame: 'freezeFrame',
       detach_audio: 'detachAudio', add_transition: 'addTransition', remove_transition: 'removeTransition',
       set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
-      remove_track: 'removeTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips'
+      remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips',
+      add_adjustment_layer: 'addAdjustmentLayer', set_adjustment: 'setAdjustment', set_camera: 'setCamera', remove_time_ranges: 'removeTimeRanges'
     };
     for (const key of ['startFrame','durationFrames','atFrame','inPointFrame']) if (rawOp[key] !== undefined && (!Number.isSafeInteger(rawOp[key]) || rawOp[key] < (key === 'durationFrames' ? 1 : 0))) throw new Error(`${key} deve ser um índice inteiro não negativo (duração ≥ 1).`);
     const rawType = rawOp.type || rawOp.op;
@@ -538,7 +556,7 @@ class TimelineEngine {
       }
 
       case 'addTrack': {
-        const trackType = ['video', 'overlay', 'caption', 'audio'].includes(op.trackType || op.kind)
+        const trackType = ['video', 'overlay', 'adjustment', 'text', 'caption', 'audio'].includes(op.trackType || op.kind)
           ? (op.trackType || op.kind)
           : 'video';
         const trackId = safeId(op.trackId || op.id) || uid(trackType.slice(0, 2));
@@ -671,7 +689,7 @@ class TimelineEngine {
         if (op.origin) clip.origin = String(op.origin).slice(0, 40);
         const extra = {};
         if (info?.syntheticVoice && !op.syntheticVoice) extra.syntheticVoice = info.syntheticVoice;
-        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop']) if (op[k] !== undefined) extra[k] = op[k];
+        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop', 'motionBlur', 'motionPath']) if (op[k] !== undefined) extra[k] = op[k];
         if (op.transform && (op.transform.tiltX || op.transform.tiltY)) extra.transform = { tiltX: op.transform.tiltX, tiltY: op.transform.tiltY };
         if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
         if (clip.mediaKind && clip.mediaKind !== 'image') {
@@ -961,6 +979,10 @@ class TimelineEngine {
     const ids = new Set(working.clips.map(c => c.id));
     working.clips = working.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
     if (protectionBaseline) require('./range-protection').enforce(protectionBaseline, working, actor);
+    if (options.previewOnly === true) {
+      this.recomputeDuration(working);
+      return { ok: true, projectId, previousRevision: current.revision, summaries: appliedSummaries, timeline: working };
+    }
 
     working.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
     working.revision = `revision-${working.revisionNumber}`;

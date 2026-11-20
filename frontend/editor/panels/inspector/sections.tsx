@@ -10,8 +10,9 @@ import { pasteKeyframeAtPlayhead } from 'legacy:timeline';
 import { AnimRow, PlainRow, NumRow, Row, SelectRow, Seg, ToggleRow, ColorRow, Actions, Note } from './controls';
 import { liveRender, send, setClip, num } from './edit';
 import '../studio-sound.css';
+import { EasingButton } from './ProSections';
 
-export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico' };
+export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', adjustment: 'Camada de Ajuste' };
 const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
 const ANIMS: Array<[string, string]> = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
 const BLEND_LABEL: Record<string, string> = { normal: 'Normal', multiply: 'Multiplicar', screen: 'Tela', overlay: 'Sobrepor', darken: 'Escurecer', lighten: 'Clarear', 'color-dodge': 'Subexposição', 'color-burn': 'Superexposição', 'hard-light': 'Luz direta', 'soft-light': 'Luz suave', difference: 'Diferença', exclusion: 'Exclusão', hue: 'Matiz', saturation: 'Saturação', color: 'Cor', luminosity: 'Luminosidade', lighter: 'Adicionar' };
@@ -26,9 +27,22 @@ const POLYGONS: Record<string, number[][]> = {
 };
 export const PROP_LABELS: Record<string, string> = {
   x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotation: 'Rotação', opacity: 'Opacidade', volume: 'Volume',
-  'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara Larg.', 'mask.h': 'Máscara Alt.', 'mask.feather': 'Suavização'
+  'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara Larg.', 'mask.h': 'Máscara Alt.', 'mask.feather': 'Suavização',
+  'adjustment.intensity': 'Intensidade (Ajuste)',
+  'camera.panX': 'Câmera · Pan X', 'camera.panY': 'Câmera · Pan Y', 'camera.zoom': 'Câmera · Zoom',
+  'camera.roll': 'Câmera · Rotação', 'camera.blur': 'Câmera · Desfoque',
+  depth: 'Profundidade 2.5D', tiltX: 'Inclinação X', tiltY: 'Inclinação Y'
 };
-const PROP_STEP: Record<string, number> = { scale: 0.01, opacity: 0.01, volume: 0.01, rotation: 0.5, 'mask.x': 0.01, 'mask.y': 0.01, 'mask.w': 0.01, 'mask.h': 0.01, 'mask.feather': 1 };
+const PROP_STEP: Record<string, number> = { scale: 0.01, opacity: 0.01, volume: 0.01, rotation: 0.5, 'mask.x': 0.01, 'mask.y': 0.01, 'mask.w': 0.01, 'mask.h': 0.01, 'mask.feather': 1, 'adjustment.intensity': 1, 'camera.zoom': 0.01, 'camera.roll': 0.1, 'camera.blur': 0.5 };
+
+function formatPropLabel(prop: string) {
+  if (PROP_LABELS[prop]) return PROP_LABELS[prop];
+  if (prop.startsWith('color.')) return `Cor · ${prop.slice(6)}`;
+  if (prop.startsWith('fx.')) return `FX · ${prop.slice(3)}`;
+  if (prop.startsWith('camera.')) return `Câmera · ${prop.slice(7)}`;
+  if (prop.startsWith('depth.')) return `2.5D · ${prop.slice(6)}`;
+  return prop;
+}
 
 /* ---------- Transformação / posição / escala / rotação / opacidade ---------- */
 export function TransformSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
@@ -435,7 +449,7 @@ export function KeyframesSection({ clip, locked }: { clip: Clip; locked: boolean
     <Section id="insp-keyframes" title="Keyframes" defaultOpen={false} badge={entries.length ? <Badge tone="accent">{entries.length}</Badge> : undefined}
       actions={entries.length ? <Button size="sm" variant="ghost" disabled={locked} onClick={() => void commit({ type: 'clearKeyframes', clipId: clip.id }, 'Limpar keyframes')}>Limpar</Button> : undefined}>
       <Actions>
-        <Button size="sm" disabled={!state.kfClipboard || locked} title={state.kfClipboard ? `Colar ${PROP_LABELS[state.kfClipboard.prop] || state.kfClipboard.prop} no playhead` : 'Nenhum keyframe copiado'}
+        <Button size="sm" disabled={!state.kfClipboard || locked} title={state.kfClipboard ? `Colar ${formatPropLabel(state.kfClipboard.prop)} no playhead` : 'Nenhum keyframe copiado'}
           onClick={() => pasteKeyframeAtPlayhead()}>Colar no playhead</Button>
       </Actions>
       {!entries.length ? <Note>Sem keyframes. Use o losango ◇ ao lado de uma propriedade para animar a partir do playhead.</Note> : (
@@ -446,16 +460,14 @@ export function KeyframesSection({ clip, locked }: { clip: Clip; locked: boolean
             const sel = state.activeKf?.clipId === clip.id && state.activeKf?.prop === prop && Math.abs(state.activeKf.t - k.t) < 0.025;
             return (
               <div key={`${prop}:${idx}:${k.t}`} role="row" className={`cs-kftable__row${at ? ' is-at' : ''}${sel ? ' is-sel' : ''}`}>
-                <button type="button" className="cs-kftable__prop" title="Ir para este keyframe" onClick={() => { state.activeKf = { clipId: clip.id, prop, t: k.t }; setPlayhead(clip.start + k.t); }}>{PROP_LABELS[prop] || prop}</button>
+                <button type="button" className="cs-kftable__prop" title="Ir para este keyframe" onClick={() => { state.activeKf = { clipId: clip.id, prop, t: k.t }; setPlayhead(clip.start + k.t); }}>{formatPropLabel(prop)}</button>
                 <KfNumber label="Tempo no clipe" value={num(k.t, 2)} step={0.01} min={0} max={clip.duration} disabled={locked}
                   onCommit={v => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, newT: v }, 'Mover keyframe')} />
                 <KfNumber label="Valor" value={num(k.v, 2)} step={PROP_STEP[prop] || 1} disabled={locked}
                   onCommit={v => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, value: v }, 'Editar keyframe')} />
-                <select aria-label="Interpolação" value={k.e || 'linear'} disabled={locked} onChange={e => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, easing: e.target.value }, 'Interpolação do keyframe')}>
-                  <option value="linear">Linear</option><option value="ease">Suave</option><option value="hold">Manter</option>
-                </select>
+                <EasingButton value={k.e || 'linear'} disabled={locked} onPick={e => void commit({ type: 'moveKeyframe', clipId: clip.id, property: prop, index: idx, easing: e }, 'Interpolação do keyframe')} />
                 <span className="cs-kftable__actions">
-                  <IconButton icon="copy" size="sm" label="Copiar keyframe" onClick={() => { state.activeKf = { clipId: clip.id, prop, t: k.t }; state.kfClipboard = { prop, v: k.v, e: k.e || 'linear' }; state.lastCopyKind = 'kf'; toast(`Keyframe ${PROP_LABELS[prop] || prop} copiado`); }} />
+                  <IconButton icon="copy" size="sm" label="Copiar keyframe" onClick={() => { state.activeKf = { clipId: clip.id, prop, t: k.t }; state.kfClipboard = { prop, v: k.v, e: k.e || 'linear' }; state.lastCopyKind = 'kf'; toast(`Keyframe ${formatPropLabel(prop)} copiado`); }} />
                   <IconButton icon="x" size="sm" label="Remover keyframe" disabled={locked} onClick={() => void commit({ type: 'removeKeyframe', clipId: clip.id, property: prop, index: idx }, 'Remover keyframe')} />
                 </span>
               </div>
@@ -572,6 +584,20 @@ export function OriginSection({ clip, kind }: { clip: Clip; kind: string }) {
     <Section id="insp-origin" title="Metadados e origem" defaultOpen={false} badge={synthetic ? <Badge tone="info" title="Mídia gerada por IA ou sintética">IA</Badge> : undefined}>
       <dl className="cs-meta">{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd title={v}>{v}</dd></div>)}</dl>
       {synthetic && <Note>Mídia sintética (narração IA, composição ou matte gerado). A origem e a revisão ficam registradas no projeto.</Note>}
+    </Section>
+  );
+}
+
+/* ---------- Camada de Ajuste (intensidade & estado) ---------- */
+export function AdjustmentSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+  return (
+    <Section id="insp-adjustment" title="Camada de ajuste"
+      badge={clip.disabled ? <Badge tone="warn">desativada</Badge> : undefined}>
+      <ToggleRow label="Camada ativa" checked={!clip.disabled} disabled={locked}
+        onChange={v => void commit({ type: 'setAdjustment', clipId: clip.id, disabled: !v }, v ? 'Ativar camada de ajuste' : 'Desativar camada de ajuste')} />
+      <AnimRow clip={clip} prop="adjustment.intensity" label="Intensidade" disabled={locked || Boolean(clip.disabled)}
+        spec={{ min: 0, max: 100, step: 1, unit: '%', hardMin: 0, hardMax: 100, reset: 100 }} />
+      <Note>Afeta todas as faixas visuais posicionadas abaixo desta camada durante seu intervalo na timeline.</Note>
     </Section>
   );
 }

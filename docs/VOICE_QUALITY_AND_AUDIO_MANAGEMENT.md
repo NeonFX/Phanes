@@ -6,7 +6,7 @@ Implementação de 15/11/2026. Complementa `QWEN3_TTS_INTEGRATION.md`; preserva 
 
 ## Catálogo e avaliações
 
-Metadados consultados na [documentação oficial Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS#custom-voice): Vivian, Serena e Uncle_Fu têm chinês como idioma nativo; Dylan usa dialeto de Pequim; Eric usa dialeto de Sichuan e é descrito como voz de Chengdu; Ryan e Aiden são de inglês (Aiden americano); Ono_Anna é japonês; Sohee é coreano. Todos são compatíveis com português. Nenhum é anunciado pelo Creative Studio como nativo PT-BR. Compatibilidade não estabelece naturalidade nem sotaque brasileiro.
+Metadados consultados na [documentação oficial Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS#custom-voice): Vivian, Serena e Uncle_Fu têm chinês como idioma nativo; Dylan usa dialeto de Pequim; Eric usa dialeto de Sichuan e é descrito como voz de Chengdu; Ryan e Aiden são de inglês (Aiden americano); Ono_Anna é japonês; Sohee é coreano. Todos são compatíveis com português. Nenhum é anunciado pelo Phanes como nativo PT-BR. Compatibilidade não estabelece naturalidade nem sotaque brasileiro.
 
 O editor oferece Português brasileiro (`locale=pt-BR`); o SDK continua recebendo `language=Portuguese`. Outros idiomas/variantes possuem identidades distintas. O seletor exibe idioma nativo, compatibilidade, naturalidade pessoal, sotaque observado, estado de avaliação, fonte, revisão e data. Perfis distinguem speaker oficial, voz descrita e referência de clonagem autorizada.
 
