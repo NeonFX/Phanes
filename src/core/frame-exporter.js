@@ -648,8 +648,12 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
   }
 
   const mix = (labels, out) => {
-    if (labels.length === 1) filters.push(`${labels[0]}apad=whole_dur=${total},atrim=duration=${total}${out}`);
-    else filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=${total},atrim=duration=${total}${out}`);
+    // Keep both compressor inputs alive past the rendered end. If FFmpeg reaches
+    // EOF on a branch at that boundary, the dry and wet bands can stop matching.
+    // The master mix still trims to the requested export range.
+    const busDuration = total + 1;
+    if (labels.length === 1) filters.push(`${labels[0]}apad=whole_dur=${busDuration},atrim=duration=${busDuration}${out}`);
+    else filters.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur=${busDuration},atrim=duration=${busDuration}${out}`);
   };
   const finals = [];
   const duck = timeline.settings.audioDucking;
