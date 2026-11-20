@@ -678,6 +678,7 @@ class StorageManager {
       revisions: path.join(base, 'timeline', 'revisions'),
       snapshots: path.join(base, 'timeline', 'snapshots'),
       compositions: path.join(base, 'compositions'),
+      luts: path.join(base, 'luts'),
       temp: path.join(base, 'temp'),
       exports: path.join(base, 'exports'),
       legacyOutputs: path.join(base, 'outputs')

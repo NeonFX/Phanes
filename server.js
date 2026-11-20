@@ -1238,6 +1238,7 @@ function createHttpServer(options = {}) {
         const name = pathname.slice('/api/creative/'.length);
         const allowed = new Set([
           ...require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS,
+          ...require('./src/mcp/schemas/visual').VISUAL_TOOL_DEFINITIONS,
           ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS,
           ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS,
           ...require('./src/mcp/schemas/direction').DIRECTION_TOOL_DEFINITIONS
@@ -1266,6 +1267,15 @@ function createHttpServer(options = {}) {
       }
       if (pathname === '/core/timebase.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'timebase.js'), 'timebase.js');
+      }
+      if (pathname === '/core/color-pipeline.js') {
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'color-pipeline.js'), 'color-pipeline.js');
+      }
+      if (pathname === '/core/optical-fx.js') {
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'optical-fx.js'), 'optical-fx.js');
+      }
+      if (pathname === '/core/director-camera.js') {
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'director-camera.js'), 'director-camera.js');
       }
       if (pathname === '/core/compositor.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
@@ -2172,10 +2182,48 @@ function createHttpServer(options = {}) {
           }
         }
 
+        if (sub1 === 'tracking' && sub2 === 'paths' && req.method === 'GET') {
+          return sendJson(res, 200, { paths: require('./src/core/motion-track').motionTrack.list(projectId) });
+        }
+        if (sub1 === 'tracking' && sub2 === 'paths' && req.method === 'POST') {
+          const input = await readJsonBody(req);
+          const clip = timelineEngine.getTimeline(projectId).clips.find(c => c.id === input.clipId);
+          if (!clip?.mediaName || clip.type === 'audio' || clip.subject || clip.freeze) return sendError(res, 400, 'Selecione um clipe de vídeo para rastrear.');
+          const C = require('./src/core/compositor');
+          const at = C.sourceTime(clip, C.clamp((Number(input.time) || 0) - clip.start, 0, Math.max(0, clip.duration - 0.04)));
+          const result = await require('./src/core/motion-track').motionTrack.track(projectId, {
+            mediaName: clip.mediaName, rect: input.rect, at, from: Math.max(C.sourceTime(clip, 0), at - 15),
+            to: Math.min(C.sourceTime(clip, clip.duration), at + 15), label: 'Região selecionada'
+          }, { client: 'desktop-user' });
+          return sendJson(res, 200, result);
+        }
         if (sub1 === 'tracking' && req.method === 'POST') {
           const body = await readJsonBody(req);
           const result = await trackingService.trackAndAttach(projectId, { ...body, client: 'web-ui', transport: 'rest-api' });
           return sendJson(res, 200, result);
+        }
+
+        if (sub1 === 'luts') {
+          const { lutService } = require('./src/core/lut-service');
+          if (!sub2 && req.method === 'GET') {
+            return sendJson(res, 200, lutService.list(projectId));
+          }
+          if (sub2 === 'import' && req.method === 'POST') {
+            const body = await readJsonBody(req, 10 * 1024 * 1024);
+            const result = body.content !== undefined
+              ? lutService.importFromText(projectId, body)
+              : lutService.importFromFile(projectId, body.filePath, body);
+            return sendJson(res, 201, result);
+          }
+          if (sub2 && sub3 === 'cube' && req.method === 'GET') {
+            const text = lutService.getCubeText(projectId, sub2);
+            res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+            return res.end(text);
+          }
+          if (sub2 && !sub3 && req.method === 'DELETE') {
+            const force = url.searchParams.get('force') === '1';
+            return sendJson(res, 200, lutService.delete(projectId, sub2, { force }));
+          }
         }
 
         if (sub1 === 'context') {

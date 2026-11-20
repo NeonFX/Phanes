@@ -38,7 +38,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline.', {
     clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, expectedRevision: REV
   }, ['clipId', 'edge', 'to']),
-  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {brightness,contrast,saturation,temperature,exposure de -100 a 100}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
+  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {enabled,lookId,exposure,brightness,contrast,temperature,tint,saturation,vibrance,highlights,shadows,whites,blacks,gamma,lift,gammaWheel,gain,lut}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
     clipId: CLIP, properties: { type: 'object' }, expectedRevision: REV
   }, ['clipId', 'properties']),
   def('timeline_set_volume', 'Define volume, mudo, fades e balanço de áudio de um clipe.', {
@@ -59,11 +59,11 @@ const EDITOR_TOOL_DEFINITIONS = [
     clipId: CLIP, transitionType: { type: 'string', enum: TRANSITIONS }, duration: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'transitionType']),
   def('timeline_set_keyframe', 'Cria ou atualiza um keyframe de uma propriedade animável no instante "time" (segundos a partir do início do clipe).', {
-    clipId: CLIP, property: { type: 'string', enum: KF_PROPS }, time: { type: 'number' }, value: { type: 'number' },
-    easing: { type: 'string', enum: ['linear', 'ease', 'hold'] }, expectedRevision: REV
+    clipId: CLIP, property: { type: 'string', description: 'Propriedade animável (x, y, scale, rotation, opacity, volume, mask.*, depth, tiltX, tiltY, adjustment.intensity, color.*, fx.<id>.*, camera.*, depth.*)' }, time: { type: 'number' }, value: { type: 'number' },
+    easing: { type: 'string', enum: ['linear', 'ease', 'hold', 'ease-in', 'ease-out', 'ease-in-out', 'expo-out', 'expo-in-out', 'back-out', 'settle'] }, expectedRevision: REV
   }, ['clipId', 'property', 'time', 'value']),
   def('timeline_remove_keyframe', 'Remove um keyframe (por índice ou instante). Sem índice/instante, limpa todos os keyframes da propriedade.', {
-    clipId: CLIP, property: { type: 'string', enum: KF_PROPS }, index: { type: 'number' }, time: { type: 'number' }, expectedRevision: REV
+    clipId: CLIP, property: { type: 'string', description: 'Propriedade animável (x, y, scale, rotation, opacity, volume, mask.*, depth, tiltX, tiltY, adjustment.intensity, color.*, fx.<id>.*, camera.*, depth.*)' }, index: { type: 'number' }, time: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'property']),
   def('timeline_apply_keyframes', 'Aplica listas completas de keyframes: { propriedade: [{ t, v, e }] }. replace=true substitui todos os keyframes do clipe.', {
     clipId: CLIP, keyframes: { type: 'object' }, replace: { type: 'boolean' }, expectedRevision: REV
@@ -74,7 +74,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_set_chroma_key', 'Chroma key: color (#rrggbb), tolerance, softness e spill (0-100). chromaKey=null remove.', {
     clipId: CLIP, chromaKey: { type: ['object', 'null'] }, expectedRevision: REV
   }, ['clipId']),
-  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: blur|grayscale|sepia|invert|hue|vignette, amount 0-100}].', {
+  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: blur|grayscale|sepia|invert|hue|vignette|film-grain|halation|bloom|chromatic-aberration|vignette-pro|light-leak|motion-blur|lens-distortion|vhs-crt, amount 0-100, enabled, params, preset}].', {
     clipId: CLIP, blendMode: { type: 'string' }, opacity: { type: 'number' }, effects: { type: 'array', items: { type: 'object' } }, expectedRevision: REV
   }, ['clipId']),
   def('timeline_group_clips', 'Agrupa clipes (movem e são selecionados juntos) ou desagrupa com ungroup=true.', {

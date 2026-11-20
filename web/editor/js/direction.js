@@ -16,7 +16,7 @@ const CAPTION_HINT = { none: 'Nenhuma legenda. A transcrição continua servindo
 const INTENSITY_LABELS = { '': 'A IA decide', minimal: 'Mínima', restrained: 'Contida', balanced: 'Equilibrada', expressive: 'Expressiva', bold: 'Intensa' };
 const NL = String.fromCharCode(10);
 let prefs = null, prefsDraft = null;
-let mount, projectId = null, data = { requests: [], takes: [], protections: [], plan: null }, range = null, instruction = '', busy = false, revising = null, revision = '';
+let mount, projectId = null, data = { requests: [], takes: [], protections: [], plan: null, auditions: [] }, range = null, instruction = '', busy = false, revising = null, revision = '';
 const openSections = new Set();
 
 function defaultRange() {
@@ -27,11 +27,39 @@ function defaultRange() {
 }
 async function load() {
   const pid = state.projectId;
-  const [req, takes, prot, plan, pr] = await Promise.all([call('creative_direction', { action: 'requests' }), call('creative_direction', { action: 'takes' }), call('creative_direction', { action: 'protections' }), call('creative_direction', { action: 'plan' }), call('editorial_preferences', { action: 'get' }).catch(() => null)]);
+  const [req, takes, prot, plan, pr, visual] = await Promise.all([call('creative_direction', { action: 'requests' }), call('creative_direction', { action: 'takes' }), call('creative_direction', { action: 'protections' }), call('creative_direction', { action: 'plan' }), call('editorial_preferences', { action: 'get' }).catch(() => null), call('visual_pipeline', { action: 'direction-list' }).catch(() => null)]);
   if (pid !== state.projectId) return;
   if (pr?.preferences) { prefs = pr.preferences; if (!prefsDraft) prefsDraft = { ...prefs, restrictionsText: (prefs.restrictions || []).join(NL) }; }
-  data = { requests: req.requests.slice().reverse(), takes: takes.takes, protections: prot.protectedRanges, plan };
+  data = { requests: req.requests.slice().reverse(), takes: takes.takes, protections: prot.protectedRanges, plan, auditions: visual?.auditions || [] };
   render();
+}
+
+async function showAudition(id) {
+  const proposal = await call('visual_pipeline', { action: 'direction-get', auditionId: id });
+  const image = proposal._images?.[0];
+  const comment = h('textarea', { rows: 2, placeholder: 'Registre o que viu na comparação', 'aria-label': 'Observação visual' });
+  const result = h('p', { class: 'pn-meta', role: 'status' });
+  const review = decision => async () => {
+    if (!comment.value.trim()) { comment.focus(); result.textContent = 'Descreva o que viu antes de decidir.'; return; }
+    try {
+      await whenIdle();
+      const saved = await call('visual_pipeline', { action: 'direction-review', auditionId: id, decision, observation: comment.value });
+      actions.remove();
+      comment.readOnly = true;
+      result.textContent = saved.status === 'accepted' ? 'Proposta aplicada à timeline.' : 'Proposta descartada.';
+      if (saved.status === 'accepted') await reloadTimeline(true);
+      await load();
+    } catch (error) { result.textContent = error.message; }
+  };
+  const actions = h('div', { class: 'pn-actions' },
+    h('button', { class: 'btn primary', onclick: review('accept') }, 'Aplicar proposta'),
+    h('button', { class: 'btn', onclick: review('reject') }, 'Descartar'));
+  const canReview = proposal.status === 'ready' && proposal.expectedRevision === state.timeline?.revision;
+  openModal({ title: 'Comparação visual', width: 'min(880px, 92vw)', body: h('div', { class: 'pn dir-modal' },
+    h('p', { class: 'pn-meta' }, proposal.intent), image ? h('img', { src: `data:${image.mimeType};base64,${image.data}`, alt: 'Quadros originais à esquerda e proposta à direita', style: { width: '100%' } }) : null,
+    proposal.note ? h('p', { class: 'pn-meta' }, proposal.note) : null,
+    canReview ? comment : null, canReview ? actions : null, result) });
+  if (!canReview && proposal.status === 'ready') result.textContent = 'A timeline mudou. Peça uma nova comparação antes de aplicar.';
 }
 async function work(fn) { if (busy) return; busy = true; render(); try { await fn(); } catch (e) { toast(e.message, true); } finally { busy = false; await load().catch(() => {}); } }
 const num = (k, label) => h('input', { type: 'number', step: '0.1', min: 0, value: range[k].toFixed(2), class: 'dir-num', 'aria-label': label, title: label, oninput: e => { range[k] = Math.max(0, Number(e.target.value) || 0); } });
@@ -135,6 +163,9 @@ function render() {
         h('button', { class: 'btn sm', disabled: busy, title: 'Guarda o estado atual do trecho para comparar ou voltar depois', onclick: () => work(async () => { await call('creative_direction', { action: 'take-save', start: range.start, end: range.end, label: `Minha versão ${new Date().toLocaleTimeString()}` }); toast('Versão salva.'); }) }, 'Salvar versão'))),
     data.requests.length ? h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Pedidos', pending ? h('span', { class: 'pn-count' }, `${pending} em aberto`) : null),
       data.requests.slice(0, 30).map(requestCard)) : null,
+    data.auditions.length ? section('visual', 'Comparações visuais', data.auditions.length, data.auditions.map(a => h('div', { class: 'pn-row' },
+      h('span', { class: 'grow pn-meta' }, a.intent), chip({ ready: 'A revisar', accepted: 'Aplicada', rejected: 'Descartada' }[a.status] || a.status, '', { plain: true }),
+      h('button', { class: 'btn sm', onclick: () => showAudition(a.id).catch(e => toast(e.message, true)) }, 'Comparar')))) : null,
     section('prefs', 'Preferências', null, prefsSection()),
     section('protected', 'Trechos protegidos', data.protections.length || null,
       data.protections.length ? data.protections.map(p => h('div', { class: 'pn-row' },
@@ -149,9 +180,10 @@ function render() {
 
 export function directionTab() {
   mount = h('div', { class: 'pn direction-panel' });
-  if (projectId !== state.projectId) { projectId = state.projectId; range = null; prefs = null; prefsDraft = null; data = { requests: [], takes: [], protections: [], plan: null }; }
+  if (projectId !== state.projectId) { projectId = state.projectId; range = null; prefs = null; prefsDraft = null; data = { requests: [], takes: [], protections: [], plan: null, auditions: [] }; }
   load().catch(e => toast(e.message, true));
   render();
   return [mount];
 }
 on('selection', () => { if (state.libraryTab === 'direction' && selectedClips().length) { range = defaultRange(); render(); } });
+on('creative-changed', event => { if (state.libraryTab === 'direction' && event?.kind === 'visual-audition') load().catch(() => {}); });

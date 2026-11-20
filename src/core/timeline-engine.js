@@ -448,12 +448,13 @@ class TimelineEngine {
       add_track: 'addTrack',
       update_track: 'updateTrack',
       add_text: 'addText', set_clip: 'setClip', set_volume: 'setVolume', set_speed: 'setSpeed', set_speed_ramp: 'setSpeedRamp',
-      set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects',
+      set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects', set_color: 'setColor',
       duplicate_clip: 'duplicateClip', delete_clips: 'deleteClips', trim_edge: 'trimEdge', freeze_frame: 'freezeFrame',
       detach_audio: 'detachAudio', add_transition: 'addTransition', remove_transition: 'removeTransition',
       set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
-      remove_track: 'removeTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips'
+      remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips',
+      add_adjustment_layer: 'addAdjustmentLayer', set_adjustment: 'setAdjustment', set_camera: 'setCamera'
     };
     for (const key of ['startFrame','durationFrames','atFrame','inPointFrame']) if (rawOp[key] !== undefined && (!Number.isSafeInteger(rawOp[key]) || rawOp[key] < (key === 'durationFrames' ? 1 : 0))) throw new Error(`${key} deve ser um índice inteiro não negativo (duração ≥ 1).`);
     const rawType = rawOp.type || rawOp.op;
@@ -538,7 +539,7 @@ class TimelineEngine {
       }
 
       case 'addTrack': {
-        const trackType = ['video', 'overlay', 'caption', 'audio'].includes(op.trackType || op.kind)
+        const trackType = ['video', 'overlay', 'adjustment', 'text', 'caption', 'audio'].includes(op.trackType || op.kind)
           ? (op.trackType || op.kind)
           : 'video';
         const trackId = safeId(op.trackId || op.id) || uid(trackType.slice(0, 2));
@@ -961,6 +962,10 @@ class TimelineEngine {
     const ids = new Set(working.clips.map(c => c.id));
     working.clips = working.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
     if (protectionBaseline) require('./range-protection').enforce(protectionBaseline, working, actor);
+    if (options.previewOnly === true) {
+      this.recomputeDuration(working);
+      return { ok: true, projectId, previousRevision: current.revision, summaries: appliedSummaries, timeline: working };
+    }
 
     working.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
     working.revision = `revision-${working.revisionNumber}`;

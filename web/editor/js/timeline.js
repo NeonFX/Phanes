@@ -19,11 +19,12 @@ function loadHeadWidth() {
   return HEAD_W_DEFAULT;
 }
 const RULER_H = 24;
-const LANE_H = { video: 54, overlay: 46, text: 30, caption: 30, audio: 44 };
+const LANE_H = { video: 54, overlay: 46, adjustment: 36, text: 30, caption: 30, audio: 44 };
 const KF_ROW_H = 20;
 const RET_H = 40;
 const TL_RET_KEY = 'cs-editor-tl-retention';
-const KF_LABELS = { x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotation: 'Rotação', opacity: 'Opacidade', volume: 'Volume', 'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara L', 'mask.h': 'Máscara A', 'mask.feather': 'Suavização' };
+const KF_LABELS = { x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotation: 'Rotação', opacity: 'Opacidade', volume: 'Volume', 'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara L', 'mask.h': 'Máscara A', 'mask.feather': 'Suavização', 'adjustment.intensity': 'Intensidade' };
+Object.assign(KF_LABELS, { 'camera.panX': 'Pan X', 'camera.panY': 'Pan Y', 'camera.zoom': 'Zoom da câmera', 'camera.roll': 'Rotação da câmera', 'camera.blur': 'Foco da câmera' });
 const TR_LETTER = { dissolve: 'D', fade: 'F', slideleft: 'S', slideright: 'S', slideup: 'S', slidedown: 'S', wipeleft: 'W', wiperight: 'W', wipeup: 'W', wipedown: 'W', zoom: 'Z', flash: 'L' };
 
 let scrollEl, contentEl, headsInner, rulerCanvas, rulerEl, lanesEl, playheadEl, snapEl, barEls = {};
@@ -207,7 +208,7 @@ function drawRuler() {
 function clipElement(clip, track) {
   const kind = clipKind(clip);
   const el = h('div', {
-    class: `clip k-${kind}${state.selection.has(clip.id) ? ' sel' : ''}${clip.groupId ? ' grp' : ''}${clip.audio?.muted && kind !== 'text' && kind !== 'caption' && kind !== 'image' && clip.type === 'audio' ? ' muted' : ''}`,
+    class: `clip k-${kind}${state.selection.has(clip.id) ? ' sel' : ''}${clip.groupId ? ' grp' : ''}${clip.disabled ? ' disabled' : ''}${clip.audio?.muted && kind !== 'text' && kind !== 'caption' && kind !== 'image' && kind !== 'adjustment' && clip.type === 'audio' ? ' muted' : ''}`,
     dataset: { id: clip.id },
     style: { left: `${px(clip.start)}px`, width: `${Math.max(2, px(clip.duration))}px` }
   });
@@ -227,6 +228,12 @@ function clipElement(clip, track) {
   if (clip.mask) tags.push('máscara');
   if (clip.chromaKey?.enabled) tags.push('chroma');
   if (clip.effects?.length) tags.push('fx');
+  if (kind === 'adjustment') {
+    if (clip.color?.lut?.id && clip.color.lut.enabled !== false) tags.push('LUT');
+    if (clip.color?.enabled !== false && (clip.color?.lookId || clip.color?.exposure || clip.color?.contrast || clip.color?.saturation || clip.color?.temperature)) tags.push('Cor');
+    if (clip.adjustment?.intensity !== undefined && clip.adjustment.intensity < 99.5) tags.push(`${Math.round(clip.adjustment.intensity)}%`);
+    if (clip.disabled) tags.push('inativa');
+  }
   if (clip.cameraMove) tags.push(clip.cameraMove.preset);
   if (clip.jlCut) tags.push(`${clip.jlCut.mode}-cut`);
   if (clip.words?.length && clip.style?.kinetic?.mode && clip.style.kinetic.mode !== 'none') tags.push('palavra');
@@ -345,7 +352,7 @@ function render() {
   for (const track of tracks) {
     const hgt = laneHeight(track);
     const isAudio = track.type === 'audio';
-    const color = { video: 'var(--c-video)', overlay: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: track.role === 'music' ? 'var(--c-music)' : 'var(--c-audio)' }[track.type];
+    const color = { video: 'var(--c-video)', overlay: 'var(--c-image)', adjustment: '#a78bfa', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: track.role === 'music' ? 'var(--c-music)' : 'var(--c-audio)' }[track.type];
     const upd = patch => commit({ type: 'updateTrack', trackId: track.id, ...patch }, 'Faixa atualizada');
     headsInner.append(h('div', { class: 'th', style: { height: `${hgt}px` }, dataset: { track: track.id }, oncontextmenu: ev => trackMenu(ev, track) },
       h('span', { class: 'dot', style: { background: color } }),
@@ -853,11 +860,16 @@ function trackMenu(ev, track) {
   openMenu(ev.clientX, ev.clientY, [
     { label: 'Nova faixa de vídeo', icon: 'plus', action: add('video', 'Vídeo') },
     { label: 'Nova faixa de sobreposição', icon: 'plus', action: add('overlay', 'Sobreposição') },
+    { label: 'Nova faixa de ajuste', icon: 'plus', action: add('adjustment', 'Camada de Ajuste') },
     { label: 'Nova faixa de texto', icon: 'plus', action: add('text', 'Texto') },
     { label: 'Nova faixa de áudio', icon: 'plus', action: add('audio', 'Áudio') }, '-',
-    { label: 'Renomear faixa', action: () => { const n = prompt('Nome da faixa', track.name); if (n) commit({ type: 'updateTrack', trackId: track.id, name: n }, 'Renomear faixa'); } },
-    { label: 'Fechar espaços', action: () => commit({ type: 'packTrack', trackId: track.id }, 'Fechar espaços') },
-    { label: 'Remover faixa', icon: 'trash', action: () => { if (!hasClips || confirm('Remover a faixa e todos os seus clipes?')) commit({ type: 'removeTrack', trackId: track.id, force: true }, 'Remover faixa'); } }
+    ...(track ? [
+      { label: 'Mover faixa para cima', action: () => commit({ type: 'reorderTrack', trackId: track.id, direction: 'up' }, 'Mover faixa para cima') },
+      { label: 'Mover faixa para baixo', action: () => commit({ type: 'reorderTrack', trackId: track.id, direction: 'down' }, 'Mover faixa para baixo') }, '-',
+      { label: 'Renomear faixa', action: () => { const n = prompt('Nome da faixa', track.name); if (n) commit({ type: 'updateTrack', trackId: track.id, name: n }, 'Renomear faixa'); } },
+      { label: 'Fechar espaços', action: () => commit({ type: 'packTrack', trackId: track.id }, 'Fechar espaços') },
+      { label: 'Remover faixa', icon: 'trash', action: () => { if (!hasClips || confirm('Remover a faixa e todos os seus clipes?')) commit({ type: 'removeTrack', trackId: track.id, force: true }, 'Remover faixa'); } }
+    ] : [])
   ]);
 }
 
@@ -978,6 +990,7 @@ export function mountTimeline(root) {
   barEls.ripple = ib('ripple', 'Excluir e fechar espaço (Shift+Del)', () => A.deleteSelected(true));
   barEls.dup = ib('copy', 'Duplicar (Ctrl+D)', A.duplicateSelected);
   barEls.freeze = ib('freeze', 'Congelar quadro', A.freezeFrame);
+  barEls.adj = h('button', { class: 'ib-txt', title: 'Inserir Camada de Ajuste não destrutiva no playhead', onclick: () => A.addAdjustmentLayer() }, '+ Ajuste');
   barEls.kf = ib('keyframe', 'Mostrar/ocultar trilhas de keyframes do clipe selecionado', () => { state.showKf = !state.showKf; render(); });
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
   barEls.marker = ib('marker', 'Adicionar marcador (M)', A.addMarker);
@@ -986,7 +999,7 @@ export function mountTimeline(root) {
   barEls.zoom = h('input', { type: 'range', class: 'zoom', min: Math.log(4), max: Math.log(600), step: 0.01, title: 'Zoom da timeline (Ctrl+roda do mouse)', oninput: e => setZoom(Math.exp(+e.target.value)) });
   const bar = h('div', { class: 'tl-bar' },
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
-    barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, h('span', { class: 'sep' }),
+    barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
     barEls.kf, barEls.marker, barEls.snap, barEls.ret,
     h('span', { class: 'sp' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));

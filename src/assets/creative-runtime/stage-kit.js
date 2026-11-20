@@ -418,16 +418,59 @@ export function float(obj, t, { amp = 0.06, speed = 1, k = 0 } = {}) { obj.posit
  * (inOutCubic by default); on top it adds a small deterministic handheld drift.
  */
 export function cameraRig(camera, keys, { drift: amp = 0.06, easing = ease.inOutCubic } = {}) {
-  const K = keys.slice().sort((a, b) => a.t - b.t);
+  const initialFov = camera.fov;
+  let lastFov = initialFov;
+  const K = keys.slice().sort((a, b) => a.t - b.t).map(key => {
+    lastFov = Number.isFinite(key.fov) ? Math.max(5, Math.min(150, key.fov)) : lastFov;
+    return { ...key, fov: lastFov };
+  });
+  if (!K.length) throw new Error('cameraRig requires at least one pose');
   const v = (a, b, p) => [lerp(a[0], b[0], p), lerp(a[1], b[1], p), lerp(a[2], b[2], p)];
+  const curve = (name, u) => {
+    if (name === 'linear') return u;
+    if (name === 'hold') return u < 1 ? 0 : 1;
+    if (name === 'ease-in') return u * u * u;
+    if (name === 'ease-out') return 1 - (1 - u) ** 3;
+    return easing(u);
+  };
   return t => {
     let a = K[0], b = K[0];
     for (let i = 0; i < K.length; i++) { if (K[i].t <= t) a = K[i]; if (K[i].t >= t) { b = K[i]; break; } b = K[i]; }
-    const p = a === b ? 0 : easing(clamp01((t - a.t) / (b.t - a.t)));
+    const p = a === b ? 0 : curve(a.easing, clamp01((t - a.t) / (b.t - a.t)));
     const pos = v(a.pos, b.pos, p), look = v(a.look, b.look, p);
     camera.position.set(pos[0] + drift(t, amp, 0.4, 1), pos[1] + drift(t, amp * 0.7, 0.33, 2), pos[2] + drift(t, amp, 0.29, 3));
-    const fa = a.fov ?? camera.fov, fb = b.fov ?? fa; if (Math.abs(camera.fov - lerp(fa, fb, p)) > 1e-4) { camera.fov = lerp(fa, fb, p); camera.updateProjectionMatrix(); }
+    const fov = lerp(a.fov, b.fov, p);
+    if (Math.abs(camera.fov - fov) > 1e-4) { camera.fov = fov; camera.updateProjectionMatrix(); }
     camera.lookAt(look[0], look[1], look[2]);
+    const roll = lerp(a.roll || 0, b.roll || 0, p);
+    if (roll) camera.rotateZ(roll * Math.PI / 180);
+    const targetDistance = Math.hypot(camera.position.x - look[0], camera.position.y - look[1], camera.position.z - look[2]);
+    const focus = Math.max(0.1, lerp(a.focus ?? targetDistance, b.focus ?? a.focus ?? targetDistance, p));
+    return { position: pos, target: look, fov, focus, roll };
+  };
+}
+
+/** A serializable Creative Engine parameter. Run the returned seek function before rendering. */
+export function directorCamera(stage, spec = {}, { targetObject, dof } = {}) {
+  const camera = stage.camera;
+  const lensFov = Number(spec.focalLength) > 0
+    ? Math.atan(camera.getFilmHeight() / (2 * Number(spec.focalLength))) * 360 / Math.PI : undefined;
+  const keys = globalThis.CSDirectorCamera.stageKeys({ ...spec, fov: spec.fov ?? lensFov }, {
+    pos: camera.position.toArray(), look: [0, 0.6, 0], fov: camera.fov
+  });
+  const advance = cameraRig(camera, keys, { drift: spec.drift ?? 0 });
+  const target = new stage.THREE.Vector3();
+  return t => {
+    const pose = advance(t);
+    if (targetObject) {
+      targetObject.getWorldPosition(target);
+      camera.lookAt(target);
+      if (pose.roll) camera.rotateZ(pose.roll * Math.PI / 180);
+      pose.focus = camera.position.distanceTo(target);
+    }
+    const uniforms = dof?.uniforms || dof?.materialBokeh?.uniforms;
+    if (uniforms?.focus) uniforms.focus.value = pose.focus;
+    return pose;
   };
 }
 

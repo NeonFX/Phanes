@@ -49,7 +49,7 @@ export function paste() {
 
 export function cutSelected() { copySelected(); return deleteSelected(false); }
 
-const PROP_KEYS = ['transform', 'color', 'effects', 'video', 'animation', 'blendMode', 'mask', 'chromaKey', 'style'];
+const PROP_KEYS = ['transform', 'color', 'effects', 'video', 'animation', 'blendMode', 'mask', 'chromaKey', 'style', 'adjustment'];
 export function copyProps() {
   const c = primaryClip();
   if (!c) return;
@@ -202,6 +202,23 @@ export async function addText(preset, { start = null, trackId = null, text } = {
   const tl = await commit({ type: 'addText', preset, text, start: start ?? snapFrame(state.playhead), duration: 4, trackId: trackId || undefined }, 'Adicionar texto');
   const added = tl?.clips.find(c => !before.has(c.id));
   if (added) { select(added.id); emit('focus-text', { clipId: added.id }); }
+  return added;
+}
+
+export async function addAdjustmentLayer(opts = {}) {
+  const before = new Set(state.timeline.clips.map(c => c.id));
+  const start = opts.start ?? snapFrame(state.playhead);
+  const tl = await commit({
+    type: 'addAdjustmentLayer',
+    start,
+    ...(opts.duration !== undefined ? { duration: opts.duration } : {}),
+    ...(opts.trackId ? { trackId: opts.trackId } : {}),
+    ...(opts.label ? { label: opts.label } : {}),
+    ...(opts.look ? { look: opts.look } : {}),
+    ...(opts.intensity !== undefined ? { intensity: opts.intensity } : {})
+  }, 'Adicionar Camada de Ajuste');
+  const added = tl?.clips.find(c => !before.has(c.id));
+  if (added) select(added.id);
   return added;
 }
 

@@ -1675,9 +1675,9 @@ class MediaIntelligenceService {
   }
 
   /** Monta uma única imagem (folha de contato) a partir de arquivos/buffers de quadros já extraídos. */
-  async sheetFromFiles(items, ratio = 9 / 16) {
+  async sheetFromFiles(items, ratio = 9 / 16, { columns } = {}) {
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
-    const cols = items.length <= 4 ? items.length : items.length <= 9 ? 3 : 4;
+    const cols = columns || (items.length <= 4 ? items.length : items.length <= 9 ? 3 : 4);
     const rows = Math.ceil(items.length / cols);
     const cw = 320;
     const ch = Math.round(cw * clamp(ratio, 0.4, 1.8));

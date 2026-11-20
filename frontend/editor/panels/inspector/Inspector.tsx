@@ -10,13 +10,16 @@ import { useEditorState } from '../../bridge/store';
 import { useTick } from './edit';
 import { LegacySlot } from './LegacySlot';
 import { CompositionSection } from './CompositionSection';
+import { ColorPanel } from './ColorPanel';
+import { CameraSection } from './CameraSection';
+import { OpticalFxSection } from './OpticalFxSection';
 import { ProjectPanel } from './ProjectPanel';
 import {
-  KIND_LABEL, TransformSection, CropSection, AudioSection, ColorSection, FadeSection, TransitionSection,
-  AnimationSection, EffectsSection, MaskSection, ChromaSection, KeyframesSection, TextSections, OriginSection, isLocked
+  KIND_LABEL, TransformSection, CropSection, AudioSection, FadeSection, TransitionSection,
+  AnimationSection, MaskSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
 } from './sections';
 
-const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)' };
+const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)', adjustment: '#a78bfa' };
 
 export function Inspector() {
   const view = useEditorState(['selection', 'timeline', 'project', 'medias'], s => ({
@@ -86,11 +89,22 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
   const depthLayer = clip.fx?.group ? <LegacySlot name="depth-layer" clip={clip} version={v} /> : null;
   const tracking = <LegacySlot name="tracking" clip={clip} version={v} />;
   const common = { clip, locked };
+  if (kind === 'adjustment') return <>
+    <AdjustmentSection {...common} />
+    <FadeSection {...common} />
+    <ColorPanel {...common} />
+    <OpticalFxSection {...common} />
+    <MaskSection {...common} />
+    <KeyframesSection {...common} />
+    <OriginSection clip={clip} kind={kind} />
+  </>;
   if (kind === 'graphic') return <>
     {depthLayer}
     <LegacySlot name="graphic" clip={clip} version={v} />
     <TransformSection {...common} kind={kind} />
-    <EffectsSection {...common} />
+    <CameraSection key={clip.id} {...common} />
+    <ColorPanel {...common} />
+    <OpticalFxSection {...common} />
     <KeyframesSection {...common} />
     {tracking}
     <OriginSection clip={clip} kind={kind} />
@@ -108,7 +122,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <TransformSection {...common} kind={kind} />
     <AnimationSection {...common} />
     {kind === 'text' && <TransitionSection {...common} />}
-    <EffectsSection {...common} />
+    <OpticalFxSection {...common} />
     {kind === 'text' && <MaskSection {...common} />}
     <KeyframesSection {...common} />
     {tracking}
@@ -119,15 +133,16 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     {depthLayer}
     {clip.compositionId && <CompositionSection clip={clip} />}
     <TransformSection {...common} kind={kind} />
+    <CameraSection key={clip.id} {...common} />
     <CropSection {...common} />
     {kind === 'video' && <LegacySlot name="speed" clip={clip} version={v} />}
     {kind === 'video' && <LegacySlot name="depth-source" clip={clip} version={v} />}
     {kind === 'video' && media?.audio !== false && <AudioSection {...common} kind={kind} />}
-    <ColorSection {...common} />
+    <ColorPanel {...common} />
     <FadeSection {...common} />
     <TransitionSection {...common} />
     <AnimationSection {...common} />
-    <EffectsSection {...common} />
+    <OpticalFxSection {...common} />
     <MaskSection {...common} />
     <ChromaSection {...common} />
     <KeyframesSection {...common} />

@@ -34,6 +34,7 @@ Som é metade do vídeo
 - Composições: declare os beats (creative_composition action=events) ou deixe o Studio medi-los no render aprovado. Depois sound_design apply (mode vem do brief): SFX no impacto, riser antes dos beats fortes, trilha (music=auto), drop-out nas revelações.
 - audio_balance depois do sound design; sound_design action=audit antes do export: verdict "ready".
 - Escute: render_preview em range curto.
+- Direção visual: visual_pipeline direction-context recupera cena, fala, preferências, rastreio e direção de arte. Declare a intenção e o que precisa permanecer legível. direction-audition renderiza original e proposta no mesmo tempo usando operações canônicas. Inspecione os pares e, para decisões de ritmo, o trecho renderizado. Em direction-review, registre o que viu e escolha accept ou reject. Considere preservar o original. Use creative_direction para comparar takes completos.
 
 Visual de nível profissional (autoria livre é o caminho principal)
 - Cenas prontas (editorial_director, gráficos nativos) são o PISO. Para o nível das referências, escreva a composição: creative_composition mode=code com Canvas/DOM/SVG, GSAP ou Three.js ('creative/kit', 'creative/stage'). creative_catalog action=techniques lista mecanismos; action=resources kind=visual-asset lista modelos 3D, personagens, ícones e HDRIs CC0.

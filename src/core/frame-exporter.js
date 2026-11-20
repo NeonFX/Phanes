@@ -11,6 +11,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const compositor = require('./compositor');
+const { lutService } = require('./lut-service');
 const { mediaService } = require('./media-service');
 const { getToolCapabilities, killProcessTree } = require('../integrations/tool-locator');
 
@@ -51,13 +52,14 @@ class RawVideoDecoder {
     this.ctx = this.canvas.getContext('2d');
     this.hasFrame = false;
     const ffmpeg = getToolCapabilities().ffmpeg.path;
+    if (!ffmpeg) throw new Error('FFmpeg local não encontrado para decodificar o vídeo');
     this.proc = spawn(ffmpeg, [
       '-hide_banner', '-loglevel', 'error', '-ss', this.startSource.toFixed(9),
       // FFmpeg's native VP9 decoder discards alpha. Browser and export must both
       // preserve the transparent frames produced by Open Creative Engine.
       ...(/^(creative|matte)_.*\.webm$/i.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
       '-i', file, '-an', '-sn',
-      '-vf', `fps=${fps},scale=${width}:${height}:flags=bilinear,setsar=1`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
+      '-vf', `fps=${fps},scale=${width}:${height}:flags=lanczos,setsar=1`, '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
     ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     this.proc.stdout.on('data', chunk => {
       this.chunks.push(chunk);
@@ -185,6 +187,7 @@ class FrameSource {
     const sh = info.height || clip.mediaHeight || this.out.height;
     let maxScale = Number(clip.transform?.scale) || 1;
     for (const k of clip.keyframes?.scale || []) maxScale = Math.max(maxScale, k.v);
+    maxScale *= Math.max(1, ...(clip.keyframes?.['camera.zoom'] || []).map(k => k.v));
     let k = Math.min(2.5, Math.max(1, maxScale));
     const contain = Math.min(this.out.width / sw, this.out.height / sh);
     const cover = Math.max(this.out.width / sw, this.out.height / sh);
@@ -224,7 +227,9 @@ class FrameSource {
         this.started++;
       }
       this.upcoming.delete(clip.id);
-      if (await dec.seekTo(st)) this.current.set(clip.id, { image: dec.canvas, width: dec.width, height: dec.height });
+      if (await dec.seekTo(st)) {
+        this.current.set(clip.id, { image: dec.canvas, width: dec.width, height: dec.height });
+      }
       else if (clip.compositionId) throw new Error(`Não foi possível decodificar a composição no clipe ${clip.id}`);
     }
     for (const [id, dec] of this.decoders) {
@@ -248,13 +253,15 @@ class FrameSource {
   }
 }
 
-function makeEnv(source, width, height) {
+function makeEnv(source, width, height, extra = {}) {
   const { createCanvas } = loadCanvas();
   const scratch = {};
   return {
     width,
     height,
     getFrame: clip => source.getFrame(clip),
+    getLut: extra.getLut || null,
+    getTrack: extra.getTrack || null,
     createCanvas: (w, h) => createCanvas(w, h),
     scratch: (name, w = width, h = height) => {
       const key = w === width && h === height ? name : `${name}:${w}x${h}`;
@@ -601,6 +608,11 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
     '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0'
   ];
 
+  const bt709VideoArgs = [
+    '-vf', 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p',
+    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'
+  ];
+
   if (includeAudio) {
     const audio = buildAudioGraph(projectId, timeline, timeline.duration, 2, { sampleRate: audioSampleRate });
     const filterParts = [...audio.filters];
@@ -620,14 +632,16 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
       ...audio.inputs,
       '-filter_complex', filterParts.join(';'),
       '-map', '0:v', '-map', '[aout]',
-      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg,
+      ...bt709VideoArgs,
+      ...videoArgs, '-r', fpsArg,
       '-c:a', 'aac', '-b:a', audioBitrate, '-ar', String(audioSampleRate),
       '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
     );
   } else {
     args.push(
       '-map', '0:v', '-an',
-      ...videoArgs, '-pix_fmt', 'yuv420p', '-r', fpsArg,
+      ...bt709VideoArgs,
+      ...videoArgs, '-r', fpsArg,
       '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath
     );
   }
@@ -648,10 +662,11 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   encoder.stdin.on('error', () => {});
 
   const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch: opts.prefetch });
+  const getLut = lutService.preloadForTimeline(projectId, timeline);
   const { createCanvas } = loadCanvas();
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
-  const env = makeEnv(source, width, height);
+  const env = makeEnv(source, width, height, { getLut });
   const abort = () => { source.close(); killProcessTree(encoder); };
   if (signal) signal.addEventListener('abort', abort, { once: true });
 
@@ -666,7 +681,7 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
       if (encoderClosed) break;
       const t = t0 + i / fps;
       mark = performance.now();
-      await source.prepare(compositor.collectLayers(timeline, t), t);
+      await source.prepare(compositor.collectDecodeLayers(timeline, t), t);
       lap('decode');
       if (signal?.aborted) throw new Error('Exportação cancelada');
       compositor.renderFrame(ctx, timeline, t, env);
@@ -720,14 +735,18 @@ async function renderStill(projectId, timeline, time, opts = {}) {
   const width = even(timeline.settings.width * k);
   const height = even(timeline.settings.height * k);
   const source = new FrameSource(projectId, timeline, { width, height, fps: timeline.settings.fps || 30 });
+  const getLut = lutService.preloadForTimeline(projectId, timeline);
   try {
     const t = Math.max(0, Math.min(Math.max(0, timeline.duration - 0.001), Number(time) || 0));
-    await source.prepare(compositor.collectLayers(timeline, t));
+    const layers = compositor.collectDecodeLayers(timeline, t);
+    await source.prepare(layers);
     const canvas = createCanvas(width, height);
-    compositor.renderFrame(canvas.getContext('2d'), timeline, t, makeEnv(source, width, height));
+    const env = makeEnv(source, width, height, { getLut });
+    if (opts.bypassAllVisual) env.bypassAllVisual = true;
+    compositor.renderFrame(canvas.getContext('2d'), timeline, t, env);
     const format = opts.format === 'png' ? 'image/png' : 'image/jpeg';
     const buffer = format === 'image/png' ? canvas.toBuffer('image/png') : canvas.toBuffer('image/jpeg', 86);
-    return { buffer, mime: format, width, height, time: t };
+    return { buffer, mime: format, width, height, time: t, canvas };
   } finally {
     source.close();
   }

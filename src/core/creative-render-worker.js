@@ -34,6 +34,7 @@ async function main(requestFile) {
       ['runtime/three.core.js', { path: path.join(path.dirname(require.resolve('three')), 'three.core.js'), mime: 'text/javascript' }],
       // Original Creative Studio stage kit (lit set, clay primitives, camera rig, seek-safe motion).
       ['runtime/stage-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), mime: 'text/javascript' }],
+      ['runtime/director-camera.js', { path: path.join(__dirname, 'director-camera.js'), mime: 'text/javascript' }],
       // Creative Kit: tempo/sincronia/câmera/tipografia reutilizáveis (extraídos da produção "A linha")
       ['runtime/creative-kit.js', { path: path.join(__dirname, '../assets/creative-runtime/creative-kit.js'), mime: 'text/javascript' }],
       // quadros pré-decodificados no lugar do seek de <video> (media-frame-source.js)

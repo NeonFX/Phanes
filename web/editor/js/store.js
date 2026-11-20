@@ -216,6 +216,7 @@ export const selectedClips = () => [...state.selection].map(clipById).filter(Boo
 export const primaryClip = () => { const s = selectedClips(); return s.length ? s[s.length - 1] : null; };
 export const sortedTracks = () => [...(state.timeline?.tracks || [])].sort((a, b) => a.index - b.index);
 export function clipKind(clip) {
+  if (clip.type === 'adjustment') return 'adjustment';
   if (clip.type === 'text') return 'text';
   if (clip.type === 'caption') return 'caption';
   if (clip.type === 'graphic') return 'graphic';
@@ -432,6 +433,10 @@ export const valueNow = (clip, prop) => C.prop(clip, prop, localTime(clip));
 
 /** Aplica localmente um valor animável (cria/atualiza keyframe no playhead quando a propriedade já é animada). */
 export function setLocal(clip, prop, value) {
+  if (prop.startsWith('camera.') && !hasKeyframes(clip, prop)) {
+    clip.keyframes = { ...clip.keyframes, [prop]: [{ t: localTime(clip), v: value, e: 'linear' }] };
+    return;
+  }
   if (hasKeyframes(clip, prop)) {
     const t = Math.round(localTime(clip) * 1000) / 1000;
     const list = clip.keyframes[prop];
@@ -442,7 +447,22 @@ export function setLocal(clip, prop, value) {
   }
   if (TRANSFORM_PROPS.includes(prop)) clip.transform[prop] = value;
   else if (prop === 'volume') clip.audio.volume = value;
-  else if (prop.startsWith('mask.') && clip.mask) clip.mask[prop.slice(5)] = value;
+  else if (prop === 'adjustment.intensity') {
+    clip.adjustment = { ...(clip.adjustment || {}), intensity: value };
+  } else if (prop.startsWith('mask.') && clip.mask) clip.mask[prop.slice(5)] = value;
+  else if (prop.startsWith('color.')) {
+    const k = prop.slice(6);
+    const col = window.CSColorPipeline?.normalizeColor(clip.color || {}) || clip.color || {};
+    if (k === 'lutIntensity' && col.lut) clip.color = { ...col, lut: { ...col.lut, intensity: value } };
+    else clip.color = { ...col, [k]: value };
+  } else if (prop.startsWith('fx.')) {
+    const [, fxId, field] = prop.split('.');
+    const fx = (clip.effects || []).find(f => f && f.id === fxId);
+    if (fx) {
+      if (field === 'amount') fx.amount = value;
+      else fx.params = { ...(fx.params || {}), [field]: value };
+    }
+  }
 }
 
 /** Operações do Core equivalentes ao estado local atual das propriedades indicadas. */
@@ -450,18 +470,30 @@ export function animatableOps(clip, props) {
   const ops = [];
   const transform = {};
   const mask = {};
+  const colorPatch = {};
   let audio = null;
+  let adjustment = null;
+  let effectsChanged = false;
   for (const prop of props) {
     if (hasKeyframes(clip, prop)) ops.push({ type: 'applyKeyframes', clipId: clip.id, keyframes: { [prop]: clip.keyframes[prop] } });
     else if (TRANSFORM_PROPS.includes(prop)) transform[prop] = clip.transform[prop];
     else if (prop === 'volume') audio = { volume: clip.audio.volume };
+    else if (prop === 'adjustment.intensity') adjustment = { intensity: clip.adjustment?.intensity ?? 100 };
     else if (prop.startsWith('mask.')) mask[prop.slice(5)] = clip.mask?.[prop.slice(5)];
+    else if (prop.startsWith('color.')) {
+      const k = prop.slice(6);
+      if (k === 'lutIntensity' && clip.color?.lut) colorPatch.lut = { ...clip.color.lut };
+      else colorPatch[k] = clip.color?.[k];
+    } else if (prop.startsWith('fx.')) effectsChanged = true;
   }
   const patch = { type: 'setClip', clipId: clip.id };
   if (Object.keys(transform).length) patch.transform = transform;
   if (audio) patch.audio = audio;
+  if (adjustment) patch.adjustment = adjustment;
+  if (Object.keys(colorPatch).length) ops.unshift({ type: 'setColor', clipId: clip.id, color: colorPatch });
+  if (effectsChanged) patch.effects = clip.effects;
   if (Object.keys(mask).length) patch.mask = { ...clip.mask, ...mask };
-  if (patch.transform || patch.audio || patch.mask) ops.unshift(patch);
+  if (patch.transform || patch.audio || patch.adjustment || patch.effects || patch.mask) ops.unshift(patch);
   return ops;
 }
 
