@@ -1,4 +1,4 @@
-"""Gera os bitmaps do instalador NSIS (identidade escura/dourada do Creative Studio).
+"""Gera os bitmaps do instalador NSIS (identidade escura/dourada do Phanes).
 
 Uso:  python scripts/installer-assets/generate.py
 Saída: sidebar.bmp (164x314, páginas de boas-vindas/conclusão) e header.bmp (150x57).
@@ -56,7 +56,7 @@ def sidebar():
     draw = ImageDraw.Draw(img)
     icon_size = 84 * scale
     paste_icon(img, icon_size, ((w - icon_size) // 2, 52 * scale))
-    centered(draw, 150 * scale, "Creative Studio", font("seguisb.ttf", 17 * scale), TEXT, w)
+    centered(draw, 150 * scale, "Phanes", font("seguisb.ttf", 17 * scale), TEXT, w)
     line_w = 28 * scale
     draw.rectangle([(w - line_w) // 2, 180 * scale, (w + line_w) // 2, 180 * scale + scale], fill=GOLD)
     centered(draw, 190 * scale, "Edição de vídeo", font("segoeui.ttf", 10 * scale), MUTED, w)

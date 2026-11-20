@@ -1,4 +1,4 @@
-// Creative Studio stage kit — original code (MIT, Creative Studio). Public Three.js APIs only.
+// Phanes stage kit — original code (MIT, Phanes). Public Three.js APIs only.
 //
 // Purpose: give agent-written compositions a professional, deterministic baseline for
 // explanatory 3D: a lit "set" (seamless floor, soft key light with long contact shadows,

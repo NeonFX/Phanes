@@ -7,21 +7,21 @@
  * Os números vêm de medições próprias (docs/CREATIVE_STUDIO_TIER_S.md); nada de cena, texto ou asset de terceiros.
  */
 
-const SERVER_INSTRUCTIONS = `Creative Studio — padrão de produção (leia antes de editar).
+const SERVER_INSTRUCTIONS = `Phanes — padrão de produção (leia antes de editar).
 
 Você é o editor e diretor. As ferramentas medem, renderizam e validam; o resultado precisa SOAR e PARECER profissional, não só passar no QA. Guia completo: recurso studio://guide/tier-s (ou prompt tier-s-production).
 
 Primeiro: que vídeo é este e quanto construir (edit_brief)
-- action=suggest (request = o pedido do usuário) → action=set. 17 gêneros (action=genres explica cada um). action=calibrate mede a referência do usuário. 4 níveis: clean (só cortar e nivelar), polished, produced (padrão), showcase (autoral).
+- action=suggest (request = pedido do usuário) → action=set. 17 gêneros (action=genres). action=calibrate mede a referência do usuário. 4 níveis: clean (só cortar e nivelar), polished, produced (padrão), showcase (autoral).
 - Cada gênero retém por um motivo: o brief troca a régua de retention e sound_design e devolve o caminho de ferramentas. Não aplique a receita de um gênero em outro nem repita a peça anterior: escolha abordagem e look pelo assunto.
 
 Caminhos
 - Gravação falada: media_analyze_project → editorial_director (analyze/plan/build/apply) ou creative_plan_* → inserts com creative_composition/creative_world.
-- Música conduz (recap, viagem, trailer): montage action=build mede a batida no áudio e escolhe os melhores trechos.
-- 2+ pessoas falando: speakers action=detect → frame (plano de quem fala).
+- Música conduz (recap, viagem, trailer): montage action=build mede a batida e escolhe os melhores trechos.
+- 2+ pessoas falando: speakers action=detect → frame.
 - Motion a partir de roteiro: retention blueprint → script-check → voice_narration (pt-BR: Chatterbox, se instalado) → creative_direction plan → creative_composition.
 - Sempre no fim: som → mixagem → auditoria → render_export → qa_analyze_export.
-- Do usuário (guia §8–9): kanban_board, script_documents (takes/rough-cut montam o corte gravado), publishing (você propõe; só ele aprova). Mexa só a pedido.
+- Do usuário (guia §6, §8–9): kanban_board, script_documents, publishing (você propõe; só ele aprova), thumbnail_studio, vertical_cuts. Mexa só a pedido.
 
 Retenção (régua do gênero; abaixo, explicação/short/anúncio)
 - O começo decide. Sem saudação: prova, dor ou promessa com número na primeira frase, e a prova NA TELA em até ~1 s (anúncio) ou 3 s (vídeo longo).
@@ -32,7 +32,7 @@ Retenção (régua do gênero; abaixo, explicação/short/anúncio)
 Som é metade do vídeo
 - produced/showcase: nenhuma peça sai sem trilha e efeitos. clean, conversa e aula: voz limpa basta. Anúncio/motion: trilha quase contínua e um efeito por beat visual.
 - Composições: declare os beats (creative_composition action=events) ou deixe o Studio medi-los no render aprovado. Depois sound_design apply (mode vem do brief): SFX no impacto, riser antes dos beats fortes, trilha (music=auto), drop-out nas revelações.
-- audio_balance depois do sound design; sound_design action=audit antes do export: verdict "ready".
+- audio_treatment na voz gravada; audio_balance depois do sound design; sound_design action=audit antes do export: verdict "ready".
 - Escute: render_preview em range curto.
 - Direção visual: visual_pipeline direction-context recupera cena, fala, preferências, rastreio e direção de arte. Declare a intenção e o que precisa permanecer legível. direction-audition renderiza original e proposta no mesmo tempo usando operações canônicas. Inspecione os pares e, para decisões de ritmo, o trecho renderizado. Em direction-review, registre o que viu e escolha accept ou reject. Considere preservar o original. Use creative_direction para comparar takes completos.
 
@@ -51,7 +51,7 @@ Verificação
 - Antes do export: qa_analyze_project (inclui prontidão sonora). Se render_export devolver soundReadiness, corrija e exporte de novo. Depois: qa_analyze_export.
 - Nunca afirme na tela números que você não mediu.`;
 
-const TIER_S_GUIDE = `# Padrão Tier S — Creative Studio
+const TIER_S_GUIDE = `# Padrão Tier S — Phanes
 
 Metas: explicação longa de YouTube (apresentador + inserts motion) e anúncio motion de ~30 s. O objetivo é chegar ao **nível** delas, não copiar cenas, textos, cores ou assets.
 
@@ -112,6 +112,8 @@ Níveis: **clean** (cortar erros e pausas mortas, nivelar a voz, exportar — na
 - Fluxo: retention blueprint (roteiro do zero) → script-check → edição → **retention audit** → corrigir (reframe, editorial_director plan com roadmap, inserts no começo) → som.
 - O capítulo de um vídeo de lista segue: afirmação → erro comum → "o problema é…" → mecanismo → exemplo → para quem serve → passos → ressalva.
 - A auditoria não prevê retenção: confirma se esses mecanismos existem na peça. A ideia e a execução continuam sendo suas.
+- **Onde a fala pesa (retention emphasis).** Mede, palavra a palavra e no tempo da timeline, onde a voz sobe (volume e altura contra as vizinhas, alongamento, pausa antes/depois) somado ao peso da palavra (número, contraste, negação forte, superlativo); devolve words e o melhor ponto de cada frase (perSentence) com score (≥ 0,55 claro). É evidência para decidir o punch-in (keyframe de escala com expo-out e hold, timeline_set_motion), o texto em tela ou o corte — escolha pelo sentido da frase e alterne os recursos; aproximar em toda frase cansa.
+- **Gancho (retention hook).** Mostra o estado da abertura (as checagens da auditoria), frases do corpo que abrem frio sozinhas (candidates: ênfase + afirmação concreta, sem apontar para trás) e como as aberturas dos vídeos já publicados seguraram o público (history.byOpener). A abertura é sua: copie o trecho para o começo, reescreva ou mantenha.
 
 ## 3. Visual
 - **Autoria livre primeiro.** Cenas prontas resolvem o trecho comum; o que faz a peça parecer de referência é a cena escrita para aquela ideia (creative_composition mode=code; Canvas 2D, DOM/SVG, GSAP, Three.js com 'creative/stage'). Não há estilo imposto: escolha fundo, cor, tipografia, 2D ou 3D conforme a peça.
@@ -143,11 +145,14 @@ Níveis: **clean** (cortar erros e pausas mortas, nivelar a voz, exportar — na
 - Ênfase desenhada (scribble: traço à mão que se redesenha em volta da palavra que muda), números que contam, conectores que se desenham, cards que assentam com overshoot.
 - Legendas editoriais em etapas (frases-chave, não transcrição) com tempo de leitura (kit readEnd/hold).
 - Material concreto quando houver (capturas reais); nunca invente números ou interfaces como se fossem reais.
+- **Cor da gravação real (color_grade).** luts lista as LUTs .cube da biblioteca e do projeto (inclui looks iniciais originais "Phanes - …"; import traz o .cube do usuário); apply com intensity 0–1 (comece em 0,4–0,7 e olhe com render_frame) — preview e exportação usam a mesma tabela. match iguala planos a uma referência (outro clipe ou imagem) e grava a LUT, com a distância de look antes e depois; measure dá a leitura de cor sem mudar nada. Um look por peça, não um por clipe.
+- **Câmera tremida (stabilize).** analyze mede a tremida (recommendation diz se vale estabilizar); apply gera o derivado estabilizado (vid.stab) que o preview e a exportação usam — mode tripé para câmera que deveria estar parada, suave para movimento intencional; zoom fixo esconde as bordas. status acompanha a geração; remove volta ao original.
 
 ## 4. Movimento
 - Antecipação → ação → assentamento (spring/overshoot); velocidade alta com motion blur; câmera com leve deriva/push que acompanha o foco.
 - Encadeie: a saída de um estado é a entrada do próximo (match de forma/posição). Evite cortar para um layout novo sem continuidade.
 - Nenhum quadro parado por mais de ~2 s dentro de um insert sem motivo editorial (referência: p90 de 1,5 s; mediana 0).
+- **Movimento na timeline (gravação real, texto, imagem, gráfico)** tem a mesma régua das composições: a curva de cada keyframe (\`e\`) aceita famílias (expo-out para o punch-in que chega rápido e assenta, sine-in-out para deriva), \`back-out(1.7)\` e \`spring(0.3)\` para assentar com overshoot, \`cubic-bezier(x1,y1,x2,y2)\` para alças próprias (y fora de 0–1 = antecipação) e \`steps(n)\`. \`timeline_set_motion\` liga \`motionBlur\` (obturador em graus; só desfoca onde a camada anda) e \`motionPath mode=smooth\` (x e y nos mesmos instantes viram um arco pelos pontos; \`orient\` aponta a camada para onde vai). Escolha a curva pelo gesto — não existe curva padrão boa para tudo —, olhe com render_frame em 2–3 instantes do movimento e use hold só para corte seco de enquadramento.
 - Movimento rápido pede blur de verdade: shutter(ctx, t, draw, { travel }) amostra o tempo só quando há deslocamento. Impacto pede reação: shake na câmera, squash no objeto, burst no ponto de contato, som no mesmo quadro.
 - Legenda de peça motion: UMA linha, sempre no mesmo lugar, palavra a palavra no tempo da locução, uma palavra de ênfase por frase (captionLine).
 
@@ -167,8 +172,12 @@ Níveis: **clean** (cortar erros e pausas mortas, nivelar a voz, exportar — na
 - Densidade alvo por formato (sound_design): ad ~45/min nos inserts, short ~36, motion ~32, explainer ~24 nos inserts e ~4 no apresentador, natural ~3.
 
 ## 6. Mixagem e entrega
+- audio_treatment antes de tudo na voz gravada (apresentador, narração, entrevista): analyze mede piso de ruído, fala, margem, zumbido e saturação (com o motivo de cada sugestão) → apply cleanup="recommended" (vale para todos os clipes da gravação) → voice="recommended" ou uma predefinição → depois audio_balance. apply é uma transação (um desfazer) e o arquivo limpo é o mesmo no preview e na exportação. Ele tira o fundo, não o eco da sala.
+- Cortar pela fala: transcript_edit get devolve as palavras no tempo da timeline (com hesitações marcadas); delete com words/ranges/fromText+toText corta todas as faixas em sincronia, com a borda ajustada à pausa (dryRun mostra antes); fillers tira hesitações. Passe expectedRevision.
 - audio_balance: shorts (voz −16, master −14), youtube (voz −17, master −14). Sem alvo definido, o master é −14 LUFS e −1,5 dBTP. \`treatVoice\` aplica cadeia derivada com denoise conservador em ruído estacionário (sobrescreva via \`denoise=false|0..1\`). Ducking em \`audio_balance\` / \`audio_configure_ducking\`: \`broadband\` (padrão retrocompatível), \`dynamic-eq\` (recorta só a faixa vocal \`carveFreqHz\`/\`carveDb\` preservando graves e agudos) ou \`hybrid\`.
 - qa_analyze_project inclui prontidão sonora; render_export avisa (soundReadiness) se a peça está muda; qa_analyze_export confirma o arquivo.
+- Miniatura: thumbnail_studio frames (olhe a folha: expressão e olhar não são medidos) → propose com 2–3 candidates escolhidos por você (time, texto curto de 2–5 palavras, layout distinto). A pessoa escolhe no diálogo Publicar; você só pré-preenche o rascunho (publishing thumbnailPath com o file).
+- Cortes verticais: vertical_cuts propose → LEIA os ganchos (a pontuação não entende o assunto) → create com os trechos escolhidos e schedule (datas no Calendário). Cada corte é um projeto 9:16 com a câmera seguindo o rosto; revise o enquadramento (reframe.method/moves) antes de exportar. Nada é publicado.
 
 ## 7. Antipadrões
 - Abrir com saudação ou vinheta; primeiro quadro vazio; mapa do conteúdo que aparece uma vez e nunca volta; minuto inteiro de apresentador no mesmo enquadramento; encerramento longo depois do CTA.
@@ -202,6 +211,12 @@ A ferramenta publishing leva o vídeo exportado às redes do usuário. Ela não 
 - check roda a inspeção do arquivo e deixa o resultado na proposta (quality) para o usuário ver antes de aprovar. Erros ali são motivo para corrigir e exportar de novo, não para insistir.
 - Quando o vídeo vai ao ar, o cartão ligado vai para a etapa final do quadro e o prazo acompanha a data; não mova o cartão por conta própria.
 - Aprender com o que foi publicado: performance (days 7/28/90/365) dá os números reais do canal, os vídeos mais vistos e as fontes de tráfego; retention (projectId ou publication) dá a curva real de um vídeo em segundos, com intro (quanto do público passa da abertura), drops (maiores quedas, com o que se fala ali) e peaks (trechos revistos). Leia antes de planejar o próximo vídeo do mesmo canal e diga ao usuário o que os números mostram, sem inventar causa: a curva diz onde, não por quê. A API não tem impressões nem CTR da miniatura; os números fecham com dois dias de atraso. Resposta available=false traz o motivo (sem permissão de métricas: o usuário reconecta a conta).
-- publish_prepare_package continua existindo para o pacote editorial do projeto (arquivo com título, descrição, capítulos); ele não envia nada.`;
+- publish_prepare_package continua existindo para o pacote editorial do projeto (arquivo com título, descrição, capítulos); ele não envia nada.
+- **Teste A/B (YouTube "Testar e comparar").** variants guarda até 3 versões de título + miniatura na proposta (a principal é a que vai no envio); proponha versões que testam UMA ideia cada (pergunta × afirmação, número × sem número), com note dizendo qual. O teste não tem API: depois do envio, test-start devolve os passos, os títulos e os arquivos para o usuário iniciar no Studio. Quando ele contar o resultado, test-result registra a vencedora e as fatias de tempo de exibição e PROPÕE uma preferência editorial (nada fica ativo sem ele). test-history mostra o que as vencedoras tinham contra as perdedoras — leia antes de escrever títulos para o mesmo canal.
+
+## 10. Receitas (repetir um tratamento em outro projeto)
+- O programa anota as chamadas que mudam cada projeto (recipes journal), com os clipes que cada passo criou. capture transforma passos escolhidos numa receita: referências viram seletores ({{clips:video}}, {{clip:first:audio}}) ou o resultado de um passo anterior ({{step:N.created}}); o que não tem seletor fica marcado como não portátil e é pulado.
+- run aplica em outro projeto: dryRun primeiro (mostra o que cada passo faria), depois para no primeiro erro e retoma com startAt. params ({{param:nome}}) deixam a receita ajustável (intensidade, texto, cor).
+- Receita é atalho para tratamento repetido (limpeza de voz + LUT + mix do canal, abertura da série), não um molde: depois de aplicar, olhe o resultado e ajuste ao material novo. Só salve ou rode receitas a pedido do usuário.`;
 
 module.exports = { SERVER_INSTRUCTIONS, TIER_S_GUIDE };

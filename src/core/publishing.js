@@ -64,7 +64,7 @@ const HUMAN = Object.freeze({ kind: 'human', name: 'web-ui' });
 const isHuman = actor => actor?.kind === 'human';
 const actorName = actor => String(actor?.name || (isHuman(actor) ? 'web-ui' : 'agente')).slice(0, 80);
 function requireHuman(actor, what) {
-  if (!isHuman(actor)) fail('HUMAN_APPROVAL_REQUIRED', `${what} só pode ser feito pelo usuário, na página Publicação do Creative Studio. Deixe a proposta pronta e peça que ele confira e aprove lá.`, 403);
+  if (!isHuman(actor)) fail('HUMAN_APPROVAL_REQUIRED', `${what} só pode ser feito pelo usuário, na página Publicação do Phanes. Deixe a proposta pronta e peça que ele confira e aprove lá.`, 403);
 }
 
 /* ══════════════ Estado em disco ══════════════ */
@@ -86,6 +86,7 @@ function sanitizeState(raw) {
     p.source = p.source && typeof p.source === 'object' ? p.source : {};
     p.approval = p.approval && typeof p.approval === 'object' ? p.approval : { status: 'none' };
     p.history = Array.isArray(p.history) ? p.history : [];
+    if (p.variants && (typeof p.variants !== 'object' || !Array.isArray(p.variants.list) || !p.variants.list.length)) delete p.variants;
   }
   return s;
 }
@@ -168,7 +169,7 @@ const connects = new Map(); // id → tentativa em andamento (só neste processo
 
 function callbackPage(ok, title, text) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Creative Studio</title>
+  return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phanes</title>
 <style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#0e0e11;color:#ececf1;font:15px/1.5 system-ui,Segoe UI,sans-serif}
 main{max-width:420px;padding:32px;text-align:center}i{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:50%;font-style:normal;font-size:22px;margin-bottom:14px;background:${ok ? '#1f3a2a' : '#3a1f22'};color:${ok ? '#7ddc9c' : '#ff8d8d'}}
 h1{font-size:18px;font-weight:600;margin:0 0 6px}p{margin:0;color:#a3a3ad}</style></head>
@@ -231,12 +232,12 @@ async function startConnect(providerId, { manage = true, analytics: metrics = tr
   entry.server = http.createServer((req, res) => {
     const reply = (status, ok, title, text) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }); res.end(callbackPage(ok, title, text)); };
     let url;
-    try { url = new URL(req.url, entry.redirectUri); } catch { return reply(400, false, 'Pedido inválido', 'Volte ao Creative Studio e tente de novo.'); }
+    try { url = new URL(req.url, entry.redirectUri); } catch { return reply(400, false, 'Pedido inválido', 'Volte ao Phanes e tente de novo.'); }
     if (req.method !== 'GET' || url.pathname !== '/') { res.writeHead(404); return res.end(); }
-    if (entry.status !== 'waiting') return reply(409, false, 'Esta autorização já foi usada', 'Volte ao Creative Studio.');
+    if (entry.status !== 'waiting') return reply(409, false, 'Esta autorização já foi usada', 'Volte ao Phanes.');
     // comparação em tempo constante: o `state` prova que a volta é a resposta do pedido que este programa abriu
     const got = Buffer.from(String(url.searchParams.get('state') || '')), want = Buffer.from(entry.state);
-    if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return reply(400, false, 'Autorização não reconhecida', 'Volte ao Creative Studio e conecte de novo.');
+    if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return reply(400, false, 'Autorização não reconhecida', 'Volte ao Phanes e conecte de novo.');
     const denied = url.searchParams.get('error');
     if (denied) {
       const message = denied === 'access_denied' ? 'A autorização foi negada. Em modo Teste, só entram as contas cadastradas como usuário de teste.' : `O ${p.label} recusou a autorização (${redact(denied)}).`;
@@ -244,10 +245,10 @@ async function startConnect(providerId, { manage = true, analytics: metrics = tr
       return reply(200, false, 'Conta não conectada', message);
     }
     const code = url.searchParams.get('code');
-    if (!code) return reply(400, false, 'Autorização incompleta', 'Volte ao Creative Studio e conecte de novo.');
+    if (!code) return reply(400, false, 'Autorização incompleta', 'Volte ao Phanes e conecte de novo.');
     entry.status = 'working';
     completeConnect(entry, code).then(
-      account => { finishConnect(entry, 'done', { account }); reply(200, true, 'Conta conectada', `${account.title} — pode fechar esta aba e voltar ao Creative Studio.`); },
+      account => { finishConnect(entry, 'done', { account }); reply(200, true, 'Conta conectada', `${account.title} — pode fechar esta aba e voltar ao Phanes.`); },
       err => {
         const message = err instanceof PublishError || err.code === 'VAULT_UNAVAILABLE' ? err.message : 'Não foi possível concluir a conexão.';
         finishConnect(entry, 'failed', { error: { code: err.code || 'CONNECT_FAILED', message } });
@@ -318,7 +319,7 @@ async function tokenFor(accountId, { force = false } = {}) {
   const expired = () => new PublishError('TOKEN_EXPIRED', 'A conexão com a conta expirou ou foi revogada. Conecte a conta de novo na página Publicação.', { status: 401 });
   if (!secret?.refreshToken) {
     // cofre inexistente neste processo (pasta de dados diferente da do programa): não é a conta que expirou, então o estado não muda
-    if (!vault.info().protection) throw new PublishError('VAULT_UNAVAILABLE', 'As credenciais ficam com o Creative Studio aberto. Consulte ou altere pela página Publicação.', { status: 409 });
+    if (!vault.info().protection) throw new PublishError('VAULT_UNAVAILABLE', 'As credenciais ficam com o Phanes aberto. Consulte ou altere pela página Publicação.', { status: 409 });
     markExpired(accountId, 'As credenciais desta conta não estão mais neste computador. Conecte de novo.');
     throw expired();
   }
@@ -524,7 +525,7 @@ async function resolveSource(input, actor) {
     return { jobId: null, projectId: pid, ...(await describeFile(path.join(storage.projectPaths(pid).exports, name))) };
   }
   if (input.filePath) {
-    if (!isHuman(actor)) fail('SOURCE_NOT_ALLOWED', 'O agente só pode publicar uma exportação do Creative Studio: informe jobId (veja action=sources).', 403);
+    if (!isHuman(actor)) fail('SOURCE_NOT_ALLOWED', 'O agente só pode publicar uma exportação do Phanes: informe jobId (veja action=sources).', 403);
     const file = path.resolve(String(input.filePath));
     if (!VIDEO_EXT_RE.test(file)) fail('SOURCE_NOT_ALLOWED', 'Escolha um arquivo de vídeo (MP4, MOV, WebM, MKV).');
     return { jobId: null, projectId: input.projectId ? safeId(input.projectId) : null, ...(await describeFile(file)) };
@@ -753,6 +754,8 @@ function pubView(pub, state, look, { full = false } = {}) {
     ...(pub.error ? { error: pub.error } : {}),
     ...(pub.warnings?.length ? { warnings: pub.warnings } : {}),
     validation: check,
+    ...(pub.variants ? { variants: { status: pub.variants.status, primary: pub.variants.primary, ...(pub.variants.startedAt ? { startedAt: pub.variants.startedAt } : {}), ...(pub.variants.endedAt ? { endedAt: pub.variants.endedAt, winner: pub.variants.winner, shares: pub.variants.shares || null } : {}),
+      list: pub.variants.list.map(v => ({ id: v.id, title: v.title, note: v.note || '', thumbnail: v.thumbnail ? { name: v.thumbnail.name, bytes: v.thumbnail.bytes, ...(full ? { path: v.thumbnail.path } : {}) } : null })) } } : {}),
     ...(pub.mode === 'assisted' ? { assisted: { texts: p.texts(pub), links: p.links } } : {}),
     createdBy: pub.createdBy, createdAt: pub.createdAt, updatedAt: pub.updatedAt,
     ...(full ? { history: pub.history.slice(-12) } : {})
@@ -942,6 +945,9 @@ async function update(id, input = {}, actor) {
     if (pub.mode !== 'api') pub.metadata.playlistIds = []; // playlists e legendas só existem no envio pela conta
     applyMetadata(pub.metadata, pub.mode === 'api' ? input : { ...input, playlistIds: undefined }, p, pub.projectId, actor, account);
     if (p.captionLanguages) applyCaptions(pub, input, p, actor);
+    // a versão principal do teste A/B é o título e a miniatura da proposta: editar um muda o outro
+    const main = pub.variants?.list.find(v => v.id === pub.variants.primary);
+    if (main && pub.variants.status !== 'done') { main.title = pub.metadata.title || main.title; main.thumbnail = pub.metadata.thumbnail || null; }
     settleAfterEdit(pub, actor);
     note(pub, actor, 'edited');
     return { summary: `Publicação alterada: “${pub.metadata.title}”`, publication: pubView(pub, state, lookups(), { full: isHuman(actor) }) };
@@ -1294,7 +1300,7 @@ const qualityJobs = new Map(); // id → checagem em andamento neste processo
 async function checkQuality(id, actor, { wait = false } = {}) {
   const pub = findPub(readState(), id);
   if (!pub.source?.file) fail('SOURCE_REQUIRED', 'Escolha o vídeo antes de checar.', 409, { field: 'source' });
-  if (!pub.projectId || !pub.source.jobId) fail('QUALITY_UNAVAILABLE', 'A checagem funciona com as exportações do Creative Studio; este vídeo veio de um arquivo avulso.', 409, { field: 'source' });
+  if (!pub.projectId || !pub.source.jobId) fail('QUALITY_UNAVAILABLE', 'A checagem funciona com as exportações do Phanes; este vídeo veio de um arquivo avulso.', 409, { field: 'source' });
   if (!qualityJobs.has(id)) {
     const signature = `${pub.source.bytes}:${pub.source.mtimeMs}`;
     const store = quality => { try { mutate('sistema', st => { const cur = st.publications.find(x => x.id === id); if (cur) cur.quality = quality; return {}; }, { quiet: true }); } catch { /* a publicação pode ter sido removida */ } };
@@ -1340,9 +1346,9 @@ function startBackground() {
 function stopBackground() { clearInterval(background); background = null; }
 
 /** Miniatura escolhida para a publicação (para a interface mostrar). */
-function thumbnailFile(id) {
+function thumbnailFile(id, variant = null) {
   const pub = readState().publications.find(x => x.id === id);
-  const file = pub?.metadata?.thumbnail?.path;
+  const file = variant ? pub?.variants?.list.find(v => v.id === String(variant).toUpperCase())?.thumbnail?.path : pub?.metadata?.thumbnail?.path;
   return file && IMAGE_EXT_RE.test(file) && fs.existsSync(file) ? file : null;
 }
 
@@ -1374,6 +1380,7 @@ const idle = async () => {
 /* ══════════════ Desempenho (métricas do canal e retenção) ══════════════ */
 
 const analytics = require('./publishing-analytics')({ rootDir: ROOT_DIR, readState, findAccount, provider, tokenFor, fail, atomicWriteJsonSync });
+const variants = require('./publishing-variants')({ readState, mutate, findPub, note, pubView, lookups, cleanText, cleanThumbnail, LIMITS, EDITABLE, settleAfterEdit, isHuman, actorName, fail, iso });
 
 module.exports = {
   HUMAN, STATES, STATE_LABEL, ROOT_DIR, PROVIDERS, PublishError,
@@ -1381,6 +1388,7 @@ module.exports = {
   saveClient, removeClient, startConnect, connectStatus, cancelConnect, disconnect,
   setAccountDefaults, listPlaylists, setSettings,
   defaultsFor, prepare, update, approve, reject, cancel, reschedule, refresh, markPublished, remove, checkQuality,
-  channelPerformance: analytics.channelPerformance, videoPerformance: analytics.videoPerformance, retentionFor: analytics.retentionFor, PERIODS: analytics.PERIODS,
+  channelPerformance: analytics.channelPerformance, videoPerformance: analytics.videoPerformance, retentionFor: analytics.retentionFor, openingHistory: analytics.openingHistory, PERIODS: analytics.PERIODS,
+  setVariants: variants.setVariants, startTest: variants.startTest, recordTestResult: variants.recordResult, testHistory: variants.history,
   avatarFile, thumbnailFile, recoverInterrupted, startBackground, stopBackground, fingerprintOf, idle
 };

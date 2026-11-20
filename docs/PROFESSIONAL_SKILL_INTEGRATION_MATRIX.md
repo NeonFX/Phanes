@@ -31,7 +31,7 @@ Classificações: **DIRECT** código original autorizado; **ADAPTER** contrato c
 
 ## Limites e verificações de licença
 
-Fontes owning: [Herk](https://github.com/nateherkai/herk-edit-kit), [HyperFrames](https://github.com/heygen-com/hyperframes/tree/e426ce4eb44517db3f65105f1e05cb7b762cd950), [Motion Canvas](https://github.com/motion-canvas/motion-canvas), [motion3js](https://github.com/fancellu/motion3js). A [licença GSAP](https://gsap.com/community/standard-license/) verificada nesta data contém Prohibited Uses para ferramentas visuais concorrentes de Webflow e exige consentimento escrito nesses casos. Não foi estabelecido que o Creative Studio possua esse consentimento; não emitir parecer jurídico nem tratar a licença Apache do HF como substituta. Não executar código de referência com acesso irrestrito ou importar fontes, marcas e mídia de exemplos sem direitos próprios.
+Fontes owning: [Herk](https://github.com/nateherkai/herk-edit-kit), [HyperFrames](https://github.com/heygen-com/hyperframes/tree/e426ce4eb44517db3f65105f1e05cb7b762cd950), [Motion Canvas](https://github.com/motion-canvas/motion-canvas), [motion3js](https://github.com/fancellu/motion3js). A [licença GSAP](https://gsap.com/community/standard-license/) verificada nesta data contém Prohibited Uses para ferramentas visuais concorrentes de Webflow e exige consentimento escrito nesses casos. Não foi estabelecido que o Phanes possua esse consentimento; não emitir parecer jurídico nem tratar a licença Apache do HF como substituta. Não executar código de referência com acesso irrestrito ou importar fontes, marcas e mídia de exemplos sem direitos próprios.
 
 ## Plano executável
 

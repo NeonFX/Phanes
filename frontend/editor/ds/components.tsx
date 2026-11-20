@@ -1,4 +1,4 @@
-// Componentes base do design system do Creative Studio.
+// Componentes base do design system do Phanes.
 // Densos (controles de 24–28 px), acessíveis (foco visível, rótulos, teclado) e sem estado próprio de domínio.
 import {
   forwardRef, useCallback, useEffect, useId, useRef, useState,

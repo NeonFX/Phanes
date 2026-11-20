@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const vendor = path.join(__dirname, '../vendor/professional');
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
 const ADAPTERS = Object.freeze({
-  native: { id: 'native', version: '1', editable: 'source-and-parameters', dependencies: [], license: 'Creative Studio original' },
+  native: { id: 'native', version: '1', editable: 'source-and-parameters', dependencies: [], license: 'Phanes original' },
   'hyperframes-waapi': { id: 'hyperframes-waapi', version: '1', editable: 'source-and-parameters', dependencies: ['hyperframes-waapi', 'hyperframes-path-traveler'], license: 'Apache-2.0', origin: 'https://github.com/heygen-com/hyperframes', commit: 'e426ce4eb44517db3f65105f1e05cb7b762cd950' },
   three: { id: 'three', version: '1', editable: 'source-and-parameters', dependencies: ['three', 'creative/stage'], license: 'MIT / original stage kit' }
 });

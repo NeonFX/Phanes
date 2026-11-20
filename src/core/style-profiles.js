@@ -269,7 +269,7 @@ function graphicsTheme(profile) {
 
 /**
  * Looks: identidade visual independente do perfil editorial (ritmo/cortes). Definições
- * ORIGINAIS do Creative Studio — direções genéricas de design (minimal, kinetic, cinematic,
+ * ORIGINAIS do Phanes — direções genéricas de design (minimal, kinetic, cinematic,
  * paper, sketch, cartoon, diorama), sem receitas de terceiros. Cada look define tipografia,
  * paleta, formas, transições, intensidade de movimento, tratamento de profundidade e som.
  * O projeto pode sobrescrever qualquer campo (analysis/direction/look.json).

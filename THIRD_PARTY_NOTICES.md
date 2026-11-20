@@ -8,7 +8,7 @@ Do HyperFrames, commit `e426ce4eb44517db3f65105f1e05cb7b762cd950`, foram incorpo
 
 `signal-to-story.html` é uma composição original, com waveform ilustrativa, parâmetros e timing próprios; usa essas unidades HyperFrames no sandbox existente. Não inclui código, sons ou assets do Motion Graphics MAX, motion3js, marcas AIS ou mídia dos exemplos. Não há nova dependência npm transitiva nessa integração (as unidades usam apenas APIs do navegador e built-ins do Node).
 
-A licença GSAP atual foi verificada em <https://gsap.com/community/standard-license/>. Ela não deve ser confundida com MIT/Apache: há restrições para ferramentas visuais concorrentes de Webflow e exigência de consentimento escrito nos usos proibidos. Não foi estabelecida autorização específica para a autoria visual do Creative Studio. As novas composições profissionais e as novas curvas do renderer narrativo não usam GSAP; a dependência antiga permanece identificada separadamente, sem nova afirmação de liberação comercial.
+A licença GSAP atual foi verificada em <https://gsap.com/community/standard-license/>. Ela não deve ser confundida com MIT/Apache: há restrições para ferramentas visuais concorrentes de Webflow e exigência de consentimento escrito nos usos proibidos. Não foi estabelecida autorização específica para a autoria visual do Phanes. As novas composições profissionais e as novas curvas do renderer narrativo não usam GSAP; a dependência antiga permanece identificada separadamente, sem nova afirmação de liberação comercial.
 
 Este arquivo cobre o material incorporado ou adaptado pelo Diretor e Open Creative Engine. Dependências npm, Python e Rust mantêm seus avisos nos próprios pacotes, incluídos no runtime quando distribuídos. O inventário completo com commits está em `docs/CREATIVE_REUSE_INVENTORY.json`.
 
@@ -18,7 +18,7 @@ Fonte: https://github.com/nateherkai/herk-edit-kit, commit `10511e5af86fc47756ea
 
 O que foi aproveitado:
 
-- `src/core/speech-editing.js`: a lógica de candidatos de corte (hesitações, gaguejos, palavras recomeçadas, retomadas) é uma **adaptação para português** do `find-cut-candidates` do kit. Ela foi reescrita em JavaScript sobre a transcrição local do Creative Studio.
+- `src/core/speech-editing.js`: a lógica de candidatos de corte (hesitações, gaguejos, palavras recomeçadas, retomadas) é uma **adaptação para português** do `find-cut-candidates` do kit. Ela foi reescrita em JavaScript sobre a transcrição local do Phanes.
 - `src/core/style-profiles.js` e `src/core/sound-library.js`: orientação de ritmo, legenda e mixagem adaptada do playbook; números reajustados, nenhum áudio copiado.
 - `src/assets/creative-catalog`: 406 registros, HTML elegível e 15 documentos de workflow, tratados como dados de referência. IDs de estilos upstream são preservados como metadados de procedência; não implicam afiliação. Templates usam tokens próprios e fontes locais. Fontes, alterações e hashes constam no catálogo.
 
@@ -29,7 +29,7 @@ O que **não** foi usado:
 - direitos sobre marcas e identidades citadas pelos nomes dos estilos;
 - imagens, sons, vídeos ou capturas de terceiros do kit.
 
-Textos originais completos acompanham o runtime em `src/assets/creative-catalog/licenses/HERK-LICENSE.txt`, `HERK-PIPELINE-PERMISSION.txt` e `HERK-THIRD-PARTY.md`. As adaptações de tokens, fontes, parâmetros e seek foram realizadas pelo Creative Studio em 2026-11-14.
+Textos originais completos acompanham o runtime em `src/assets/creative-catalog/licenses/HERK-LICENSE.txt`, `HERK-PIPELINE-PERMISSION.txt` e `HERK-THIRD-PARTY.md`. As adaptações de tokens, fontes, parâmetros e seek foram realizadas pelo Phanes em 2026-11-14.
 
 Licença do material original do kit:
 
@@ -146,12 +146,12 @@ Os addons de `three/examples/jsm` servidos às composições (loaders, ambientes
 
 O provider consulta os checkpoints oficiais Qwen3-TTS 12Hz 0.6B/1.7B, cujas revisões e declarações Apache-2.0 estão em `src/assets/tts/checkpoints.json`. Aviso do upstream: `src/assets/tts/LICENSE-QWEN3-TTS.txt`. Fontes: https://github.com/QwenLM/Qwen3-TTS e https://huggingface.co/Qwen.
 
-Os pesos, qwen-tts, PyTorch/torchaudio, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Creative Studio**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA, com inventário e avisos próprios dos wheels preservados. qwen-tts 0.1.1: Apache-2.0; torch 2.9.1: BSD-3-Clause; torchaudio 2.9.1: BSD-2-Clause segundo o LICENSE efetivo do wheel; dependências e componentes NVIDIA têm seus próprios termos. Consulte `docs/QWEN3_TTS_INTEGRATION.md` e o recibo local antes de redistribuir qualquer ambiente opcional.
+Os pesos, qwen-tts, PyTorch/torchaudio, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Phanes**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA, com inventário e avisos próprios dos wheels preservados. qwen-tts 0.1.1: Apache-2.0; torch 2.9.1: BSD-3-Clause; torchaudio 2.9.1: BSD-2-Clause segundo o LICENSE efetivo do wheel; dependências e componentes NVIDIA têm seus próprios termos. Consulte `docs/QWEN3_TTS_INTEGRATION.md` e o recibo local antes de redistribuir qualquer ambiente opcional.
 
 # Chatterbox Multilingual pt-BR — componentes opcionais locais
 
 Segundo motor de voz, opcional, ajustado para português do Brasil. O provider consulta o checkpoint oficial `ResembleAI/Chatterbox-Multilingual-pt-br` e os arquivos-base de `ResembleAI/chatterbox` (codificador de voz, voz embutida e tabela do tokenizador), com revisões, tamanhos e hashes fixos em `src/assets/tts/chatterbox-checkpoints.json`. Licença declarada: MIT (Resemble AI). Aviso do upstream: `src/assets/tts/LICENSE-CHATTERBOX.txt`. Fontes: https://github.com/resemble-ai/chatterbox, https://huggingface.co/ResembleAI/Chatterbox-Multilingual-pt-br e https://pypi.org/project/chatterbox-tts/.
 
-Os pesos, o pacote chatterbox-tts 0.1.7, PyTorch/torchaudio 2.6.0, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Creative Studio**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA (`optional/chatterbox-tts`, separadas do Qwen), com inventário de pacotes e licenças gravado no recibo local. Dependências e componentes NVIDIA têm seus próprios termos; consulte o recibo antes de redistribuir qualquer ambiente opcional.
+Os pesos, o pacote chatterbox-tts 0.1.7, PyTorch/torchaudio 2.6.0, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Phanes**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA (`optional/chatterbox-tts`, separadas do Qwen), com inventário de pacotes e licenças gravado no recibo local. Dependências e componentes NVIDIA têm seus próprios termos; consulte o recibo antes de redistribuir qualquer ambiente opcional.
 
-Toda saída do Chatterbox recebe a marca d'água inaudível **Perth** (resemble-perth, MIT), aplicada pelo próprio motor; o Creative Studio não a remove nem a desativa. Clonagem por áudio de referência exige perfil com autorização explícita, como no Qwen.
+Toda saída do Chatterbox recebe a marca d'água inaudível **Perth** (resemble-perth, MIT), aplicada pelo próprio motor; o Phanes não a remove nem a desativa. Clonagem por áudio de referência exige perfil com autorização explícita, como no Qwen.

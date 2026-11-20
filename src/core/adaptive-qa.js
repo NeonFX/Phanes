@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Revisão audiovisual adaptativa (Creative Studio).
+ * Revisão audiovisual adaptativa (Phanes).
  *
  * Soma às verificações existentes (qaService.analyzeProject / analyzeExport e reviewEvidence.gather,
  * reaproveitadas sem duplicar) as checagens específicas de profundidade, direção e sound design:

@@ -1,7 +1,7 @@
 Chatterbox (chatterbox-tts) — https://github.com/resemble-ai/chatterbox
 Checkpoint pt-BR — https://huggingface.co/ResembleAI/Chatterbox-Multilingual-pt-br
 
-O Creative Studio NÃO redistribui o código nem os pesos do Chatterbox: eles são baixados das fontes oficiais,
+O Phanes NÃO redistribui o código nem os pesos do Chatterbox: eles são baixados das fontes oficiais,
 com confirmação do usuário, para uma pasta local própria. Este aviso acompanha a integração.
 
 MIT License

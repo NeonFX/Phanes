@@ -1102,7 +1102,7 @@ class MediaIntelligenceService {
       }
     }
     const job = this.getJob(projectId, jobId);
-    return { ok: false, job, note: job?.status === 'running' ? 'O job está em execução em outro processo do Creative Studio; cancele pela mesma conexão que o iniciou.' : 'Nenhuma análise em execução.' };
+    return { ok: false, job, note: job?.status === 'running' ? 'O job está em execução em outro processo do Phanes; cancele pela mesma conexão que o iniciou.' : 'Nenhuma análise em execução.' };
   }
 
   /* ---------------------------------------------------------------- anotações editoriais */
@@ -1715,7 +1715,7 @@ class MediaIntelligenceService {
     const medias = await mediaService.listMedia(id);
     const ann = this.loadAnnotations(id);
     const items = medias.map(m => {
-      // sons gerados pela biblioteca do Creative Studio não são gravações: não precisam de análise
+      // sons gerados pela biblioteca do Phanes não são gravações: não precisam de análise
       if (/^lib-/.test(m.name)) return { mediaName: m.name, displayName: m.displayName || m.name, kind: m.kind, duration: m.duration || 0, analysis: 'library' };
       const fresh = this.freshness(id, m);
       const rec = fresh.record;

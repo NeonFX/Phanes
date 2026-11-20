@@ -1,8 +1,8 @@
-# Arquitetura Técnica — Creative Studio MCP-First
+# Arquitetura Técnica — Phanes MCP-First
 
 ## 1. Visão Geral das 4 Camadas
 
-O **Creative Studio** é estruturado em quatro camadas desacopladas que compartilham o mesmo estado canônico em disco (`workspace/`):
+O **Phanes** é estruturado em quatro camadas desacopladas que compartilham o mesmo estado canônico em disco (`workspace/`):
 
 ```
 +-----------------------------------------------------------------------+
@@ -12,7 +12,7 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
                                     | stdio / Streamable HTTP (/mcp)
                                     v
 +-----------------------------------------------------------------------+
-| 3. Creative Studio MCP Server (src/mcp/)                              |
+| 3. Phanes MCP Server (src/mcp/)                              |
 |    - server.js (McpServer @modelcontextprotocol/sdk)                  |
 |    - stdio.js (StdioServerTransport)                                  |
 |    - http.js (StreamableHTTPServerTransport)                          |
@@ -20,7 +20,7 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
 +-----------------------------------+-----------------------------------+
                                     |
 +-----------------------------------v-----------------------------------+
-| 1. Creative Studio Core (src/core/)                                   |
+| 1. Phanes Core (src/core/)                                   |
 |    - storage.js (Persistência atômica multi-processo + Audit Log)     |
 |    - timeline-engine.js (Timeline 7 trilhas + Optimistic Concurrency) |
 |    - media-service.js (Indexação, Waveform, Cenas, Silêncios, STT)    |
@@ -33,7 +33,7 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
         +---------------------------+---------------------------+
         v                                                       v
 +---------------------------------------+   +---------------------------+
-| 2. Creative Studio Web                |   | 4. Creative Studio        |
+| 2. Phanes Web                |   | 4. Phanes        |
 |    (web/editor + frontend/editor)     |   |    Integrations           |
 |    - Projetos, Quadro, Roteiros       |   |    (src/integrations/)    |
 |    - Editor multicamadas ao vivo      |   |    - tool-locator.js      |
@@ -58,7 +58,7 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
 
 ## 3. Catálogo de Capacidades MCP
 
-### Tools (149 ferramentas; a lista abaixo resume os grupos, o catálogo completo vem de `tools/list`)
+### Tools (153 ferramentas; a lista abaixo resume os grupos, o catálogo completo vem de `tools/list`)
 - **Sistema, Workspaces & Projetos (9):** `studio_get_capabilities`, `workspace_list`, `workspace_create`, `project_list`, `project_create`, `project_get`, `project_update_brief`, `editor_get_context`, `editor_set_selection`.
 - **Mídia & Análise Audiovisual:** `media_import`, `media_list`, `media_inspect`, `media_analyze`, `media_transcribe`, `media_detect_scenes`, `media_extract_segment`.
 - **Inteligência de Mídia:** `media_analyze_project`, `media_get_analysis_status`, `media_cancel_analysis`, `media_list_segments`, `media_get_segment`, `media_get_storyboard`, `media_get_frame`, `media_get_transcript_range`, `media_search_transcript`, `media_get_audio_events`, `media_get_visual_events`, `media_tag_segments`.
@@ -70,6 +70,7 @@ O **Creative Studio** é estruturado em quatro camadas desacopladas que comparti
 - **Renderização & Revisão Técnica:** `render_frame`, `render_preview`, `render_export`, `render_get_status`, `qa_analyze_project`, `qa_analyze_export`.
 - **Organização do usuário (2):** `kanban_board` (quadro, prazos, agenda por período, etapa final) e `script_documents` (roteiros em pastas, histórico, `start-video`, `takes`/`rough-cut` para o corte pelo roteiro). Núcleo em `src/core/organizer.js` e `src/core/script-takes.js`; a interface usa as mesmas operações por `POST /api/organizer`.
 - **Publicação (3):** `publishing` (contas sem credenciais e com os padrões do canal, exportações prontas, playlists, preparar/alterar/agendar/checar/consultar/cancelar, desempenho do canal e retenção real do vídeo; aprovar e enviar são do usuário, na página Publicação), `publish_prepare_package`, `publish_get_status`. Núcleo em `src/core/publishing.js`, com um provedor por rede (`publishing-youtube.js`, `publishing-assisted.js`), métricas e retenção ligadas à timeline em `publishing-analytics.js` (YouTube Analytics API, cache local) e cofre local em `publishing-vault.js`. Na interface, `publishing-insights.js` desenha a aba Desempenho e a faixa de retenção da timeline; o aviso do Windows sai do comando nativo `notify_user` (`src-tauri/src/notify.rs`).
+- **Acabamento (4):** `audio_treatment` (medir a gravação, limpeza por arquivo derivado alinhado amostra a amostra — ruído com perfil medido, zumbido, estalos, saturação, fundo entre frases — e cadeia de voz ao vivo; `audio-cleanup.js`, `audio-treatment.js`, medições pesadas em `audio-worker.js`), `transcript_edit` (o texto que a timeline toca; apagar palavras vira `removeTimeRanges` em todas as faixas com bordas na fala; `transcript-editing.js`), `thumbnail_studio` (quadros medidos com folha de contato e 2–3 candidatas 1280×720 com o kit do projeto, escolhidas pela pessoa no Publicar; `thumbnail-studio.js`) e `vertical_cuts` (trechos que fecham sozinhos → projetos 9:16 por hardlink com câmera que segue o rosto em keyframes, legendas verticais e cartões datados no Calendário; `vertical-cuts.js` + modo de faixas contínuas do `vision-worker.js`). A interface usa as mesmas ferramentas por `POST /api/finishing`. A exportação (`frame-exporter.js`) divide trabalho suficiente em trechos de quadros renderizados em processos `frame-export-worker.js`, com o áudio à parte e junção sem recodificar. Quando a mídia aparece recortada ou escalada, como num corte vertical, ela decodifica só a janela visível, já no tamanho de tela (`FrameSource.regionSpec`), e o compositor a copia 1:1 (`frame.region`). Detalhes em `docs/CREATIVE_STUDIO_FINISHING.md`.
 
 ### Resources (`studio://`)
 - `studio://capabilities`

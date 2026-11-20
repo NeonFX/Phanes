@@ -11,6 +11,7 @@ const TOOL_REQUIRED_SCOPE = {
   ...require('./schemas/voice').VOICE_TOOL_SCOPES,
   ...require('./schemas/organizer').ORGANIZER_TOOL_SCOPES,
   ...require('./schemas/publishing').PUBLISHING_TOOL_SCOPES,
+  ...require('./schemas/finishing').FINISHING_TOOL_SCOPES,
   ...require('./schemas/workflow').WORKFLOW_TOOL_SCOPES,
   ...require('./schemas/direction').DIRECTION_TOOL_SCOPES,
   ...require('./schemas/editor').EDITOR_TOOL_SCOPES,

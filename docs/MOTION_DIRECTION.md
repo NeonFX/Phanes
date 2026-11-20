@@ -1,6 +1,6 @@
 # Direção de movimento e edição guiada por referência
 
-Esta entrega aprofunda a edição autônoma do Creative Studio a partir de três referências estudadas em movimento:
+Esta entrega aprofunda a edição autônoma do Phanes a partir de três referências estudadas em movimento:
 
 | Referência | Duração | Planos | Duração média | Mediana | p90 | Máximo |
 |---|---|---|---|---|---|---|

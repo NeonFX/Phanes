@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * Stages a 100% self-contained Creative Studio Desktop runtime into `build-runtime/runtime/`.
+ * Stages a 100% self-contained Phanes runtime into `build-runtime/runtime/`.
  *
  * Layout produced:
  *   build-runtime/runtime/
@@ -242,7 +242,7 @@ async function stageFfmpeg(ffmpegInfo, destFfmpegDir) {
   const foundReadme = readmeCandidates.find(p => fs.existsSync(p));
 
   const sections = [
-    'Creative Studio Desktop — Bundled FFmpeg Attribution & License Notice',
+    'Phanes — Bundled FFmpeg Attribution & License Notice',
     '====================================================================',
     `FFmpeg Version:  ${ffmpegInfo.ffmpegVersion}`,
     `FFprobe Version: ${ffmpegInfo.ffprobeVersion}`,
@@ -633,7 +633,7 @@ async function buildManifest(runtimeDir, pkg, versions) {
   const stats = await walkStats(runtimeDir);
   const manifest = {
     resources,
-    name: 'Creative Studio',
+    name: 'Phanes',
     version: pkg.version || '1.0.0',
     architecture: 'x64',
     platform: process.platform,

@@ -4,7 +4,7 @@ Uso:
   python transcribe_json.py <arquivo_de_midia> <saida.json> [idioma|auto] [modelo] [--model-dir <dir>] [--device auto|cuda|cpu] [--local-files-only]
   python transcribe_json.py --check-only [--model-dir <dir>]
 
-Imprime linhas "PROGRESS <0..1>" em stdout para o Creative Studio acompanhar.
+Imprime linhas "PROGRESS <0..1>" em stdout para o Phanes acompanhar.
 Nenhum serviço externo é chamado: o modelo roda localmente (baixado uma única vez ou reutilizado do cache).
 """
 import argparse
@@ -120,7 +120,7 @@ def run_check_only(model_dir=None):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description='Creative Studio local Faster-Whisper transcriber')
+    parser = argparse.ArgumentParser(description='Phanes local Faster-Whisper transcriber')
     parser.add_argument('media', nargs='?', help='Arquivo de mídia para transcrição')
     parser.add_argument('out_path', nargs='?', help='Arquivo JSON de saída')
     parser.add_argument('language', nargs='?', default='auto', help='Código do idioma ou auto')

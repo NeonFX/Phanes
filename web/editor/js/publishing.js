@@ -271,6 +271,7 @@ export function openChannelDefaults(account, network, { onDone, onReconnect } = 
 export function openPublishDialog({ id = null, jobId = null, projectId = null, cardId = null, date = null, onChange } = {}) {
   let over = null, pub = null, sources = [], form = null, saved = '', defaults = null;
   let busy = '', error = null, closed = false, timer = null, editing = false, seenRevision = -1;
+  const ts = { open: false, data: null, text: null, busy: '', err: null }; // candidatas de miniatura (sobrevive aos redesenhos)
   const body = h('div', { class: 'pb' }), footer = h('div', { class: 'row', style: { width: '100%' } });
   const dlg = openModal({ title: 'Publicar', width: 'min(720px, 95vw)', body, footer, onClose: () => { closed = true; clearTimeout(timer); onChange?.(); } });
   dlg.modal.classList.add('pb-modal');
@@ -324,6 +325,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
   }
   function adopt(next, { keepForm = false } = {}) {
     pub = next;
+    if (!keepForm) abReset(); // versões A/B mudaram por fora (agente) ou foram gravadas: relê da publicação
     if (!keepForm || !form) form = formFrom(next);
     else { form.source = next.source; form.thumbnail = next.metadata.thumbnail; form.thumbnailPath = undefined; form.captionsPath = undefined; form.filePath = null; form.jobId = next.source?.jobId || null; form.cardId = next.cardId; form.projectId = next.projectId; }
     saved = snapshot();
@@ -467,6 +469,110 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
   });
   let paintExtras = () => {};
 
+  /* ── teste A/B de título e miniatura (YouTube "Testar e comparar") ── */
+  // A versão principal é a própria proposta (título e miniatura do formulário); as outras ficam guardadas na publicação.
+  const AB_IDS = ['A', 'B', 'C'];
+  const ab = { open: false, rows: null, busy: '', steps: null, winner: '', shares: {} };
+  const abReset = () => { ab.rows = null; ab.steps = null; };
+  function abRowsOf() {
+    if (ab.rows) return ab.rows;
+    const v = pub?.variants;
+    ab.rows = v ? v.list.map(x => ({ id: x.id, primary: x.id === v.primary, title: x.title, note: x.note || '', thumbPath: undefined, thumbName: x.thumbnail?.name || null }))
+      : [{ id: 'A', primary: true, title: '', note: '', thumbPath: undefined, thumbName: null }, { id: 'B', primary: false, title: '', note: '', thumbPath: undefined, thumbName: null }];
+    return ab.rows;
+  }
+  const abThumbSrc = id => pub ? `${apiUrl(`/publishing/thumbnail?id=${encodeURIComponent(pub.id)}&variant=${id}`)}&v=${encodeURIComponent(pub.updatedAt)}` : null;
+  async function abSave() {
+    if (!pub || dirty()) await persist();
+    const rows = abRowsOf(), primary = AB_IDS[Math.max(0, rows.findIndex(r => r.primary))];
+    const variants = rows.map(r => r.primary ? { title: form.title, note: r.note } : { title: r.title, note: r.note, ...(r.thumbPath !== undefined ? { thumbnailPath: r.thumbPath } : {}) });
+    const r = await call('variants', { id: pub.id, variants, primary });
+    seenRevision = r.revision ?? seenRevision; adopt(r.publication, { keepForm: false }); abReset();
+    toast(`${variants.length} versões guardadas`);
+  }
+  function abBlock({ status = false } = {}) {
+    if (form?.provider !== 'youtube' && pub?.provider !== 'youtube') return null;
+    const v = pub?.variants || null;
+    if (status && !v) return null;
+    const head = (label, statusText, actions) => h('div', { class: 'row-item pb-extra pb-ab-head' }, h('span', { class: 'pb-extra-ic', html: icon('layers', 15) }),
+      h('div', { class: 'grow' }, h('b', {}, label), h('span', {}, statusText)), actions);
+    const doneText = v?.status === 'done' ? `Venceu ${v.winner}${v.shares?.[v.winner] !== undefined ? ` · ${String(v.shares[v.winner]).replace('.', ',')}%` : ''}` : null;
+    const stText = !v ? 'Desligado' : v.status === 'running' ? `Em teste · ${v.list.length} versões` : v.status === 'done' ? doneText : `${v.list.length} versões · principal ${v.primary}`;
+    const el = h('div', { class: 'pb-ab' });
+    // edição (antes de iniciar o teste)
+    const editor = () => {
+      const rows = abRowsOf();
+      // o botão reflete os campos a cada tecla (o bloco só repinta em ações, não ao digitar)
+      const incomplete = () => rows.some(r => !r.primary && !r.title.trim());
+      const save = btn(busy === 'ab' ? 'Guardando…' : 'Guardar versões', () => run('ab', abSave), { cls: 'sm', disabled: Boolean(busy) || incomplete() });
+      const syncSave = () => { save.disabled = Boolean(busy) || incomplete(); };
+      const rowEl = (r, i) => {
+        const pick = async () => {
+          const chosen = await desktopPickPath({ mode: 'file', title: `Miniatura da versão ${AB_IDS[i]}`, filters: [['Imagem', ['jpg', 'jpeg', 'png']]] }).catch(() => null);
+          if (!chosen) return; r.thumbPath = chosen; r.thumbName = String(chosen).split(/[\\/]/).pop(); paint();
+        };
+        const src = r.primary ? (pub?.metadata.thumbnail ? `${apiUrl(`/publishing/thumbnail?id=${encodeURIComponent(pub.id)}`)}&v=${encodeURIComponent(pub.updatedAt)}` : null) : r.thumbPath === undefined && r.thumbName ? abThumbSrc(r.id) : null;
+        const menu = () => [
+          r.primary ? null : { label: 'Usar como principal', icon: 'star', action: () => { const was = rows.find(x => x.primary); if (was) { was.title = form.title; } rows.forEach(x => { x.primary = x === r; }); form.title = r.title; paint(); render(); } },
+          rows.length > 2 && !r.primary ? { label: 'Remover versão', icon: 'trash', action: () => { rows.splice(i, 1); paint(); } } : null
+        ].filter(Boolean);
+        return h('div', { class: `pb-ab-row${r.primary ? ' is-main' : ''}` },
+          h('span', { class: 'pb-ab-id', title: r.primary ? 'Principal: é o que vai no envio' : `Versão ${AB_IDS[i]}` }, AB_IDS[i]),
+          h('button', { type: 'button', class: `pb-thumb-box sm${src || r.thumbName ? ' has' : ''}`, title: r.primary ? 'A miniatura principal muda acima' : 'Escolher a miniatura', disabled: r.primary, onclick: r.primary ? null : pick },
+            src ? h('img', { src, alt: '' }) : r.thumbName ? h('span', { class: 'pb-ab-file' }, r.thumbName) : iconEl('image', 15)),
+          r.primary ? h('div', { class: 'grow pb-ab-main' }, h('b', {}, form.title || 'Sem título'), h('span', {}, 'principal')) :
+            h('div', { class: 'grow pb-ab-fields' },
+              h('input', { type: 'text', class: 'field', value: r.title, maxLength: 100, placeholder: 'Outro título', 'aria-label': `Título da versão ${AB_IDS[i]}`, oninput: e => { r.title = e.target.value; syncSave(); } }),
+              h('input', { type: 'text', class: 'field sm', value: r.note, maxLength: 300, placeholder: 'A ideia que esta versão testa', 'aria-label': `Ideia da versão ${AB_IDS[i]}`, oninput: e => { r.note = e.target.value; } })),
+          menu().length ? moreButton(menu, { label: `Opções da versão ${AB_IDS[i]}` }) : h('span', { class: 'pb-ab-sp' }));
+      };
+      return [h('div', { class: 'pb-ab-rows' }, rows.map(rowEl)),
+        h('div', { class: 'row pb-ab-bar' },
+          rows.length < 3 ? btn('Versão', () => { rows.push({ id: AB_IDS[rows.length], primary: false, title: '', note: '', thumbPath: undefined, thumbName: null }); paint(); }, { cls: 'ghost sm', ic: 'plus' }) : null,
+          v ? btn('Desligar', () => run('ab', async () => { const r = await call('variants', { id: pub.id, variants: null }); adopt(r.publication, { keepForm: true }); abReset(); ab.open = false; }), { cls: 'ghost sm' }) : null,
+          h('span', { class: 'sp' }),
+          hint('O YouTube mostra cada versão a uma parte do público e fica com a que rende mais tempo de exibição (de dias a duas semanas). O teste começa no Studio depois do envio; aqui você prepara as versões e registra quem venceu, para os próximos títulos aprenderem.', 'Teste A/B'),
+          save)];
+    };
+    // depois do envio: iniciar no Studio e registrar o resultado
+    const runner = () => {
+      if (v.status === 'done') {
+        const learned = h('span', { class: 'pn-meta' }, 'Virou uma preferência proposta no aprendizado editorial.');
+        return [h('div', { class: 'pb-ab-rows' }, v.list.map(x => h('div', { class: `pb-ab-row${x.id === v.winner ? ' is-win' : ''}` }, h('span', { class: 'pb-ab-id' }, x.id),
+          h('div', { class: 'grow pb-ab-main' }, h('b', {}, x.title), h('span', {}, [x.id === v.winner ? 'venceu' : null, v.shares?.[x.id] !== undefined ? `${String(v.shares[x.id]).replace('.', ',')}%` : null, x.thumbnail?.name || null].filter(Boolean).join(' · ')))))), learned];
+      }
+      const steps = ab.steps;
+      const start = () => run('ab', async () => { const r = await call('test-start', { id: pub.id }); ab.steps = r.steps; seenRevision = r.revision ?? seenRevision; adopt(r.publication, { keepForm: true }); });
+      const record = () => run('ab', async () => {
+        const shares = Object.fromEntries(Object.entries(ab.shares).filter(([, x]) => String(x).trim() !== '').map(([k, x]) => [k, Number(String(x).replace(',', '.'))]));
+        const r = await call('test-result', { id: pub.id, winner: ab.winner, ...(Object.keys(shares).length ? { shares } : {}) });
+        seenRevision = r.revision ?? seenRevision; adopt(r.publication, { keepForm: true });
+        toast(r.learning?.proposed ? 'Resultado guardado · virou preferência proposta' : 'Resultado guardado');
+      });
+      const list = h('div', { class: 'pb-ab-rows' }, v.list.map(x => h('div', { class: `pb-ab-row${x.id === v.primary ? ' is-main' : ''}` }, h('span', { class: 'pb-ab-id' }, x.id),
+        h('button', { type: 'button', class: `pb-thumb-box sm${x.thumbnail ? ' has' : ''}`, title: x.thumbnail?.path ? 'Mostrar o arquivo' : '', onclick: x.thumbnail?.path ? () => desktopOpenPath({ targetPath: x.thumbnail.path, reveal: true }).catch(fail) : null },
+          x.thumbnail ? h('img', { src: abThumbSrc(x.id), alt: '' }) : iconEl('image', 15)),
+        h('div', { class: 'grow pb-ab-main' }, h('b', {}, x.title), h('span', {}, x.note || (x.id === v.primary ? 'principal · já está no vídeo' : ''))),
+        btn('', () => copyText(x.title, `Título ${x.id} copiado`), { cls: 'icon ghost', ic: 'copy', title: `Copiar o título ${x.id}` }),
+        v.status === 'running' ? h('input', { type: 'radio', name: 'pb-ab-win', class: 'pb-ab-radio', 'aria-label': `Venceu ${x.id}`, checked: ab.winner === x.id, onchange: () => { ab.winner = x.id; paint(); } }) : null,
+        v.status === 'running' ? h('input', { type: 'text', inputmode: 'decimal', class: 'field pb-ab-share', placeholder: '%', 'aria-label': `Fatia do tempo de exibição de ${x.id}`, value: ab.shares[x.id] ?? '', oninput: e => { ab.shares[x.id] = e.target.value; } }) : null)));
+      const studio = steps?.studioUrl || pub.remote?.studioUrl || (pub.remote?.id ? `https://studio.youtube.com/video/${encodeURIComponent(pub.remote.id)}/edit` : null);
+      return [list,
+        steps ? h('div', { class: 'pb-steps' }, h('ol', {}, steps.steps.map(s => h('li', {}, s)))) : null,
+        h('div', { class: 'row pb-ab-bar' },
+          studio ? btn('Abrir no Studio', () => desktopOpenExternal(studio), { cls: 'ghost sm', ic: 'external' }) : null,
+          h('span', { class: 'sp' }),
+          v.status === 'draft' ? btn(busy === 'ab' ? 'Iniciando…' : 'Iniciar teste', start, { cls: 'sm primary', disabled: Boolean(busy) || v.list.length < 2 || !pub.remote?.id && !pub.remote?.manual }) : null,
+          v.status === 'running' ? btn(busy === 'ab' ? 'Guardando…' : 'Registrar vencedora', record, { cls: 'sm primary', disabled: Boolean(busy) || !ab.winner }) : null)];
+    };
+    const paint = () => {
+      const body = ab.open ? (status || sent() ? runner() : editor()) : [];
+      put(el, head('Teste A/B', stText, btn(ab.open ? 'Fechar' : v ? 'Abrir' : 'Preparar', () => { ab.open = !ab.open; paint(); }, { cls: 'ghost sm', 'aria-expanded': String(ab.open) })), ...body);
+    };
+    paint();
+    return el;
+  }
+
   /* ── partes do formulário ── */
   function sourceStrip({ readOnly = false } = {}) {
     const s = form?.source || pub?.source;
@@ -560,11 +666,56 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       // grava já para a prévia vir do servidor (a página não lê arquivos do disco)
       await run('thumb', persist);
     };
-    const thumb = direct ? h('div', { class: `pn-field${error?.field === 'thumbnail' ? ' bad' : ''}` }, h('span', {}, 'Miniatura'),
+    // miniaturas feitas no programa: candidatas com quadros do vídeo e o kit do projeto; a pessoa escolhe aqui
+    const canStudio = Boolean(form.projectId);
+    const tsCall = (action, args = {}) => api('/finishing', { json: { tool: 'thumbnail_studio', action, projectId: form.projectId, ...args } });
+    const tsSrc = c => apiUrl(`/thumbnails/file?project=${encodeURIComponent(form.projectId)}&id=${encodeURIComponent(c.id)}`);
+    const studioEl = h('div', { class: 'pb-ts' });
+    const paintStudio = () => {
+      if (!ts.open || !canStudio) { studioEl.replaceChildren(); studioEl.hidden = true; return; }
+      studioEl.hidden = false;
+      const set = ts.data?.sets?.[0] || null, gen = ts.busy === 'gen';
+      const text = h('input', { type: 'text', class: 'field', value: ts.text ?? '', maxLength: 60, placeholder: 'Texto da miniatura', 'aria-label': 'Texto da miniatura',
+        oninput: e => { ts.text = e.target.value; }, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); void loadStudio(true); } } });
+      const go = h('button', { type: 'button', class: 'btn sm', disabled: Boolean(ts.busy) || !String(ts.text || '').trim(), onclick: () => void loadStudio(true), title: set ? 'Gerar outras' : 'Gerar candidatas' },
+        gen ? h('span', { class: 'spin sm' }) : iconEl(set ? 'refresh' : 'sparkle', 14), h('span', {}, set ? 'Outras' : 'Gerar'));
+      const grid = h('div', { class: 'pb-ts-grid', role: 'radiogroup', 'aria-label': 'Candidatas' },
+        gen || (ts.busy === 'load' && !set) ? [0, 1, 2].map(() => h('div', { class: 'pb-ts-cand is-skel' }))
+          : set ? set.candidates.map(c => {
+            const on = thumbName === `${c.id}.jpg`;
+            return h('button', { type: 'button', class: `pb-ts-cand${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), title: `${c.layoutLabel || c.layout} · ${c.time.toFixed(1)} s`, onclick: () => chooseCandidate(c) },
+              h('img', { src: tsSrc(c), alt: c.layoutLabel || 'Candidata', loading: 'lazy' }), on ? h('span', { class: 'pb-ts-check', html: icon('check', 12) }) : null);
+          }) : null);
+      studioEl.replaceChildren(...[h('div', { class: 'pb-ts-bar' }, text, go), grid,
+        ts.err ? h('div', { class: 'pb-ts-err' }, ts.err) : gen ? h('div', { class: 'pb-ts-hint' }, 'Escolhendo quadros e compondo…') : null].filter(Boolean));
+    };
+    async function loadStudio(generate = false) {
+      if (ts.busy || !canStudio) return;
+      ts.busy = generate ? 'gen' : 'load'; ts.err = null; paintStudio();
+      try {
+        if (generate) await tsCall('propose', { text: String(ts.text || '').trim(), evidence: false });
+        ts.data = await tsCall('list', { title: form.title, limit: 1 });
+        // o campo mostra o texto das candidatas na tela; sem nenhuma, a sugestão (título)
+        if (ts.text == null) ts.text = ts.data.sets?.[0]?.text || ts.data.suggestion || '';
+        if (!generate && !ts.data.sets.length && String(ts.text || '').trim()) { ts.busy = ''; return loadStudio(true); }
+      } catch (err) { ts.err = cleanUiErrorMessage(err); }
+      ts.busy = ''; if (!closed) paintStudio();
+    }
+    const chooseCandidate = c => run('thumb', async () => {
+      form.thumbnailPath = c.file;
+      await persist();
+      tsCall('keep', { candidateId: c.id }).catch(() => {});
+    });
+    const toggleStudio = () => { ts.open = !ts.open; paintStudio(); if (ts.open && !ts.data) void loadStudio(false); };
+    paintStudio();
+    // sem conta (envio manual) a miniatura criada também serve: vai junto no pacote para subir no YouTube Studio
+    const thumb = direct || (canStudio && form.provider === 'youtube') ? h('div', { class: `pn-field${error?.field === 'thumbnail' ? ' bad' : ''}` }, h('span', {}, 'Miniatura'),
       h('div', { class: 'pb-thumb' },
         h('button', { type: 'button', class: `pb-thumb-box${thumbSrc ? ' has' : ''}`, title: 'Escolher a miniatura', onclick: pickThumb }, thumbSrc ? h('img', { src: thumbSrc, alt: '' }) : iconEl('image', 18)),
-        h('div', { class: 'grow' }, h('b', {}, thumbName || 'Automática'), h('span', {}, thumbName ? 'JPG ou PNG' : 'O YouTube escolhe um quadro')),
-        thumbName ? btn('', () => { form.thumbnailPath = null; form.thumbnail = null; render(); }, { cls: 'icon ghost', ic: 'x', title: 'Remover a miniatura' }) : btn('Escolher', pickThumb, { cls: 'sm' }))) : null;
+        h('div', { class: 'grow' }, h('b', {}, thumbName ? (/^th-[a-f0-9]{10}\.jpg$/.test(thumbName) ? 'Criada no Studio' : thumbName) : 'Automática'), h('span', {}, thumbName ? (/^th-[a-f0-9]{10}\.jpg$/.test(thumbName) ? '1280 × 720 · quadro do vídeo' : 'JPG ou PNG') : 'O YouTube escolhe um quadro')),
+        canStudio ? h('button', { type: 'button', class: `btn sm ghost${ts.open ? ' on' : ''}`, 'aria-expanded': String(ts.open), title: 'Criar com quadros do vídeo', onclick: toggleStudio }, iconEl('sparkle', 14), h('span', {}, 'Criar')) : null,
+        thumbName ? btn('', () => { form.thumbnailPath = null; form.thumbnail = null; render(); }, { cls: 'icon ghost', ic: 'x', title: 'Remover a miniatura' }) : btn('Escolher', pickThumb, { cls: 'sm' })),
+      studioEl) : null;
 
     // o que vai junto com o vídeo (playlists e legendas, pela conta) e a checagem do arquivo
     const extraRow = (ic, label, status, actions, { cls = '', below = null } = {}) => h('div', { class: `row-item pb-extra${cls ? ` ${cls}` : ''}` },
@@ -660,6 +811,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       labeled(net.mode === 'api' ? 'Descrição' : 'Legenda', description, { count: descCount, field: 'description' }),
       labeled(net.mode === 'api' ? 'Tags' : 'Hashtags', tagInput, { count: tagCount, field: 'tags' }),
       thumb,
+      form.provider === 'youtube' ? abBlock() : null,
       extras,
       h('div', { class: 'pn-field' }, h('span', {}, 'Quando'), h('div', { class: 'pb-when-row' }, whenSeg, whenFields)),
       more,
@@ -745,6 +897,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       main,
       facts.length ? h('div', { class: 'pb-facts' }, facts.map(f => chip(f, '', { plain: true }))) : null,
       links,
+      pub.provider === 'youtube' && pub.state !== 'uploading' ? abBlock({ status: true }) : null,
       (pub.warnings || []).map(w => h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, w.message))),
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error.message)) : null);
     const cancelIt = pub.state === 'uploading'

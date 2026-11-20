@@ -70,6 +70,8 @@ export function initShortcuts() {
     if (/^(Arrow|Home$|End$|Page)/.test(ev.key) && t.closest?.('input[type=range], [role=slider], [role=separator], [role=tab], [role=menuitem]')) return;
     // Modais legados (.shade) e React ([data-cs-modal]) suspendem os atalhos globais.
     if (document.querySelector('.shade, [data-cs-modal]')) return;
+    // Popovers React (editor de curva etc.) tratam as próprias teclas: Esc fecha o popover, não limpa a seleção.
+    if (t.closest?.('.cs-popover, [data-radix-popper-content-wrapper]')) return;
     const c = combo(ev);
     if (!c) return;
     if (ev.repeat && c === 'Space') { ev.preventDefault(); return; }

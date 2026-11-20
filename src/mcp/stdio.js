@@ -2,7 +2,7 @@
 'use strict';
 
 /**
- * Creative Studio MCP Server — Transporte stdio
+ * Phanes MCP Server — Transporte stdio
  * Uso por clientes MCP (Claude Desktop, Codex, Gemini/Argon, IDEs):
  *   node src/mcp/stdio.js
  */
@@ -39,6 +39,6 @@ async function main() {
 }
 
 main().catch(err => {
-  process.stderr.write(`[Creative Studio MCP stdio] Fatal error: ${err.message}\n`);
+  process.stderr.write(`[Phanes MCP stdio] Fatal error: ${err.message}\n`);
   process.exit(1);
 });

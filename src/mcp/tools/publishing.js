@@ -1,11 +1,11 @@
 'use strict';
 const { PUBLISHING_TOOL_DEFINITIONS } = require('../schemas/publishing');
 const names = new Set(PUBLISHING_TOOL_DEFINITIONS.map(t => t.name));
-const READ = ['accounts', 'sources', 'playlists', 'list', 'status', 'performance', 'retention'];
+const READ = ['accounts', 'sources', 'playlists', 'list', 'status', 'performance', 'retention', 'test-history'];
 function publishingActionScope(name, action) { return names.has(name) ? (READ.includes(action) ? 'read' : 'edit') : null; }
 
 const required = (value, field, action) => { if (value === undefined || value === null || value === '') throw Object.assign(new Error(`${action} precisa de ${field}`), { code: 'INVALID_ARGUMENTS' }); return value; };
-const APPROVAL = 'Nada foi enviado. O usuário confere e aprova na página Publicação do Creative Studio; só então o programa envia.';
+const APPROVAL = 'Nada foi enviado. O usuário confere e aprova na página Publicação do Phanes; só então o programa envia.';
 const NEXT = {
   awaiting_approval: 'Avise o usuário que a proposta está na página Publicação esperando a aprovação dele.',
   draft: 'É um rascunho do usuário. Ele envia pela página Publicação.',
@@ -48,6 +48,7 @@ async function executePublishingTool(name, args = {}, ctx = {}) {
 
   if (a === 'accounts') return { ...publishing.listAccounts(), approval: 'Conectar conta, aprovar e enviar são do usuário, na página Publicação. Esta ferramenta não devolve credenciais.' };
   if (a === 'sources') return publishing.listSources({ projectId: args.projectId, limit: args.limit });
+  if (a === 'test-history') return publishing.testHistory({ limit: args.limit });
   if (a === 'list') return publishing.listPublications({ state: args.state, projectId: args.projectId, cardId: args.cardId || undefined, provider: args.provider, from: args.from, to: args.to, limit: args.limit });
   if (a === 'status') {
     const id = required(args.publication, 'publication', a);
@@ -89,6 +90,15 @@ async function executePublishingTool(name, args = {}, ctx = {}) {
   } else if (a === 'check') {
     const { publication } = await publishing.checkQuality(required(args.publication, 'publication', a), actor, { wait: true });
     return { quality: publication.quality || null, publication, note: 'A checagem fica guardada na proposta para o usuário ver; ela não impede o envio.' };
+  } else if (a === 'variants') {
+    if (args.variants === undefined) throw Object.assign(new Error('variants precisa de variants (lista de { title, thumbnailPath, note }, ou null para apagar)'), { code: 'INVALID_ARGUMENTS' });
+    result = publishing.setVariants(required(args.publication, 'publication', a), { variants: args.variants, primary: args.primary }, actor);
+  } else if (a === 'test-start') {
+    const r = publishing.startTest(required(args.publication, 'publication', a), actor);
+    return { ok: true, note: r.summary, publication: r.publication, studio: r.steps, next: 'Passe os passos ao usuário: o teste começa no YouTube Studio. Quando ele disser o resultado, registre com test-result.' };
+  } else if (a === 'test-result') {
+    const r = publishing.recordTestResult(required(args.publication, 'publication', a), { winner: required(args.winner, 'winner', a), shares: args.shares }, actor);
+    return { ok: true, note: r.summary, publication: r.publication, learning: r.learning, next: r.learning?.proposed ? 'A lição virou uma preferência proposta: o usuário aceita ou recusa no aprendizado editorial.' : undefined };
   } else if (a === 'cancel') {
     try { result = await publishing.cancel(required(args.publication, 'publication', a), { confirm: args.confirm === true }, actor); }
     catch (err) { if (err.code === 'CONFIRMATION_REQUIRED') return { code: err.code, message: err.message }; throw err; }

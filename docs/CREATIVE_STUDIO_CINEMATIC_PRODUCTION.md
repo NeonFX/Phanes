@@ -1,6 +1,6 @@
 # Produção cinematográfica autônoma — "Depois que o sol se põe" (16/11/2026)
 
-Peça real de 65,5 s, 1080p30 H.264/AAC, feita inteiramente pelo caminho normal do Creative Studio
+Peça real de 65,5 s, 1080p30 H.264/AAC, feita inteiramente pelo caminho normal do Phanes
 (cliente MCP stdio `scripts/autodirector-proof.js`, workspace isolado em `.qa/cinematic/production`).
 Nenhum projeto real foi tocado. Tudo o que está abaixo foi medido; nada aqui afirma paridade com o
 vídeo de referência — isso exige avaliação humana.

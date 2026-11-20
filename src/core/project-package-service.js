@@ -1279,7 +1279,7 @@ class ProjectPackageService {
     }
 
     if (manifest?.packageFormat !== PACKAGE_FORMAT || !Number.isInteger(manifest?.schemaVersion) || manifest.schemaVersion > PACKAGE_SCHEMA_VERSION) {
-      throw Object.assign(new Error('Formato ou versão de manifesto incompatível com Creative Studio.'), {
+      throw Object.assign(new Error('Formato ou versão de manifesto incompatível com Phanes.'), {
         statusCode: 400,
         code: 'UNSUPPORTED_PACKAGE_FORMAT'
       });

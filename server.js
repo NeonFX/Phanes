@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Creative Studio — Servidor Principal (Web + REST API + MCP Streamable HTTP)
+ * Phanes — Servidor Principal (Web + REST API + MCP Streamable HTTP)
  * Arquitetura 100% MCP-First e independente de provedores de IA.
  * Nenhum modelo de IA é executado internamente; agentes externos conectam-se via /mcp ou stdio.
  */
@@ -230,6 +230,10 @@ async function handlePublishingAction(body) {
     case 'refresh': return publishing.refresh({ id: id || undefined, force: args.force === true }, who);
     case 'mark-published': return publishing.markPublished(id, { url: args.url }, who);
     case 'remove': return publishing.remove(id, who);
+    case 'variants': return publishing.setVariants(id, { variants: args.variants, primary: args.primary }, who);
+    case 'test-start': return publishing.startTest(id, who);
+    case 'test-result': return publishing.recordTestResult(id, { winner: args.winner, shares: args.shares }, who);
+    case 'test-history': return publishing.testHistory({ limit: args.limit });
     default: throw Object.assign(new Error('Ação de publicação desconhecida'), { statusCode: 400, code: 'INVALID_ARGUMENTS' });
   }
 }
@@ -263,7 +267,7 @@ function mapErrorStatus(err) {
     return 403;
   }
   if (
-    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND', 'OUTPUT_FILE_NOT_FOUND', 'SNAPSHOT_NOT_FOUND', 'BACKUP_NOT_FOUND', 'PACKAGE_NOT_FOUND'].includes(code) ||
+    ['PROJECT_NOT_FOUND', 'PLAN_NOT_FOUND', 'MEDIA_NOT_FOUND', 'SEGMENT_NOT_FOUND', 'OUTPUT_FILE_NOT_FOUND', 'SNAPSHOT_NOT_FOUND', 'BACKUP_NOT_FOUND', 'PACKAGE_NOT_FOUND', 'NO_STORYBOARD'].includes(code) ||
     /não encontrad[oa]|not found/i.test(msg)
   ) {
     return 404;
@@ -321,6 +325,7 @@ function getMimeType(fileName) {
       '.wav': 'audio/wav',
       '.m4a': 'audio/mp4',
       '.ogg': 'audio/ogg',
+      '.flac': 'audio/flac',
       '.png': 'image/png',
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',
@@ -927,7 +932,7 @@ function pickPathNativeDialog(opts = {}) {
   const title = String(opts.title || (mode === 'folder' ? 'Selecionar pasta' : 'Selecionar arquivo')).slice(0, 120);
   const initialDir = resolveNearestExistingDir(opts.initialDir);
   const defaultFilter = mode === 'save'
-    ? 'Vídeos MP4 (*.mp4)|*.mp4|Pacote Creative Studio (*.zip)|*.zip|Todos os arquivos (*.*)|*.*'
+    ? 'Vídeos MP4 (*.mp4)|*.mp4|Pacote Phanes (*.zip)|*.zip|Todos os arquivos (*.*)|*.*'
     : 'Todos os arquivos (*.*)|*.*';
   const derivedFilter = buildWinFormsFilterFromArray(opts.filters);
   const filter = String(opts.filter || derivedFilter || defaultFilter).slice(0, 320);
@@ -1083,7 +1088,7 @@ function buildMcpIntegrationInfo(portNow) {
   const clients = {
     claudeDesktop: {
       mcpServers: {
-        'creative-studio': {
+        'phanes': {
           command: stdioCommand,
           args: stdioArgs,
           ...envBlock
@@ -1092,14 +1097,14 @@ function buildMcpIntegrationInfo(portNow) {
     },
     codex: {
       mcpServers: {
-        'creative-studio': {
+        'phanes': {
           type: 'stdio',
           command: stdioCommand,
           args: stdioArgs,
           ...envBlock
         }
       },
-      toml: `[mcp_servers.creative-studio]\ncommand = ${JSON.stringify(stdioCommand)}\nargs = ${JSON.stringify(stdioArgs)}`
+      toml: `[mcp_servers.phanes]\ncommand = ${JSON.stringify(stdioCommand)}\nargs = ${JSON.stringify(stdioArgs)}`
     },
     genericStdio: {
       command: stdioCommand,
@@ -1111,7 +1116,7 @@ function buildMcpIntegrationInfo(portNow) {
       url: httpUrl
     },
     // Claude Code registra o servidor com um comando só, colado no terminal
-    claudeCode: `claude mcp add creative-studio${process.env.CREATIVE_STUDIO_APPDATA_DIR ? ` --env CREATIVE_STUDIO_APPDATA_DIR=${shellQuote(getAppDataDir())}` : ''} -- ${[stdioCommand, ...stdioArgs].map(shellQuote).join(' ')}`
+    claudeCode: `claude mcp add phanes${process.env.CREATIVE_STUDIO_APPDATA_DIR ? ` --env CREATIVE_STUDIO_APPDATA_DIR=${shellQuote(getAppDataDir())}` : ''} -- ${[stdioCommand, ...stdioArgs].map(shellQuote).join(' ')}`
   };
 
   return {
@@ -1279,6 +1284,10 @@ function createHttpServer(options = {}) {
       }
       if (pathname === '/core/compositor.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
+      }
+      if (pathname === '/core/motion.js' || pathname === '/core/color-lut.js') {
+        const base = path.basename(pathname);
+        return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', base), base);
       }
       if (pathname === '/core/graphics.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'graphics.js'), 'graphics.js');
@@ -1481,7 +1490,7 @@ function createHttpServer(options = {}) {
       // Pacote .zip solto na janela: o WebView não entrega o caminho do arquivo, então os bytes sobem para uma pasta temporária.
       if (pathname === '/api/packages/upload' && req.method === 'POST') {
         const original = cleanFileName(url.searchParams.get('name') || 'pacote.zip');
-        if (!/\.zip$/i.test(original)) return sendError(res, 415, 'Solte um pacote .zip exportado pelo Creative Studio.', { code: 'INVALID_PACKAGE' });
+        if (!/\.zip$/i.test(original)) return sendError(res, 415, 'Solte um pacote .zip exportado pelo Phanes.', { code: 'INVALID_PACKAGE' });
         if ((+req.headers['content-length'] || 0) > MAX_UPLOAD_BYTES) return sendError(res, 413, 'Pacote excede o limite de 8 GB');
         await fsp.mkdir(INCOMING_PACKAGES_DIR, { recursive: true });
         for (const name of await fsp.readdir(INCOMING_PACKAGES_DIR).catch(() => [])) { // sobras de importações canceladas
@@ -1670,7 +1679,7 @@ function createHttpServer(options = {}) {
         const portNow = resolveReqPort(req);
         const state = storage.getState();
         return sendJson(res, 200, {
-          serverName: 'creative-studio-mcp',
+          serverName: 'phanes',
           version: PKG_VERSION,
           transports: {
             stdio: { command: 'node', args: [path.join(ROOT, 'src', 'mcp', 'stdio.js')] },
@@ -2420,7 +2429,7 @@ function createHttpServer(options = {}) {
         return await streamFileWithRange(req, res, file, path.basename(file));
       }
       if (pathname === '/api/publishing/thumbnail' && req.method === 'GET') {
-        const file = require('./src/core/publishing').thumbnailFile(String(url.searchParams.get('id') || ''));
+        const file = require('./src/core/publishing').thumbnailFile(String(url.searchParams.get('id') || ''), url.searchParams.get('variant') || null);
         if (!file) return sendError(res, 404, 'Sem miniatura');
         return await streamFileWithRange(req, res, file, path.basename(file));
       }
@@ -2429,6 +2438,91 @@ function createHttpServer(options = {}) {
         const { tool, ...args } = body;
         if (!['kanban_board', 'script_documents'].includes(tool)) return sendJson(res, 400, { error: 'Domínio de organização inválido' });
         return sendJson(res, 200, await require('./src/mcp/tools').executeMcpTool(tool, args, { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit'] }));
+      }
+      // Acabamento pela interface (tratamento de áudio, edição por texto, miniaturas, cortes verticais): as mesmas
+      // ferramentas que o agente usa pelo MCP, chamadas como o usuário.
+      if (pathname === '/api/finishing' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const { tool, ...args } = body;
+        if (!require('./src/mcp/schemas/finishing').FINISHING_TOOL_NAMES.includes(tool)) return sendJson(res, 400, { error: 'Ferramenta de acabamento inválida' });
+        // imagens em base64 são para o agente; a interface busca os arquivos pela rota própria
+        const { _images, _audio, ...out } = (await require('./src/mcp/tools').executeMcpTool(tool, args, { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit'] })) || {};
+        return sendJson(res, 200, out);
+      }
+      // LUT de cor do projeto (.cube) para o preview aplicar a mesma tabela da exportação
+      if (pathname === '/api/color/lut' && req.method === 'GET') {
+        const pid = safeId(url.searchParams.get('project'));
+        const name = String(url.searchParams.get('name') || '');
+        const cg = require('./src/core/color-grade');
+        if (!pid || !cg.NAME_RE.test(name) || name.startsWith('.')) return sendError(res, 400, 'Parâmetros inválidos');
+        let file;
+        try { file = cg.resolve(pid, name); } catch { return sendError(res, 404, 'LUT não encontrada'); }
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'no-cache' });
+        return fs.createReadStream(file).pipe(res);
+      }
+      // miniaturas criadas no programa (candidatas em <projeto>/thumbnails/)
+      if (pathname === '/api/thumbnails/file' && req.method === 'GET') {
+        const pid = safeId(url.searchParams.get('project'));
+        const id = String(url.searchParams.get('id') || '');
+        if (!pid || !/^th-[a-f0-9]{10}$/.test(id)) return sendError(res, 400, 'Parâmetros inválidos');
+        const file = require('./src/core/thumbnail-studio').fileFor(pid, id);
+        if (!fs.existsSync(file)) return sendError(res, 404, 'Miniatura não encontrada');
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
+        return fs.createReadStream(file).pipe(res);
+      }
+      // cortes verticais: prévia 9:16 de um instante da timeline longa (cache no projeto)
+      if (pathname === '/api/vertical-cuts/poster' && req.method === 'GET') {
+        const pid = safeId(url.searchParams.get('project'));
+        const t = Number(url.searchParams.get('t'));
+        if (!pid || !Number.isFinite(t) || t < 0) return sendError(res, 400, 'Parâmetros inválidos');
+        let file;
+        try { file = await require('./src/core/vertical-cuts').poster(pid, t); }
+        catch (err) { return sendError(res, err.status || 500, err.message || 'Falha na prévia'); }
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=3600' });
+        return fs.createReadStream(file).pipe(res);
+      }
+      // áudio limpo: estado (e geração em segundo plano) de vários pares mídia + limpeza, e o arquivo para o preview
+      if (pathname === '/api/audio/clean' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pid = safeId(body.projectId);
+        if (!pid) return sendError(res, 400, 'Projeto inválido');
+        const ac = require('./src/core/audio-cleanup');
+        const items = [];
+        for (const it of (Array.isArray(body.items) ? body.items : []).slice(0, 40)) {
+          try { const r = await ac.ensure(pid, String(it.mediaName || ''), it.spec); items.push({ mediaName: it.mediaName, status: r.status, key: r.key || null, progress: r.progress ?? null, error: r.error || null }); }
+          catch (err) { items.push({ mediaName: it.mediaName, status: 'failed', error: String(err.message || err).slice(0, 200) }); }
+        }
+        return sendJson(res, 200, { items });
+      }
+      // vídeo estabilizado: estado (e geração em segundo plano) dos clipes e o arquivo derivado para o preview
+      if (pathname === '/api/video/stabilize' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pid = safeId(body.projectId);
+        if (!pid) return sendError(res, 400, 'Projeto inválido');
+        const st = require('./src/core/stabilize');
+        const tl = timelineEngine.getTimeline(pid);
+        const items = [];
+        for (const id of (Array.isArray(body.clipIds) ? body.clipIds : []).slice(0, 40)) {
+          const clip = (tl.clips || []).find(c => c.id === String(id));
+          if (!clip) { items.push({ clipId: id, status: 'off' }); continue; }
+          try { const r = await st.ensure(pid, clip); items.push({ clipId: id, status: r.status, key: r.key || null, offset: r.offset ?? null, end: r.end ?? null, progress: r.progress ?? null, error: r.error || null, mediaName: clip.mediaName }); }
+          catch (err) { items.push({ clipId: id, status: 'failed', error: String(err.message || err).slice(0, 200) }); }
+        }
+        return sendJson(res, 200, { items });
+      }
+      if (pathname === '/api/video/stabilized-file' && req.method === 'GET') {
+        const pid = safeId(url.searchParams.get('project'));
+        const name = url.searchParams.get('name');
+        const key = String(url.searchParams.get('key') || '');
+        if (!pid || !name || !/^[a-f0-9]{16}$/.test(key)) return sendError(res, 400, 'Parâmetros inválidos');
+        return await streamFileWithRange(req, res, require('./src/core/stabilize').fileFor(pid, path.basename(name), key), 'stabilized.mp4');
+      }
+      if (pathname === '/api/audio/clean-file' && req.method === 'GET') {
+        const pid = safeId(url.searchParams.get('project'));
+        const name = url.searchParams.get('name');
+        const key = String(url.searchParams.get('key') || '');
+        if (!pid || !name || !/^[a-f0-9]{16}$/.test(key)) return sendError(res, 400, 'Parâmetros inválidos');
+        return await streamFileWithRange(req, res, require('./src/core/audio-cleanup').fileFor(pid, path.basename(name), key), 'clean.flac');
       }
       if (pathname === '/api/voice' && req.method === 'POST') {
         const body = await readJsonBody(req);
@@ -2692,7 +2786,7 @@ function createHttpServer(options = {}) {
     } catch (err) {
       const statusCode = mapErrorStatus(err);
       if (statusCode >= 500) {
-        console.error('[Creative Studio Server]', err);
+        console.error('[Phanes Server]', err);
         appendBackendLog('ERROR', `${req.method} ${req.url || '/'} (${statusCode})`, err?.stack || err?.message || String(err));
       }
       if (!res.headersSent) {
@@ -2739,12 +2833,12 @@ if (require.main === module) {
         version: PKG_VERSION
       });
     } catch (err) {
-      console.error('[Creative Studio] Aviso ao gravar runtime-endpoint.json:', err.message);
+      console.error('[Phanes] Aviso ao gravar runtime-endpoint.json:', err.message);
     }
     require('./src/integrations/tool-locator').getToolCapabilitiesAsync().then(() => dependencyManager.verifyAll({ quick: true })).catch(err => console.error('[tool-discovery]', err.message));
-    console.log(`Creative Studio Web & API: http://${HOST}:${activePort}`);
-    console.log(`Creative Studio MCP (Streamable HTTP): http://${HOST}:${activePort}/mcp`);
-    console.log(`Creative Studio MCP (stdio): ${launcher.path || 'node src/mcp/stdio.js'}`);
+    console.log(`Phanes Web & API: http://${HOST}:${activePort}`);
+    console.log(`Phanes MCP (Streamable HTTP): http://${HOST}:${activePort}/mcp`);
+    console.log(`Phanes MCP (stdio): ${launcher.path || 'node src/mcp/stdio.js'}`);
     console.log('Diagnóstico de FFmpeg/Python/GPU em segundo plano; servidor pronto.');
     console.log(`Armazenamento Local: ${STORAGE_ROOT}`);
   });

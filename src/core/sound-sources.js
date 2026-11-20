@@ -5,7 +5,7 @@
  *
  * Licença (lida em 15/11/2026 em sonniss.com/gdc-bundle-license): quem baixa é o licenciado; uso
  * comercial e em vídeos monetizados é permitido sem atribuição; é proibido fornecer os sons como sons
- * (biblioteca, pacote, template, SDK...) a terceiros e usá-los para treinar IA. Por isso o Creative Studio:
+ * (biblioteca, pacote, template, SDK...) a terceiros e usá-los para treinar IA. Por isso o Phanes:
  *   • NÃO embute, hospeda nem baixa esses arquivos — só abre a página oficial;
  *   • importa os zips que o usuário baixou para uma pasta local dele (fora do Git, do instalador e
  *     de pacotes de projeto: a proveniência marca redistribution=false e a exportação de pacote os exclui);

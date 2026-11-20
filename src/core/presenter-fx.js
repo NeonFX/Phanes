@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Biblioteca ORIGINAL de efeitos com apresentador (Creative Studio).
+ * Biblioteca ORIGINAL de efeitos com apresentador (Phanes).
  *
  * Sete famílias, um pipeline: todas usam o mesmo segmento de profundidade (matte + âncoras
  * corporais + mãos do presenter-depth-service), o mesmo clipe de recorte (faixa dp1) e camadas

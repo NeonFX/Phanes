@@ -5,6 +5,7 @@ import { state, sync, subscribe, undo, redo, canUndo, canRedo, openDesktopSettin
 import { useEditorState } from '../bridge/store';
 import { Button, IconButton, StatusDot, Tooltip } from '../ds/components';
 import { ActivityCenter } from './ActivityCenter';
+import { RecipesButton } from './RecipesDialog';
 
 export interface TopbarProps {
   onBack: () => void;
@@ -13,6 +14,7 @@ export interface TopbarProps {
   onHistory: () => void;
   onPackage: () => void;
   onExport: () => void;
+  onVerticalCuts?: () => void;
 }
 
 const SAVE_LABEL = { saved: 'Salvo', saving: 'Salvando…', error: 'Erro ao salvar' } as const;
@@ -43,6 +45,8 @@ export function Topbar(props: TopbarProps) {
   const save = useEditorState(['save'], s => s.saveState);
   const hist = useEditorState(['timeline'], () => ({ undo: canUndo(), redo: canRedo() }));
   const fmt = useEditorState(['timeline'], s => s.timeline ? `${s.timeline.settings.aspectRatio} · ${s.timeline.settings.fps} fps` : '');
+  // cortes verticais saem de um vídeo deitado com duração para isso
+  const canCut = useEditorState(['timeline'], s => Boolean(s.timeline && s.timeline.settings.width > s.timeline.settings.height && (s.timeline.duration || 0) >= 30));
   const [draft, setDraft] = useState(title);
   const syncStatus = useSyncStatus();
   const layout = useLayout();
@@ -87,10 +91,12 @@ export function Topbar(props: TopbarProps) {
       </div>
       <span className="cs-topbar__divider" />
       <ActivityCenter />
+      <RecipesButton />
       <IconButton icon="keyboard" label="Atalhos de teclado" onClick={props.onShortcuts} />
       <IconButton icon="settings" label="Configurações do Sistema, Whisper e MCP" onClick={() => openDesktopSettings('system')} />
       <Button size="sm" icon="history" onClick={props.onHistory} title="Histórico de revisões e snapshots do projeto">Histórico</Button>
       <Button size="sm" icon="package" onClick={props.onPackage} title="Exportar pacote portátil (.zip)">Pacote</Button>
+      {canCut && props.onVerticalCuts && <Button size="sm" icon="vertical" onClick={props.onVerticalCuts} title="Cortes verticais 9:16 a partir deste vídeo">Cortes</Button>}
       <Button variant="primary" icon="export" onClick={props.onExport} title="Exportar vídeo (MP4)">Exportar</Button>
     </div>
   );

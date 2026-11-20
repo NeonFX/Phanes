@@ -129,7 +129,8 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
       }, `${WHEEL_LABELS[wheelTab]} ${label}`, final)} />
   );
 
-  const activeLut = col.lut;
+  const libraryLut = Boolean(col.lut?.name && !col.lut.id);
+  const activeLut = col.lut?.id ? col.lut : null;
   const activeLook = col.lookId ? looks.find(l => l.id === col.lookId) : null;
 
   return (
@@ -144,7 +145,7 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
 
       <Row label="Comparar" hint="Alternar entre imagem original, split 50% ou corrigida no preview">
         <Seg label="Comparação antes e depois" value={compareMode}
-          options={cp?.isLegacyColor(clip.color) && !isIdentity ? [['off', 'Depois'], ['bypass', 'Antes']] : [['off', 'Depois'], ['split', 'Dividido'], ['bypass', 'Antes']]}
+          options={libraryLut || (cp?.isLegacyColor(clip.color) && !isIdentity) ? [['off', 'Depois'], ['bypass', 'Antes']] : [['off', 'Depois'], ['split', 'Dividido'], ['bypass', 'Antes']]}
           onPick={v => updateCompare(v as 'off' | 'bypass' | 'split')} />
       </Row>
       {compareMode === 'split' && (

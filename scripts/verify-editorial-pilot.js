@@ -52,7 +52,7 @@ const REGIONS = [
 
 async function build() {
   const t0 = Date.now();
-  const pid = storage.createProject({ title: 'Piloto editorial — Creative Studio', format: '16:9', resolution: '1080p', fps: 30 }).id;
+  const pid = storage.createProject({ title: 'Piloto editorial — Phanes', format: '16:9', resolution: '1080p', fps: 30 }).id;
   ev.projectId = pid; fs.writeFileSync(stateFile, JSON.stringify({ pid }));
   await step('Importar gravação bruta', () => media.importLocalMedia(pid, path.join(IN, 'pilot-raw.mp4'), { targetName: 'pilot-raw.mp4' }));
   await step('Transcrever (Whisper local)', async () => {

@@ -2,15 +2,15 @@
 'use strict';
 
 /**
- * Creative Studio Desktop Build Script
+ * Phanes Build Script
  *
  * Steps:
  *   1. Stage self-contained runtime into build-runtime/runtime/ (unless --skip-stage).
  *   2. Build Tauri 2 + Rust binaries in src-tauri/ (`cargo build --release`).
  *   3. Copy release binaries into build-runtime/:
- *        - Creative Studio.exe
+ *        - Phanes.exe
  *        - creative-studio-mcp.exe
- *   4. If `--installer` is passed, compile scripts/installer.nsi into dist/Creative Studio Setup.exe.
+ *   4. If `--installer` is passed, compile scripts/installer.nsi into dist/Phanes Setup.exe.
  */
 
 const fs = require('node:fs');
@@ -287,7 +287,7 @@ function main() {
   }
 
   fs.mkdirSync(BUILD_RUNTIME_DIR, { recursive: true });
-  const guiExeDest = path.join(BUILD_RUNTIME_DIR, 'Creative Studio.exe');
+  const guiExeDest = path.join(BUILD_RUNTIME_DIR, 'Phanes.exe');
   const mcpExeDest = path.join(BUILD_RUNTIME_DIR, 'creative-studio-mcp.exe');
   fs.copyFileSync(guiExeSrc, guiExeDest);
   fs.copyFileSync(mcpExeSrc, mcpExeDest);
@@ -301,7 +301,7 @@ function main() {
   if (BUILD_INSTALLER) {
     fs.mkdirSync(DIST_DIR, { recursive: true });
     const nsisScript = path.join(ROOT, 'scripts', 'installer.nsi');
-    const installerOut = path.join(DIST_DIR, 'Creative Studio Setup.exe');
+    const installerOut = path.join(DIST_DIR, 'Phanes Setup.exe');
     if (fs.existsSync(installerOut)) {
       fs.rmSync(installerOut, { force: true });
     }
@@ -317,7 +317,7 @@ function main() {
     const mb = (st.size / (1024 * 1024)).toFixed(2);
     log(`Installer ready: ${installerOut} (${mb} MB, sha256=${sha256Sync(installerOut)})`);
   } else {
-    log('Build finished (pass --installer to generate dist/Creative Studio Setup.exe).');
+    log('Build finished (pass --installer to generate dist/Phanes Setup.exe).');
   }
 }
 

@@ -4,7 +4,7 @@ const TOOL_DEFINITIONS = [
   // 1. Sistema e projetos
   {
     name: 'studio_get_capabilities',
-    description: 'Retorna todas as capacidades disponíveis no Creative Studio (FFmpeg, filtros, encoders NVENC/CPU, HyperFrames, análise de mídia, áudio, QA e integrações).',
+    description: 'Retorna todas as capacidades disponíveis no Phanes (FFmpeg, filtros, encoders NVENC/CPU, HyperFrames, análise de mídia, áudio, QA e integrações).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -14,7 +14,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'studio_get_status',
-    description: 'Retorna o estado operacional atual do Creative Studio, incluindo workspace ativo, projeto ativo, fila de jobs, sessões MCP conectadas e aprovações pendentes.',
+    description: 'Retorna o estado operacional atual do Phanes, incluindo workspace ativo, projeto ativo, fila de jobs, sessões MCP conectadas e aprovações pendentes.',
     inputSchema: { type: 'object', properties: {} }
   },
   {
@@ -148,7 +148,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'project_delete',
-    description: 'Exclui um projeto do Creative Studio criando backup de metadados antes da remoção. Requer confirm: true explicitamente.',
+    description: 'Exclui um projeto do Phanes criando backup de metadados antes da remoção. Requer confirm: true explicitamente.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'confirm'],
@@ -227,7 +227,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'project_import_package',
-    description: 'Valida manifesto/SHA-256, previne path traversal e importa um pacote portátil .zip de projeto no Creative Studio.',
+    description: 'Valida manifesto/SHA-256, previne path traversal e importa um pacote portátil .zip de projeto no Phanes.',
     inputSchema: {
       type: 'object',
       required: ['packagePath'],
@@ -457,7 +457,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'timeline_apply_operations',
-    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, reorderTrack {trackId, direction?: up|down, index?}, addAdjustmentLayer {trackId?, start?, duration?, label?, intensity?, look?, color?, lut?, effects?, blendMode?, mask?, disabled?}, setAdjustment {clipId, intensity?, adjustment?, color?, effects?, mask?, blendMode?, disabled?, label?}, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, setColor {clipId, look?, color?, lut?, enabled?, reset?}, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke|heat (a palavra entra em activeColor e esfria)}. addText/setClip aceitam backdrop {dim, blur, desaturate (0–1), glow #hex, fadeIn, fadeOut}: escurece e desfoca TUDO o que está abaixo do clipe enquanto ele está na tela (frase-chave com apresentador ao fundo); null remove.',
+    description: 'Aplica um lote transacional de operações na timeline (addClip, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, reorderTrack {trackId, direction?: up|down, index?}, addAdjustmentLayer {trackId?, start?, duration?, label?, intensity?, look?, color?, lut?, effects?, blendMode?, mask?, disabled?}, setAdjustment {clipId, intensity?, adjustment?, color?, effects?, mask?, blendMode?, disabled?, label?}, addCaptions, addMarker, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, setColor {clipId, look?, color?, lut?, enabled?, reset?}, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker, styleAllCaptions, shiftClips, removeTimeRanges {ranges:[{start,end}]}, setCamera {clipId,camera}, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke|heat (a palavra entra em activeColor e esfria)}. addText/setClip aceitam backdrop {dim, blur, desaturate (0–1), glow #hex, fadeIn, fadeOut}: escurece e desfoca TUDO o que está abaixo do clipe enquanto ele está na tela (frase-chave com apresentador ao fundo); null remove.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'operations'],
@@ -1023,6 +1023,8 @@ TOOL_DEFINITIONS.push(...require('./direction').DIRECTION_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./organizer').ORGANIZER_TOOL_DEFINITIONS);
 // Publicação nas redes do usuário: o agente propõe, o usuário aprova na página Publicação.
 TOOL_DEFINITIONS.push(...require('./publishing').PUBLISHING_TOOL_DEFINITIONS);
+// Acabamento: tratamento do áudio gravado, edição pela transcrição, miniaturas e cortes verticais.
+TOOL_DEFINITIONS.push(...require('./finishing').FINISHING_TOOL_DEFINITIONS);
 
 module.exports = {
   TOOL_DEFINITIONS

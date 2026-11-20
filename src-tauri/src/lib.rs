@@ -102,7 +102,7 @@ fn acquire_single_instance(app_data_dir: &Path) -> Option<SingleInstanceGuard> {
 }
 
 fn focus_existing_window() {
-    let title = to_wide_null("Creative Studio");
+    let title = to_wide_null("Phanes");
     let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
     if !hwnd.is_null() {
         unsafe {
@@ -122,13 +122,13 @@ fn ensure_cli_console() {
 }
 
 fn confirm_close_with_active_jobs(parent_hwnd: Option<HWND>, active_count: usize) -> bool {
-    let title = to_wide_null("Creative Studio — Tarefa em andamento");
+    let title = to_wide_null("Phanes — Tarefa em andamento");
     let body = if active_count > 1 {
         format!(
-            "Há {active_count} renderizações ou processamentos ativos no momento.\n\nDeseja encerrar o Creative Studio mesmo assim? As tarefas em execução serão interrompidas."
+            "Há {active_count} renderizações ou processamentos ativos no momento.\n\nDeseja encerrar o Phanes mesmo assim? As tarefas em execução serão interrompidas."
         )
     } else {
-        "Há uma renderização ou processamento ativo no momento.\n\nDeseja encerrar o Creative Studio mesmo assim? A tarefa em execução será interrompida."
+        "Há uma renderização ou processamento ativo no momento.\n\nDeseja encerrar o Phanes mesmo assim? A tarefa em execução será interrompida."
             .to_string()
     };
     let text = to_wide_null(&body);
@@ -757,7 +757,7 @@ pub fn run() {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         ensure_cli_console();
-        println!("creative-studio {}", env!("CARGO_PKG_VERSION"));
+        println!("phanes {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 
@@ -771,8 +771,8 @@ pub fn run() {
     let paths = match resolve_paths() {
         Ok(p) => p,
         Err(e) => {
-            let msg = to_wide_null(&format!("Falha ao inicializar diretórios do Creative Studio:\n\n{e}"));
-            let title = to_wide_null("Creative Studio — Erro de Inicialização");
+            let msg = to_wide_null(&format!("Falha ao inicializar diretórios do Phanes:\n\n{e}"));
+            let title = to_wide_null("Phanes — Erro de Inicialização");
             unsafe {
                 MessageBoxW(std::ptr::null_mut(), msg.as_ptr(), title.as_ptr(), MB_SETFOREGROUND);
             }

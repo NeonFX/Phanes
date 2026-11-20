@@ -337,7 +337,9 @@
   }
 
   function normLutRef(raw) {
-    if (!raw || typeof raw !== 'object' || !raw.id) return null;
+    if (!raw || typeof raw !== 'object') return null;
+    if (!raw.id) return typeof raw.name === 'string' && /^[\w .()+-]{1,80}\.cube$/i.test(raw.name) && !raw.name.startsWith('.')
+      ? { name: raw.name, intensity: clamp(fin(raw.intensity, 1)) } : null;
     const id = String(raw.id).trim().slice(0, 120);
     if (!id) return null;
     return {
@@ -380,7 +382,7 @@
 
   const LEGACY_COLOR_KEYS = ['brightness', 'contrast', 'saturation', 'temperature', 'exposure'];
   function isLegacyColor(color) {
-    return !color || Object.keys(color).every(key => LEGACY_COLOR_KEYS.includes(key) || key === 'enabled');
+    return !color || Object.keys(color).every(key => LEGACY_COLOR_KEYS.includes(key) || key === 'enabled' || (key === 'lut' && !color.lut?.id));
   }
 
   function normalizeColor(input = {}, prev = {}) {
@@ -398,8 +400,9 @@
     out.lift = normWheel(src.lift, base.lift);
     out.gammaWheel = normWheel(src.gammaWheel, base.gammaWheel);
     out.gain = normWheel(src.gain, base.gain);
-    const previousLut = src.lut?.id && src.lut.id !== base.lut?.id ? null : base.lut;
     const lutPatch = typeof src.lut === 'string' ? { id: src.lut } : src.lut;
+    const switchesLut = (lutPatch?.id && lutPatch.id !== base.lut?.id) || (lutPatch?.name && !lutPatch.id && Boolean(base.lut?.id));
+    const previousLut = switchesLut ? null : base.lut;
     out.lut = src.lut === null ? null : normLutRef(src.lut !== undefined ? { ...previousLut, ...lutPatch } : base.lut);
     return out;
   }

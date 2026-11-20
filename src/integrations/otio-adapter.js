@@ -18,8 +18,8 @@ async function exportTimeline(pid) {
   const timeline = timelineEngine.getTimeline(pid), paths = projectDir(pid), mediaPaths = {};
   for (const clip of timeline.clips) if (clip.mediaName && !mediaPaths[clip.mediaName]) mediaPaths[clip.mediaName] = mediaService.resolveMediaFile(pid, clip.mediaName);
   const name = `${pid}-${timeline.revision}-${uid('otio')}.otio`, outputPath = path.join(paths.exports, name);
-  const warnings = ['Creative Studio sources, transforms, masks, captions, graphics, audio levels, transitions and keyframes are preserved as metadata. Other editors may not interpret them. Use the native full project ZIP to preserve all editing behavior.'];
-  if (timeline.clips.some(c => !c.mediaName)) warnings.push('Native text/graphics have MissingReference plus complete Creative Studio metadata; no claim of pixel-identical appearance in other editors.');
+  const warnings = ['Phanes sources, transforms, masks, captions, graphics, audio levels, transitions and keyframes are preserved as metadata. Other editors may not interpret them. Use the native full project ZIP to preserve all editing behavior.'];
+  if (timeline.clips.some(c => !c.mediaName)) warnings.push('Native text/graphics have MissingReference plus complete Phanes metadata; no claim of pixel-identical appearance in other editors.');
   const request = path.join(paths.analysis, `${uid('otio-request')}.json`);
   atomicWriteJsonSync(request, { name: pid, timeline, mediaPaths, outputPath, warnings });
   try { const result = await runExecutable(python(), [bridge, request], { timeout: 60000 }); return JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); }

@@ -36,7 +36,7 @@ function sounds(health) {
   if (lib.PACK_STATUS.missingFiles) health.sound.errors.push(`${lib.PACK_STATUS.missingFiles} arquivo(s) de pacote ausente(s) na instalação`);
   return lib.listSounds().map(s => entry({
     id: s.id, kind: 'sound', category: s.category, name: s.id, description: s.use,
-    tags: [s.category, s.mood, s.pack, s.source].filter(Boolean), origin: s.source === 'pack' ? s.origin : 'Creative Studio (síntese local)',
+    tags: [s.category, s.mood, s.pack, s.source].filter(Boolean), origin: s.source === 'pack' ? s.origin : 'Phanes (síntese local)',
     sourceUrl: s.sourceUrl || null, license: s.license, version: s.source === 'pack' ? s.origin?.match(/[\d.]+$/)?.[0] || null : '1',
     availability: 'ready', duration: s.duration, variableDuration: Boolean(s.variableDuration), intensity: s.intensity, bpm: s.bpm || null, mood: s.mood || null,
     pack: s.pack || null, source: s.source,
@@ -69,7 +69,7 @@ function graphics(health) {
   health.graphic = { count: list.length, errors: [] };
   return list.map(c => entry({
     id: c.id, kind: 'graphic', category: c.category, name: c.label, description: c.description, tags: [c.category, 'nativo', 'editável'],
-    origin: 'Creative Studio (compositor nativo)', license: 'Original', version: '1', availability: 'ready', duration: c.defaultDuration,
+    origin: 'Phanes (compositor nativo)', license: 'Original', version: '1', availability: 'ready', duration: c.defaultDuration,
     parameters: Object.fromEntries(Object.entries(c.params || {}).map(([k, p]) => [k, { type: p.type, label: p.label, default: p.default, ...(p.options ? { options: p.options } : {}), ...(p.min != null ? { min: p.min } : {}), ...(p.max != null ? { max: p.max } : {}) }])),
     preview: { client: 'CSGraphics.draw' }, restrictions: ['Desenhado ao vivo pelo compositor: textos, números e cores continuam editáveis no clipe'],
     resolve: { tool: 'graphics_add', args: { component: c.id } }
@@ -125,7 +125,7 @@ function fonts(health) {
 
 function looks(health) {
   const { LOOKS } = require('./style-profiles');
-  const out = Object.entries(LOOKS).map(([id, l]) => entry({ id, kind: 'look', category: 'preset', name: l.label || id, description: l.description || '', tags: ['look', 'preset'], origin: 'Creative Studio', license: 'Original', availability: 'ready', parameters: null }));
+  const out = Object.entries(LOOKS).map(([id, l]) => entry({ id, kind: 'look', category: 'preset', name: l.label || id, description: l.description || '', tags: ['look', 'preset'], origin: 'Phanes', license: 'Original', availability: 'ready', parameters: null }));
   health.look = { count: out.length, errors: [] };
   return out;
 }

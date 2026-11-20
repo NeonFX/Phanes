@@ -132,7 +132,7 @@ function listConcreteResources() {
     {
       uri: 'studio://workspaces',
       name: 'Lista de Workspaces',
-      description: 'Todos os workspaces configurados no Creative Studio',
+      description: 'Todos os workspaces configurados no Phanes',
       mimeType: 'application/json'
     },
     {

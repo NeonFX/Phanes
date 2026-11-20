@@ -1,4 +1,4 @@
-# Creative Studio — Benchmark editorial de referência
+# Phanes — Benchmark editorial de referência
 
 **Fonte analisada:** arquivo MP4 fornecido pelo usuário, *Como EU uso TÉCNICAS IMORAIS pra VENDER R$ 1 MILHÃO por mês* (15:27, 1920×1080, 24000/1001 fps, H.264/AAC).  
 **Objetivo:** estudar qualidades gerais da montagem, não copiar o conteúdo, a identidade gráfica, assets, narração nem cenas específicas.
@@ -7,7 +7,7 @@
 
 O produto de referência é uma edição longa, predominantemente conduzida por um apresentador em plano estável, com inserções visuais cuidadosamente roteirizadas. As inserções não são efeitos isolados: evoluem em sequências de comunicação (premissa → construção → contraste/comparação → conclusão), frequentemente ocupando a tela inteira. A coesão vem de um sistema visual pequeno e recorrente: fundo escuro, tipografia branca em pesos contrastantes, ênfase vermelha, brilho moderado, linhas curvas, cards arredondados, ícones explicativos e aproximações pontuais. O apresentador permanece em cena quando sua fala basta; longos períodos não possuem efeitos grandes.
 
-O gargalo principal do Creative Studio, segundo os últimos cenários A/B, não é segmentação nem implementação individual de efeitos: é transformar a mensagem em **linguagem visual**, com composições informativas construídas ao longo do tempo e revisão visual genuína.
+O gargalo principal do Phanes, segundo os últimos cenários A/B, não é segmentação nem implementação individual de efeitos: é transformar a mensagem em **linguagem visual**, com composições informativas construídas ao longo do tempo e revisão visual genuína.
 
 ## Mapa visual observado
 
@@ -69,7 +69,7 @@ Revisão quadro a quadro (folha de contato a cada 4 s + tiras de movimento dos m
 
 O que continua fora: os ícones de linha desenhados para a peça (megafone, cérebro, funil, pessoas em contorno), o mascote do capítulo 7 e a ampulheta do fim são ilustração própria da referência — o Studio dá o traço e a luz, não o desenho.
 
-## Lacunas atuais no Creative Studio — com base nos relatórios fornecidos
+## Lacunas atuais no Phanes — com base nos relatórios fornecidos
 
 | Dimensão | Situação relatada | Gap a priorizar |
 |---|---|---|

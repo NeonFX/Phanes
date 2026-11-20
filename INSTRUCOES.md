@@ -1,14 +1,14 @@
-# Instruções de Uso — Creative Studio MCP-First
+# Instruções de Uso — Phanes MCP-First
 
-Este guia explica como iniciar o **Creative Studio**, operar o editor NLE multicamadas no navegador e conectar clientes de IA externos via **Model Context Protocol (MCP)**.
+Este guia explica como iniciar o **Phanes**, operar o editor NLE multicamadas no navegador e conectar clientes de IA externos via **Model Context Protocol (MCP)**.
 
 ---
 
 ## 1. Inicialização (Desktop Windows ou Modo Desenvolvimento)
 
-### Opção 1 — Aplicativo Desktop (`Creative Studio Setup.exe`)
-1. Execute o instalador **`Creative Studio Setup.exe`** (instalação por usuário em `%LOCALAPPDATA%\Programs\Creative Studio`, sem necessidade de Node.js, FFmpeg ou Python globais).
-2. Abra **Creative Studio** pelo Menu Iniciar ou Área de Trabalho.
+### Opção 1 — Aplicativo Desktop (`Phanes Setup.exe`)
+1. Execute o instalador **`Phanes Setup.exe`** (instalação por usuário em `%LOCALAPPDATA%\Programs\Phanes`; quem já tinha o Creative Studio continua na pasta antiga, com projetos e configurações preservados; sem necessidade de Node.js, FFmpeg ou Python globais).
+2. Abra **Phanes** pelo Menu Iniciar ou Área de Trabalho.
 3. No primeiro uso, o assistente inicial verifica automaticamente o runtime empacotado, detecta modelos Whisper existentes (incluindo cache HuggingFace) e exibe os diretórios locais em `%LOCALAPPDATA%\CreativeStudio`.
 4. Para compilar o instalador localmente a partir do código-fonte, execute `npm run desktop:installer` (veja [docs/DESKTOP_INSTALL_AND_BUILD.md](docs/DESKTOP_INSTALL_AND_BUILD.md)).
 
@@ -29,7 +29,7 @@ Este guia explica como iniciar o **Creative Studio**, operar o editor NLE multic
 
 ## 2. Conectando Agentes de IA Externos via MCP
 
-O Creative Studio **não** executa modelos de IA internamente nem exige chaves de API. Qualquer cliente compatível com MCP pode se conectar simultaneamente por **stdio** ou **Streamable HTTP**.
+O Phanes **não** executa modelos de IA internamente nem exige chaves de API. Qualquer cliente compatível com MCP pode se conectar simultaneamente por **stdio** ou **Streamable HTTP**.
 
 ### Opção A — Transporte `stdio` (Claude Desktop, Codex CLI, Cursor, etc.)
 
@@ -38,8 +38,8 @@ No **Aplicativo Desktop**, use diretamente o lançador nativo `creative-studio-m
 ```json
 {
   "mcpServers": {
-    "creative-studio": {
-      "command": "C:\\Users\\<SEU_USUARIO>\\AppData\\Local\\Programs\\Creative Studio\\creative-studio-mcp.exe",
+    "phanes": {
+      "command": "C:\\Users\\<SEU_USUARIO>\\AppData\\Local\\Programs\\Phanes\\creative-studio-mcp.exe",
       "args": []
     }
   }
@@ -51,7 +51,7 @@ Em **modo desenvolvimento**, aponte para `node` + `src/mcp/stdio.js`:
 ```json
 {
   "mcpServers": {
-    "creative-studio": {
+    "phanes": {
       "command": "node",
       "args": ["e:/Vscode/Creative-Studio/src/mcp/stdio.js"]
     }
@@ -61,7 +61,7 @@ Em **modo desenvolvimento**, aponte para `node` + `src/mcp/stdio.js`:
 
 ### Opção B — Transporte `Streamable HTTP`
 
-Com o servidor rodando (`Creative Studio.exe` ou `npm start`), aponte seu cliente MCP compatível com Streamable HTTP para:
+Com o servidor rodando (`Phanes.exe` ou `npm start`), aponte seu cliente MCP compatível com Streamable HTTP para:
 
 - **URL:** `http://127.0.0.1:4177/mcp` (no modo Desktop, confira a porta ativa `4177..4190` na aba **Integrações MCP** ou em `%LOCALAPPDATA%\CreativeStudio\config\runtime-endpoint.json`)
 - Se você definir a variável de ambiente `CREATIVE_STUDIO_MCP_TOKEN`, envie o header `Authorization: Bearer <SEU_TOKEN>`.
@@ -70,9 +70,9 @@ Com o servidor rodando (`Creative Studio.exe` ou `npm start`), aponte seu client
 
 ## 3. Fluxo Recomendado para Edição por Agente MCP
 
-Quando conectado ao Creative Studio, você pode pedir ao seu agente de IA externo em linguagem natural:
+Quando conectado ao Phanes, você pode pedir ao seu agente de IA externo em linguagem natural:
 
-> *"Liste meus projetos no Creative Studio, analise as mídias do projeto ativo, remova os silêncios na trilha V1, adicione legendas em CAP1, crie um card 3D de arquitetura em OV1, configure ducking na música em A2, renderize um preview e execute o QA técnico."*
+> *"Liste meus projetos no Phanes, analise as mídias do projeto ativo, remova os silêncios na trilha V1, adicione legendas em CAP1, crie um card 3D de arquitetura em OV1, configure ducking na música em A2, renderize um preview e execute o QA técnico."*
 
 O agente executará o seguinte ciclo determinístico pelas tools MCP:
 1. **Descoberta:** `studio_get_capabilities`, `project_list`, `project_get`, `timeline_get`.
@@ -147,7 +147,7 @@ As credenciais ficam só neste computador, cifradas e protegidas pela sua conta 
 
 **Publicar um vídeo**
 1. Exporte o vídeo. Depois clique em **Publicar** — na janela de exportação, no menu do projeto, no cartão do Quadro ou em **Publicação → Publicar vídeo**.
-2. Confira título, descrição, tags e miniatura. A data do cartão ligado ao vídeo já vem sugerida.
+2. Confira título, descrição, tags e miniatura. A data do cartão ligado ao vídeo já vem sugerida. Em **Miniatura › Criar**, o programa monta três candidatas com quadros do vídeo e o visual do projeto; escreva o texto (2–5 palavras), clique em **Outras** para gerar de novo e clique na que preferir.
 3. Escolha **Agora** (privado, não listado ou público) ou **Agendar** (o vídeo sobe privado e o próprio YouTube publica na data, mesmo com o computador desligado).
 4. Logo abaixo do arquivo ficam o que vai junto: **Legendas** (as da timeline ou, sem elas, a transcrição; o menu ao lado troca o idioma ou usa um arquivo SRT), **Playlists** e **Checagem** — confere volume, silêncios, tela preta e duração do arquivo antes de enviar. A checagem só avisa; não impede o envio.
 5. O botão principal diz o que vai acontecer. Durante o envio dá para fechar a janela; se a rede cair ou o programa fechar, **Retomar** continua de onde parou.
@@ -174,3 +174,38 @@ Escolha a rede no diálogo e use **Preparar para postar**: o programa monta a le
 - O agente não tem como aprovar, conectar ou desconectar contas, nem recebe credenciais. `publish_prepare_package` continua gerando o pacote de metadados e capítulos do projeto; `publish_get_status` mostra o pacote e as publicações do projeto.
 
 **Se algo falhar**, a publicação mostra o motivo e o que fazer: cota diária da API esgotada (com a hora em que zera), limite de envios do canal, conexão expirada (**Reconectar**) ou um campo recusado pela rede.
+
+---
+
+## 7. Acabamento: som, texto e cortes verticais
+
+**Limpar a voz** (gravação caseira com ventilador, chiado ou zumbido)
+1. Selecione o clipe de áudio ou de vídeo na timeline. No inspetor, abra **Tratamento**.
+2. O painel mede a gravação: **Ruído** (fundo), **Fala** e **Margem** entre os dois, em dB. Zumbido e saturação acendem um aviso.
+3. Ligue **Limpeza**: ela entra com o recomendado para a medida. Ajuste **Ruído** e **Entre frases**, escolha **Zumbido** 50 Hz ou 60 Hz e, se precisar, **Estalos** e **Saturação**.
+4. Em **Voz**, escolha **Auto**, **Natural**, **Podcast**, **Locução** ou **Celular**. **Ajuste fino** abre os controles.
+5. **Aplicar em** escolhe entre a gravação inteira (todos os clipes dela) e só este clipe. **A/B** toca o original para comparar. Um `Ctrl+Z` desfaz cada mudança.
+
+O áudio limpo é gerado em segundo plano. Enquanto isso, o preview toca o original, e a exportação usa o mesmo áudio limpo do preview. A limpeza tira o fundo, não o eco da sala.
+
+**Editar pelo texto**
+1. Na biblioteca, abra **Transcrição**. Se a gravação ainda não tiver texto, clique em **Transcrever**.
+2. Clique numa palavra para ir até ela. Arraste, ou use Shift+clique, para selecionar um trecho.
+3. Aperte `Delete` (ou **Cortar**). O trecho sai do vídeo, da voz, da trilha e das legendas ao mesmo tempo, e `Ctrl+Z` desfaz.
+4. **Tirar hesitações** corta os "ahn" e "é…" marcados. A busca no topo acha uma palavra; `Enter` vai para a próxima.
+
+**Cortes verticais** (Shorts, Reels e TikTok a partir do vídeo longo)
+1. No editor de um vídeo horizontal com 30 s ou mais, clique em **Cortes** no topo, ou use o menu do projeto › **Cortes verticais…**. O vídeo precisa ter a fala transcrita.
+2. Escolha **Curtos**, **Médios** ou **Longos**. Os três melhores trechos já vêm marcados. Leia o gancho de cada um, ajuste o título e marque ou desmarque.
+3. Escolha o **primeiro dia** e a **frequência** (todo dia, dia sim dia não, a cada 3 dias, toda semana ou sem data). **Legendas** e **Cartão no Quadro** vêm ligados.
+4. **Criar** faz um projeto 9:16 por trecho, com a câmera seguindo o rosto, legendas palavra a palavra e um cartão no Calendário. Leva alguns segundos por corte.
+5. **Ver no Calendário** mostra a série. **Abrir** leva a cada corte para revisar e exportar. Nada é publicado sozinho.
+
+**Exportar mais rápido**
+Exportações longas se dividem sozinhas em trechos renderizados ao mesmo tempo e saem juntas num arquivo só; exportações curtas continuam como antes. Num corte vertical tirado de um vídeo deitado, só a faixa que aparece na tela é decodificada, já no tamanho final, e a exportação leva cerca de metade do tempo de antes. Para forçar a exportação em sequência, defina `CREATIVE_STUDIO_EXPORT_WORKERS=1` antes de abrir o programa.
+
+**Pelo agente (MCP)**
+- "Limpa o áudio da gravação." → `audio_treatment` `analyze` e `apply` (`cleanup: "recommended"`).
+- "Corta de 'isso é' até 'simples'." → `transcript_edit` `delete` com `fromText`/`toText` (use `dryRun` para ver antes); "tira os ahn" → `fillers`.
+- "Faz três miniaturas com o texto 3 erros de edição." → `thumbnail_studio` `frames` (folha de contato) e `propose`; você escolhe no **Publicar**.
+- "Tira cinco cortes verticais e distribui um por dia a partir de segunda." → `vertical_cuts` `propose` e `create` (`schedule: { start, everyDays: 1 }`).

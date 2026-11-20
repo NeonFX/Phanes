@@ -1,6 +1,6 @@
 # Profundidade com apresentador, direção por cena e sound design
 
-Este documento descreve as capacidades adicionadas ao Creative Studio:
+Este documento descreve as capacidades adicionadas ao Phanes:
 
 - composição em profundidade com o apresentador (elementos atrás ou na frente da pessoa);
 - sete famílias de efeitos;

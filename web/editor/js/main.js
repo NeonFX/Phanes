@@ -6,6 +6,7 @@ import { mountTimeline } from './timeline.js';
 import { mountLibrary } from './library.js';
 import { mountInspector } from './inspector.js';
 import { openExport } from './exporter.js';
+import { openVerticalCutsDialog } from './vertical-cuts.js';
 import { initShortcuts, openShortcuts } from './shortcuts.js';
 import { openProjectHistoryModal, openExportPackageModal } from './home.js';
 import { showHome, HOME_PAGES, PLACE_KEY } from './shell.js';
@@ -117,7 +118,8 @@ function openPackage() {
 function reactTopbar() {
   const host = islandHost('topbar', {
     onBack: backToProjects, onRename: renameProject,
-    onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport
+    onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport,
+    onVerticalCuts: () => openVerticalCutsDialog({ projectId: state.projectId })
   });
   host.style.display = 'block';
   host.style.flex = 'none';

@@ -174,7 +174,7 @@ async function main() {
   const structure = [
     {
       id: 'abertura', role: 'hook', title: 'Abertura', purpose: 'Apresentar o assunto',
-      items: aRoll.slice(0, 1).map(s => ({ id: 'a1', segmentId: s.id, trimPauses: true, title: { text: 'Creative Studio', preset: 'cinematic', duration: 2.5 }, rationale: 'Primeira fala apresenta o tema', broll: bRoll[0] ? [{ segmentId: bRoll[0].id, at: 1.2, duration: 1.5 }] : [] }))
+      items: aRoll.slice(0, 1).map(s => ({ id: 'a1', segmentId: s.id, trimPauses: true, title: { text: 'Phanes', preset: 'cinematic', duration: 2.5 }, rationale: 'Primeira fala apresenta o tema', broll: bRoll[0] ? [{ segmentId: bRoll[0].id, at: 1.2, duration: 1.5 }] : [] }))
     },
     {
       id: 'meio', role: 'development', title: 'Desenvolvimento',

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Creative Studio desktop shell and local backend WebView",
+  "description": "Default capability for Phanes desktop shell and local backend WebView",
   "windows": [
     "main"
   ],

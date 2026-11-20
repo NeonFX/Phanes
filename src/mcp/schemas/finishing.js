@@ -1,0 +1,199 @@
+'use strict';
+// Acabamento: tratamento do áudio gravado, edição pela transcrição, miniaturas e cortes verticais.
+// A interface usa as mesmas ferramentas (POST /api/finishing), então o que o agente faz aparece igual na tela.
+const S = { type: 'string' }, B = { type: 'boolean' }, N = { type: 'number' };
+
+const CLEANUP = {
+  type: ['object', 'string', 'null'],
+  description: 'Limpeza: "recommended" (pela medida), "light" | "medium" | "strong", null (desliga) ou campos { denoise 0–1, hum 0|50|60, declick, declip, gate 0–1 (reduz o fundo entre as frases) }.'
+};
+const VOICE = {
+  type: ['object', 'string', 'null'],
+  description: 'Voz: "recommended" (deriva a cadeia pela medida; 10–60 s), predefinição "natural" | "podcast" | "narration" | "phone", null (desliga) ou campos { hpf 60–140 Hz, mudGain −8–0 dB, ratio 1–6, thresholdDb, deess 0–0.95, presenceGain −6–6 dB, airGain 0–4 dB, makeupDb }.'
+};
+
+const FINISHING_TOOL_DEFINITIONS = [{
+  name: 'audio_treatment',
+  description:
+    'Tratamento do áudio gravado (voz de apresentador, narração, entrevista), não destrutivo. Duas camadas: ' +
+    'LIMPEZA tira o que não é voz — ruído de fundo (afftdn com o perfil do ruído medido num trecho sem fala), zumbido de rede 50/60 Hz e harmônicos, estalos, saturação e o fundo entre as frases. Vira um arquivo derivado em cache (como proxy), alinhado amostra a amostra com o original: o preview e a exportação ouvem o mesmo sinal. ' +
+    'VOZ ajusta timbre e dinâmica (passa-altas, lama, compressor, de-esser, presença, ar), ao vivo no preview e na exportação. ' +
+    'analyze mede a gravação (piso de ruído, fala, diferença entre os dois, zumbido, saturação; ~1 s) e devolve a limpeza recomendada com o motivo de cada parâmetro. voice deriva a cadeia de voz pela medida, sem aplicar. ' +
+    'apply grava limpeza e/ou voz em TODOS os clipes da mídia (mediaName) ou nos clipIds, numa transação (um desfazer), e começa a gerar o arquivo limpo. status mostra o estado por mídia (clipes, ajustes, arquivo limpo: ready, rendering, queued, failed). ' +
+    'Ordem sugerida: analyze → apply cleanup → (voice recommended) → audio_balance para nivelar a mistura. A redução de ruído tira o fundo, não reverberação de sala.',
+  inputSchema: {
+    type: 'object', required: ['action', 'projectId'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['analyze', 'voice', 'apply', 'status'] },
+      projectId: S,
+      mediaName: { ...S, description: 'Gravação (todos os clipes dela)' },
+      clipId: { ...S, description: 'analyze/voice: mede a mídia deste clipe' },
+      clipIds: { type: 'array', maxItems: 500, items: S, description: 'apply: só estes clipes' },
+      cleanup: CLEANUP,
+      voice: VOICE,
+      overrides: { type: 'object', description: 'voice: parâmetros fixados antes da derivação (ex.: { "deess": 0 })' },
+      expectedRevision: S
+    }
+  }
+}, {
+  name: 'transcript_edit',
+  description:
+    'Edição pela transcrição: o texto é o que a timeline toca (palavras de cada clipe de fala, no tempo da timeline). ' +
+    'get devolve palavras {i, text, start, end, clipId}, parágrafos, marcas (hesitações, gaguejos, retomadas — mesmas regras de speech_find_edit_candidates, já no tempo da timeline), emendas (onde cortes já pularam trechos) e o estado da transcrição de cada gravação. ' +
+    'delete apaga palavras por índices (words, da mesma revisão), por trechos (ranges em bordas de palavra) ou por citação (fromText/toText): o corte vale para TODAS as faixas (vídeo, voz, trilha, legendas) com ripple sincronizado, numa transação, e as bordas se ajustam à fala — fica na emenda a maior das duas pausas (até 0,45 s) e o corte não come o ataque da próxima palavra. dryRun mostra os trechos sem aplicar. ' +
+    'fillers tira as hesitações recomendadas (mode=recommended) ou só as de alta confiança (high). Revise retomadas no contexto: elas não entram em fillers.',
+  inputSchema: {
+    type: 'object', required: ['action', 'projectId'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['get', 'delete', 'fillers'] },
+      projectId: S,
+      words: { type: 'array', maxItems: 5000, items: { type: 'integer', minimum: 0 }, description: 'delete: índices de get (mesma revisão)' },
+      ranges: { type: 'array', maxItems: 500, items: { type: 'object', properties: { start: N, end: N }, required: ['start', 'end'] }, description: 'delete: trechos na timeline (s), em bordas de palavra' },
+      fromText: { ...S, description: 'delete: primeira(s) palavra(s) do trecho' },
+      toText: { ...S, description: 'delete: última(s) palavra(s) do trecho' },
+      mode: { type: 'string', enum: ['recommended', 'high'] },
+      types: { type: 'array', items: S, description: 'fillers: só estes tipos (filler, stutter, false_start_word)' },
+      includeCandidates: B,
+      dryRun: B,
+      expectedRevision: S
+    }
+  }
+}, {
+  name: 'thumbnail_studio',
+  description:
+    'Miniaturas feitas no programa, com quadros do vídeo e o kit gráfico do projeto (look da direção, marca do workspace ou o look padrão). ' +
+    'frames amostra a gravação da timeline (puxando cada amostra para uma pausa da fala), mede nitidez, exposição, cor, tela × câmera e rostos, e devolve os melhores quadros distantes entre si com uma FOLHA DE CONTATO para você olhar — expressão, olhar e gesto não são medidos. ' +
+    'propose compõe 2–3 candidatas 1280×720 (JPG < 2 MB) em layouts distintos: split (sujeito de um lado, texto do outro), full (quadro cheio, texto embaixo), close (plano fechado com painel do kit; com segmentação instalada vira recorte com contorno). ' +
+    'Escreva o texto (2–5 palavras, a promessa do vídeo, não o título inteiro) e escolha os tempos olhando a folha: candidates [{ time, text, highlight, layout, focus {x,y,h} no quadro, side }]. Sem candidates, usa os melhores quadros medidos e o texto/título. Devolve as imagens para você conferir. ' +
+    'A PESSOA escolhe no diálogo Publicar (campo Miniatura); para pré-preencher um rascunho, passe o file em publishing thumbnailPath. list mostra as candidatas recentes; remove apaga uma.',
+  inputSchema: {
+    type: 'object', required: ['action', 'projectId'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['frames', 'propose', 'list', 'keep', 'remove'] },
+      projectId: S,
+      text: { ...S, description: 'propose: texto da miniatura (curto; o mesmo para todas, salvo candidates[].text)' },
+      highlight: { ...S, description: 'propose: palavra(s) em cor de destaque' },
+      count: { type: 'integer', minimum: 1, maximum: 12, description: 'frames: quantos quadros (padrão 8); propose: quantas candidatas (1–3, padrão 3)' },
+      samples: { type: 'integer', minimum: 6, maximum: 48, description: 'frames: amostras medidas (padrão 24)' },
+      candidates: {
+        type: 'array', maxItems: 3, description: 'propose: uma entrada por candidata',
+        items: { type: 'object', additionalProperties: false, properties: {
+          time: { ...N, description: 'tempo na timeline (s), de frames' },
+          text: S, highlight: S,
+          layout: { type: 'string', enum: ['split', 'full', 'close'] },
+          side: { type: 'string', enum: ['left', 'right'], description: 'lado do texto' },
+          focus: { type: 'object', properties: { x: N, y: N, h: N }, description: 'centro do sujeito (0–1 no quadro) e altura do rosto' }
+        } }
+      },
+      publicationId: { ...S, description: 'propose: usa o título desta publicação quando não há text' },
+      title: { ...S, description: 'list: título de onde sai o texto sugerido' },
+      limit: { type: 'integer', minimum: 1, maximum: 8, description: 'list: quantos conjuntos (padrão 4)' },
+      candidateId: { ...S, description: 'keep/remove' },
+      evidence: { ...B, description: 'frames/propose: devolver imagens (padrão true)' }
+    }
+  }
+}, {
+  name: 'vertical_cuts',
+  description:
+    'Cortes verticais (9:16) derivados do vídeo longo, já distribuídos no Calendário. ' +
+    'propose lê a fala da timeline e devolve trechos que fecham sozinhos (começam numa frase depois de pausa, terminam no fim de frase), com o gancho (primeira frase), o texto e uma pontuação declarada (sinais de gancho no texto, densidade, fim fechado, pausas, hesitações). A pontuação NÃO entende o assunto: leia os ganchos e escolha, ou mande os seus trechos. ' +
+    'create faz, para cada trecho, um projeto 9:16 derivado: mídia por hardlink (sem copiar), clipes do trecho como estão no longo (cortes, limpeza e voz), reenquadramento contínuo pelo rosto (detector a 4 amostras/s, 2 em trechos longos, rosto principal por continuidade, zona morta e movimentos suaves → keyframes de x; sem detector, pela pele, e o resultado diz qual), legendas verticais palavra a palavra e um cartão no Quadro com data (schedule: start AAAA-MM-DD e everyDays; ou due por trecho). Leva ~5–20 s por corte (o detector lê o trecho em sequência). ' +
+    'list mostra os cortes já feitos deste projeto. Nada é publicado: cada corte é um projeto para revisar e exportar.',
+  inputSchema: {
+    type: 'object', required: ['action', 'projectId'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['propose', 'create', 'list'] },
+      projectId: { ...S, description: 'o projeto do vídeo longo' },
+      count: { type: 'integer', minimum: 1, maximum: 12, description: 'propose: quantos trechos (padrão 5)' },
+      minSeconds: N, maxSeconds: N, targetSeconds: N,
+      segments: {
+        type: 'array', maxItems: 10, description: 'create: trechos na timeline do longo',
+        items: { type: 'object', required: ['start', 'end'], additionalProperties: false, properties: { start: N, end: N, title: S, due: { ...S, description: 'AAAA-MM-DD' }, hook: S } }
+      },
+      schedule: { type: ['object', 'boolean'], description: 'create: { start: AAAA-MM-DD (padrão amanhã), everyDays (padrão 1) } ou false para não pôr data' },
+      captions: { ...B, description: 'create: legendas verticais (padrão true)' },
+      board: { ...B, description: 'create: cartão no Quadro (padrão true)' }
+    }
+  }
+}, {
+  name: 'color_grade',
+  description:
+    'Cor por LUT 3D (.cube) e igualar cor entre planos, igual no preview e na exportação (mesma tabela, interpolação trilinear). ' +
+    'luts lista a biblioteca do usuário e as LUTs do projeto (com os clipes que usam cada uma). import traz um .cube (file = caminho local, ou text) para a biblioteca e, com projectId, para o projeto. ' +
+    'apply grava color.lut { name, intensity 0–1 } nos clipIds (a LUT entra na mídia ANTES dos ajustes de brilho/contraste/saturação do clipe; use LUT de conversão para gravação log e LUT criativa para o look); remove tira dos clipes. ' +
+    'measure devolve a estatística de cor de um clipe (ou mídia num instante): percentis de luminância L*, média e desvio de a*/b*, saturação e a lança de luz nos neutros, com uma leitura curta (pretos levantados, altas baixas, lança quente/fria) — evidência para você decidir a correção. ' +
+    'match iguala os clipIds à referência (reference: { clipId, at } ou { mediaName, time }): mede o plano cru e a referência como aparece, grava uma LUT "match-…" no projeto e aplica (apply=false só calcula), com a distância de look antes e depois. Planos da mesma gravação recebem a mesma LUT. ' +
+    'delete apaga um .cube do projeto (se nenhum clipe usa) e, com library=true, da biblioteca.',
+  inputSchema: {
+    type: 'object', required: ['action'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['luts', 'import', 'apply', 'remove', 'measure', 'match', 'delete'] },
+      projectId: S,
+      file: { ...S, description: 'import: caminho local do .cube' },
+      text: { ...S, description: 'import: conteúdo do .cube (alternativa a file)' },
+      name: { ...S, description: 'import/delete: nome do arquivo .cube; apply: LUT a aplicar; match: nome da LUT gerada' },
+      library: { ...B, description: 'import: guardar na biblioteca (padrão true); delete: apagar também da biblioteca' },
+      clipIds: { type: 'array', maxItems: 500, items: S },
+      clipId: { ...S, description: 'measure: clipe medido' },
+      at: { ...N, description: 'measure: instante da timeline (sem ele, 5 quadros do miolo do clipe)' },
+      mediaName: S, time: N,
+      intensity: { ...N, description: 'apply/match: 0–1 (padrão 1)' },
+      reference: { type: 'object', additionalProperties: false, properties: { clipId: S, at: N, mediaName: S, time: N }, description: 'match: o look a seguir' },
+      apply: { ...B, description: 'match: aplicar nos clipes (padrão true)' },
+      expectedRevision: S
+    }
+  }
+}, {
+  name: 'stabilize',
+  description:
+    'Estabilização de imagem (câmera na mão), igual no preview e na exportação: o vídeo do clipe vira um arquivo derivado estabilizado (vid.stab em duas passadas) do trecho que o clipe usa. ' +
+    'analyze mede a tremida dos clipIds — shakePct (desvio do caminho da câmera em % da largura; <0,12 imperceptível, ≥0,45 forte), peakPct, panPctPerSec (movimento intencional), perSecond — com uma leitura (stabilize, mode, strength, motivos): evidência, a decisão é sua. ' +
+    'apply grava video.stabilize { mode smooth|tripod, strength 0–1, zoom static|adaptive|none } e começa a gerar o derivado (wait=true espera); até ficar pronto o preview mostra o original e a exportação espera por ele. ' +
+    'smooth mantém panorâmicas e suaviza a tremida; tripod trava o quadro (plano parado). zoom static = um zoom só, sem borda preta (correção forte corta mais); adaptive varia o zoom; none deixa a borda. ' +
+    'status mostra o estado do derivado (queued/rendering/ready/failed, progress); remove desliga. Confira com render_frame depois de pronto.',
+  inputSchema: {
+    type: 'object', required: ['action', 'projectId'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['analyze', 'apply', 'status', 'remove'] },
+      projectId: S,
+      clipIds: { type: 'array', maxItems: 200, items: S },
+      clipId: S,
+      mode: { type: 'string', enum: ['smooth', 'tripod'] },
+      strength: { ...N, description: 'apply: 0–1 (padrão 0,6): janela de suavização de 0,25 s a 1,75 s' },
+      zoom: { type: 'string', enum: ['static', 'adaptive', 'none'] },
+      wait: { ...B, description: 'apply: esperar o derivado ficar pronto (padrão false)' },
+      expectedRevision: S
+    }
+  }
+}, {
+  name: 'recipes',
+  description:
+    'Receitas: uma sequência de chamadas de ferramenta que deu certo, guardada na biblioteca do usuário para repetir em outro projeto (a estrutura de um formato: ordem, ferramentas, parâmetros; não um visual pronto). ' +
+    'journal lista o que mudou o projeto (seq, ferramenta, resumo); capture transforma passos do diário (seqs, ou from/to, ou last) em receita: as referências a clipes viram seletores do projeto de destino. save grava uma receita escrita por você (steps [{ tool, args, note }], params [{ name, description, default }]). ' +
+    'Marcadores nos args: {{param:nome}}; {{clips:video|audio|image|text|caption|composition|all}} e {{clips:track:v1}} (ids em ordem de tempo); {{clip:first:video}} {{clip:last:text}}; {{step:2.created}} ou {{step:2.created:0}} (clipes criados pelo passo 2); {{step:2:composition.id}} (campo da resposta do passo 2). projectId entra sozinho. ' +
+    'run executa no projectId passo a passo pelas próprias ferramentas e para no primeiro erro (startAt retoma); dryRun mostra os args resolvidos sem mudar nada; passos portable=false (clipes específicos do projeto de origem) ficam de fora sem includeNonPortable. ' +
+    'Use valores criativos como params quando mudam de vídeo para vídeo (texto do título, cor, música) e confira o resultado com render_frame: a receita repete a estrutura, a qualidade de cada vídeo continua sendo julgada. ' +
+    'list/get consultam (folder, tag, query); update, duplicate, delete; export devolve o documento (com projectId grava em exports/recipes) e import lê um documento ou um arquivo .recipe.json do projeto.',
+  inputSchema: {
+    type: 'object', required: ['action'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['list', 'get', 'journal', 'save', 'capture', 'update', 'duplicate', 'delete', 'run', 'export', 'import'] },
+      recipeId: S,
+      projectId: { ...S, description: 'journal/capture: projeto de origem; run: projeto de destino; export: grava o arquivo nele; import: projeto do arquivo' },
+      name: { ...S, maxLength: 120 }, description: { ...S, maxLength: 500 }, notes: { ...S, maxLength: 3000, description: 'quando usar, o que cada passo resolve' },
+      folder: { ...S, maxLength: 60 }, tags: { type: 'array', maxItems: 12, items: { ...S, maxLength: 40 } }, query: S,
+      steps: { type: 'array', maxItems: 60, items: { type: 'object', required: ['tool'], properties: { tool: S, args: { type: 'object' }, note: { ...S, maxLength: 300 } } } },
+      params: { description: 'save/capture/update: lista de { name, description, default }; run: objeto { nome: valor }', anyOf: [{ type: 'array', maxItems: 20, items: { type: 'object', required: ['name'], properties: { name: S, description: S, default: {}, required: B } } }, { type: 'object' }] },
+      seqs: { type: 'array', maxItems: 60, items: { type: 'integer', minimum: 1 } },
+      from: { type: 'integer', minimum: 1 }, to: { type: 'integer', minimum: 1 }, last: { type: 'integer', minimum: 1, maximum: 60 },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+      dryRun: B, startAt: { type: 'integer', minimum: 1 }, includeNonPortable: B,
+      document: { type: ['object', 'string'], description: 'import: o documento de export' },
+      file: { ...S, description: 'import: arquivo .recipe.json dentro da pasta do projeto' }
+    }
+  }
+}];
+const FINISHING_TOOL_NAMES = FINISHING_TOOL_DEFINITIONS.map(t => t.name);
+const FINISHING_TOOL_SCOPES = Object.fromEntries(FINISHING_TOOL_NAMES.map(n => [n, 'read']));
+
+module.exports = { FINISHING_TOOL_DEFINITIONS, FINISHING_TOOL_NAMES, FINISHING_TOOL_SCOPES };

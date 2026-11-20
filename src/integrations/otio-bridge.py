@@ -1,7 +1,7 @@
 """Optional OTIO adapter using the official API. No third-party code is vendored.
 
 Install opentimelineio in an explicitly configured optional Python environment.
-Unsupported visual/audio effects stay in Creative Studio metadata and are listed
+Unsupported visual/audio effects stay in Phanes metadata and are listed
 as warnings; the canonical project package is the lossless editable interchange.
 """
 import importlib.util

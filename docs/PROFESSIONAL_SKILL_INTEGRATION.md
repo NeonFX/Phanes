@@ -1,8 +1,8 @@
-# Creative Studio — integração profissional de skills e composição
+# Phanes — integração profissional de skills e composição
 
 Entrega de 15/11/2026, no estado de trabalho existente. Foram executadas duas produções completas pelo MCP stdio: uma edição de 54 para 47,2 segundos e um explainer de 22,37 segundos. O ganho implementado combina um planejador Herk real, workflows persistidos com decisões explícitas, o adapter WAAPI original do HyperFrames e uma composição que transforma um objeto ao longo da explicação. A timeline, o compositor, a análise de mídia e a exportação existentes continuam responsáveis pela produção.
 
-Esta entrega demonstra evolução em escala, legibilidade, continuidade visual e rastreabilidade. Não estabelece equivalência à qualidade global do benchmark, autonomia criativa sem supervisão, escuta humana integral ou validação de apresentador filmado. As duas narrações são sintetizadas localmente; A usa uma gravação real da interface do Creative Studio.
+Esta entrega demonstra evolução em escala, legibilidade, continuidade visual e rastreabilidade. Não estabelece equivalência à qualidade global do benchmark, autonomia criativa sem supervisão, escuta humana integral ou validação de apresentador filmado. As duas narrações são sintetizadas localmente; A usa uma gravação real da interface do Phanes.
 
 ## Entregáveis e evidência
 
@@ -191,7 +191,7 @@ O manifesto novo é restrito a esta integração e diferencia dependências já 
 - **Motion Canvas 3.17.2:** MIT; `Player`, `Stage`, `PlaybackManager.seek`, signals/generators e dependências de core/2d foram avaliados. Um adapter de produção precisaria compilação auditada de TS/JSX/decorators/shaders e tratamento de reset/replay no seek reverso. O caso selecionado já é atendido por HTML/SVG/WAAPI sem ganho concreto demonstrado que justifique esse custo. **Avaliado, não integrado ou instalado como capacidade de produção.**
 - **motion3js:** snapshot sem licença identificável. Referência de arquitetura/câmera/materialidade; nenhum código, cena ou asset copiado. Three.js já existente não depende de autorização desse projeto.
 - **Motion Graphics MAX 1.0.3:** licença proprietária consultada, uso local separado e vídeos sujeitos aos termos próprios. Nenhum script, documentação, preset, cena, som ou asset redistribuído. Não foi criado adapter que execute scripts arbitrários da cópia local; o isolamento adicional e a vantagem concreta não foram estabelecidos. Nenhuma reimplementação próxima de conteúdo protegido é reivindicada como autorizada.
-- **GSAP 3.15.1:** dependência anterior, não MIT/Apache. A [licença padrão](https://gsap.com/community/standard-license/) contém restrições materiais para ferramentas visuais concorrentes do Webflow e exige consentimento escrito nos usos proibidos. Autorização específica do Creative Studio não foi estabelecida. Novas cenas profissionais e eases narrativas originais usam WAAPI/matemática própria, mas a dependência anterior permanece: esta entrega **não libera juridicamente a distribuição comercial do aplicativo inteiro**.
+- **GSAP 3.15.1:** dependência anterior, não MIT/Apache. A [licença padrão](https://gsap.com/community/standard-license/) contém restrições materiais para ferramentas visuais concorrentes do Webflow e exige consentimento escrito nos usos proibidos. Autorização específica do Phanes não foi estabelecida. Novas cenas profissionais e eases narrativas originais usam WAAPI/matemática própria, mas a dependência anterior permanece: esta entrega **não libera juridicamente a distribuição comercial do aplicativo inteiro**.
 - **Mídia:** gravação de software e narrações locais autorizadas para QA; footage Pexels já presente na gravação anterior continua sob sua [licença de mídia](https://www.pexels.com/license/). Licenças de código não concedem direitos sobre rostos, marcas ou mídia independente. Benchmark é comparação local e não integra os MP4s/pacotes.
 
 ## Validação e reprodução local

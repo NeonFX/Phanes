@@ -24,7 +24,7 @@ function verifyOptionalTtsExcluded(runtime) {
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');
   const result = verifyOptionalTtsExcluded(path.join(root, 'build-runtime/runtime'));
-  const installer = path.join(root, 'dist/Creative Studio Setup.exe');
+  const installer = path.join(root, 'dist/Phanes Setup.exe');
   if (fs.existsSync(installer)) result.installer = { bytes: fs.statSync(installer).size, sha256: crypto.createHash('sha256').update(fs.readFileSync(installer)).digest('hex') };
   console.log(JSON.stringify(result, null, 2));
 }

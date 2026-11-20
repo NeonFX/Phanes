@@ -1,13 +1,13 @@
 # Produção de vídeo por agente MCP — Diretor de IA
 
-Este guia explica como um cliente MCP externo usa o Creative Studio para transformar gravações brutas e uma instrução em um vídeo editado e exportado: narrativa, cortes, legendas, B-roll, componentes gráficos, música e efeitos, com tudo editável na timeline. Vale para qualquer cliente que fale MCP (`stdio` ou Streamable HTTP). Nada aqui depende de um agente ou provedor específico.
+Este guia explica como um cliente MCP externo usa o Phanes para transformar gravações brutas e uma instrução em um vídeo editado e exportado: narrativa, cortes, legendas, B-roll, componentes gráficos, música e efeitos, com tudo editável na timeline. Vale para qualquer cliente que fale MCP (`stdio` ou Streamable HTTP). Nada aqui depende de um agente ou provedor específico.
 
 A divisão de trabalho é fixa:
 
 - **O agente decide**: o que é relevante, a narrativa, o estilo, os cortes, o ritmo, os textos, onde entram gráficos e sons, e se o resultado está bom.
-- **O Creative Studio mede, guarda e executa**: analisa as mídias, propõe candidatos mecânicos (hesitações, retomadas), valida o plano contra o material real, aplica regras determinísticas (ancoragem por palavra, mixagem, posicionamento), edita a timeline, renderiza e mede o resultado.
+- **O Phanes mede, guarda e executa**: analisa as mídias, propõe candidatos mecânicos (hesitações, retomadas), valida o plano contra o material real, aplica regras determinísticas (ancoragem por palavra, mixagem, posicionamento), edita a timeline, renderiza e mede o resultado.
 
-O Creative Studio não tem modelo de IA interno, não executa CLIs de agentes, não chama APIs pagas e não aceita comandos arbitrários. Toda ação passa por uma tool com esquema definido.
+O Phanes não tem modelo de IA interno, não executa CLIs de agentes, não chama APIs pagas e não aceita comandos arbitrários. Toda ação passa por uma tool com esquema definido.
 
 **O trabalho só termina quando existe um vídeo exportado e válido.** Um plano em JSON é um passo intermediário.
 
@@ -287,7 +287,7 @@ Tudo está em disco: análise, anotações, planos, passagens aplicadas, revisõ
 
 ## O que é decisão do modelo e o que é regra
 
-| Decisão do agente (modelo) | Regra determinística do Creative Studio |
+| Decisão do agente (modelo) | Regra determinística do Phanes |
 |---|---|
 | Quais trechos entram e em que ordem | Localizar a citação na transcrição e converter em tempos |
 | Quais hesitações e retomadas cortar | Detectar candidatos e pôr as bordas no silêncio |
@@ -339,7 +339,7 @@ Recursos MCP: `studio://projects/{projectId}/production`, `/segments`, `/plans`,
 
 ## Limitações
 
-- **A qualidade editorial depende do agente.** O Creative Studio garante que o plano usa material real, que a timeline é válida e que o arquivo exporta. Escolher a melhor narrativa é trabalho do modelo conectado.
+- **A qualidade editorial depende do agente.** O Phanes garante que o plano usa material real, que a timeline é válida e que o arquivo exporta. Escolher a melhor narrativa é trabalho do modelo conectado.
 - **A transcrição depende do Faster-Whisper local** (opcional). Sem ele não há citação por texto, candidatos de fala, legendas nem âncora por palavra. Transcrever não cria legenda: o texto na tela é decisão editorial (`editorial_preferences`, `captions.mode`/`reason` no plano).
 - **A detecção de hesitações e retomadas é heurística** e foi calibrada para português e inglês. "é", "e" e "um" são ambíguos: só viram candidatos com pausa ao redor, e com confiança baixa. Revise o que vier como `review`.
 - **A descrição semântica das imagens vem de um modelo de visão** (`media_semantics`: o agente conectado ou um provedor configurado). A busca sobre as leituras é lexical; ver `CREATIVE_STUDIO_VISUAL_INTELLIGENCE.md`.
@@ -375,7 +375,7 @@ O transcritor ainda trouxe dois erros reais: "revise" virou "rivaz", e "O segund
 
 **Cliente**: SDK MCP oficial, `stdio`, um processo novo por chamada; cada chamada era, portanto, uma sessão retomada. O agente que conduziu a edição só via o que as tools devolviam.
 
-| Etapa | Decisão do agente (modelo) | O que o Creative Studio fez (regra) |
+| Etapa | Decisão do agente (modelo) | O que o Phanes fez (regra) |
 |---|---|---|
 | A | Leu a visão geral sem imagens e os candidatos; notou que o silêncio termina em 32,02 s e a primeira palavra transcrita só começa em 32,68 s, logo há fala não transcrita ("O segundo") | Visão geral de 4 mídias em 1 chamada; 4 candidatos: retomada c004 (mantém a última tomada), correção c003, "1.", "tipo" |
 | Plano | Perfil `explainer-premium`; abriu na promessa (cortou "Olá!"); usou a 2ª tomada; cortou só c003; começou o passo 2 em 31,95 s; pulou "Então é isso"; 4 gráficos com motivo; 2 efeitos; legenda karaokê | Citações localizadas por texto; âncoras por palavra; avisos `GRAPHICS_TOO_CLOSE`, `JL_NO_HANDLE` (J-cut pedido onde a gravação começa falando em 0 s), `GRAPHIC_MOVED_ABOVE_CAPTIONS` |

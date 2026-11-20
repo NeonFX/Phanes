@@ -9,6 +9,7 @@ import {
 import { icon } from './icons.js';
 import { boardPage, scriptsPage } from './organizer.js';
 import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
+import { openVerticalCutsDialog } from './vertical-cuts.js';
 import { openModal, openMenu, hint, pillBar, searchBox, iconEl, ago } from './ui.js';
 import {
   openProjectHistoryModal, openRelinkModal, openExportPackageModal, openImportPackageModal,
@@ -55,6 +56,8 @@ async function formatFromFile(file) {
   } catch { return '16:9'; }
 }
 
+/** formato deitado (de onde saem cortes verticais) */
+const isWide = p => { const [a, b] = String(p.format || '16:9').split(':').map(Number); return a > b; };
 function aspectShape(format, size = 30) {
   const [a, b] = String(format || '16:9').split(':').map(Number);
   const k = size / Math.max(a || 16, b || 9);
@@ -193,6 +196,7 @@ function projectsPage({ openEditor }) {
     { label: 'Histórico…', icon: 'reset', action: () => openProjectHistoryModal(p.id, p.title, { onRestored: load }) },
     { label: 'Exportar pacote…', icon: 'download', action: () => openExportPackageModal(p) },
     { label: 'Publicar…', icon: 'send', action: () => openPublishDialog({ projectId: p.id }) },
+    isWide(p) && p.duration >= 30 ? { label: 'Cortes verticais…', icon: 'vertical', action: () => openVerticalCutsDialog({ projectId: p.id }) } : null,
     p.mediaCount ? { label: 'Reconectar mídias…', icon: 'refresh', action: () => openRelinkModal(p.id, p.title, { onRelinked: load }) } : null,
     { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ projectId: p.id, reveal: false }).catch(fail) },
     '-',
@@ -351,7 +355,7 @@ const CLIENTS = [
   ['claudeCode', 'Claude Code', 'Cole o comando no terminal, na pasta onde você usa o Claude Code.'],
   ['codex', 'Codex', 'Cole em ~/.codex/config.toml e reinicie o Codex.'],
   ['genericStdio', 'Outro (stdio)', 'Para qualquer cliente MCP que inicia o servidor por comando.'],
-  ['genericHttp', 'HTTP', 'Para clientes que conectam por URL (Streamable HTTP), com o Creative Studio aberto.']
+  ['genericHttp', 'HTTP', 'Para clientes que conectam por URL (Streamable HTTP), com o Phanes aberto.']
 ];
 const snippetOf = raw => raw == null ? '' : typeof raw === 'string' ? raw : typeof raw.toml === 'string' && raw.toml.trim() ? raw.toml : JSON.stringify(raw, null, 2);
 
@@ -842,7 +846,7 @@ function buildShell(openEditor) {
     h('span', { class: 'shell-ic', html: p.svg() }), h('span', { class: 'shell-lbl' }, p.label), h('i', { class: 'shell-dot', hidden: true })))));
   const el = h('div', { class: 'shell' },
     h('aside', { class: 'shell-rail' },
-      h('div', { class: 'shell-brand' }, h('span', { class: 'shell-mark', html: icon('play', 13) }), h('b', {}, 'Creative Studio')),
+      h('div', { class: 'shell-brand' }, h('span', { class: 'shell-mark', html: icon('play', 13) }), h('b', {}, 'Phanes')),
       nav,
       h('span', { class: 'sp' }),
       h('button', { type: 'button', class: 'shell-link', title: 'Primeiros passos', onclick: () => openOnboardingWizard() }, h('span', { class: 'shell-ic', html: icon('help', 17) }), h('span', { class: 'shell-lbl' }, 'Primeiros passos'))),
@@ -869,7 +873,7 @@ function buildShell(openEditor) {
     if (!pages[id]) pages[id] = builders[id]();
     if (changed) { put(main, pages[id].el); main.scrollTop = 0; }
     pages[id].load?.(arg);
-    document.title = id === 'projects' ? 'Creative Studio' : `${PAGES.find(p => p.id === id).label} — Creative Studio`;
+    document.title = id === 'projects' ? 'Phanes' : `${PAGES.find(p => p.id === id).label} — Phanes`;
   }
   // Sinais na navegação: um agente conectado agora; um componente obrigatório com problema.
   const signals = async () => {

@@ -553,7 +553,7 @@ const LIB_DIR = path.join(STORAGE_ROOT, 'library', 'sounds');
 function publicEntry(s) {
   const { build, packFile, file, ...rest } = s;
   if (packFile) return { ...rest, source: 'pack', origin: s.source, sourceUrl: s.sourceUrl, license: s.license, recorded: true };
-  return { ...rest, source: 'generated', license: 'Original — sintetizado localmente pelo Creative Studio (sem restrições de terceiros)' };
+  return { ...rest, source: 'generated', license: 'Original — sintetizado localmente pelo Phanes (sem restrições de terceiros)' };
 }
 
 function list(filter = {}) {
