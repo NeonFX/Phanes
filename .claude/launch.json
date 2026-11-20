@@ -62,6 +62,15 @@
         "server.js"
       ],
       "port": 4193
+    },
+    {
+      "name": "creative-studio-block-a-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/block-a-ui/qa.env",
+        "server.js"
+      ],
+      "port": 4195
     }
   ]
 }

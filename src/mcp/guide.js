@@ -26,7 +26,7 @@ Caminhos
 Retenção (régua do gênero; abaixo, explicação/short/anúncio)
 - O começo decide. Sem saudação: prova, dor ou promessa com número na primeira frase, e a prova NA TELA em até ~1 s (anúncio) ou 3 s (vídeo longo).
 - Vídeo de lista: o mapa do conteúdo aparece na contagem e o MESMO mapa volta em cada capítulo com o item atual aceso (editorial_director plan cria as cenas "roadmap").
-- Apresentador: corte as pausas e alterne o enquadramento nos cortes (retention action=reframe). Promessa plantada cedo e paga no fim; um CTA na última frase; termine 1–2 s depois da última palavra.
+- Apresentador: corte pausas (speech_edit) e alterne o enquadramento nos cortes (retention action=reframe). Promessa plantada cedo e paga no fim; CTA na última frase; termine 1–2 s após a última palavra.
 - Antes do som: retention action=audit e corrija os avisos.
 
 Som é metade do vídeo
@@ -162,10 +162,11 @@ Níveis: **clean** (cortar erros e pausas mortas, nivelar a voz, exportar — na
 
 - Fluxo MCP: creative_composition action=events (declare) → sound_design plan (veja escolhas) → sound_design apply mode=<formato> → audio_balance preset=<formato> → sound_design audit (ready) → render_preview range curto para ouvir.
 - Trilha: music=auto usa uma cama local; prefira a música licenciada do usuário (biblioteca local com confirmRights). A voz é sempre o elemento mais alto; a trilha cede (ducking) e cai antes dos momentos.
+- Edição pela fala e overdub local (\`speech_edit\`): \`document\` projeta palavras, pausas acústicas e candidatos na timeline editada (sem criar legendas); \`cut\`, \`remove-pauses\`, \`remove-candidates\` e \`highlight-keyword\` editam em 1 transação reversível por undo; \`overdub-plan\` / \`overdub-preview\` / \`overdub-apply\` sintetizam com voz clonada local autorizada (em vídeo substitui apenas o áudio, sem lip-sync automático).
 - Densidade alvo por formato (sound_design): ad ~45/min nos inserts, short ~36, motion ~32, explainer ~24 nos inserts e ~4 no apresentador, natural ~3.
 
 ## 6. Mixagem e entrega
-- audio_balance: shorts (voz −16, master −14), youtube (voz −17, master −14). Sem alvo definido, o master é −14 LUFS e −1,5 dBTP.
+- audio_balance: shorts (voz −16, master −14), youtube (voz −17, master −14). Sem alvo definido, o master é −14 LUFS e −1,5 dBTP. \`treatVoice\` aplica cadeia derivada com denoise conservador em ruído estacionário (sobrescreva via \`denoise=false|0..1\`). Ducking em \`audio_balance\` / \`audio_configure_ducking\`: \`broadband\` (padrão retrocompatível), \`dynamic-eq\` (recorta só a faixa vocal \`carveFreqHz\`/\`carveDb\` preservando graves e agudos) ou \`hybrid\`.
 - qa_analyze_project inclui prontidão sonora; render_export avisa (soundReadiness) se a peça está muda; qa_analyze_export confirma o arquivo.
 
 ## 7. Antipadrões

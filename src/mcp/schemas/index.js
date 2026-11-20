@@ -849,17 +849,22 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'audio_configure_ducking',
-    description: 'Configura o ducking automático da trilha musical (a2) quando houver fala ativa na narração/vídeo principal.',
+    description: 'Configura o ducking automático da trilha musical (a2) quando houver fala ativa na narração/vídeo principal (broadband por padrão, ou dynamic-eq / hybrid).',
     inputSchema: {
       type: 'object',
       required: ['projectId'],
       properties: {
         projectId: { type: 'string' },
         enabled: { type: 'boolean' },
+        mode: { type: 'string', enum: ['broadband', 'dynamic-eq', 'hybrid'], description: 'broadband (padrão retrocompatível), dynamic-eq (recorte espectral na faixa vocal preservando graves/agudos) ou hybrid (volume suave + recorte vocal)' },
         thresholdDb: { type: 'number' },
         reductionDb: { type: 'number' },
+        minGainDb: { type: 'number' },
         attackMs: { type: 'number' },
         releaseMs: { type: 'number' },
+        carveFreqHz: { type: 'number', minimum: 300, maximum: 4000, description: 'Frequência central do recorte vocal em Hz (padrão 1200)' },
+        carveQ: { type: 'number', minimum: 0.4, maximum: 6, description: 'Largura Q do filtro peaking (padrão 1.4)' },
+        carveDb: { type: 'number', minimum: -24, maximum: 0, description: 'Profundidade do recorte vocal em dB (padrão -9)' },
         expectedRevision: { type: 'string' }
       }
     }

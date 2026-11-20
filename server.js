@@ -1236,7 +1236,14 @@ function createHttpServer(options = {}) {
       // canonical operations. No arbitrary backend command/tool dispatch.
       if (pathname.startsWith('/api/creative/') && req.method === 'POST') {
         const name = pathname.slice('/api/creative/'.length);
-        const allowed = new Set([...require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS, ...require('./src/mcp/schemas/direction').DIRECTION_TOOL_DEFINITIONS].map(t => t.name));
+        const allowed = new Set([
+          ...require('./src/mcp/schemas/creative').CREATIVE_TOOL_DEFINITIONS,
+          ...require('./src/mcp/schemas/depth').DEPTH_TOOL_DEFINITIONS,
+          ...require('./src/mcp/schemas/workflow').WORKFLOW_TOOL_DEFINITIONS,
+          ...require('./src/mcp/schemas/direction').DIRECTION_TOOL_DEFINITIONS
+        ].map(t => t.name));
+        allowed.add('speech_edit');
+        allowed.add('audio_balance');
         if (!allowed.has(name)) return sendError(res, 404, 'Operação criativa desconhecida');
         const body = await readJsonBody(req);
         const result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] });
@@ -1964,6 +1971,133 @@ function createHttpServer(options = {}) {
           const medias = migrationService.augmentProjectMediasWithMissing(storage, projectId, rawMedias, timeline);
           const integrity = migrationService.getProjectIntegrityReport(storage, projectId);
           return sendJson(res, 200, { ...result, medias, integrity });
+        }
+
+        if (sub1 === 'media' && sub2 === 'record-voiceover' && !sub3 && req.method === 'POST') {
+          const pid = safeId(projectId);
+          if (!pid || !storage.getProject(pid)) return sendError(res, 404, 'Projeto não encontrado');
+          const MAX_VO_BYTES = 512 * 1024 * 1024;
+          const contentLen = +req.headers['content-length'] || 0;
+          if (contentLen > MAX_VO_BYTES) return sendError(res, 413, 'Gravação excede o limite de 512 MB');
+          const paths = storage.projectPaths(pid);
+          const tempDir = path.join(paths.temp, 'voiceover-in');
+          await fsp.mkdir(tempDir, { recursive: true });
+          const ctype = String(req.headers['content-type'] || '').toLowerCase();
+          const ext = ctype.includes('webm') ? '.webm' : ctype.includes('ogg') ? '.ogg' : '.wav';
+          const tmpFile = path.join(tempDir, `${uid('vo_up')}${ext}`);
+          let receivedBytes = 0;
+          const byteCounter = new Transform({
+            transform(chunk, enc, cb) {
+              receivedBytes += chunk.length;
+              if (receivedBytes > MAX_VO_BYTES) cb(Object.assign(new Error('Gravação excede 512 MB'), { statusCode: 413, code: 'PAYLOAD_TOO_LARGE' }));
+              else cb(null, chunk);
+            }
+          });
+          try {
+            await pipeline(req, byteCounter, fs.createWriteStream(tmpFile, { flags: 'wx' }));
+            if (receivedBytes < 16) return sendError(res, 400, 'Payload de gravação vazio ou inválido');
+            const parseBool = (v, def = false) => v === undefined || v === null || v === '' ? def : ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase());
+            const q = url.searchParams;
+            const rawStart = q.get('start') ?? req.headers['x-start'];
+            const start = rawStart !== undefined && rawStart !== null && rawStart !== '' && Number.isFinite(+rawStart) ? +rawStart : undefined;
+            const rawName = q.get('name') ?? req.headers['x-voiceover-name'] ?? '';
+            const rawDevice = q.get('deviceLabel') ?? req.headers['x-device-label'] ?? '';
+            const safeDecode = s => { try { return decodeURIComponent(String(s)); } catch { return String(s); } };
+            const result = await mediaService.importRecordedVoiceover(pid, { filePath: tmpFile }, {
+              mimeType: ctype,
+              name: q.get('name') ? String(rawName) : safeDecode(rawName),
+              autoPlace: parseBool(q.get('autoPlace') ?? req.headers['x-auto-place'], false),
+              trackId: String(q.get('trackId') || req.headers['x-track-id'] || 'a1'),
+              start,
+              deviceLabel: q.get('deviceLabel') ? String(rawDevice) : safeDecode(rawDevice),
+              treatVoice: parseBool(q.get('treatVoice') ?? req.headers['x-treat-voice'], false),
+              expectedRevision: q.get('expectedRevision') || req.headers['x-expected-revision'] || undefined,
+              client: 'web-ui',
+              transport: 'rest-api'
+            });
+            return sendJson(res, 201, result);
+          } catch (err) {
+            if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') {
+              return sendError(res, 409, err.message, { code: 'REVISION_CONFLICT', expectedRevision: err.expectedRevision, currentRevision: err.currentRevision });
+            }
+            throw err;
+          } finally {
+            await fsp.rm(tmpFile, { force: true }).catch(() => {});
+          }
+        }
+
+        if (sub1 === 'audio' && sub2 === 'denoised' && !sub3 && req.method === 'GET') {
+          const pid = safeId(projectId);
+          if (!pid || !storage.getProject(pid)) return sendError(res, 404, 'Projeto não encontrado');
+          const mediaName = url.searchParams.get('media');
+          const nrRaw = url.searchParams.get('nr');
+          const nfRaw = url.searchParams.get('nf');
+          if (!mediaName) return sendError(res, 400, 'Parâmetro "media" é obrigatório');
+          const nrDb = nrRaw !== null && nrRaw !== '' ? Number(nrRaw) : 12;
+          const noiseFloorDb = nfRaw !== null && nfRaw !== '' ? Number(nfRaw) : -50;
+          if (!Number.isFinite(nrDb) || !Number.isFinite(noiseFloorDb)) return sendError(res, 400, 'Parâmetros "nr" e "nf" inválidos');
+          const cached = await require('./src/core/voice-processing').ensureDenoisedAudio(pid, mediaName, { nrDb, noiseFloorDb });
+          return await streamFileWithRange(req, res, cached.file, path.basename(cached.file));
+        }
+
+        if (sub1 === 'audio' && sub2 === 'calibrate-voice' && !sub3 && req.method === 'POST') {
+          const pid = safeId(projectId);
+          if (!pid || !storage.getProject(pid)) return sendError(res, 404, 'Projeto não encontrado');
+          const body = await readJsonBody(req);
+          const tl = timelineEngine.getTimeline(pid);
+          const clip = body.clipId ? tl.clips.find(c => c.id === body.clipId) : null;
+          if (body.clipId && !clip) return sendError(res, 404, `Clipe não encontrado: ${body.clipId}`);
+          const mediaName = clip?.mediaName || body.mediaName;
+          if (!mediaName) return sendError(res, 400, 'Informe clipId ou mediaName para calibrar a voz');
+          const file = mediaService.resolveMediaFile(pid, mediaName);
+          const vp = require('./src/core/voice-processing');
+          const overrides = body.denoise !== undefined ? { denoise: body.denoise } : {};
+          const analysis = vp.analyze([file], overrides);
+          const voice = { ...analysis.chain, enabled: true };
+          let tlRes = null;
+          if (clip) {
+            try {
+              tlRes = timelineEngine.applyOperations(pid, [
+                { type: 'setClip', clipId: clip.id, audio: { voice } }
+              ], {
+                expectedRevision: body.expectedRevision,
+                client: 'web-ui',
+                transport: 'rest-api',
+                tool: 'voice_calibrate',
+                summary: `Studio Sound calibrado em "${clip.label || clip.id}"`
+              });
+            } catch (err) {
+              if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') {
+                return sendError(res, 409, err.message, { code: 'REVISION_CONFLICT', expectedRevision: err.expectedRevision, currentRevision: err.currentRevision });
+              }
+              throw err;
+            }
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            projectId: pid,
+            clipId: clip?.id || null,
+            mediaName,
+            voice,
+            noise: analysis.noise,
+            before: analysis.before,
+            after: analysis.after,
+            revision: tlRes?.revision || tl.revision,
+            timeline: tlRes?.timeline || null
+          });
+        }
+
+        if (sub1 === 'overdub' && sub2 === 'preview' && !sub3 && req.method === 'GET') {
+          const pid = safeId(projectId);
+          if (!pid || !storage.getProject(pid)) return sendError(res, 404, 'Projeto não encontrado');
+          const rawId = String(url.searchParams.get('id') || '').replace(/\.wav$/i, '');
+          const cleanId = safeId(rawId);
+          if (!cleanId) return sendError(res, 400, 'Parâmetro "id" inválido');
+          const previewsDir = path.resolve(storage.projectPaths(pid).analysis, 'overdub-previews');
+          const targetFile = path.resolve(previewsDir, `${cleanId}.wav`);
+          const rel = path.relative(previewsDir, targetFile);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) return sendError(res, 403, 'Caminho de prévia não permitido');
+          return await streamFileWithRange(req, res, targetFile, `${cleanId}.wav`);
         }
 
         if (sub1 === 'render-frame' && req.method === 'POST') {

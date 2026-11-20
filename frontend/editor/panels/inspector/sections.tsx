@@ -1,14 +1,15 @@
 // Seções do Inspetor para clipes da timeline. Cada controle preserva o contrato do inspetor legado
 // (mesmas operações, limites e unidades) — só a apresentação e a interação mudam.
 import { useEffect, useState } from 'react';
-import { Section, Button, IconButton, Badge } from '../../ds/components';
+import { Section, Button, AsyncButton, IconButton, Badge } from '../../ds/components';
 import {
-  state, C, commit, toast, api, reloadTimeline, localTime, setPlayhead, trackById, clipKind, type Clip
+  state, C, commit, emit, subscribe, toast, api, reloadTimeline, localTime, setPlayhead, trackById, clipKind, type Clip
 } from 'legacy:store';
-import { startPick } from 'legacy:player';
+import { startPick, requestRender } from 'legacy:player';
 import { pasteKeyframeAtPlayhead } from 'legacy:timeline';
 import { AnimRow, PlainRow, NumRow, Row, SelectRow, Seg, ToggleRow, ColorRow, Actions, Note } from './controls';
 import { liveRender, send, setClip, num } from './edit';
+import '../studio-sound.css';
 
 export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico' };
 const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
@@ -70,6 +71,182 @@ export function CropSection({ clip, locked }: { clip: Clip; locked: boolean }) {
 }
 
 /* ---------- Áudio ---------- */
+interface VoiceCfg {
+  enabled?: boolean;
+  hpf?: number;
+  denoise?: number;
+  noiseFloorDb?: number;
+  mudFreq?: number;
+  mudGain?: number;
+  deess?: number;
+  deessFreq?: number;
+  ratio?: number;
+  thresholdDb?: number;
+  attackMs?: number;
+  releaseMs?: number;
+  presenceFreq?: number;
+  presenceGain?: number;
+  airGain?: number;
+  makeupDb?: number;
+  previewShelfDb?: number;
+  bypassPreview?: boolean;
+  reasons?: Record<string, string>;
+  analyzedAt?: string;
+}
+
+const REASON_LABELS: Record<string, string> = {
+  denoise: 'Ruído & SNR',
+  hpf: 'Sub-graves (HPF)',
+  mud: 'Lama / Corpo',
+  deess: 'Sibilância',
+  compressor: 'Dinâmica',
+  presence: 'Presença',
+  air: 'Ar (agudos)',
+  makeup: 'Compensação'
+};
+
+function StudioSoundSub({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const [, setAbTick] = useState(0);
+  const [showAllReasons, setShowAllReasons] = useState(false);
+  useEffect(() => subscribe('voice-ab', () => setAbTick(t => t + 1)), []);
+
+  const voice = (clip.audio?.voice as VoiceCfg | undefined) || null;
+  const voiceOn = Boolean(voice && voice.enabled !== false);
+  const abBypass = Boolean(voice?.bypassPreview || state.voiceBypassClips?.has?.(clip.id));
+  const denoiseVal = Number(voice?.denoise) || 0;
+  const reasons = voice?.reasons && typeof voice.reasons === 'object' ? voice.reasons : null;
+
+  const patchLive = (patch: Partial<VoiceCfg>) => {
+    const next: VoiceCfg = { ...(clip.audio?.voice || {}), enabled: true, ...patch };
+    clip.audio = { ...(clip.audio || {}), voice: next };
+    liveRender(clip);
+  };
+  const patchSend = (key: string, patch: Partial<VoiceCfg>, label: string, final = true) => {
+    const next: VoiceCfg = { ...(clip.audio?.voice || {}), enabled: true, ...patch };
+    send(`${clip.id}:voice.${key}`, { type: 'setClip', clipId: clip.id, audio: { voice: next } }, label, final);
+  };
+
+  const toggleAb = () => {
+    const set = (state.voiceBypassClips ??= new Set<string>());
+    if (set.has(clip.id)) set.delete(clip.id);
+    else set.add(clip.id);
+    emit('voice-ab', { clipId: clip.id, bypass: set.has(clip.id) });
+    requestRender();
+  };
+
+  const calibrate = async () => {
+    if (!state.projectId) return;
+    try {
+      const res = await api<{ ok: boolean; voice?: VoiceCfg }>(`/projects/${encodeURIComponent(state.projectId)}/audio/calibrate-voice`, {
+        method: 'POST',
+        json: { clipId: clip.id, expectedRevision: state.timeline?.revision }
+      });
+      await reloadTimeline(true);
+      const denoiseNote = res?.voice?.reasons?.denoise;
+      toast(denoiseNote ? `Studio Sound calibrado (${denoiseNote})` : 'Studio Sound calibrado');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Falha ao calibrar Studio Sound', true);
+    }
+  };
+
+  const orderedReasonKeys = reasons
+    ? ['denoise', ...Object.keys(reasons).filter(k => k !== 'denoise')]
+    : [];
+  const visibleReasonKeys = showAllReasons ? orderedReasonKeys : orderedReasonKeys.slice(0, 1);
+
+  return (
+    <div className="cs-studio-sound">
+      <div className="cs-studio-sound__head">
+        <span className="cs-studio-sound__title">Studio Sound</span>
+        <Badge tone={voiceOn ? (abBypass ? 'warn' : 'ok') : 'neutral'}>
+          {!voiceOn ? 'Inativo' : abBypass ? 'Original (A/B)' : 'Ativo'}
+        </Badge>
+      </div>
+      <ToggleRow label="Ativar Studio Sound" checked={voiceOn} disabled={locked}
+        hint="Limpeza conservadora de ruído (FFmpeg afftdn cacheado no preview e export), equalização e compressão de voz"
+        onChange={v => {
+          if (v) void setClip(clip, { audio: { voice: { ...(voice || {}), enabled: true } } }, 'Ativar Studio Sound');
+          else void setClip(clip, { audio: { voice: { enabled: false } } }, 'Desativar Studio Sound');
+        }} />
+      <div className="cs-studio-sound__toolbar">
+        {clip.mediaName && (
+          <AsyncButton size="sm" variant="subtle" icon="sparkles" disabled={locked} onRun={calibrate}>
+            Calibrar automaticamente
+          </AsyncButton>
+        )}
+        {voiceOn && (
+          <Button size="sm" variant={abBypass ? 'primary' : 'default'} aria-pressed={abBypass}
+            title="Alterna instantaneamente no preview entre o áudio original e o Studio Sound" onClick={toggleAb}>
+            {abBypass ? 'A/B: Original' : 'A/B: Processado'}
+          </Button>
+        )}
+      </div>
+      {voiceOn && (
+        <>
+          <NumRow label="Redução ruído" value={denoiseVal} disabled={locked}
+            hint="Calibração automática é conservadora (até 50%); acima de 50% é ajuste manual"
+            spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 0, hardMin: 0, hardMax: 1 }}
+            onLive={v => patchLive({ denoise: v })}
+            onSend={(v, f) => patchSend('denoise', { denoise: v }, 'Redução de ruído Studio Sound', f)} />
+          {denoiseVal > 0.01 && (
+            <NumRow label="Piso ruído" value={Number.isFinite(Number(voice?.noiseFloorDb)) ? Number(voice?.noiseFloorDb) : -50} disabled={locked}
+              spec={{ min: -80, max: -20, step: 0.5, digits: 1, unit: 'dB', reset: -50, hardMin: -80, hardMax: -20 }}
+              onLive={v => patchLive({ noiseFloorDb: v })}
+              onSend={(v, f) => patchSend('noiseFloorDb', { noiseFloorDb: v }, 'Piso de ruído Studio Sound', f)} />
+          )}
+          <NumRow label="Filtro graves" value={Number(voice?.hpf ?? 80)} disabled={locked}
+            spec={{ min: 60, max: 140, step: 1, digits: 0, unit: 'Hz', reset: 80, hardMin: 60, hardMax: 140 }}
+            onLive={v => patchLive({ hpf: Math.round(v) })}
+            onSend={(v, f) => patchSend('hpf', { hpf: Math.round(v) }, 'HPF Studio Sound', f)} />
+          <NumRow label="Presença" value={Number(voice?.presenceGain ?? 0)} disabled={locked}
+            spec={{ min: -6, max: 6, step: 0.2, digits: 1, unit: 'dB', reset: 0, hardMin: -6, hardMax: 6 }}
+            onLive={v => patchLive({ presenceGain: v })}
+            onSend={(v, f) => patchSend('presenceGain', { presenceGain: v }, 'Presença Studio Sound', f)} />
+          <NumRow label="Ar / Brilho" value={Number(voice?.airGain ?? 0)} disabled={locked}
+            spec={{ min: 0, max: 4, step: 0.2, digits: 1, unit: 'dB', reset: 0, hardMin: 0, hardMax: 4 }}
+            onLive={v => patchLive({ airGain: v })}
+            onSend={(v, f) => patchSend('airGain', { airGain: v }, 'Ar Studio Sound', f)} />
+          <NumRow label="Limpar médios" value={Number(voice?.mudGain ?? 0)} disabled={locked}
+            spec={{ min: -8, max: 0, step: 0.2, digits: 1, unit: 'dB', reset: 0, hardMin: -8, hardMax: 0 }}
+            onLive={v => patchLive({ mudGain: v })}
+            onSend={(v, f) => patchSend('mudGain', { mudGain: v }, 'Médios Studio Sound', f)} />
+          <NumRow label="Compressão" value={Number(voice?.ratio ?? 2.5)} disabled={locked}
+            spec={{ min: 1, max: 6, step: 0.1, digits: 1, unit: ':1', reset: 2.5, hardMin: 1, hardMax: 6 }}
+            onLive={v => patchLive({ ratio: v })}
+            onSend={(v, f) => patchSend('ratio', { ratio: v }, 'Compressão Studio Sound', f)} />
+          <NumRow label="Threshold comp." value={Number(voice?.thresholdDb ?? -24)} disabled={locked}
+            spec={{ min: -50, max: 0, step: 0.5, digits: 1, unit: 'dB', reset: -24, hardMin: -50, hardMax: 0 }}
+            onLive={v => patchLive({ thresholdDb: v })}
+            onSend={(v, f) => patchSend('thresholdDb', { thresholdDb: v }, 'Threshold Studio Sound', f)} />
+          <NumRow label="De-esser" value={Number(voice?.deess ?? 0.3)} disabled={locked}
+            spec={{ min: 0, max: 0.95, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 0.3, hardMin: 0, hardMax: 0.95 }}
+            onLive={v => patchLive({ deess: v })}
+            onSend={(v, f) => patchSend('deess', { deess: v }, 'De-esser Studio Sound', f)} />
+          <NumRow label="Ganho saída" value={Number(voice?.makeupDb ?? 0)} disabled={locked}
+            spec={{ min: -12, max: 12, step: 0.2, digits: 1, unit: 'dB', reset: 0, hardMin: -12, hardMax: 12 }}
+            onLive={v => patchLive({ makeupDb: v })}
+            onSend={(v, f) => patchSend('makeupDb', { makeupDb: v }, 'Makeup Studio Sound', f)} />
+          {visibleReasonKeys.length > 0 && (
+            <div className="cs-studio-reasons">
+              {visibleReasonKeys.map(k => (
+                <div key={k} className="cs-studio-reasons__item">
+                  <b>{REASON_LABELS[k] || k}</b>
+                  <span>{reasons![k]}</span>
+                </div>
+              ))}
+              {orderedReasonKeys.length > 1 && (
+                <Button size="sm" variant="ghost" onClick={() => setShowAllReasons(x => !x)}>
+                  {showAllReasons ? 'Ocultar detalhes da calibração' : `Ver mais ${orderedReasonKeys.length - 1} medições`}
+                </Button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
   const muted = Boolean(clip.audio?.muted);
   const maxFade = Math.min(10, clip.duration);
@@ -93,6 +270,7 @@ export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string;
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, fitToVideo: v, loop: v }, 'Trilha até o fim')} />}
       {clip.freeze && <ToggleRow label="Manter áudio durante quadro congelado" checked={Boolean(clip.audio?.playDuringFreeze)}
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: v }, 'Áudio no quadro congelado')} />}
+      {(kind === 'audio' || kind === 'video') && <StudioSoundSub clip={clip} locked={locked} />}
     </Section>
   );
 }

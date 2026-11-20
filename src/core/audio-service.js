@@ -196,20 +196,24 @@ class AudioService {
   }
 
   configureDucking(projectId, params = {}) {
+    const op = {
+      type: 'configureDucking',
+      enabled: params.enabled !== undefined ? Boolean(params.enabled) : true,
+      voiceTrackId: params.voiceTrackId || 'a1',
+      musicTrackId: params.musicTrackId || 'a2'
+    };
+    if (params.mode !== undefined) op.mode = params.mode;
+    if (params.thresholdDb !== undefined) op.thresholdDb = params.thresholdDb;
+    if (params.reductionDb !== undefined) op.reductionDb = params.reductionDb;
+    if (params.minGainDb !== undefined) op.minGainDb = params.minGainDb;
+    if (params.attackMs !== undefined) op.attackMs = params.attackMs;
+    if (params.releaseMs !== undefined) op.releaseMs = params.releaseMs;
+    if (params.carveFreqHz !== undefined) op.carveFreqHz = params.carveFreqHz;
+    if (params.carveQ !== undefined) op.carveQ = params.carveQ;
+    if (params.carveDb !== undefined) op.carveDb = params.carveDb;
     return timelineEngine.applyOperations(
       projectId,
-      [
-        {
-          type: 'configureDucking',
-          enabled: params.enabled !== undefined ? Boolean(params.enabled) : true,
-          voiceTrackId: params.voiceTrackId || 'a1',
-          musicTrackId: params.musicTrackId || 'a2',
-          thresholdDb: params.thresholdDb ?? -24,
-          reductionDb: params.reductionDb ?? -15,
-          attackMs: params.attackMs ?? 80,
-          releaseMs: params.releaseMs ?? 350
-        }
-      ],
+      [op],
       { expectedRevision: params.expectedRevision, client: params.client || 'mcp-client', tool: 'audio_configure_ducking' }
     );
   }

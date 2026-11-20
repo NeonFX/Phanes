@@ -6,7 +6,7 @@ declare module 'legacy:store' {
   export type StoreEvent =
     | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
-    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs'
+    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text';
 
   export interface MediaItem {
@@ -81,6 +81,7 @@ declare module 'legacy:store' {
     kfClipboard: { prop: string; v: number; e: string } | null;
     activeKf: { clipId: string; prop: string; t: number } | null;
     lastCopyKind: string;
+    voiceBypassClips?: Set<string>;
     desktop: { isTauri: boolean; [k: string]: unknown };
   }
   export const sync: { status: 'live' | 'connecting' | 'degraded' | 'offline' };
@@ -118,6 +119,7 @@ declare module 'legacy:store' {
   export function emit(name: StoreEvent, detail?: unknown): void;
   export function api<T = any>(path: string, options?: ApiOptions): Promise<T>;
   export function apiUrl(path: string): string;
+  export function resolveApiOrigin(): Promise<string>;
   export function toast(msg: unknown, isError?: boolean): void;
   export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error' }) => void) | null): void;
   export function undo(): Promise<void>;
@@ -164,6 +166,9 @@ declare module 'legacy:timeline' {
 declare module 'legacy:player' {
   export function requestRender(): void;
   export function startPick(mode: 'color' | 'region', hint: string, done: (v: any) => void): void;
+  export function play(): void;
+  export function pause(): void;
+  export function setMonitorMute(muted: boolean): void;
 }
 
 declare module 'legacy:inspector' {

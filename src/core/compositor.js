@@ -1134,6 +1134,8 @@
     const r1 = x => Math.round(x * 10) / 10;
     const p = {
       hpf: Math.round(clamp(fin(v.hpf, 80), 60, 140)),
+      denoise: Math.round(clamp(fin(v.denoise, 0), 0, 1) * 100) / 100,
+      noiseFloorDb: r1(clamp(fin(v.noiseFloorDb ?? v.denoiseFloorDb, -50), -80, -20)),
       mudFreq: Math.round(clamp(fin(v.mudFreq, 300), 150, 600)), mudGain: r1(clamp(fin(v.mudGain, 0), -8, 0)),
       deess: Math.round(clamp(fin(v.deess, 0.3), 0, 0.95) * 100) / 100, deessFreq: Math.round(clamp(fin(v.deessFreq, 0.4), 0, 1) * 100) / 100,
       ratio: r1(clamp(fin(v.ratio, 2.5), 1, 6)), thresholdDb: r1(clamp(fin(v.thresholdDb, -24), -50, 0)),
@@ -1142,6 +1144,10 @@
       airGain: r1(clamp(fin(v.airGain, 0), 0, 4)), makeupDb: r1(clamp(fin(v.makeupDb, 0), -12, 12))
     };
     const out = [{ type: 'highpass', freq: p.hpf, poles: 2 }, { type: 'highpass', freq: p.hpf, poles: 2 }];
+    // Redução conservadora de ruído (afftdn): após o passa-altas e antes do compressor
+    if (p.denoise > 0.01) {
+      out.push({ type: 'denoise', amount: p.denoise, nrDb: r1(clamp(p.denoise * 24, 0.5, 24)), noiseFloorDb: p.noiseFloorDb });
+    }
     if (p.mudGain < -0.05) out.push({ type: 'peaking', freq: p.mudFreq, q: 1.1, gainDb: p.mudGain });
     if (p.ratio > 1.01) out.push({ type: 'compressor', thresholdDb: p.thresholdDb, ratio: p.ratio, attackMs: p.attackMs, releaseMs: p.releaseMs, knee: 4 });
     // previewShelfDb: efeito médio do de-esser medido na análise da voz (o preview não tem de-esser dinâmico)
@@ -1150,6 +1156,54 @@
     if (p.airGain > 0.05) out.push({ type: 'highshelf', freq: 10000, gainDb: p.airGain });
     if (Math.abs(p.makeupDb) > 0.05) out.push({ type: 'gain', gainDb: p.makeupDb });
     return out;
+  }
+
+  /**
+   * Especificação canônica de ducking (broadband | dynamic-eq | hybrid), compartilhada entre
+   * a exportação (frame-exporter.js) e o preview em tempo real (player.js / audio-chain.js).
+   */
+  function duckingSpec(duck = {}) {
+    const fin = (x, d) => (Number.isFinite(+x) ? +x : d);
+    const mode = ['broadband', 'dynamic-eq', 'hybrid'].includes(duck?.mode) ? duck.mode : 'broadband';
+    const enabled = Boolean(duck?.enabled);
+    const thresholdDb = clamp(fin(duck?.thresholdDb, -24), -60, -1);
+    const rawRed = duck?.reductionDb !== undefined ? -Math.abs(fin(duck.reductionDb, 15)) : (mode === 'hybrid' ? -5 : -15);
+    const reductionDb = -clamp(Math.abs(rawRed), 0, 40);
+    const rawMin = duck?.minGainDb !== undefined ? -Math.abs(fin(duck.minGainDb, Math.abs(reductionDb))) : reductionDb;
+    const minGainDb = -clamp(Math.abs(rawMin), 0, 60);
+    const attackMs = clamp(fin(duck?.attackMs, 80), 0.1, 2000);
+    const releaseMs = clamp(fin(duck?.releaseMs, 350), 20, 9000);
+    const carveFreqHz = Math.round(clamp(fin(duck?.carveFreqHz, 1200), 300, 4000));
+    const carveQ = Math.round(clamp(fin(duck?.carveQ, 1.4), 0.4, 6) * 100) / 100;
+    const carveDb = -clamp(Math.abs(fin(duck?.carveDb, -9)), 0, 24);
+    const broadbandEnabled = mode === 'broadband' || mode === 'hybrid';
+    const carveEnabled = mode === 'dynamic-eq' || mode === 'hybrid';
+    const broadbandRatio = Math.max(2, Math.min(20, Math.abs(reductionDb || -15) / 1.5));
+    const broadbandFloor = broadbandEnabled ? Math.pow(10, minGainDb / 20) : 1;
+    const carveRatio = 20;
+    const carveStages = 2;
+    const carveFloor = carveEnabled ? Math.pow(10, carveDb / 20) : 1;
+    return {
+      enabled,
+      mode,
+      voiceTrackId: duck?.voiceTrackId || 'a1',
+      musicTrackId: duck?.musicTrackId || 'a2',
+      thresholdDb,
+      reductionDb,
+      minGainDb,
+      attackMs,
+      releaseMs,
+      carveFreqHz,
+      carveQ,
+      carveDb,
+      broadbandEnabled,
+      carveEnabled,
+      broadbandRatio,
+      broadbandFloor,
+      carveRatio,
+      carveStages,
+      carveFloor
+    };
   }
 
   /** Proteção do master na exportação (alimiter), também usada pelo monitor do preview. */
@@ -1166,6 +1220,6 @@
     VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
     clamp, interpolateKeyframes, baseValue, prop, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, renderFrame,
-    voiceChain, masterLimiter
+    voiceChain, duckingSpec, masterLimiter
   };
 });

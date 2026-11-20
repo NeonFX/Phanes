@@ -325,7 +325,7 @@ function applyClipPatch(clip, p = {}) {
     else { const m = normMeta(p.subject, 1200); if (!m?.sourceClipId) throw new Error('subject.sourceClipId é obrigatório'); clip.subject = m; }
     mark('subject');
   }
-  for (const k of ['fx', 'sfx', 'scene', 'syntheticVoice']) if (p[k] !== undefined) { const m = normMeta(p[k]); if (m === null) delete clip[k]; else if (m) clip[k] = m; mark(k); }
+  for (const k of ['fx', 'sfx', 'scene', 'syntheticVoice', 'overdub']) if (p[k] !== undefined) { const m = normMeta(p[k]); if (m === null) delete clip[k]; else if (m) clip[k] = m; mark(k); }
   if (p.freeze !== undefined && clip.mediaName && clip.mediaKind !== 'image') { if (p.freeze) { clip.freeze = true; clip.speed = 1; clip.speedRamp = null; } else delete clip.freeze; mark('freeze'); }
   // texto editado sem novos tempos de palavra: realinha as palavras existentes (mesma quantidade → mantém os tempos;
   // quantidade diferente → redistribui no mesmo intervalo, proporcional ao tamanho de cada palavra)

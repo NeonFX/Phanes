@@ -125,12 +125,16 @@ class TimelineEngine {
         clippingProtection: true,
         audioDucking: {
           enabled: false,
+          mode: 'broadband',
           voiceTrackId: 'a1',
           musicTrackId: 'a2',
           thresholdDb: -24,
           reductionDb: -15,
           attackMs: 80,
-          releaseMs: 350
+          releaseMs: 350,
+          carveFreqHz: 1200,
+          carveQ: 1.4,
+          carveDb: -9
         }
       },
       tracks: defaultTracks(),
@@ -664,6 +668,7 @@ class TimelineEngine {
         };
         if (op.extendsProduction !== undefined) clip.extendsProduction = Boolean(op.extendsProduction);
         if (op.pass) clip.pass = String(op.pass).slice(0, 20);
+        if (op.origin) clip.origin = String(op.origin).slice(0, 40);
         const extra = {};
         if (info?.syntheticVoice && !op.syntheticVoice) extra.syntheticVoice = info.syntheticVoice;
         for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop']) if (op[k] !== undefined) extra[k] = op[k];
@@ -812,20 +817,35 @@ class TimelineEngine {
       }
 
       case 'configureDucking': {
-        for (const k of ['thresholdDb','reductionDb','minGainDb','attackMs','releaseMs']) if (op[k] !== undefined && !Number.isFinite(Number(op[k]))) throw new Error(`Parâmetro inválido de ducking: ${k}`);
+        for (const k of ['thresholdDb','reductionDb','minGainDb','attackMs','releaseMs','carveFreqHz','carveQ','carveDb']) if (op[k] !== undefined && !Number.isFinite(Number(op[k]))) throw new Error(`Parâmetro inválido de ducking: ${k}`);
         for (const k of ['voiceTrackId','musicTrackId']) if (op[k] && !timeline.tracks.some(t=>t.id===op[k])) throw new Error(`Faixa de ducking não encontrada: ${op[k]}`);
+        if (op.mode !== undefined && !['broadband', 'dynamic-eq', 'hybrid'].includes(op.mode)) throw new Error(`Modo de ducking inválido: ${op.mode}`);
+        const prev = timeline.settings.audioDucking || {};
+        const mode = op.mode !== undefined ? op.mode : (['broadband', 'dynamic-eq', 'hybrid'].includes(prev.mode) ? prev.mode : 'broadband');
+        const defaultRed = (mode === 'hybrid' && prev.mode !== 'hybrid' && (prev.reductionDb === undefined || prev.reductionDb === -15))
+          ? -5
+          : (mode === 'broadband' && prev.mode === 'hybrid' && prev.reductionDb === -5 ? -15 : (prev.reductionDb ?? (mode === 'hybrid' ? -5 : -15)));
+        const reductionDb = -Math.max(0, Math.min(40, Math.abs(Number(op.reductionDb ?? defaultRed))));
+        const prevMinFallback = (op.mode !== undefined && op.reductionDb === undefined && op.minGainDb === undefined && prev.mode !== mode)
+          ? reductionDb
+          : (prev.minGainDb ?? reductionDb);
+        const minGainDb = -Math.max(0, Math.min(60, Math.abs(Number(op.minGainDb ?? op.reductionDb ?? prevMinFallback))));
         timeline.settings.audioDucking = {
-          ...timeline.settings.audioDucking,
+          ...prev,
           enabled: op.enabled !== undefined ? Boolean(op.enabled) : true,
-          voiceTrackId: op.voiceTrackId || timeline.settings.audioDucking?.voiceTrackId || 'a1',
-          musicTrackId: op.musicTrackId || timeline.settings.audioDucking?.musicTrackId || 'a2',
-          thresholdDb: Math.max(-60, Math.min(-1, Number(op.thresholdDb ?? timeline.settings.audioDucking?.thresholdDb ?? -24))),
-          reductionDb: -Math.max(0, Math.min(40, Math.abs(Number(op.reductionDb ?? timeline.settings.audioDucking?.reductionDb ?? -15)))),
-          minGainDb: -Math.max(0, Math.min(60, Math.abs(Number(op.minGainDb ?? op.reductionDb ?? timeline.settings.audioDucking?.minGainDb ?? -15)))),
-          attackMs: Math.max(0.1, Math.min(2000, Number(op.attackMs ?? timeline.settings.audioDucking?.attackMs ?? 80))),
-          releaseMs: Math.max(20, Math.min(9000, Number(op.releaseMs ?? timeline.settings.audioDucking?.releaseMs ?? 500)))
+          mode,
+          voiceTrackId: op.voiceTrackId || prev.voiceTrackId || 'a1',
+          musicTrackId: op.musicTrackId || prev.musicTrackId || 'a2',
+          thresholdDb: Math.max(-60, Math.min(-1, Number(op.thresholdDb ?? prev.thresholdDb ?? -24))),
+          reductionDb,
+          minGainDb,
+          attackMs: Math.max(0.1, Math.min(2000, Number(op.attackMs ?? prev.attackMs ?? 80))),
+          releaseMs: Math.max(20, Math.min(9000, Number(op.releaseMs ?? prev.releaseMs ?? 500))),
+          carveFreqHz: Math.round(Math.max(300, Math.min(4000, Number(op.carveFreqHz ?? prev.carveFreqHz ?? 1200)))),
+          carveQ: Math.round(Math.max(0.4, Math.min(6, Number(op.carveQ ?? prev.carveQ ?? 1.4))) * 100) / 100,
+          carveDb: -Math.max(0, Math.min(24, Math.abs(Number(op.carveDb ?? prev.carveDb ?? -9))))
         };
-        return `Ducking automático configurado (enabled=${timeline.settings.audioDucking.enabled}, reduction=${timeline.settings.audioDucking.reductionDb}dB)`;
+        return `Ducking automático configurado (enabled=${timeline.settings.audioDucking.enabled}, mode=${timeline.settings.audioDucking.mode}, reduction=${timeline.settings.audioDucking.reductionDb}dB, carve=${timeline.settings.audioDucking.carveDb}dB@${timeline.settings.audioDucking.carveFreqHz}Hz)`;
       }
 
       case 'addCaptions': {

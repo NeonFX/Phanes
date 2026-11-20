@@ -1,12 +1,12 @@
 // Player: preview em tempo real composto com o MESMO compositor da exportação.
 // Nenhum MP4 é renderizado para pré-visualizar: vídeos/áudios tocam em elementos de mídia
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
-import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
+import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
-import { buildVoiceNodes, configureLimiter } from './audio-chain.js';
+import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
-const pool = new Map(); // clipId -> { el, mediaName, node, gain, pan, lastUsed, freezeSnap }
+const pool = new Map(); // clipId -> { el, mediaName, node, srcGain, fxInput, denoisedEl, denoisedNode, denoisedGain, gain, pan, lastUsed, freezeSnap }
 const images = new Map(); // mediaName -> HTMLImageElement
 let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, playBtn, zoomSel;
 let dirty = true;
@@ -14,8 +14,9 @@ let boxes = [];
 let audioCtx = null;
 let master = null;
 let limiter = null; // { comp, trim, key }: teto do master igual ao da exportação
-let buses = null; // { voice, music, other, duck, analyser, buf } — mesmos barramentos da exportação
+let buses = null; // { voice, music, other, duck, duckEq, analyser, buf } — mesmos barramentos da exportação
 let monitorVolume = 1;
+let monitorMuted = false;
 let clock = { wall: 0, at: 0 };
 let pickMode = null; // { type: 'color'|'region', cb, hint }
 let panX = 0, panY = 0;
@@ -61,21 +62,35 @@ function ensureAudio() {
   try {
     audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     master = audioCtx.createGain();
-    master.gain.value = monitorVolume;
+    master.gain.value = monitorMuted ? 0 : monitorVolume;
     // limitador do master: o mesmo teto da proteção de clipping da exportação (alimiter)
     limiter = { comp: audioCtx.createDynamicsCompressor(), trim: audioCtx.createGain(), key: null };
     master.connect(limiter.comp).connect(limiter.trim).connect(audioCtx.destination);
     updateMasterLimiter();
-    // Barramentos iguais aos da exportação: a voz alimenta um analisador que reduz a música (ducking) em tempo real.
+    // Barramentos iguais aos da exportação: a voz alimenta um analisador que reduz a música (broadband / dynamic-eq / hybrid).
     const voice = audioCtx.createGain(), music = audioCtx.createGain(), other = audioCtx.createGain(), duck = audioCtx.createGain();
+    const duckEq = audioCtx.createBiquadFilter();
+    configureDuckingFilter(duckEq, C.duckingSpec ? C.duckingSpec(state.timeline?.settings?.audioDucking) : {});
     const analyser = audioCtx.createAnalyser();
     analyser.fftSize = 1024;
     voice.connect(master); voice.connect(analyser);
-    music.connect(duck).connect(master);
+    music.connect(duckEq).connect(duck).connect(master);
     other.connect(master);
-    buses = { voice, music, other, duck, analyser, buf: new Float32Array(analyser.fftSize) };
+    buses = { voice, music, other, duck, duckEq, analyser, buf: new Float32Array(analyser.fftSize) };
     for (const entry of pool.values()) connectAudio(entry);
   } catch { audioCtx = null; }
+}
+
+function connectDenoisedAudio(entry) {
+  if (!audioCtx || !entry.denoisedEl || entry.denoisedNode || !entry.fxInput) return;
+  try {
+    const src = audioCtx.createMediaElementSource(entry.denoisedEl);
+    entry.denoisedNode = src;
+    entry.denoisedGain = audioCtx.createGain();
+    entry.denoisedGain.gain.value = 0;
+    src.connect(entry.denoisedGain).connect(entry.fxInput);
+    entry.denoisedEl.volume = 1;
+  } catch { /* elemento já conectado */ }
 }
 
 function connectAudio(entry) {
@@ -83,34 +98,38 @@ function connectAudio(entry) {
   try {
     const src = audioCtx.createMediaElementSource(entry.el);
     entry.node = src;
+    entry.srcGain = audioCtx.createGain();
+    entry.fxInput = audioCtx.createGain();
     entry.gain = audioCtx.createGain();
     entry.pan = audioCtx.createStereoPanner();
-    src.connect(entry.gain).connect(entry.pan);
+    src.connect(entry.srcGain).connect(entry.fxInput);
+    entry.fxInput.connect(entry.gain).connect(entry.pan);
     entry.fx = [];
     entry.voiceKey = '';
     entry.busName = null;
     routeEntry(entry, entry.wantBus || 'other');
     entry.el.volume = 1;
+    if (entry.denoisedEl) connectDenoisedAudio(entry);
     if (entry.wantVoice) applyVoiceChain(entry, entry.wantVoice);
   } catch { /* elemento já conectado */ }
 }
 
 /**
  * Tratamento de voz do clipe (clip.audio.voice) no preview, com os MESMOS estágios da exportação
- * (C.voiceChain → audio-chain.js). O de-esser não tem nó equivalente no WebAudio e fica só na exportação.
+ * (C.voiceChain → audio-chain.js). Denoise usa o WAV cacheado do FFmpeg afftdn.
  */
 function applyVoiceChain(entry, voice) {
   entry.wantVoice = voice || null;
-  if (!audioCtx || !entry.node) return;
+  if (!audioCtx || !entry.fxInput) return;
   const stages = C.voiceChain ? C.voiceChain(voice) : [];
   const key = JSON.stringify(stages);
   if (key === entry.voiceKey) return;
   entry.voiceKey = key;
-  try { entry.node.disconnect(); } catch {}
+  try { entry.fxInput.disconnect(); } catch {}
   for (const n of entry.fx || []) { try { n.disconnect(); } catch {} }
   const { nodes } = buildVoiceNodes(audioCtx, stages);
   entry.fx = nodes;
-  if (nodes.length) { entry.node.connect(nodes[0]); nodes[nodes.length - 1].connect(entry.gain); } else entry.node.connect(entry.gain);
+  if (nodes.length) { entry.fxInput.connect(nodes[0]); nodes[nodes.length - 1].connect(entry.gain); } else entry.fxInput.connect(entry.gain);
 }
 
 /** Teto do master igual ao da exportação (proteção de clipping / pico verdadeiro do perfil). */
@@ -134,26 +153,81 @@ function routeEntry(entry, busName) {
 
 const busOf = track => C.audioBus(track, state.timeline?.settings?.audioDucking);
 
-/** Ducking no preview: mede o nível da voz e aplica na música a mesma redução configurada para a exportação. */
+/** Ducking no preview: mede o nível da voz e aplica broadband, dynamic-eq (peaking) ou hybrid igual à exportação. */
 function updateDucking() {
   if (!buses) return;
   const duck = state.timeline?.settings?.audioDucking;
-  let target = 1;
-  let tau = 0.12;
-  if (duck?.enabled && state.playing) {
-    buses.analyser.getFloatTimeDomainData(buses.buf);
-    let sum = 0;
-    for (let i = 0; i < buses.buf.length; i++) sum += buses.buf[i] * buses.buf[i];
-    const db = 20 * Math.log10(Math.sqrt(sum / buses.buf.length) + 1e-7);
-    const threshold = Number(duck.thresholdDb) || -24;
-    const maxRed = Math.abs(Number(duck.reductionDb) || 15);
-    const ratio = Math.max(2, Math.min(20, maxRed / 1.5));
-    const reduction = Math.max(0, (db - threshold) * (1 - 1 / ratio)); // mesma curva do sidechaincompress usado na exportação
-    const floor = Math.pow(10, Number(duck.minGainDb ?? duck.reductionDb ?? -15) / 20);
-    target = floor + (1 - floor) * Math.pow(10, -reduction / 20);
-    tau = (target < buses.duck.gain.value ? Number(duck.attackMs) || 80 : Number(duck.releaseMs) || 350) / 1000 / 3;
+  const spec = C.duckingSpec ? C.duckingSpec(duck) : {
+    enabled: Boolean(duck?.enabled), mode: 'broadband',
+    thresholdDb: Number(duck?.thresholdDb) || -24,
+    broadbandEnabled: true, carveEnabled: false,
+    broadbandRatio: Math.max(2, Math.min(20, Math.abs(Number(duck?.reductionDb) || 15) / 1.5)),
+    broadbandFloor: Math.pow(10, Number(duck?.minGainDb ?? duck?.reductionDb ?? -15) / 20),
+    carveFreqHz: 1200, carveQ: 1.4, carveRatio: 10, carveFloor: 1,
+    attackMs: Number(duck?.attackMs) || 80, releaseMs: Number(duck?.releaseMs) || 350
+  };
+  const now = audioCtx.currentTime;
+  if (buses.duckEq) {
+    buses.duckEq.frequency.setTargetAtTime(spec.carveFreqHz, now, 0.02);
+    buses.duckEq.Q.setTargetAtTime(spec.carveQ, now, 0.02);
   }
-  buses.duck.gain.setTargetAtTime(target, audioCtx.currentTime, Math.max(0.01, tau));
+  let broadbandGain = 1, carveGainDb = 0, broadbandTau = 0.12, carveTau = 0.12;
+  if (spec.enabled && state.playing) {
+    buses.analyser.getFloatTimeDomainData(buses.buf);
+    ({ broadbandGain, carveGainDb, broadbandTau, carveTau } = computeDuckingFrame(
+      buses.buf, spec, buses.duck.gain.value, buses.duckEq ? buses.duckEq.gain.value : 0
+    ));
+  }
+  buses.duck.gain.setTargetAtTime(broadbandGain, now, Math.max(0.01, broadbandTau));
+  if (buses.duckEq) buses.duckEq.gain.setTargetAtTime(carveGainDb, now, Math.max(0.01, carveTau));
+}
+
+function isVoiceBypassed(clip) {
+  return Boolean(clip?.audio?.voice?.bypassPreview || state.voiceBypassClips?.has?.(clip?.id));
+}
+
+function denoisedAudioSrc(clip) {
+  const v = clip?.audio?.voice;
+  if (!v || v.enabled === false) return null;
+  const denoise = Number(v.denoise) || 0;
+  if (denoise <= 0.01 || !state.projectId || !clip?.mediaName) return null;
+  const nr = Math.round(Math.max(0.5, Math.min(24, denoise * 24)) * 10) / 10;
+  const nf = Math.round(Math.max(-80, Math.min(-20, Number.isFinite(+v.noiseFloorDb) ? +v.noiseFloorDb : -50)) * 10) / 10;
+  return apiUrl(`/projects/${encodeURIComponent(state.projectId)}/audio/denoised?media=${encodeURIComponent(clip.mediaName)}&nr=${nr}&nf=${nf}`);
+}
+
+function syncDenoisedSource(entry, wantSrc) {
+  if (!wantSrc) {
+    clearTimeout(entry.denoisedTimer);
+    entry.denoisedTargetSrc = null;
+    return;
+  }
+  if (!entry.denoisedEl) {
+    const ael = document.createElement('audio');
+    ael.preload = 'auto';
+    ael.addEventListener('seeked', () => { entry.denoisedSeeking = false; requestRender(); });
+    ael.addEventListener('canplay', requestRender);
+    ael.addEventListener('loadeddata', requestRender);
+    entry.denoisedEl = ael;
+    entry.denoisedTargetSrc = wantSrc;
+    entry.denoisedAppliedSrc = wantSrc;
+    ael.src = wantSrc;
+    connectDenoisedAudio(entry);
+    return;
+  }
+  if (entry.denoisedTargetSrc === wantSrc) return;
+  entry.denoisedTargetSrc = wantSrc;
+  clearTimeout(entry.denoisedTimer);
+  const apply = () => {
+    if (!entry.denoisedEl || entry.denoisedAppliedSrc === wantSrc) return;
+    const prevT = entry.el?.currentTime || 0;
+    entry.denoisedAppliedSrc = wantSrc;
+    entry.denoisedEl.src = wantSrc;
+    try { entry.denoisedEl.currentTime = prevT; } catch {}
+    requestRender();
+  };
+  if (!entry.denoisedAppliedSrc) apply();
+  else entry.denoisedTimer = setTimeout(apply, 250);
 }
 
 function ensureElement(clip) {
@@ -168,7 +242,11 @@ function ensureElement(clip) {
     el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
     el.addEventListener('loadeddata', requestRender);
     el.addEventListener('canplay', requestRender);
-    entry = { el, mediaName: clip.mediaName, node: null, gain: null, pan: null, lastUsed: 0, seeking: false, pendingSeek: null, freezeSnap: null };
+    entry = {
+      el, mediaName: clip.mediaName, node: null, srcGain: null, fxInput: null,
+      denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
+      gain: null, pan: null, lastUsed: 0, seeking: false, denoisedSeeking: false, pendingSeek: null, freezeSnap: null
+    };
     pool.set(clip.id, entry);
     connectAudio(entry);
   }
@@ -183,14 +261,57 @@ function seek(entry, t) {
   try { entry.el.currentTime = t; } catch { entry.seeking = false; }
 }
 
+function syncAudioElement(el, playing, targetTime, rate, loop) {
+  if (!el) return;
+  if (!playing) {
+    if (!el.paused) el.pause();
+    if (Math.abs(el.currentTime - targetTime) >= 0.015) {
+      try { el.currentTime = targetTime; } catch {}
+    }
+    return;
+  }
+  if (el.paused) {
+    if (el.playbackRate !== rate) el.playbackRate = rate;
+    if (Math.abs(el.currentTime - targetTime) > 0.06) { try { el.currentTime = targetTime; } catch {} }
+    if (el.ended && loop) { try { el.currentTime = targetTime; } catch {} }
+    if (!el.ended) el.play().catch(() => {});
+    return;
+  }
+  // segue a posição real da imagem: deriva grande → salto; deriva pequena → ajuste suave de andamento
+  // (±3 %, inaudível com preservesPitch) para manter a fala colada aos lábios sem cliques de seek
+  const drift = el.currentTime - targetTime;
+  const ad = Math.abs(drift);
+  if (ad > 0.25 * Math.max(1, rate)) {
+    try { el.currentTime = targetTime; } catch {}
+    el.playbackRate = rate;
+  } else if (ad > 0.02) {
+    const nudged = rate * (drift > 0 ? 0.97 : 1.03);
+    if (Math.abs(el.playbackRate - nudged) > 1e-4) el.playbackRate = nudged;
+  } else if (el.playbackRate !== rate) el.playbackRate = rate;
+}
+
+/** Tempo de mídia que a imagem está mostrando (o elemento principal), ou o alvo calculado se ele está parado/buscando. */
+function pictureTime(entry, fallback) {
+  const el = entry.el;
+  return el && !el.paused && !entry.seeking && el.readyState >= 2 ? el.currentTime : fallback;
+}
+
 function disposeEntry(id) {
   const e = pool.get(id);
   if (!e) return;
+  clearTimeout(e.denoisedTimer);
   try { e.gain?.disconnect(); } catch {}
   try { e.pan?.disconnect(); } catch {}
+  try { e.fxInput?.disconnect(); } catch {}
+  try { e.srcGain?.disconnect(); } catch {}
+  try { e.denoisedGain?.disconnect(); } catch {}
+  try { e.denoisedNode?.disconnect(); } catch {}
   try { e.node?.disconnect(); } catch {}
   e.freezeSnap = null;
   try { e.el.pause(); e.el.removeAttribute('src'); e.el.load(); e.el.remove?.(); } catch {}
+  if (e.denoisedEl) {
+    try { e.denoisedEl.pause(); e.denoisedEl.removeAttribute('src'); e.denoisedEl.load(); e.denoisedEl.remove?.(); } catch {}
+  }
   pool.delete(id);
 }
 
@@ -200,7 +321,7 @@ function setGain(entry, gain, pan) {
     entry.gain.gain.value = g;
     entry.pan.pan.value = Math.max(-1, Math.min(1, pan || 0));
   } else {
-    entry.el.volume = Math.min(1, g * monitorVolume);
+    entry.el.volume = Math.min(1, g * (monitorMuted ? 0 : monitorVolume));
   }
 }
 
@@ -244,7 +365,16 @@ function syncMedia(t) {
       && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
       && spd >= 0.25 && spd <= 4;
     routeEntry(entry, busOf(trackById(n.clip.trackId)));
-    if (entry.voiceRef !== n.clip.audio?.voice) { entry.voiceRef = n.clip.audio?.voice; applyVoiceChain(entry, n.clip.audio?.voice); }
+    const bypassed = isVoiceBypassed(n.clip);
+    const wantDenoisedSrc = denoisedAudioSrc(n.clip);
+    syncDenoisedSource(entry, wantDenoisedSrc);
+    applyVoiceChain(entry, bypassed ? null : n.clip.audio?.voice);
+    const denoisedReady = Boolean(
+      !bypassed && wantDenoisedSrc && entry.denoisedEl &&
+      entry.denoisedAppliedSrc === wantDenoisedSrc && entry.denoisedEl.readyState >= 2 && entry.denoisedGain
+    );
+    if (entry.srcGain) entry.srcGain.gain.value = denoisedReady ? 0 : 1;
+    if (entry.denoisedGain) entry.denoisedGain.gain.value = denoisedReady ? 1 : 0;
     setGain(entry, state.playing && allowAudio ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
@@ -256,6 +386,7 @@ function syncMedia(t) {
       if (!state.playing || n.preroll || !entry.freezeSnap) {
         if (!el.paused) el.pause();
         seek(entry, Math.max(0, Math.min(n.clip.inPoint, maxT)));
+        syncAudioElement(entry.denoisedEl, false, Math.max(0, Math.min(n.clip.inPoint, maxT)), rate, n.clip.audio?.loop);
       } else {
         const audioDesired = Math.max(0, Math.min(n.clip.inPoint + n.lt * rate, maxT));
         if (el.playbackRate !== rate) el.playbackRate = rate;
@@ -266,10 +397,15 @@ function syncMedia(t) {
         } else if (Math.abs(el.currentTime - audioDesired) > 0.28 * Math.max(1, rate)) {
           try { el.currentTime = audioDesired; } catch {}
         }
+        if (entry.denoisedEl) {
+          entry.denoisedEl.preservesPitch = el.preservesPitch;
+          syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, audioDesired), rate, n.clip.audio?.loop);
+        }
       }
     } else if (!state.playing || n.preroll || n.clip.freeze) {
       if (!el.paused) el.pause();
       seek(entry, desired);
+      syncAudioElement(entry.denoisedEl, false, desired, rate, n.clip.audio?.loop);
     } else {
       if (el.playbackRate !== rate) el.playbackRate = rate;
       if (el.paused) {
@@ -279,12 +415,17 @@ function syncMedia(t) {
       } else if (Math.abs(el.currentTime - desired) > 0.28 * Math.max(1, rate)) {
         try { el.currentTime = desired; } catch {}
       }
+      if (entry.denoisedEl) {
+        entry.denoisedEl.preservesPitch = el.preservesPitch;
+        syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, desired), rate, n.clip.audio?.loop);
+      }
     }
   }
   const now = performance.now();
   for (const [id, entry] of pool) {
     if (needed.has(id)) continue;
     if (!entry.el.paused) entry.el.pause();
+    if (entry.denoisedEl && !entry.denoisedEl.paused) entry.denoisedEl.pause();
     setGain(entry, 0, 0);
     if (!clipById(id) || (pool.size > 10 && now - entry.lastUsed > 8000)) disposeEntry(id);
   }
@@ -327,6 +468,14 @@ function tick() {
   if (tcEl) tcEl.innerHTML = `<b>${fmtTime(state.playhead, fps())}</b> / ${fmtTime(tl.duration, fps())}`;
 }
 
+export function setMonitorMute(muted) {
+  monitorMuted = Boolean(muted);
+  if (master) master.gain.value = monitorMuted ? 0 : monitorVolume;
+  for (const e of pool.values()) {
+    if (!e.gain) e.el.volume = monitorMuted ? 0 : e.el.volume;
+  }
+  requestRender();
+}
 export function play() {
   const tl = state.timeline;
   if (!tl || !tl.duration) return;
@@ -936,7 +1085,7 @@ export function mountPlayer(root) {
     }
   }, [['fit', 'Ajustar'], ['0.5', '50%'], ['1', '100%'], ['1.5', '150%'], ['2', '200%']].map(([v, l]) => h('option', { value: v }, l)));
   zoomSel.value = String(state.canvasZoom || 'fit');
-  const vol = h('input', { type: 'range', class: 'vol', min: 0, max: 1, step: 0.01, value: 1, title: 'Volume de monitoramento', oninput: e => { monitorVolume = +e.target.value; if (master) master.gain.value = monitorVolume; requestRender(); } });
+  const vol = h('input', { type: 'range', class: 'vol', min: 0, max: 1, step: 0.01, value: 1, title: 'Volume de monitoramento', oninput: e => { monitorVolume = +e.target.value; if (master) master.gain.value = monitorMuted ? 0 : monitorVolume; requestRender(); } });
   const transport = h('div', { class: 'transport' },
     tcEl, h('div', { class: 'sp' }),
     h('button', { class: 'ib', title: 'Quadro anterior (←)', onclick: () => stepFrame(-1), html: icon('prev') }),
@@ -955,6 +1104,7 @@ export function mountPlayer(root) {
   on('playhead', d => { if (!d?.playing) { if (state.playing && !d?.fromPlayer) clock = { wall: performance.now(), at: state.playhead }; requestRender(); } });
   on('playstate', () => { playBtn.innerHTML = icon(state.playing ? 'pause' : 'play'); });
   on('livechange', requestRender);
+  on('voice-ab', requestRender);
   on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); });
   requestAnimationFrame(loop);
 }

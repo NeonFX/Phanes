@@ -47,7 +47,7 @@ function renderResult({ job, finished }) {
 }
 
 /** Retorna undefined quando a tool não pertence a este módulo. */
-async function executeProductionTool(toolName, args = {}, { clientName, transport } = {}) {
+async function executeProductionTool(toolName, args = {}, { clientName, transport, scopes } = {}) {
   const pid = args.projectId;
 
   switch (toolName) {
@@ -270,7 +270,7 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     }
 
     default:
-      return require('./director').executeDirectorTool(toolName, args, { clientName, transport });
+      return require('./director').executeDirectorTool(toolName, args, { clientName, transport, scopes });
   }
 }
 
