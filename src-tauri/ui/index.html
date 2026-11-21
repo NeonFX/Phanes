@@ -4,100 +4,108 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Phanes — Inicializando</title>
+  <!-- Abertura do Phanes: a prancha do ovo órfico (gerada por scripts/brand/render-plate.cjs) atrás da marca. -->
   <style>
+    @font-face { font-family: "EB Garamond"; src: url("fonts/EBGaramond-400.woff2") format("woff2"); font-weight: 400; font-display: block; }
+    @font-face { font-family: "EB Garamond"; src: url("fonts/EBGaramond-700.woff2") format("woff2"); font-weight: 700; font-display: block; }
     :root {
       color-scheme: dark;
-      --bg: #10100f;
-      --surface: #181715;
-      --border: rgba(238, 184, 121, 0.22);
+      --night: #0b0a08;
       --gold: #eeb879;
       --gold-dim: #b98345;
-      --text: #f3f0e9;
+      --ivory: #ecdcbf;
       --muted: #9e988e;
+      --rule: rgba(238, 184, 121, 0.2);
       --danger: #e46c6c;
+      --display: "EB Garamond", Garamond, "Times New Roman", Georgia, serif;
+      --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100%;
       height: 100%;
-      background: radial-gradient(circle at 50% 35%, #1d1a16 0%, #10100f 65%, #090908 100%);
-      color: var(--text);
+      background: var(--night);
+      color: var(--ivory);
       font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
       user-select: none;
     }
-    .card {
-      width: min(480px, 90vw);
-      background: rgba(24, 23, 21, 0.92);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 36px 32px;
+    body { display: grid; place-items: center; }
+    .plate {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      width: min(118vh, 120vw);
+      aspect-ratio: 1;
+      transform: translate(-50%, -50%);
+      background: url("phanes-plate.png") center / contain no-repeat;
+      opacity: .55;
+      -webkit-mask-image: radial-gradient(closest-side, #000 45%, transparent 100%);
+      mask-image: radial-gradient(closest-side, #000 45%, transparent 100%);
+      animation: rise .6s cubic-bezier(.2, .7, .2, 1) both;
+    }
+    .veil {
+      position: fixed;
+      inset: 0;
+      background: radial-gradient(ellipse 26% 24% at 50% 50%, rgba(11, 10, 8, .9), rgba(11, 10, 8, .45) 65%, transparent 100%);
+    }
+    @keyframes rise { from { opacity: 0; transform: translate(-50%, -50%) scale(.96); } }
+    main {
+      position: relative;
+      width: min(440px, 88vw);
       text-align: center;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
     }
-    .emblem {
-      width: 68px;
-      height: 68px;
-      margin: 0 auto 20px;
-      border-radius: 18px;
-      background: linear-gradient(145deg, #1d1a16, #0d0c0b);
-      border: 2px solid var(--gold);
-      display: grid;
-      place-items: center;
-      box-shadow: 0 0 28px rgba(238, 184, 121, 0.18);
-    }
-    .play {
-      width: 0;
-      height: 0;
-      margin-left: 5px;
-      border-top: 13px solid transparent;
-      border-bottom: 13px solid transparent;
-      border-left: 22px solid var(--gold);
+    .mark { width: 46px; height: 46px; margin-bottom: 18px; fill: none; stroke: var(--gold); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; filter: drop-shadow(0 0 14px rgba(238, 184, 121, .35)); }
+    .mark .spark { fill: var(--gold); transform-origin: 12px 12.8px; animation: dawn 2.6s ease-in-out infinite; }
+    @keyframes dawn {
+      0%, 100% { opacity: .55; transform: scale(.82); }
+      50% { opacity: 1; transform: scale(1); }
     }
     h1 {
-      font-size: 22px;
+      font-family: var(--display);
       font-weight: 700;
-      letter-spacing: -0.02em;
-      margin-bottom: 8px;
+      font-size: 34px;
+      letter-spacing: .34em;
+      margin-right: -.34em;
+      text-transform: uppercase;
+      line-height: 1;
     }
-    .subtitle {
-      font-size: 13.5px;
-      color: var(--muted);
-      line-height: 1.5;
-      margin-bottom: 24px;
-    }
+    .greek { margin-top: 10px; font-family: var(--display); font-size: 12px; letter-spacing: .6em; margin-right: -.6em; color: var(--gold); opacity: .75; }
+    .subtitle { margin: 18px 0 30px; font-family: var(--display); font-size: 16px; color: var(--muted); }
     .progress-track {
-      width: 100%;
-      height: 4px;
-      background: rgba(255, 255, 255, 0.08);
-      border-radius: 999px;
+      width: 220px;
+      height: 1px;
+      background: var(--rule);
       overflow: hidden;
       margin-bottom: 14px;
     }
     .progress-bar {
-      width: 42%;
+      width: 40%;
       height: 100%;
-      background: linear-gradient(90deg, var(--gold-dim), var(--gold), #fff1d6);
-      border-radius: 999px;
-      animation: slide 1.4s ease-in-out infinite;
+      background: linear-gradient(90deg, transparent, var(--gold), #fff1d6, var(--gold), transparent);
+      animation: slide 1.6s ease-in-out infinite;
     }
     @keyframes slide {
       0% { transform: translateX(-110%); }
       100% { transform: translateX(260%); }
     }
+    @media (prefers-reduced-motion: reduce) { .mark .spark, .progress-bar, .plate { animation: none; } }
     .status-line {
-      font-size: 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: .02em;
       color: var(--gold);
       min-height: 18px;
     }
     .error-box {
       display: none;
+      width: 100%;
       margin-top: 18px;
       padding: 14px;
-      border-radius: 10px;
+      border-radius: 3px;
       background: rgba(228, 108, 108, 0.1);
       border: 1px solid rgba(228, 108, 108, 0.35);
       text-align: left;
@@ -113,10 +121,10 @@
       margin-top: 18px;
     }
     button {
-      background: var(--surface);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 9px;
+      background: rgba(20, 18, 14, .9);
+      color: var(--ivory);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
       padding: 8px 14px;
       font-size: 12.5px;
       font-weight: 600;
@@ -130,10 +138,13 @@
   </style>
 </head>
 <body>
-  <main class="card">
-    <div class="emblem"><div class="play"></div></div>
+  <div class="plate" aria-hidden="true"></div>
+  <div class="veil" aria-hidden="true"></div>
+  <main>
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c3.6 0 6.5 5.6 6.5 10.2a6.5 6.5 0 01-13 0C5.5 8.6 8.4 3 12 3z"/><path class="spark" d="M12 9.2l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/></svg>
     <h1>Phanes</h1>
-    <p class="subtitle">Preparando motor audiovisual local, FFmpeg, compositor e servidor MCP...</p>
+    <div class="greek" lang="grc">ΦΑΝΗΣ · ΠΡΩΤΟΓΟΝΟΣ</div>
+    <p class="subtitle" title="Na cosmogonia órfica, Phanes é o primogênito nascido do ovo cósmico.">O que traz à luz</p>
     <div class="progress-track" id="track"><div class="progress-bar"></div></div>
     <div class="status-line" id="status">Iniciando ambiente desktop...</div>
     <div class="error-box" id="errorBox"></div>

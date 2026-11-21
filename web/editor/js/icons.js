@@ -83,7 +83,9 @@ const P = {
   external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4a2 2 0 01-2 2H6a2 2 0 01-2-2V8a2 2 0 012-2h4"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20c1.4-3.6 4.3-5 7.5-5s6.1 1.4 7.5 5"/>',
-  lens: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><path d="M16.7 7.3h.01"/>'
+  lens: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><path d="M16.7 7.3h.01"/>',
+  // Marca: o ovo cósmico órfico com a centelha de luz que nasce dentro dele (Phanes, "o que traz à luz")
+  phanes: '<path d="M12 3c3.6 0 6.5 5.6 6.5 10.2a6.5 6.5 0 01-13 0C5.5 8.6 8.4 3 12 3z"/><path class="ic-spark" fill="currentColor" d="M12 9.2l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z"/>'
 };
 
 export function icon(name, size = 16) {

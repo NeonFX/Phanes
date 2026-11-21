@@ -7,6 +7,7 @@ import {
   refreshDesktopStorage, refreshWhisperModels, refreshMcpInfo, registerDesktopUi
 } from './store.js';
 import { icon } from './icons.js';
+import { currentTheme, cycleTheme, themeOf } from './theme.js';
 import { boardPage, scriptsPage } from './organizer.js';
 import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
 import { openVerticalCutsDialog } from './vertical-cuts.js';
@@ -303,8 +304,8 @@ function projectsPage({ openEditor }) {
 
     if (!projects.length) {
       return put(gridHost, h('div', { class: 'pg-hero' },
-        h('span', { class: 'pg-hero-mark' }, iconEl('film', 26)),
-        h('b', {}, 'Comece seu primeiro vídeo'),
+        h('span', { class: 'pg-hero-mark' }, iconEl('phanes', 28)),
+        h('b', {}, 'Traga seu primeiro vídeo à luz'),
         h('span', {}, 'Escolha um formato acima ou solte seus arquivos em qualquer lugar da janela.'),
         h('div', { class: 'row' }, btn('Novo projeto', openNewProject, { cls: 'primary', ic: 'plus' }), btn('Importar pacote', () => openImportPackageModal({ onImported: load, openEditor }), { dic: 'package' }))));
     }
@@ -738,7 +739,9 @@ export function openOnboardingWizard() {
     try { await saveDesktopSettings({ onboardingCompleted: true }); } catch {}
     modal.close();
   };
-  const modal = openModal({ title: 'Primeiros passos', width: 'min(560px, 94vw)', body: h('div', { class: 'stack' }, dots, content), footer,
+  const banner = h('div', { class: 'ob-banner' }, h('span', { class: 'ob-banner-mark', html: icon('phanes', 24) }),
+    h('div', {}, h('span', { lang: 'grc' }, 'ΦΑΝΗΣ · Protogonos'), h('b', {}, 'Bem-vindo ao Phanes'), h('i', {}, 'O que traz à luz.')));
+  const modal = openModal({ title: 'Primeiros passos', width: 'min(560px, 94vw)', body: h('div', { class: 'stack' }, banner, dots, content), footer,
     onClose: () => { closed = true; if (overlay === modal) overlay = null; if (!finishing) saveDesktopSettings({ onboardingCompleted: true }).catch(() => {}); } });
   modal.modal.classList.add('ob-modal');
   overlay = modal;
@@ -770,7 +773,7 @@ export function openOnboardingWizard() {
   const go = n => {
     step = n;
     if (!views[n]) views[n] = STEPS[n][1]();
-    put(dots, ...STEPS.map(([label], i) => h('button', { type: 'button', class: `ob-dot${i === n ? ' on' : i < n ? ' done' : ''}`, 'aria-current': i === n ? 'step' : null, onclick: () => go(i) }, h('i', {}, i < n ? iconEl('check', 10) : String(i + 1)), label)));
+    put(dots, ...STEPS.map(([label], i) => h('button', { type: 'button', class: `ob-dot${i === n ? ' on' : i < n ? ' done' : ''}`, 'aria-current': i === n ? 'step' : null, onclick: () => go(i) }, h('i', {}, i < n ? iconEl('check', 10) : ['I', 'II', 'III', 'IV', 'V'][i] || String(i + 1)), label)));
     put(content, views[n].el);
     views[n].load?.();
     renderFooter();
@@ -844,12 +847,26 @@ function buildShell(openEditor) {
   const go = (id, arg) => { const target = id === 'projects' ? '' : `#/${id}${arg ? `/${arg}` : ''}`; if (location.hash === target) show(id, arg); else location.hash = target; };
   const nav = h('nav', { class: 'shell-nav', 'aria-label': 'Seções' }, PAGES.map(p => (links[p.id] = h('button', { type: 'button', class: 'shell-link', title: p.label, onclick: () => go(p.id) },
     h('span', { class: 'shell-ic', html: p.svg() }), h('span', { class: 'shell-lbl' }, p.label), h('i', { class: 'shell-dot', hidden: true })))));
+  // Rodapé da navegação: estado do programa em linhas curtas, tema e versão (o estado vem de signals()).
+  const stat = (label) => { const v = h('b', {}, '—'); return { el: h('div', { class: 'shell-stat' }, h('span', {}, label), v), v }; };
+  const stAgent = stat('Agente'), stSystem = stat('Sistema');
+  const themeBtn = h('button', { type: 'button', class: 'shell-theme' });
+  const paintTheme = () => { const t = themeOf(currentTheme()); put(themeBtn, h('span', { class: 'shell-theme-ic', html: icon('phanes', 12) }), h('span', {}, t.label)); themeBtn.title = `Tema: ${t.label}. ${t.hint}. Clique para trocar.`; };
+  themeBtn.onclick = () => { cycleTheme(); paintTheme(); };
+  paintTheme();
+  const version = h('span', { class: 'shell-ver', title: 'Edição Protogonos, “o primogênito”: outro nome de Phanes nos hinos órficos' }, 'v—');
+  api('/health').then(r => { if (r?.version) version.textContent = `v${r.version}`; }).catch(() => {});
   const el = h('div', { class: 'shell' },
+    h('div', { class: 'shell-backdrop', 'aria-hidden': 'true' }),
     h('aside', { class: 'shell-rail' },
-      h('div', { class: 'shell-brand' }, h('span', { class: 'shell-mark', html: icon('play', 13) }), h('b', {}, 'Phanes')),
+      h('div', { class: 'shell-brand', title: 'Phanes, “o que traz à luz”: na cosmogonia órfica, o primogênito nascido do ovo cósmico.' },
+        h('span', { class: 'shell-mark', html: icon('phanes', 17) }),
+        h('span', { class: 'shell-word' }, h('b', {}, 'Phanes'), h('span', { lang: 'grc' }, 'ΦΑΝΗΣ'))),
       nav,
       h('span', { class: 'sp' }),
-      h('button', { type: 'button', class: 'shell-link', title: 'Primeiros passos', onclick: () => openOnboardingWizard() }, h('span', { class: 'shell-ic', html: icon('help', 17) }), h('span', { class: 'shell-lbl' }, 'Primeiros passos'))),
+      h('div', { class: 'shell-status' }, stAgent.el, stSystem.el),
+      h('button', { type: 'button', class: 'shell-link', title: 'Primeiros passos', onclick: () => openOnboardingWizard() }, h('span', { class: 'shell-ic', html: icon('help', 17) }), h('span', { class: 'shell-lbl' }, 'Primeiros passos')),
+      h('div', { class: 'shell-foot' }, themeBtn, h('span', { class: 'sp' }), version)),
     main);
 
   let current = null;
@@ -877,8 +894,20 @@ function buildShell(openEditor) {
   }
   // Sinais na navegação: um agente conectado agora; um componente obrigatório com problema.
   const signals = async () => {
-    try { const deps = await refreshDesktopDependencies(); const n = systemAttention(deps?.manifest || state.desktop.dependencies); links.system.lastChild.hidden = !n; links.system.lastChild.className = 'shell-dot warn'; } catch {}
-    try { const info = await refreshMcpInfo(); const on = (info?.activeSessions || state.desktop.mcp?.activeSessions || []).length > 0; links.agent.lastChild.hidden = !on; links.agent.lastChild.className = 'shell-dot ok'; } catch {}
+    try {
+      const deps = await refreshDesktopDependencies(); const n = systemAttention(deps?.manifest || state.desktop.dependencies);
+      links.system.lastChild.hidden = !n; links.system.lastChild.className = 'shell-dot warn';
+      stSystem.v.textContent = n ? `${n} pendência${n > 1 ? 's' : ''}` : 'em ordem'; stSystem.v.className = n ? 'warn' : 'ok';
+    } catch { stSystem.v.textContent = '—'; stSystem.v.className = ''; }
+    await agentSignal();
+  };
+  // o agente conecta e desconecta a qualquer momento: só esta linha é consultada de novo, a cada 15 s
+  const agentSignal = async () => {
+    try {
+      const info = await refreshMcpInfo(); const n = (info?.activeSessions || state.desktop.mcp?.activeSessions || []).length;
+      links.agent.lastChild.hidden = !n; links.agent.lastChild.className = 'shell-dot ok';
+      stAgent.v.textContent = n ? (n > 1 ? `${n} conectados` : 'conectado') : 'aguardando'; stAgent.v.className = n ? 'ok' : '';
+    } catch { stAgent.v.textContent = '—'; stAgent.v.className = ''; }
   };
   // Um agente pode propor uma publicação com o usuário em qualquer página (ou um vídeo agendado entra no ar): o ponto
   // acende e um aviso curto aparece. Na própria página Publicação o ponto e o aviso são dela (onAttention); o
@@ -903,10 +932,11 @@ function buildShell(openEditor) {
     if (el.isConnected) pubTimer = setTimeout(pubWatch, 4000);
   };
   signals();
+  const agentTimer = setInterval(() => { if (el.isConnected && !document.hidden) agentSignal(); }, 15000);
   pubTimer = setTimeout(pubWatch, 1500);
   const onFocus = () => { if (el.isConnected && current === 'projects' && !document.querySelector('.shade')) pages.projects?.load?.(); };
   window.addEventListener('focus', onFocus);
-  return { el, show, dispose: () => { window.removeEventListener('focus', onFocus); clearTimeout(pubTimer); } };
+  return { el, show, dispose: () => { window.removeEventListener('focus', onFocus); clearTimeout(pubTimer); clearInterval(agentTimer); } };
 }
 
 /** Mostra a casa do programa na página pedida (a moldura é montada uma vez e reaproveitada entre as páginas). */
