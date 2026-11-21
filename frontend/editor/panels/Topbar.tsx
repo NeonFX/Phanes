@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { state, sync, subscribe, undo, redo, canUndo, canRedo, openDesktopSettings } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
 import { Button, IconButton, StatusDot, Tooltip } from '../ds/components';
+import { Icon } from '../ds/Icon';
 import { ActivityCenter } from './ActivityCenter';
 import { RecipesButton } from './RecipesDialog';
 import { AdvancedCreationButton } from './AdvancedCreation';
@@ -62,6 +63,7 @@ export function Topbar(props: TopbarProps) {
 
   return (
     <div className="topbar cs-topbar" role="toolbar" aria-label="Barra do projeto">
+      <span className="cs-topbar__mark" title="Phanes, “o que traz à luz”"><Icon name="phanes" size={15} /></span>
       <nav className="cs-topbar__nav" aria-label="Navegação">
         <Button size="sm" variant="ghost" icon="back" onClick={props.onBack} title="Voltar para a lista de projetos">Projetos</Button>
       </nav>

@@ -210,6 +210,8 @@
 /* Barra superior */
 .cs-topbar.topbar { gap: 6px; height: 42px; padding: 0 8px 0 6px; background: var(--cs-surface-1); border-bottom: 1px solid var(--cs-border); font-family: var(--cs-font); }
 .cs-topbar__nav { display: flex; align-items: center; gap: 0; }
+.cs-topbar__mark { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: 0 2px 0 4px; border-radius: 7px; color: var(--cs-text-on-accent); background: var(--cs-sheen) var(--cs-accent); box-shadow: var(--cs-shadow-accent); }
+.cs-topbar__mark .ic { stroke-width: 1.9; }
 .cs-topbar__divider { width: 1px; height: 18px; background: var(--cs-border-strong); margin: 0 4px; flex: none; }
 .cs-topbar__title { width: clamp(140px, 22vw, 300px); height: 26px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--cs-radius-sm); background: transparent;
   color: var(--cs-text); font: 600 var(--cs-fs-lg) var(--cs-font); letter-spacing: -.01em; outline: none; text-overflow: ellipsis; }
@@ -576,3 +578,16 @@
 .cs-advanced__candidate p { margin: 0; }
 .cs-advanced label:has(> input[type="checkbox"]) { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .cs-advanced [role="alert"] { white-space: pre-wrap; color: var(--cs-danger, #f88); }
+
+/* Identidade Phanes no editor: só nomes e títulos ganham as capitulares (EB Garamond); controles, números,
+   preview e timeline continuam em Inter/mono e sem arte. */
+.cs-topbar__title { font-family: var(--ph-display); font-size: 17px; font-weight: 400; letter-spacing: .01em; color: var(--ph-ivory); }
+.cs-panel-head h2, .cs-inspector__head b, .cs-tx__head b, .cs-activity__head b, .cs-modal__title { font-family: var(--ph-display); font-size: 15.5px; font-weight: 400; letter-spacing: .01em; color: var(--ph-ivory); }
+.cs-panel-head__count { font-family: var(--cs-mono); font-size: var(--cs-fs-2xs); }
+.cs-topbar__mark { box-shadow: var(--cs-shadow-accent), 0 0 14px -2px rgba(238, 184, 121, .45); }
+html[data-ph-theme="nyx"] .cs-topbar__mark { box-shadow: var(--cs-shadow-accent); }
+/* Camadas flutuantes React na mesma noite das legadas (tokens redefinidos em editor.css › Superfícies da noite) */
+.cs-modal { border-radius: 6px; background: radial-gradient(ellipse 70% 120px at 50% 0%, rgba(238, 184, 121, .06), transparent), var(--cs-surface-1); }
+.cs-modal__head { border-bottom-color: var(--ph-rule); }
+.cs-menu__item:hover, .cs-menu__item[data-highlighted] { background: rgba(238, 184, 121, .08); color: var(--ph-ivory); }
+.cs-tooltip { background: #1d1913; color: var(--ph-ivory); box-shadow: var(--cs-shadow-pop), inset 0 0 0 1px rgba(238, 184, 121, .2); }

@@ -1199,7 +1199,7 @@ export function mountPlayer(root) {
   polySvg = svgEl('svg', { class: 'poly-overlay', preserveAspectRatio: 'none' });
   overlay = h('div', { class: 'overlay' }, guideV, guideH, trackSvg, selBox, polySvg);
   frameEl = h('div', { class: 'frame' }, canvas, overlay);
-  emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { html: icon('film', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
+  emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { class: 'stage-empty-mark', html: icon('phanes', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
   stageEl = h('div', { class: 'stage' }, frameEl, emptyEl);
 
   playBtn = h('button', { class: 'play-btn', title: 'Reproduzir / pausar (Espaço)', onclick: togglePlay, html: icon('play') });

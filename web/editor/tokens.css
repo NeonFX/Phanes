@@ -110,6 +110,17 @@
   --cs-shadow-raised: inset 0 1px 0 rgba(255, 255, 255, .035), 0 1px 2px rgba(0, 0, 0, .26);
   --cs-sheen: linear-gradient(180deg, rgba(255, 255, 255, .24), rgba(255, 255, 255, 0) 58%);
   --cs-shadow-accent: inset 0 1px 0 rgba(255, 255, 255, .32), 0 1px 2px rgba(0, 0, 0, .4), 0 6px 16px -8px rgba(238, 184, 121, .55);
+  /* Identidade Phanes: noite (Nyx) como fundo, ouro e marfim (Aether) como luz; capitulares clássicas para títulos */
+  --ph-display: "EB Garamond", Garamond, "Times New Roman", Georgia, serif;
+  --ph-ivory: #ecdcbf;
+  --ph-night: #0b0a08;
+  --ph-night-2: #100e0b;
+  --ph-rule: rgba(238, 184, 121, .13);
+  --ph-rule-strong: rgba(238, 184, 121, .28);
+  --ph-plate: url("/editor/brand/phanes-plate.png");
+  /* Aurora (Phanes, "trazer à luz"): brilho quente e muito baixo, só em momentos de começo e de entrega */
+  --cs-dawn: radial-gradient(ellipse 60% 70% at 50% 0%, rgba(238, 184, 121, .13), rgba(238, 184, 121, .04) 45%, transparent 75%);
+  --cs-dawn-glow: 0 0 0 1px rgba(238, 184, 121, .22), 0 0 26px -4px rgba(238, 184, 121, .45);
 
   /* Movimento (discreto; respeita prefers-reduced-motion) */
   --cs-ease: cubic-bezier(.2, .7, .2, 1);

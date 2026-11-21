@@ -904,7 +904,7 @@ export function openExport() {
           h('div', { class: 'exp-done-head' },
             h('span', { class: 'exp-done-check', html: CHECK_SVG }),
             h('div', {},
-              h('strong', {}, 'Exportação concluída'),
+              h('strong', { title: 'Exportação concluída' }, 'Seu vídeo veio à luz'),
               h('span', { title: displayName }, displayName)
             )
           ),
