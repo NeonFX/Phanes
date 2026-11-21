@@ -305,6 +305,8 @@ function main() {
     if (fs.existsSync(installerOut)) {
       fs.rmSync(installerOut, { force: true });
     }
+    // Arte do instalador (um .bmp por escala do Windows): gerada aqui, não versionada.
+    runStep(process.execPath, [path.join(ROOT, 'scripts', 'installer-assets', 'render.cjs'), '--bitmaps'], { cwd: ROOT, env });
     runStep('makensis.exe', ['/V3', `/DPRODUCT_VERSION=${version}`, nsisScript], { cwd: ROOT, env });
 
     if (!fs.existsSync(installerOut)) {

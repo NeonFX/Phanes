@@ -27,3 +27,5 @@ src-tauri/target/
 src-tauri/gen/
 references/
 reposreferences/
+# arte do instalador gerada por scripts/installer-assets/render.cjs
+scripts/installer-assets/*.bmp
