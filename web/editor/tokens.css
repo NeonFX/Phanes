@@ -35,7 +35,7 @@
   /* Texto */
   --cs-text: var(--cs-gray-12);
   --cs-text-2: var(--cs-gray-10);
-  --cs-text-3: var(--cs-gray-9);
+  --cs-text-3: #868994;              /* 5,2:1 sobre os painéis (era gray-9, 3,5:1) */
   --cs-text-on-accent: #1b1206;
 
   /* Marca: um único acento (ouro), usado com parcimônia para ação primária, seleção e foco */

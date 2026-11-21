@@ -2689,6 +2689,11 @@ html[data-ph-theme="nyx"] .ob-banner::before { display: none; }
   --cs-radius-sm: 2px;
   --cs-radius: 3px;
   --cs-radius-lg: 4px;
+  /* textos secundários quentes e legíveis sobre a noite: 9,2:1 e 5,4:1 (os neutros davam 7:1 e 3,7:1) */
+  --cs-text-2: #bdb3a3;
+  --cs-text-3: #918877;
+  --muted: #bdb3a3;
+  --faint: #918877;
 }
 .modal { border-radius: 6px; background: radial-gradient(ellipse 70% 120px at 50% 0%, rgba(238, 184, 121, .06), transparent), var(--cs-surface-1); }
 .modal header { border-bottom-color: var(--ph-rule); }
@@ -2724,6 +2729,18 @@ html[data-ph-theme="nyx"] .ob-banner::before { display: none; }
 .kb-col { border-radius: 4px; border-color: var(--ph-rule); background: rgba(16, 14, 11, .84); }
 .kb-col-head > b { font-family: var(--ph-display); font-size: 15.5px; font-weight: 400; letter-spacing: .01em; color: var(--ph-ivory); }
 
+/* Legibilidade: contadores, ícones discretos e cartões do Quadro */
+.kb-count { color: var(--cs-text-2); background: rgba(238, 184, 121, .1); font-family: var(--cs-mono); font-weight: 500; border-radius: 2px; }
+.kb-col-head .ib { opacity: .85; color: var(--cs-text-2); }
+.kb-card { border-radius: 4px; }
+.shell-link .shell-ic { color: var(--cs-text-3); }
+.shell-stat { font-size: 11px; }
+.pn-hint { color: var(--cs-text-3); }
+.pn-hint:hover { color: var(--ph-ivory); }
+/* Quadro: com muitos cartões a prancha recua — um leve desfoque e menos presença */
+.shell-backdrop::before { transition: filter var(--cs-dur-slow) var(--cs-ease), opacity var(--cs-dur-slow) var(--cs-ease); }
+.shell[data-page="board"] .shell-backdrop::before { filter: blur(3px); opacity: .14; }
+
 /* Primeiros passos: etapas em numerais romanos, sem pílulas */
 .ob-dots { gap: 18px; padding: 2px 2px 0; border-bottom: 1px solid var(--ph-rule); }
 .ob-dot { height: 32px; padding: 0 2px; border-radius: 0; font-family: var(--ph-display); font-size: 12.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--cs-text-3); box-shadow: inset 0 -1px 0 transparent; }
@@ -2754,3 +2771,7 @@ html[data-ph-theme="nyx"] .ob-banner::before { display: none; }
 
 /* Títulos dos painéis legados do editor, no mesmo registro dos painéis React */
 .lib-head b { font-family: var(--ph-display); font-size: 15.5px; font-weight: 400; letter-spacing: .01em; color: var(--ph-ivory); }
+
+/* Editor: rótulos da barra de abas e contadores legíveis (texto neutro, sem tinta) */
+.lib-tab { font-size: 10px; color: var(--cs-text-2); }
+.lib-tab svg { opacity: .9; }
