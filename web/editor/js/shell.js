@@ -886,6 +886,7 @@ function buildShell(openEditor) {
     if (!builders[id]) id = 'projects';
     const changed = current !== id;
     current = id;
+    el.dataset.page = id; // a moldura ajusta a prancha ao fundo por página (no Quadro ela recua)
     for (const p of PAGES) { links[p.id].classList.toggle('on', p.id === id); links[p.id].setAttribute('aria-current', p.id === id ? 'page' : 'false'); }
     if (!pages[id]) pages[id] = builders[id]();
     if (changed) { put(main, pages[id].el); main.scrollTop = 0; }

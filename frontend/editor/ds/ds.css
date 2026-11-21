@@ -583,7 +583,7 @@
    preview e timeline continuam em Inter/mono e sem arte. */
 .cs-topbar__title { font-family: var(--ph-display); font-size: 17px; font-weight: 400; letter-spacing: .01em; color: var(--ph-ivory); }
 .cs-panel-head h2, .cs-inspector__head b, .cs-tx__head b, .cs-activity__head b, .cs-modal__title { font-family: var(--ph-display); font-size: 15.5px; font-weight: 400; letter-spacing: .01em; color: var(--ph-ivory); }
-.cs-panel-head__count { font-family: var(--cs-mono); font-size: var(--cs-fs-2xs); }
+.cs-panel-head__count { font-family: var(--cs-mono); font-size: var(--cs-fs-xs); color: var(--cs-text-2); }
 .cs-topbar__mark { box-shadow: var(--cs-shadow-accent), 0 0 14px -2px rgba(238, 184, 121, .45); }
 html[data-ph-theme="nyx"] .cs-topbar__mark { box-shadow: var(--cs-shadow-accent); }
 /* Camadas flutuantes React na mesma noite das legadas (tokens redefinidos em editor.css › Superfícies da noite) */
