@@ -210,7 +210,9 @@ function getDocument(projectId, opts = {}) {
           srcStart: r3(sA),
           srcEnd: r3(sB),
           acousticSilenceRatio: ratio,
-          acousticSilent: ratio === null ? true : ratio >= 0.8
+          acousticSilent: ratio === null ? true : ratio >= 0.8,
+          // ≥ 1 s entre palavras com som medido em boa parte: provável fala que a transcrição perdeu
+          possibleSpeech: ratio !== null && ratio < 0.6 && dur >= 1 ? true : undefined
         });
       };
       if (blockWords[0].start - clip.start >= minPause) {
@@ -289,6 +291,12 @@ function getDocument(projectId, opts = {}) {
     ...c.overdub
   }));
 
+  // fala sem transcrição: nunca é pausa nem disfluência; candidatos que a atravessam viram "manter"
+  const untranscribed = pauses.filter(p => p.possibleSpeech).map(p => ({ clipId: p.clipId, ownerClipId: p.ownerClipId, mediaName: p.mediaName, start: p.start, end: p.end, duration: p.duration, srcStart: p.srcStart, srcEnd: p.srcEnd, soundShare: r3(1 - p.acousticSilenceRatio), note: 'Som entre palavras transcritas: provável fala perdida pela transcrição (retomada, repetição). Ouça antes de cortar; não é pausa.' }));
+  for (const c of candidates) {
+    const hit = untranscribed.find(u => u.ownerClipId === c.ownerClipId && Math.min(u.end, c.end) - Math.max(u.start, c.start) > 0.5);
+    if (hit) { c.recommend = 'keep'; c.phraseSafe = false; c.note = `atravessa ${hit.start.toFixed(2)}–${hit.end.toFixed(2)} s com som fora da transcrição: cortar apagaria fala não transcrita`; }
+  }
   const recommendedCount = candidates.filter(c => c.recommend === 'cut' && c.phraseSafe).length;
   const totalPauseSavings = r3(pauses
     .filter(p => p.acousticSilent)
@@ -313,6 +321,7 @@ function getDocument(projectId, opts = {}) {
     blocks,
     pauses,
     candidates,
+    untranscribed,
     overdubs
   };
 }
@@ -359,6 +368,8 @@ function compileCuts(timeline, doc, rawRanges, { ripple = true, snapToSilence = 
     return owner;
   });
   const uniqueOwners = [...new Map(speechOwners.map(c => [c.id, c])).values()].sort((a, b) => a.start - b.start);
+  const quiet = acousticQuiet(timeline, doc.projectId);
+  const adjustments = [];
 
   for (const r of rawRanges) {
     const reqStart = Number(r.start), reqEnd = Number(r.end);
@@ -374,21 +385,26 @@ function compileCuts(timeline, doc, rawRanges, { ripple = true, snapToSilence = 
       let b = Math.min(owner.start + owner.duration, reqEnd);
       if (b - a < minCut) continue;
 
-      // Ajuste seguro ao meio do silêncio entre palavras vizinhas (sem invadir palavras preservadas)
+      // Ajuste seguro ao meio do silêncio entre palavras vizinhas (sem invadir palavras preservadas).
+      // O intervalo entre palavras TRANSCRITAS não é silêncio por definição: a transcrição pode ter perdido
+      // fala (retomada, frase repetida). A borda só avança pelo trecho que o áudio medido confirma silencioso.
+      const reqA = a, reqB = b;
       if (snapToSilence && r.snap !== false) {
         const ws = wordsByOwner.get(owner.id) || [];
         const beforeW = ws.filter(w => w.end <= a + 0.015 && w.start < a - 0.005).pop();
         const afterW = ws.find(w => w.start >= b - 0.015 && w.end > b + 0.005);
         if (beforeW && a > beforeW.end) {
           const gap = a - beforeW.end;
-          a = beforeW.end + Math.min(0.06, gap / 2);
+          const target = beforeW.end + Math.min(0.06, gap / 2);
+          a = Math.min(a, Math.max(target, quiet.reach(owner.id, a, target)));
         } else if (beforeW && a < beforeW.end && a > beforeW.start) {
           // nunca cortar no meio da palavra anterior
           a = Math.min(b - minCut, beforeW.end + 0.01);
         }
         if (afterW && b < afterW.start) {
           const gap = afterW.start - b;
-          b = afterW.start - Math.min(0.06, gap / 2);
+          const target = afterW.start - Math.min(0.06, gap / 2);
+          b = Math.max(b, Math.min(target, quiet.reach(owner.id, b, target)));
         } else if (afterW && b > afterW.start && b < afterW.end) {
           b = Math.max(a + minCut, afterW.start - 0.01);
         }
@@ -405,6 +421,9 @@ function compileCuts(timeline, doc, rawRanges, { ripple = true, snapToSilence = 
       const arr = perClip.get(owner.id) || [];
       arr.push({ start: a, end: b, owner });
       perClip.set(owner.id, arr);
+      // o que o ajuste mudou em relação ao pedido fica visível (nunca um corte maior em silêncio)
+      const grew = r3((reqA - a) + (b - reqB));
+      if (Math.abs(grew) >= 0.3) adjustments.push({ clipId: owner.id, requested: [r3(reqA), r3(reqB)], applied: [r3(a), r3(b)], grewSeconds: grew });
     }
   }
 
@@ -513,7 +532,56 @@ function compileCuts(timeline, doc, rawRanges, { ripple = true, snapToSilence = 
     }
   }
 
-  return { ops, cuts, removedSeconds: r3(cuts.reduce((s, x) => s + x.duration, 0)) };
+  return { ops, cuts, removedSeconds: r3(cuts.reduce((s, x) => s + x.duration, 0)), adjustments };
+}
+
+/**
+ * Silêncio medido (índice de silêncios da mídia) projetado na timeline, por clipe dono de fala.
+ * reach(owner, from, target): até onde dá para andar de `from` em direção a `target` só por áudio
+ * silencioso. Sem índice de silêncios para o trecho, mantém o comportamento antigo (chega ao alvo).
+ */
+const REACH_GUARD = 0.1; // s de silêncio preservados antes do som medido quando o ajuste ao silêncio estende um corte
+function acousticQuiet(timeline, projectId) {
+  const clips = audibleSpeechClips(timeline, projectId);
+  const recs = new Map();
+  const recOf = name => { if (!recs.has(name)) { let r = null; try { r = mi.loadRecord(projectId, name); } catch {} recs.set(name, r); } return recs.get(name); };
+  // true = silencioso, false = som, null = sem dado
+  const at = (ownerId, t) => {
+    const c = clips.find(x => (x.linkedTo || x.id) === ownerId && t >= x.start - 1e-6 && t < x.start + x.duration - 1e-6);
+    if (!c) return true; // fora de qualquer clipe de fala: nada audível desta voz
+    const rec = recOf(c.mediaName);
+    const sil = Array.isArray(rec?.audio?.silences) ? rec.audio.silences : (Array.isArray(rec?.silences) ? rec.silences : null);
+    if (!sil) return null;
+    const src = compositor.sourceTime(c, t - c.start);
+    return sil.some(s => src >= (Number(s.start) || 0) - 0.02 && src <= (Number(s.end) || 0) + 0.02);
+  };
+  return {
+    at,
+    /** Som de qualquer voz audível em t (false = som medido; true = silêncio ou nada; null = sem dado). */
+    anyAt(t) {
+      let unknown = false;
+      for (const c of clips) {
+        if (t < c.start - 1e-6 || t >= c.start + c.duration - 1e-6) continue;
+        const v = at(c.linkedTo || c.id, t);
+        if (v === false) return false;
+        if (v === null) unknown = true;
+      }
+      return unknown ? null : true;
+    },
+    reach(ownerId, from, target) {
+      const dir = target >= from ? 1 : -1;
+      let t = from;
+      while (dir * (target - t) > 1e-6) {
+        const next = dir > 0 ? Math.min(target, t + 0.04) : Math.max(target, t - 0.04);
+        // para antes da primeira amostra com som, com folga: o detector de silêncio marca o som quando ele já passou do
+        // limiar (−30 dB); o ataque da sílaba começa ~50–80 ms antes (medido na retomada da prova C: −45 dB em 62,91 s,
+        // limiar em 62,96 s). Nunca recua além do ponto pedido.
+        if (at(ownerId, next) === false) return r3(dir > 0 ? Math.max(from, t - REACH_GUARD) : Math.min(from, t + REACH_GUARD));
+        t = next;
+      }
+      return target;
+    }
+  };
 }
 
 /** Recorta palavras ou intervalos da transcrição editada. */
@@ -576,7 +644,7 @@ function cutRanges(projectId, opts = {}) {
   }
 
   if (opts.dryRun) {
-    return { ok: true, applied: false, dryRun: true, cutCount: compiled.cuts.length, removedSeconds: compiled.removedSeconds, cuts: compiled.cuts, operationCount: compiled.ops.length, revision: tl.revision };
+    return { ok: true, applied: false, dryRun: true, cutCount: compiled.cuts.length, removedSeconds: compiled.removedSeconds, cuts: compiled.cuts, operationCount: compiled.ops.length, revision: tl.revision, ...adjustNote(compiled.adjustments) };
   }
 
   const label = opts.summary || (compiled.cuts.length === 1 ? `Corte por texto (${compiled.removedSeconds}s)` : `Corte por texto (${compiled.cuts.length} trechos, −${compiled.removedSeconds}s)`);
@@ -597,8 +665,16 @@ function cutRanges(projectId, opts = {}) {
     cuts: compiled.cuts,
     previousRevision: applied.previousRevision,
     revision: applied.revision,
-    duration: r3(applied.timeline.duration)
+    duration: r3(applied.timeline.duration),
+    ...adjustNote(compiled.adjustments)
   };
+}
+
+/** Bordas que o ajuste ao silêncio moveu (≥ 0,3 s) — o agente confere antes de seguir. */
+function adjustNote(adjustments = []) {
+  if (!adjustments.length) return {};
+  const grew = adjustments.filter(a => a.grewSeconds > 0);
+  return { adjustments, warnings: grew.length ? [`O ajuste ao silêncio aumentou ${grew.length} corte(s) em ${r3(grew.reduce((s, a) => s + a.grewSeconds, 0))} s além do pedido (só por áudio silencioso medido). Confira com dryRun ou use snapToSilence:false.`] : [] };
 }
 
 /** Remove ou encurta pausas longas na timeline editada. */
@@ -638,14 +714,14 @@ function removePauses(projectId, opts = {}) {
 /** Remove candidatos de disfluência/retomada diretamente na timeline editada. */
 function removeCandidates(projectId, opts = {}) {
   const mode = opts.mode || 'recommended';
-  const doc = getDocument(projectId, { includePauses: false, includeCandidates: true, minConfidence: opts.minConfidence || 'low' });
+  const doc = getDocument(projectId, { includePauses: true, includeCandidates: true, minConfidence: opts.minConfidence || 'low' }); // pausas: a fala sem transcrição protege candidatos
   const explicitIds = Array.isArray(opts.ids) && opts.ids.length ? new Set(opts.ids) : null;
   const allowedTypes = Array.isArray(opts.types) && opts.types.length ? new Set(opts.types) : null;
 
   const picked = doc.candidates.filter(c => {
     if (explicitIds) return explicitIds.has(c.id) || explicitIds.has(c.rawId);
     if (allowedTypes && !allowedTypes.has(c.type)) return false;
-    if (mode === 'all') return true;
+    if (mode === 'all') return !/fora da transcrição/.test(c.note || '');
     if (mode === 'high') return c.confidence === 'high' && c.phraseSafe;
     return c.recommend === 'cut' && c.phraseSafe;
   });
@@ -776,6 +852,7 @@ module.exports = {
     removeCandidates,
     highlightKeyword,
     audibleSpeechClips,
+    acousticQuiet,
     resolveQuoteInDoc,
     tokenOf
   }

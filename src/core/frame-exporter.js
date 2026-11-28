@@ -265,7 +265,7 @@ class FrameSource {
   regionSpec(clip, base) {
     const tl = this.timeline;
     const tr = clip.transform || {};
-    if (clip.subject || clip.chromaKey?.enabled || tr.fit === 'fill' || clip.compositionId) return null;
+    if (clip.subject || clip.chromaKey?.enabled || tr.fit === 'fill' || clip.compositionId || clip.sceneMedia) return null;
     // a janela sai em RGB sem alfa: mídia que pode ter transparência fica no caminho antigo (que preserva o alfa)
     if (ALPHA_FILE_RE.test(path.basename(this.resolve(clip.mediaName) || ''))) return null;
     // o recorte de sujeito desenha a mídia-fonte inteira com o mesmo mapeamento da máscara
@@ -1022,14 +1022,15 @@ async function exportSequential(projectId, timeline, outPath, job) {
   return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: video.encoder, seconds: (Date.now() - started) / 1000, phaseMs: roundPhases(res.phases), decoders: res.decoders, workers: 1 };
 }
 
-const mediaNamesOf = timeline => [...new Set((timeline.clips || []).map(c => c.mediaName).filter(Boolean))];
+// inclui a mídia dos nós de imagem/vídeo das cenas motion (clip.graph)
+const clipMediaNames = c => [c.mediaName, ...(c.type === 'motion' && Array.isArray(c.graph?.nodes) ? c.graph.nodes.map(n => (n.type === 'image' || n.type === 'video') && n.mediaName) : [])].filter(Boolean);
+const mediaNamesOf = timeline => [...new Set((timeline.clips || []).flatMap(clipMediaNames))];
 
 /** Caminhos e tamanhos das mídias da timeline, resolvidos aqui: o processo de cada trecho não abre o banco. */
 function mediaTable(projectId, timeline) {
   const out = {};
-  for (const clip of timeline.clips || []) {
-    const name = clip.mediaName;
-    if (!name || out[name]) continue;
+  for (const name of mediaNamesOf(timeline)) {
+    if (out[name]) continue;
     let file = null, info = null;
     try { file = mediaService.resolveMediaFile(projectId, name); } catch {}
     try { info = mediaService.lookupMediaSync(projectId, name); } catch {}

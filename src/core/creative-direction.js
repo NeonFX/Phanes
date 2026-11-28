@@ -377,6 +377,8 @@ class CreativeDirection {
     const req = {
       id: uid('dreq'), start: r3(start), end: r3(end), instruction: instruction.slice(0, 2000), intent: str(input.intent, 40) || null,
       preserve: input.preserve === true, status: 'open', from: actor.agent ? 'agent' : 'user', by: actor.clientName, at: new Date().toISOString(), revision: tl.revision,
+      // local = o agente só mexe no trecho enquanto o pedido estiver aberto (refinement.agentScopes)
+      scope: ['local', 'global'].includes(input.scope) ? input.scope : undefined, locator: input.locator && typeof input.locator === 'object' ? clone(input.locator) : undefined,
       context: this.requestContext(pid, tl, start, end, ws),
       takes: [], responses: [], revisions: []
     };
@@ -409,6 +411,13 @@ class CreativeDirection {
       previousRequests: this.requests(pid).requests.filter(r => r.end > start && r.start < end).slice(-5).map(r => ({ id: r.id, instruction: r.instruction, status: r.status }))
     };
   }
+  /** Campos derivados gravados depois da criação (ex.: observação do "antes" renderizada em segundo plano). */
+  patchRequest(pid, requestId, patch) {
+    const data = this.requests(pid), r = data.requests.find(x => x.id === requestId); if (!r) return null;
+    for (const k of ['baselineObservationId', 'baselineObservedRange']) if (patch[k] !== undefined) r[k] = patch[k];
+    atomicWriteJsonSync(requestsFile(pid), data);
+    return r;
+  }
   updateRequest(pid, input, actor) {
     const data = this.requests(pid), r = data.requests.find(x => x.id === input.requestId); if (!r) fail('REQUEST_NOT_FOUND', 'Pedido não encontrado');
     const allowedAgent = ['in-progress', 'proposed', 'needs-user'], allowedUser = ['accepted', 'rejected', 'cancelled', 'open', 'revise'];
@@ -422,8 +431,16 @@ class CreativeDirection {
         r.revisions = [...(r.revisions || []), { at: new Date().toISOString(), instruction: text.slice(0, 2000), afterTakes: [...r.takes] }];
         r.status = 'open';
       } else if (input.status === 'rejected') {
-        // rejeitar devolve o trecho ao estado de antes do pedido (transação canônica, desfazível)
-        if (r.baselineTakeId && input.restore !== false) restored = this.restoreTake(pid, { takeId: r.baselineTakeId }, actor);
+        // rejeitar devolve o trecho ao estado de antes do pedido (transação canônica, desfazível). Pedido com
+        // escopo e sem edição manual no meio: volta à revisão exata (o ripple depois do trecho também volta).
+        if (input.restore !== false) {
+          const manual = r.scope ? timelineEngine.getHistory(pid).filter(h => Date.parse(h.savedAt || 0) > Date.parse(r.at) && /desktop-user|web-ui|user/i.test(h.updatedBy || '')) : [];
+          const cur = timelineEngine.getTimeline(pid);
+          if (r.scope && !manual.length && cur.revision !== r.revision) {
+            try { const rr = timelineEngine.restoreRevision(pid, r.revision, { client: actor.clientName, transport: actor.transport }); restored = { ok: true, revision: rr.revision, previousRevision: rr.previousRevision, rollbackTo: r.revision }; } catch (e) { r.rollbackError = e.message; }
+          }
+          if (!restored && r.baselineTakeId) restored = this.restoreTake(pid, { takeId: r.baselineTakeId }, actor);
+        }
         r.status = 'rejected';
       } else if (input.status === 'accepted') {
         const chosen = input.chosenTakeId || r.chosenTakeId;

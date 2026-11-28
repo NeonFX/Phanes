@@ -74,18 +74,32 @@ function execute(timeline, op, actor) {
  * Compara a timeline-base com a de trabalho. Para agentes, recusa qualquer mudança dentro de um
  * trecho protegido; um deslocamento uniforme (ripple) move o trecho junto.
  */
+/** Trechos fora de um pedido de ajuste LOCAL aberto (refinamento): travados para o agente. */
+function scopeRanges(timeline) {
+  if (!timeline?.projectId) return [];
+  try { return require('./refinement').refinement.agentScopes(timeline.projectId, timeline.duration); } catch { return []; }
+}
+/** Há algo a impor nesta timeline para este ator? (evita clonar a timeline à toa) */
+function needsEnforcement(timeline, actor) {
+  return Boolean((timeline.protectedRanges || []).length || (actor?.agent && scopeRanges(timeline).length));
+}
+/** Clipe inteiro dentro do trecho (escopo de pedido: clipes na borda podem ser ajustados). */
+function inside(clip, range) { return clip.start >= range.start - EPS && clip.start + clip.duration <= range.end + EPS; }
+
 function enforce(baseline, working, actor) {
   const ranges = baseline.protectedRanges || [];
-  if (!ranges.length) return;
   const agent = Boolean(actor?.agent);
+  const scoped = agent ? scopeRanges(baseline) : [];
+  if (!ranges.length && !scoped.length) return;
   // Proteções não podem ser alteradas por fora das operações próprias (ex.: restore de snapshot).
   if (agent && JSON.stringify((working.protectedRanges || []).map(({ id, start, end, trackIds }) => ({ id, trackIds }))) !== JSON.stringify(ranges.map(({ id, start, end, trackIds }) => ({ id, trackIds })))) fail('Agentes não podem criar nem remover trechos protegidos.');
   if (!agent) return;
   const now = Date.now();
   const after = new Map(working.clips.map(c => [c.id, c]));
-  for (const range of ranges) {
+  for (const range of [...ranges, ...scoped]) {
     if (range.grant && Date.parse(range.grant.until) > now) continue;
-    const before = baseline.clips.filter(c => overlaps(c, range));
+    const hit = range.virtual ? inside : overlaps;
+    const before = baseline.clips.filter(c => hit(c, range));
     const ids = new Set(before.map(c => c.id));
     let delta = null;
     const problems = [];
@@ -98,13 +112,16 @@ function enforce(baseline, working, actor) {
     }
     delta = delta || 0;
     const moved = { ...range, start: range.start + delta, end: range.end + delta };
-    for (const c of working.clips) if (!ids.has(c.id) && overlaps(c, moved)) {
+    for (const c of working.clips) if (!ids.has(c.id) && hit(c, moved)) {
       const old = baseline.clips.find(o => o.id === c.id);
       problems.push(old ? `levaria ${c.id} para dentro do trecho` : `inseriria ${c.id} dentro do trecho`);
     }
-    const mb = (baseline.markers || []).filter(m => markerIn(m, range)).map(m => JSON.stringify({ ...m, time: undefined, t: undefined }));
-    const ma = (working.markers || []).filter(m => markerIn(m, moved)).map(m => JSON.stringify({ ...m, time: undefined, t: undefined }));
-    if (JSON.stringify(mb.sort()) !== JSON.stringify(ma.sort())) problems.push('alteraria marcadores');
+    if (!range.virtual) {
+      const mb = (baseline.markers || []).filter(m => markerIn(m, range)).map(m => JSON.stringify({ ...m, time: undefined, t: undefined }));
+      const ma = (working.markers || []).filter(m => markerIn(m, moved)).map(m => JSON.stringify({ ...m, time: undefined, t: undefined }));
+      if (JSON.stringify(mb.sort()) !== JSON.stringify(ma.sort())) problems.push('alteraria marcadores');
+    }
+    if (problems.length && range.virtual) fail(`Pedido de ajuste local aberto: a operação ${problems.slice(0, 4).join('; ')} fora do trecho pedido (${range.note}). Mude só dentro do trecho do pedido (o que vem depois pode deslocar inteiro), ou marque o pedido como needs-user para pedir escopo maior.`, { code: 'OUT_OF_REQUEST_SCOPE', rangeId: range.id, range: { start: range.start, end: range.end } });
     if (problems.length) fail(`Trecho protegido ${range.id} (${range.start.toFixed(2)}–${range.end.toFixed(2)} s${range.note ? `: ${range.note}` : ''}) — a operação ${problems.slice(0, 4).join('; ')}. Ajuste o escopo para fora do trecho ou peça liberação ao usuário.`, { rangeId: range.id, range: { start: range.start, end: range.end } });
     if (Math.abs(delta) > EPS) {
       const target = working.protectedRanges?.find(r => r.id === range.id);
@@ -120,4 +137,4 @@ function active(timeline, at = Date.now()) {
 function conflicts(timeline, start, end, trackIds) {
   return active(timeline).filter(r => !r.granted && r.start < end && r.end > start && (!trackIds || !r.trackIds || r.trackIds.some(t => trackIds.includes(t))));
 }
-module.exports = { execute, enforce, active, conflicts, overlaps };
+module.exports = { execute, enforce, active, conflicts, overlaps, needsEnforcement, scopeRanges };

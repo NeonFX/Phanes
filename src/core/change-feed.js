@@ -28,7 +28,8 @@ const watchers = new Map(); // projectId → { refs, handles, timers }
 
 function publish(projectId, kind, data = {}) {
   if (!projectId) return null;
-  const evt = { seq: ++seq, bootId, projectId, kind, at: Date.now(), ...data };
+  // `channel` é o nome do evento SSE; `kind` pode ser sobrescrito por um subtipo (ex.: creative/production)
+  const evt = { seq: ++seq, bootId, projectId, kind, at: Date.now(), ...data, channel: kind };
   bus.emit('change', evt);
   return evt;
 }
@@ -85,6 +86,10 @@ function startWatching(projectId) {
   watch(paths.raw, null, mediaChanged);
   watch(paths.analysis, n => n === 'media-index.json', mediaChanged);
   watch(paths.compositions, n => n === 'compositions-index.json', () => debounce('creative', 200, () => publish(projectId, 'creative')));
+  // produção e pedidos de ajuste gravados pelo MCP stdio (outro processo): a aba Agente → Produção se atualiza sozinha
+  const sub = name => { const d = path.join(paths.analysis, name); try { fs.mkdirSync(d, { recursive: true }); } catch {} return d; };
+  watch(sub('production-runs'), n => /^prod-[\w-]+\.json$/.test(n) && !n.endsWith('.meter.json'), () => debounce('production', 250, () => publish(projectId, 'creative', { kind: 'production' })));
+  watch(sub('direction'), n => n === 'requests.json', () => debounce('direction-request', 250, () => publish(projectId, 'creative', { kind: 'direction-request' })));
   return entry;
 }
 

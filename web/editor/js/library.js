@@ -13,6 +13,7 @@ import { directionTab } from './direction.js';
 import { voicesTab } from './voices.js';
 import { scriptTab } from './script-tab.js';
 import { hasIsland, islandHost } from './islands.js';
+import { scenesGallery } from './motion-studio.js';
 
 const TABS = [
   ['media', 'media', 'Mídia'], ['script', 'doc', 'Roteiro'], ['transcript', 'transcript', 'Transcrição'], ['audio', 'audio', 'Áudio'], ['voices', 'mic', 'Vozes IA'], ['text', 'text', 'Texto'],
@@ -552,8 +553,10 @@ function motionTab() {
     h('button', { class: 'btn primary block', disabled: motionDraft.busy, onclick: createAndAttach }, motionDraft.busy ? 'Criando composição…' : 'Criar composição'));
   return h('div', { class: 'pn' },
     h('div', { class: 'pn-head' }, h('b', {}, 'Motion'),
-      hint('Animações 2D e 3D a partir de um modelo: escolha o modelo, preencha os textos e crie. Para renderizar, revisar e inserir, abra Creative → Projeto.'),
+      hint('Cenas editáveis: clique para inserir no playhead (ou arraste para a timeline) e edite cada camada no preview e no Inspetor. Composições renderizadas: escolha o modelo, preencha os textos e crie; renderize e revise em Creative → Projeto.'),
       h('button', { class: 'btn sm icon', title: 'Atualizar lista', 'aria-label': 'Atualizar lista', html: icon('refresh', 14), onclick: refreshCompositions })),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Cenas editáveis'), scenesGallery({ setDragItem })),
+    h('div', { class: 'pn-title' }, 'Composições renderizadas'),
     h('div', { class: 'tile-grid', style: `--gl-accent:${accent}` }, MOTION_TEMPLATES.map(t =>
       tile({ stage: h('span', { html: glyph(t.glyph), style: { display: 'contents' } }), name: t.name, meta: `${t.category.split(' · ')[0]} · ${t.defaultDuration} s`, badge: 'none', on: motionDraft.template === t.id, title: t.name,
         onclick: () => { motionDraft.template = t.id; motionDraft.duration = t.defaultDuration; render(); } }))),

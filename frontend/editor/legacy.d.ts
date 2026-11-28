@@ -8,7 +8,7 @@ declare module 'legacy:store' {
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
     | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
-    | 'clean-audio' | 'audio-bypass' | 'stabilize';
+    | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node';
 
   export interface MediaItem {
     id?: string;
@@ -85,6 +85,7 @@ declare module 'legacy:store' {
     activeKf: { clipId: string; prop: string; t: number } | null;
     lastCopyKind: string;
     voiceBypassClips?: Set<string>;
+    motionNode?: { clipId: string; id: string } | null;
     desktop: { isTauri: boolean; [k: string]: unknown };
   }
   export const sync: { status: 'live' | 'connecting' | 'degraded' | 'offline' };
@@ -187,6 +188,34 @@ declare module 'legacy:player' {
   export function getColorCompare(): { clipId: string | null; mode: 'off' | 'bypass' | 'split'; splitX: number };
   export function samplePreviewCanvas(maxW?: number): ImageData | null;
   export function getPreviewQualityInfo(): { interactive: boolean; reduced: boolean };
+}
+
+declare module 'legacy:motion-studio' {
+  import type { Clip } from 'legacy:store';
+  export type MotionNode = { id: string; type: string; name?: string; parent?: string | null; visible?: boolean; locked?: boolean; text?: string; keyframes?: Record<string, Array<{ t: number; v: number | string; e?: string }>>; [k: string]: any };
+  export type WorldBox = { id: string; type: string; name?: string; parent: string | null; level: number; corners: number[][]; bbox: { x: number; y: number; w: number; h: number }; alpha: number; depth: number; pivot: number[]; screenSize?: number; text?: string };
+  export function available(): boolean;
+  export function isMotion(clip: Clip | null | undefined): boolean;
+  export function localT(clip: Clip): number;
+  export function nodeById(clip: Clip, id: string): MotionNode | null;
+  export function evaluate(clip: Clip): { items: Array<{ node: MotionNode; P: Record<string, any>; alpha: number; level: number; parent: string | null }>; byId: Map<string, { node: MotionNode; P: Record<string, any> }> };
+  export function boxesOf(clip: Clip): WorldBox[];
+  export function activeNode(clip: Clip | null): string | null;
+  export function selectNode(clipId: string | null, id: string | null): void;
+  export function nodeValue(clip: Clip, id: string, prop: string): any;
+  export function hasNodeKeys(clip: Clip, id: string, prop: string): boolean;
+  export function nodeKeyAt(clip: Clip, id: string, prop: string): number;
+  export function setNodeLive(clip: Clip, id: string, prop: string, v: any): void;
+  export function sendNode(clip: Clip, id: string, props: string[], summary: string, final?: boolean): void;
+  export function toggleNodeKey(clip: Clip, id: string, prop: string): Promise<unknown> | undefined;
+  export function setKeys(clip: Clip, id: string, prop: string, keys: Array<{ t: number; v: number | string; e?: string }>, summary?: string): Promise<unknown>;
+  export function liveKeys(clip: Clip, id: string, prop: string, keys: Array<{ t: number; v: number | string; e?: string }>): void;
+  export function edit(clip: Clip, ops: Array<Record<string, unknown>>, summary: string): Promise<unknown>;
+  export function sampleProp(clip: Clip, id: string, prop: string, n?: number): Array<[number, number]>;
+  export function setParams(clip: Clip, set: Record<string, unknown>, summary?: string, final?: boolean): void;
+  export function catalog(): Array<{ id: string; label: string; category: string; duration: number; description: string; variants?: string[] }>;
+  export function drawComponentPreview(canvas: HTMLCanvasElement, compId: string, t?: number): void;
+  export function insertComponent(compId: string, at?: { start?: number; trackId?: string }): Promise<void>;
 }
 
 declare module 'legacy:clean-audio' {

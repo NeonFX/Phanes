@@ -279,7 +279,7 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .playhead::before { content: ""; position: absolute; top: 0; left: -5px; width: 11px; height: 12px; background: #fff; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); }
 .snapline { position: absolute; top: 24px; bottom: 0; width: 1px; background: #ff4fd8; z-index: 5; pointer-events: none; }
 .marquee { position: absolute; border: 1px solid var(--accent); background: #eeb87922; z-index: 5; pointer-events: none; }
-.ghost:not(.btn) { position: absolute; top: 3px; bottom: 3px; border-radius: 5px; background: #ffffff33; border: 1px dashed #fff; pointer-events: none; z-index: 4; }
+.tl-ghost { position: absolute; top: 3px; bottom: 3px; border-radius: 5px; background: #ffffff33; border: 1px dashed #fff; pointer-events: none; z-index: 4; }
 .tl-empty { position: absolute; left: 0; right: 0; top: 60px; text-align: center; color: var(--faint); pointer-events: none; }
 
 /* Menus, modais, toasts */
@@ -1760,6 +1760,14 @@ details.pn-help > div { margin-top: 4px; padding-left: 13px; }
 .ob-mark.warn { background: var(--cs-warn-subtle); color: var(--cs-warn); }
 .ob-hero > b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
 .ob-hero > span { max-width: 380px; color: var(--cs-text-2); font-size: 12.5px; line-height: 1.5; }
+.ob-journey { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ob-journey li { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid var(--cs-hairline-strong); border-radius: 4px; min-width: 0; }
+.ob-journey i { font-style: normal; font-size: 11px; color: var(--cs-accent); letter-spacing: .1em; }
+.ob-journey b { font-size: 13px; color: var(--cs-text); }
+.ob-journey span { font-size: 11.5px; line-height: 1.45; color: var(--cs-text-2); }
+.ob-ask { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 4px; background: var(--cs-surface-2); font-size: 12.5px; line-height: 1.5; color: var(--cs-text); }
+.ob-note { margin: 0; font-size: 12px; color: var(--cs-text-3); text-align: center; }
+@media (max-width: 520px) { .ob-journey { grid-template-columns: 1fr; } }
 
 /* Quadro (kanban): colunas com rolagem própria; o cartão é arrastado com o ponteiro (web/editor/js/organizer.js) */
 .pg.pg-board { max-width: none; height: 100%; min-height: 0; padding-bottom: 14px; gap: 18px; }
@@ -2562,6 +2570,38 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .prod-rate { display: flex; flex-direction: column; gap: 4px; }
 .prod-star { min-width: 26px; padding: 0 6px; }
 .prod-star.on { background: var(--cs-accent-subtle); color: var(--cs-accent); border-color: var(--cs-accent-border); }
+/* jornada Conceber → Produzir → Refinar */
+.prod-journey { display: flex; flex-direction: column; gap: 6px; }
+.prod-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.prod-step { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: var(--cs-radius); border: 1px solid transparent; min-width: 0; }
+.prod-step-dot { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: var(--cs-fs-xs); color: var(--cs-text-3); border: 1px solid var(--cs-border-strong, var(--cs-border)); font-variant-numeric: tabular-nums; }
+.prod-step-text { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex: 1; min-width: 0; }
+.prod-step-text > .pn-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prod-step-label { font-weight: 600; color: var(--cs-text-2, var(--cs-text)); }
+.prod-step.is-done .prod-step-dot { color: var(--cs-ok); background: var(--cs-ok-subtle); border-color: transparent; }
+.prod-step.is-active, .prod-step.is-ready { background: var(--cs-surface-2); border-color: var(--cs-accent-border); }
+.prod-step.is-active .prod-step-dot { color: var(--cs-accent); background: var(--cs-accent-subtle); border-color: transparent; }
+.prod-step.is-active .prod-step-label, .prod-step.is-ready .prod-step-label { color: var(--cs-text); }
+.prod-step.is-pending { opacity: .72; }
+.prod-now { min-width: 0; }
+.prod-now-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.prod-phase-details > summary { cursor: pointer; }
+.prod-phase-details[open] > summary { margin-bottom: 6px; }
+/* refino em linguagem natural */
+.prod-refine textarea { width: 100%; resize: vertical; }
+.prod-req { gap: 6px; }
+.prod-req .pn-quote { margin: 0; }
+.prod-ab { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 8px; }
+.prod-ab figure { margin: 0; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.prod-ab video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: var(--cs-radius); }
+/* fidelidade ao pedido */
+.prod-fidelity { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--cs-border); }
+.prod-fid-label { flex: none; }
+.prod-fid-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; text-align: right; }
+/* comparação às cegas */
+.prod-blind-grid { display: grid; grid-template-columns: minmax(110px, 1fr) auto auto; gap: 4px 12px; align-items: center; }
+.prod-stars { display: flex; gap: 2px; }
+
 
 /* ══ Identidade Phanes ══
    Phanes ("o que traz à luz"), o primogênito órfico nascido do ovo cósmico. A interface é a noite (Nyx) e o trabalho
@@ -2775,3 +2815,17 @@ html[data-ph-theme="nyx"] .ob-banner::before { display: none; }
 /* Editor: rótulos da barra de abas e contadores legíveis (texto neutro, sem tinta) */
 .lib-tab { font-size: 10px; color: var(--cs-text-2); }
 .lib-tab svg { opacity: .9; }
+
+/* ---------- Motion Studio: nó selecionado no preview e galeria de cenas editáveis ---------- */
+.motion-overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; display: none; }
+.motion-overlay .mn-box { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.motion-overlay .mn-stem { stroke: var(--accent); stroke-width: 1; }
+.motion-overlay .mn-hd { fill: #fff; stroke: var(--accent-2); stroke-width: 1.5; rx: 2; pointer-events: all; cursor: nwse-resize; }
+.motion-overlay .mn-rot { fill: #fff; stroke: var(--accent-2); stroke-width: 1.5; pointer-events: all; cursor: grab; }
+.motion-overlay .mn-pivot { fill: var(--accent); stroke: #0008; stroke-width: 1; }
+.clip.k-motion { background: var(--c-motion, var(--c-graphic)); background-image: repeating-linear-gradient(135deg, transparent 0 9px, rgba(255, 255, 255, .07) 9px 10px); }
+.ms-grid { margin-bottom: 4px; }
+.ms-card .ms-thumb { width: 100%; aspect-ratio: 16 / 9; display: block; }
+.ms-card.ms-empty .ms-plus { aspect-ratio: 16 / 9; display: grid; place-items: center; font-size: 22px; color: var(--muted); background: var(--panel); }
+.ms-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; }
+.ms-grid .gfx-card .nm { padding: 4px 6px 5px; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -15,13 +15,14 @@ import { CameraSection } from './CameraSection';
 import { OpticalFxSection } from './OpticalFxSection';
 import { ProjectPanel } from './ProjectPanel';
 import { TreatmentSection } from './TreatmentSection';
+import { MotionSceneSection } from './MotionSceneSection';
 import { MotionSection, LookSection, StabilizeSection } from './ProSections';
 import {
   KIND_LABEL, TransformSection, CropSection, AudioSection, FadeSection, TransitionSection,
   AnimationSection, MaskSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
 } from './sections';
 
-const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)', adjustment: '#a78bfa' };
+const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)', motion: 'var(--cs-clip-graphic, #ef8f5b)', adjustment: '#a78bfa' };
 
 export function Inspector() {
   const view = useEditorState(['selection', 'timeline', 'project', 'medias'], s => ({
@@ -110,6 +111,16 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <MotionSection {...common} />
     <KeyframesSection {...common} />
     {tracking}
+    <OriginSection clip={clip} kind={kind} />
+  </>;
+  if (kind === 'motion') return <>
+    {depthLayer}
+    <MotionSceneSection key={clip.id} {...common} />
+    <TransformSection {...common} kind={kind} />
+    <OpticalFxSection {...common} />
+    <MotionSection {...common} />
+    <FadeSection {...common} />
+    <KeyframesSection {...common} />
     <OriginSection clip={clip} kind={kind} />
   </>;
   if (kind === 'audio' || kind === 'music') return <>

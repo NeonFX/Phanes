@@ -148,6 +148,15 @@ function speechChecks(pid, start, end) {
   const gaps = [];
   const sorted = [...words].sort((x, y) => x.start - y.start);
   for (let i = 1; i < sorted.length; i++) { const g = sorted[i].start - sorted[i - 1].end; if (g > 1.2) gaps.push({ start: sorted[i - 1].end, end: sorted[i].start, seconds: r3(g) }); }
+  // a transcrição não é a verdade sobre o som: lacuna com voz medida = fala que a transcrição perdeu
+  try {
+    const q = require('./text-editing-service').textEditingService.acousticQuiet(tl, pid);
+    for (const g of gaps) {
+      let loud = 0, known = 0;
+      for (let t = g.start + 0.05; t < g.end - 0.05; t += 0.1) { const v = q.anyAt(t); if (v === null) continue; known++; if (v === false) loud++; }
+      if (known >= 5 && loud / known >= 0.4) { g.untranscribedSpeech = true; g.soundShare = r3(loud / known); }
+    }
+  } catch {}
   return { words, clipped, gaps, offBase };
 }
 
@@ -209,7 +218,7 @@ function audioEvidence(file, outDir, id, offset, edits) {
   for (const s of a.silences || []) if (s.seconds >= 1.2) flags.push({ code: 'AUDIO_SILENCE', kind: 'heuristic', severity: 'info', t: r3(offset + (s.start || 0)), detail: `${s.seconds} s abaixo de −45 dBFS. Silêncio intencional ou buraco na mixagem?` });
   if (edits) {
     const { tl, start, end } = edits, tracks = new Map(tl.tracks.map(t => [t.id, t])), pts = new Set();
-    for (const c of tl.clips) { const tr = tracks.get(c.trackId); if (!tr || tr.muted || c.audio?.muted || c.type === 'graphic' || (tr.type !== 'audio' && !c.mediaName)) continue; for (const e of [c.start, c.start + c.duration]) if (e > start + 0.15 && e < end - 0.15) pts.add(r3(e)); }
+    for (const c of tl.clips) { const tr = tracks.get(c.trackId); if (!tr || tr.muted || c.audio?.muted || (c.type === 'graphic' || c.type === 'motion') || (tr.type !== 'audio' && !c.mediaName)) continue; for (const e of [c.start, c.start + c.duration]) if (e > start + 0.15 && e < end - 0.15) pts.add(r3(e)); }
     for (const e of pts) { const before = at(e - 0.15), after = at(e + 0.1); if (before === undefined || after === undefined) continue; const jump = after - before; if (Math.abs(jump) >= 15 && Math.max(before, after) > -38) flags.push({ code: 'AUDIO_ABRUPT_EDGE', kind: 'heuristic', severity: 'warning', t: e, detail: `Nível muda ${jump > 0 ? '+' : ''}${jump.toFixed(1)} dB em ~0,25 s na borda de clipe em ${e} s (corte sonoro seco?). Fade/J-L ou intencional?` }); }
   }
   let wav = null;
@@ -276,7 +285,9 @@ class PerceptualReview {
     if (input.audio !== false) { try { audio = audioEvidence(keep, dir, id, input.file ? 0 : start, input.file ? null : { tl, start, end }); } catch (e) { audio = { error: String(e.message || e).slice(0, 200) }; } }
     for (const f of audio?.flags || []) flags.push(f);
     for (const o of speech?.offBase || []) flags.push({ code: 'SPEECH_OFF_BASE', kind: 'technical', severity: 'warning', t: o.t, detail: `${o.clipId} (${o.trackId}) toca ${o.words} palavra(s) de fala, mas a fala editável só lê v1/áudio: edição pelo texto, cortes por citação e estas medições não a veem. Fala na v1; camadas visuais acima ou numa faixa de fundo (addTrack fica abaixo).` });
-    for (const g of speech?.gaps || []) flags.push({ code: 'LONG_SPEECH_GAP', kind: 'heuristic', severity: 'info', t: g.start, detail: `${g.seconds} s sem fala entre ${g.start} e ${g.end}.` });
+    for (const g of speech?.gaps || []) flags.push(g.untranscribedSpeech
+      ? { code: 'UNTRANSCRIBED_SPEECH', kind: 'measure', severity: 'info', t: g.start, detail: `${g.seconds} s entre ${g.start} e ${g.end} sem palavras transcritas, mas com voz medida em ${Math.round(g.soundShare * 100)}% do trecho: provável fala que a transcrição perdeu. Ouça o WAV antes de tratar como pausa.` }
+      : { code: 'LONG_SPEECH_GAP', kind: 'heuristic', severity: 'info', t: g.start, detail: `${g.seconds} s sem fala entre ${g.start} e ${g.end}.` });
     const record = {
       id, at: new Date().toISOString(), start: input.file ? 0 : start, end: input.file ? (probeDuration(keep) || 0) : end,
       revision: input.file ? null : tl.revision, label: input.label ? String(input.label).slice(0, 200) : undefined,

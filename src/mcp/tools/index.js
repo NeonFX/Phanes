@@ -43,7 +43,7 @@ function describeResult(result) {
 /** Ponto de entrada das tools MCP: autoriza, executa e registra a operação recebida no projeto. */
 async function executeMcpTool(toolName, args = {}, context = {}) {
   const started = Date.now();
-  const scopeOf = () => { try { return require('./autonomy').autonomyActionScope(toolName, args.action) || require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./finishing').finishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./visual').visualActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read'; } catch { return 'read'; } };
+  const scopeOf = () => { try { return require('./autonomy').autonomyActionScope(toolName, args.action) || require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./finishing').finishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./motion').motionActionScope(toolName, args.action) || require('./visual').visualActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read'; } catch { return 'read'; } };
   const readOnly = !args || typeof args.projectId !== 'string' ? true : scopeOf() === 'read';
   const log = (ok, extra) => {
     if (!args || typeof args.projectId !== 'string') return;
@@ -155,6 +155,9 @@ async function runMcpTool(toolName, args = {}, context = {}) {
 
   const depthTool = await require('./depth').executeDepthTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (depthTool !== undefined) return depthTool;
+
+  const motionTool = await require('./motion').executeMotionTool(toolName, args, { clientName, transport, scopes: context.scopes });
+  if (motionTool !== undefined) return motionTool;
 
   const creative = await require('./creative').executeCreativeTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (creative !== undefined) return creative;

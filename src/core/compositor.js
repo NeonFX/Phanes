@@ -80,6 +80,27 @@
     return graphicsLib;
   }
 
+  // Cenas editáveis (clipes "motion": src/core/motion-graph.js + motion-render.js). Mesmo carregamento dos gráficos.
+  let motionGraphLib = null, motionRenderLib = null;
+  function motionGraph() {
+    if (motionGraphLib) return motionGraphLib;
+    try { if (typeof module === 'object' && module.exports && typeof require === 'function') motionGraphLib = require('./motion-graph'); } catch { /* */ }
+    if (!motionGraphLib && typeof self !== 'undefined' && self.CSMotionGraph) motionGraphLib = self.CSMotionGraph;
+    if (!motionGraphLib && typeof globalThis !== 'undefined' && globalThis.CSMotionGraph) motionGraphLib = globalThis.CSMotionGraph;
+    return motionGraphLib;
+  }
+  function motionRender() {
+    if (motionRenderLib) return motionRenderLib;
+    try { if (typeof module === 'object' && module.exports && typeof require === 'function') motionRenderLib = require('./motion-render'); } catch { /* */ }
+    if (!motionRenderLib && typeof self !== 'undefined' && self.CSMotionRender) motionRenderLib = self.CSMotionRender;
+    if (!motionRenderLib && typeof globalThis !== 'undefined' && globalThis.CSMotionRender) motionRenderLib = globalThis.CSMotionRender;
+    return motionRenderLib;
+  }
+  /** O clipe motion tem nós com profundidade (atrás/na frente do apresentador)? */
+  function motionHasDepth(clip) {
+    return clip.type === 'motion' && Array.isArray(clip.graph?.nodes) && clip.graph.nodes.some(n => n.depth !== undefined || n.keyframes?.depth);
+  }
+
   let colorLib = null;
   function colorPipeline() {
     if (colorLib) return colorLib;
@@ -343,7 +364,9 @@
     if (!subj.length) return layers;
     const deep = [], rest = [];
     for (const l of layers) {
-      if (hasDepth(l.clip)) deep.push({ l, d: prop(l.clip, 'depth', l.localT) });
+      // cena motion com nós de profundidade: vira duas passadas (nós atrás e nós na frente do apresentador)
+      if (!l.tail && motionHasDepth(l.clip)) { deep.push({ l: { ...l, motionPass: 'behind' }, d: -0.5 }); deep.push({ l: { ...l, motionPass: 'front' }, d: 0.5 }); }
+      else if (hasDepth(l.clip)) deep.push({ l, d: prop(l.clip, 'depth', l.localT) });
       else rest.push(l);
     }
     if (!deep.length) return layers;
@@ -393,6 +416,11 @@
     const layers = collectLayers(timeline, t);
     const active = new Set(layers.map(layer => layer.clip.id));
     for (const layer of layers.slice()) {
+      // mídia dos nós de imagem/vídeo das cenas motion (pseudo-clipes estáveis "<clip>::<nó>")
+      if (layer.clip.type === 'motion' && layer.motionPass !== 'front' && motionGraph()) {
+        for (const m of motionGraph().decodeLayers(layer.clip, t)) if (!active.has(m.clip.id)) { layers.push(m); active.add(m.clip.id); }
+        continue;
+      }
       if (!layer.clip.subject) continue;
       const source = subjectSourceLayer(timeline, layer);
       if (source && !active.has(source.clip.id)) { layers.push(source); active.add(source.clip.id); }
@@ -1281,7 +1309,8 @@
     const { W, H, S, ox, oy } = vp;
     const st = evalState(timeline, layer);
     const isText = clip.type === 'text' || clip.type === 'caption';
-    const isGraphic = clip.type === 'graphic';
+    const isMotion = clip.type === 'motion';
+    const isGraphic = clip.type === 'graphic' || isMotion;
 
     let frame = null;
     let textLayout = null;
@@ -1305,7 +1334,7 @@
     const box = { clipId: clip.id, trackId: clip.trackId, cx: W / 2 + st.x + st.dx, cy: H / 2 + st.y + st.dy, w: bw * st.scale * st.sm, h: bh * st.scale * st.sm, rotation: st.rotation, tail: layer.tail, isText, isGraphic };
     if (clip.backdrop) drawBackdrop(ctx, env, vp, clip.backdrop, lt, clip.duration);
     if ((!isText && !isGraphic && !frame) || st.alpha <= 0.001) return box;
-    if (isGraphic && !graphics()) return box;
+    if (isGraphic && !(isMotion ? motionRender() : graphics())) return box;
 
     if (!isText && !isGraphic && clip.chromaKey && clip.chromaKey.enabled && env.createCanvas) {
       frame = applyChromaKey(env, frame, clip.chromaKey);
@@ -1380,9 +1409,27 @@
     const a = layerCorners(ends[0], L.bw, L.bh, vp), b = layerCorners(ends[1], L.bw, L.bh, vp), mid = layerCorners(st, L.bw, L.bh, vp);
     let travel = 0;
     for (let i = 0; i < 4; i++) travel = Math.max(travel, Math.hypot(a[i].x - mid[i].x, a[i].y - mid[i].y) + Math.hypot(b[i].x - mid[i].x, b[i].y - mid[i].y));
-    if (!L.isGraphic && !(L.textLayout && L.textLayout.kinetic) && travel < 0.75) return null;
+    // cena motion: o movimento interno é medido no grafo (cantos de cada nó no obturador), sem renderizar; cena
+    // parada não amostra e a quantidade de amostras acompanha o deslocamento real (cada amostra é um render inteiro)
+    const isMotion = clip.type === 'motion' && clip.graph;
+    if (isMotion) {
+      const G = motionGraph(), W = num(timeline.settings.width, 1920), H = num(timeline.settings.height, 1080);
+      const at = dt => { const m = new Map(); for (const bx of G.worldBoxes(clip.graph, layer.localT + dt, W, H).boxes) m.set(bx.id, bx); return m; };
+      const A = at(-open / 2), B = at(open / 2), M0 = at(0);
+      for (const [id, m] of M0) {
+        const p = A.get(id), q = B.get(id);
+        if (!p || !q || m.alpha < 0.02) continue;
+        for (let i = 0; i < 4; i++) travel = Math.max(travel, (Math.hypot(p.corners[i][0] - m.corners[i][0], p.corners[i][1] - m.corners[i][1]) + Math.hypot(q.corners[i][0] - m.corners[i][0], q.corners[i][1] - m.corners[i][1])) * vp.S);
+      }
+      // animadores de texto movem letras dentro da caixa do nó: janela ativa conta como movimento
+      for (const n of clip.graph.nodes) for (const an of n.animators || []) {
+        const lt = layer.localT - num(n.timeOffset), units = String(n.text || '').length;
+        if (lt >= num(an.at) - 0.02 && lt <= num(an.at) + num(an.duration, 0.5) + num(an.stagger) * units) travel = Math.max(travel, 12 * vp.S);
+      }
+    }
+    if ((!L.isGraphic || isMotion) && !(L.textLayout && L.textLayout.kinetic) && travel < 0.75) return null;
     const cap = Math.max(2, Math.min(mb.samples, num(env.motionBlurSamples, 32) || 32));
-    const n = L.isGraphic || (L.textLayout && L.textLayout.kinetic) ? cap : Math.max(2, Math.min(cap, Math.ceil(travel / 1.5)));
+    const n = (L.isGraphic && !isMotion) || (L.textLayout && L.textLayout.kinetic) ? cap : Math.max(2, Math.min(cap, Math.ceil(travel / 1.5)));
     // amostras mais espaçadas que 2 px deixariam cópias visíveis: um desfoque leve em cada uma fecha o intervalo
     const gap = travel / n, soften = gap > 2 ? (gap * 0.35) / Math.max(1e-6, vp.S) : 0;
     const out = [];
@@ -1495,7 +1542,11 @@
     }
     setLayerTransform(tc);
     tc.filter = filterString(S, st.blur + prop(clip, 'camera.blur', lt), legacy, evaluatedEffects, env);
-    if (isGraphic) {
+    if (clip.type === 'motion') {
+      tc.translate(-W / 2, -H / 2);
+      const r = motionRender().render(tc, clip, lt, { W, H, env, pass: layer.motionPass || 'all', fps: num(timeline.settings?.fps, 30), backdrop: tc !== ctx ? ctx.canvas : null });
+      if (r && r.pending && env.onPending) env.onPending(clip.id);
+    } else if (isGraphic) {
       tc.translate(-W / 2, -H / 2);
       graphics().draw(tc, clip, lt, W, H);
     } else if (isText) {

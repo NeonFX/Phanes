@@ -8,6 +8,7 @@ const TOOL_REQUIRED_SCOPE = {
   ...require('./schemas/creative').CREATIVE_TOOL_SCOPES,
   ...require('./schemas/visual').VISUAL_TOOL_SCOPES,
   ...require('./schemas/depth').DEPTH_TOOL_SCOPES,
+  ...require('./schemas/motion').MOTION_TOOL_SCOPES,
   ...require('./schemas/voice').VOICE_TOOL_SCOPES,
   ...require('./schemas/organizer').ORGANIZER_TOOL_SCOPES,
   ...require('./schemas/publishing').PUBLISHING_TOOL_SCOPES,

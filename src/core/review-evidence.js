@@ -74,7 +74,7 @@ function gather(projectId, opts = {}) {
   const out = { projectId, revision: timeline.revision, duration: r3(total), styleProfile: profile ? { id: profile.id, name: profile.name } : null, planId: plan?.id || null };
 
   // faixa principal: v1; em voice-over (v1 vazio, narração em a1 e imagem por cima) o fio é a narração
-  let main = timeline.clips.filter(c => c.trackId === 'v1' && c.type !== 'graphic').sort((a, b) => a.start - b.start);
+  let main = timeline.clips.filter(c => c.trackId === 'v1' && c.type !== 'graphic' && c.type !== 'motion').sort((a, b) => a.start - b.start);
   if (!main.length) main = timeline.clips.filter(c => c.trackId === 'a1' && c.mediaName).sort((a, b) => a.start - b.start);
   const words = editedWords(timeline);
 
@@ -86,7 +86,7 @@ function gather(projectId, opts = {}) {
       const { semanticTokens } = require('./scene-semantics');
       const mainIds = new Set(main.map(c => c.id));
       const visualTracks = new Set(timeline.tracks.filter(t => t.type === 'video' && !t.hidden).map(t => t.id));
-      const inserts = timeline.clips.filter(c => c.mediaName && !mainIds.has(c.id) && visualTracks.has(c.trackId) && !c.disabled && !c.compositionId && c.type !== 'graphic').sort((a, b) => a.start - b.start).slice(0, 60);
+      const inserts = timeline.clips.filter(c => c.mediaName && !mainIds.has(c.id) && visualTracks.has(c.trackId) && !c.disabled && !c.compositionId && c.type !== 'graphic' && c.type !== 'motion').sort((a, b) => a.start - b.start).slice(0, 60);
       const byMedia = new Map();
       const rows = [];
       for (const c of inserts) {
@@ -168,7 +168,7 @@ function gather(projectId, opts = {}) {
     for (const rpt of repetitions) issue('REPEATED_PHRASE', 'warning', 'editorial', `"${rpt.phrase}" é dito ${rpt.occurrences.length}x no vídeo editado (${rpt.occurrences.map(o => `${o.start}s`).join(', ')}). Confira se é retomada que sobrou.`, { timeRange: { start: rpt.occurrences[1].start, end: rpt.occurrences[1].end } });
 
     // silêncios dentro do vídeo editado (sem fala), descontando o que está coberto por B-roll/gráfico
-    const covered = (a, b) => timeline.clips.some(c => (c.type === 'graphic' || c.trackId === 'v2') && c.start <= a + 0.05 && c.start + c.duration >= b - 0.05);
+    const covered = (a, b) => timeline.clips.some(c => ((c.type === 'graphic' || c.type === 'motion') || c.trackId === 'v2') && c.start <= a + 0.05 && c.start + c.duration >= b - 0.05);
     const deadAir = [];
     const maxPause = Math.max(0.5, (P.pacing?.maxPauseSeconds || 0.4) * 2.5);
     const edges = [0, ...words.flatMap(w => [w.start, w.end]), total];
@@ -197,7 +197,7 @@ function gather(projectId, opts = {}) {
 
     // ritmo dos planos (troca de imagem na faixa principal ou B-roll por cima)
     const changes = new Set([0, total]);
-    for (const c of timeline.clips) if ((c.trackId === 'v1' || c.trackId === 'v2') && c.type !== 'graphic') { changes.add(r2(c.start)); changes.add(r2(c.start + c.duration)); }
+    for (const c of timeline.clips) if ((c.trackId === 'v1' || c.trackId === 'v2') && c.type !== 'graphic' && c.type !== 'motion') { changes.add(r2(c.start)); changes.add(r2(c.start + c.duration)); }
     for (const c of timeline.clips) if (c.cameraMove?.preset === 'punch-in') changes.add(r2(c.start + (c.cameraMove.at || 0)));
     const pts = [...changes].filter(t => t >= 0 && t <= total).sort((a, b) => a - b);
     const shots = [];
@@ -290,7 +290,7 @@ function gather(projectId, opts = {}) {
     const sfxNearCut = sfx.map(s => {
       const peak = (() => { const m = /^lib-(.+?)\.(wav)$/.exec(s.mediaName); return m ? library.peakTime(m[1]) : null; })();
       const at = s.start + (Number.isFinite(peak) ? Math.max(0, peak - (s.inPoint || 0)) : 0);
-      const near = [...timeline.clips.filter(c => c.trackId === 'v1' || c.trackId === 'v2' || c.type === 'graphic').map(c => c.start)].reduce((best, t) => Math.abs(t - at) < Math.abs(best - at) ? t : best, Infinity);
+      const near = [...timeline.clips.filter(c => c.trackId === 'v1' || c.trackId === 'v2' || (c.type === 'graphic' || c.type === 'motion')).map(c => c.start)].reduce((best, t) => Math.abs(t - at) < Math.abs(best - at) ? t : best, Infinity);
       return { clipId: s.id, mediaName: s.mediaName, peakAt: r2(at), nearestVisualEvent: Number.isFinite(near) ? r2(near) : null, offset: Number.isFinite(near) ? r2(at - near) : null, volume: s.audio?.volume ?? 1 };
     });
     for (const s of sfxNearCut) if (s.offset !== null && Math.abs(s.offset) > 0.6) issue('SFX_NOT_ON_ACTION', 'info', 'audio', `O efeito "${s.clipId}" (${s.peakAt}s) não coincide com corte, B-roll ou gráfico (mais próximo a ${s.offset}s). SFX devem acompanhar algo visível.`, { clipId: s.clipId });

@@ -244,7 +244,7 @@ function wordsOf(timeline) {
 
 /** Janelas da timeline ocupadas por inserts (composições, gráficos, efeitos), unidas. */
 function insertWindows(timeline) {
-  const w = timeline.clips.filter(c => !c.disabled && (c.compositionId || c.type === 'composition' || c.type === 'graphic' || c.fx)).map(c => [c.start, c.start + c.duration]).sort((a, b) => a[0] - b[0]);
+  const w = timeline.clips.filter(c => !c.disabled && (c.compositionId || c.type === 'composition' || (c.type === 'graphic' || c.type === 'motion') || c.fx)).map(c => [c.start, c.start + c.duration]).sort((a, b) => a[0] - b[0]);
   const out = [];
   for (const [a, b] of w) { const last = out[out.length - 1]; if (last && a <= last[1] + 0.05) last[1] = Math.max(last[1], b); else out.push([a, b]); }
   return out;
@@ -292,6 +292,12 @@ function collectEvents(timeline, opts = {}) {
     if (c.type === 'graphic') {
       push({ t: r3(c.start + 0.08), kind: c.component === 'title-cinematic' || c.component === 'chapter-card' ? 'title-reveal' : 'reveal', strength: 0.5, clipId: c.id, label: c.component, source: 'graphic' });
       if (c.component === 'counter') push({ t: r3(c.start + Math.min(c.duration * 0.6, 1.8)), kind: 'counter-end', strength: 0.55, clipId: c.id, source: 'graphic' });
+    }
+    // cena motion: as entradas e contadores declarados no grafo (o mesmo tempo que a imagem usa)
+    if (c.type === 'motion' && c.graph) {
+      let cues = [];
+      try { cues = require('./motion-graph').soundCues(c.graph, c.duration); } catch {}
+      for (const q of cues) push({ t: r3(c.start + q.t), kind: q.kind, strength: q.kind === 'counter-end' ? 0.55 : q.kind === 'title-reveal' ? 0.5 : 0.4, clipId: c.id, label: c.label, source: 'graphic' });
     }
     // cenas narrativas declaram os próprios momentos (entrada, estados-chave, conclusão): o som segue a história da cena
     if (Array.isArray(c.scene?.events) && c.scene.events.length) {
@@ -660,9 +666,20 @@ class SoundDesignService {
       }
       if (!music.length && brief.sound.music === 'required' && !issues.some(i => i.code === 'NO_MUSIC_BED' && i.severity === 'warning')) issue('warning', 'NO_MUSIC_BED', brief.sound.posture.music === 'led' ? `Sem trilha. Em ${brief.label.toLowerCase()} a música conduz a edição (cortes na batida, respiros).` : `Sem trilha. O brief (${why}) pede cama musical sob a fala.`, { tool: brief.sound.posture.music === 'led' ? 'montage' : 'sound_design', action: brief.sound.posture.music === 'led' ? 'build' : 'apply', music: 'auto' });
     }
+    // contrato da produção (intenção declarada) vence a regra genérica do gênero: "sem efeitos", "som do próprio jogo"
+    let posture = null; try { posture = require('./creative-contract').creativeContract.soundPosture(pid); } catch {}
+    if (posture) {
+      const why = `contrato: ${[posture.music && `música ${posture.music}`, posture.sfx && `efeitos ${posture.sfx}`].filter(Boolean).join(', ')} — ${posture.source}`;
+      for (const i of issues) {
+        if (posture.sfx === 'none' && ['NO_SFX', 'SFX_DENSITY_LOW', 'INSERT_SILENT', 'BEATS_UNSCORED'].includes(i.code)) { i.severity = 'info'; i.message += ` (Não se aplica: ${why}.)`; i.fix = undefined; }
+        if (['none', 'source'].includes(posture.music) && i.code === 'NO_MUSIC_BED') { i.severity = 'info'; i.message += ` (Não se aplica: ${why}.)`; i.fix = undefined; }
+      }
+      if (posture.sfx === 'none' && sfx.length) issue('warning', 'CONTRACT_SFX_PRESENT', `${sfx.length} efeito(s) sonoro(s) na timeline, mas a intenção declarada é sem efeitos (${why}).`, { tool: 'timeline_apply_operations', hint: 'remova os efeitos ou atualize o contrato com o usuário' });
+      if (['none', 'source'].includes(posture.music) && music.length) issue('warning', 'CONTRACT_MUSIC_PRESENT', `Trilha adicionada na timeline, mas a intenção declarada é música "${posture.music}" (${why}).`, { tool: 'timeline_apply_operations' });
+    }
     const state = this.loadState(pid);
     return {
-      ok: true, mode, ...(brief ? { brief: { genre: brief.genre, level: brief.level, music: brief.sound.music, sfx: brief.sound.sfx, posture: brief.sound.posture } } : {}), inferredMode: this.inferMode(timeline), lastDesign: state ? { mode: state.mode, at: state.at } : null,
+      ok: true, mode, ...(posture ? { contract: posture } : {}), ...(brief ? { brief: { genre: brief.genre, level: brief.level, music: brief.sound.music, sfx: brief.sound.sfx, posture: brief.sound.posture } } : {}), inferredMode: this.inferMode(timeline), lastDesign: state ? { mode: state.mode, at: state.at } : null,
       measured: { duration: r3(total), insertSeconds: r3(insDur), sfx: sfx.length, sfxPerMinute: r3(sfx.length / (total / 60)), insertSfxPerMinute: insertRate, music: music.length, voice: Boolean(voice), strongInsertBeats: strong.length, beatsWithSound: covered.length },
       targets: { basePerMinute: P.perMinute, insertPerMinute: P.insertPerMinute, music: P.music, musicUnderVoiceDb: P.musicUnder },
       verdict: issues.some(i => i.severity === 'warning') ? 'needs-sound' : 'ready', issues

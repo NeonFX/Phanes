@@ -253,11 +253,15 @@ class QAService {
     const captionTracks = new Set(timeline.tracks.filter(t => t.type === 'caption').map(t => t.id));
     for (const c of timeline.clips) {
       if (captionTracks.has(c.trackId) || c.type === 'caption') continue;
-      const visual = picture.includes(c) || ['text', 'title', 'graphic', 'composition', 'image', 'shape'].includes(c.type);
+      const visual = picture.includes(c) || ['text', 'title', 'graphic', 'motion', 'composition', 'image', 'shape'].includes(c.type);
       if (!visual) continue;
       add(c.start); add(c.start + (c.duration || 0));
       for (const k of Object.values(c.keyframes || {}).flat()) if (k && Number.isFinite(k.time)) add(c.start + k.time);
       for (const k of (c.transform?.keyframes || [])) if (k && Number.isFinite(k.time)) add(c.start + k.time);
+      // cena motion: os beats internos (revelações, contador) são eventos visuais, como no sound design
+      if (c.type === 'motion' && c.graph) {
+        try { for (const cue of require('./motion-graph').soundCues(c.graph, c.duration)) add(c.start + cue.t); } catch { /* grafo inválido: só início/fim */ }
+      }
     }
     const times = [...events].sort((a, b) => a - b);
     let reported = 0;

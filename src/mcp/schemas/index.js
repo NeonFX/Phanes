@@ -1016,6 +1016,8 @@ for (const t of TOOL_DEFINITIONS) {
 
 // Profundidade com apresentador, efeitos, sound design e direção por cena (respostas já compactas).
 TOOL_DEFINITIONS.push(...require('./depth').DEPTH_TOOL_DEFINITIONS);
+// Motion Studio: cenas de motion editáveis (grafo de camadas, keyframes, câmera 2.5D, componentes).
+TOOL_DEFINITIONS.push(...require('./motion').MOTION_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./voice').VOICE_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./workflow').WORKFLOW_TOOL_DEFINITIONS);
 TOOL_DEFINITIONS.push(...require('./direction').DIRECTION_TOOL_DEFINITIONS);

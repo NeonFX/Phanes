@@ -15,6 +15,8 @@ const graphicsLib = require('./graphics');
 const direction = require('./motion-direction');
 const directorCamera = require('./director-camera');
 const motionLib = require('./motion');
+const motionGraph = require('./motion-graph');
+const motionComponents = require('./motion-components');
 
 const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
@@ -738,7 +740,7 @@ function executeExtendedOperation(engine, timeline, op) {
       const copy = clone(src);
       copy.id = uid(src.type === 'text' ? 'txt' : src.type === 'caption' ? 'cap' : 'clip');
       copy.trackId = track.id;
-      copy.type = ['media', 'audio', 'text', 'caption', 'composition', 'graphic', 'adjustment'].includes(src.type) ? src.type : 'media';
+      copy.type = ['media', 'audio', 'text', 'caption', 'composition', 'graphic', 'motion', 'adjustment'].includes(src.type) ? src.type : 'media';
       if (copy.type === 'graphic') copy.params = graphicsLib.normalizeParams(copy.component, copy.params || {});
       if (copy.type === 'adjustment') copy.adjustment = { intensity: clamp(fin(src.adjustment?.intensity, 100), 0, 100) };
       copy.start = round(op.start ?? src.start);
@@ -1222,6 +1224,65 @@ function executeExtendedOperation(engine, timeline, op) {
       applyClipPatch(clip, patch);
       if (op.start !== undefined) clip.start = round(op.start);
       return `Componente "${clip.id}" atualizado`;
+    }
+
+    /* ---------------------------------------------------------- cenas motion (grafo editável) */
+    case 'addMotion': {
+      // cena vazia, grafo pronto (graph) ou componente (component + params); tudo vira nós editáveis
+      const start = round(op.start ?? 0);
+      const comp = op.component ? motionComponents.COMPONENTS[op.component] : null;
+      if (op.component && !comp) throw new Error(`Componente de motion desconhecido: "${op.component}". Disponíveis: ${Object.keys(motionComponents.COMPONENTS).join(', ')}`);
+      const duration = Math.max(0.2, round(op.duration ?? (comp ? comp.duration : 5)));
+      let track = op.trackId ? timeline.tracks.find(t => t.id === op.trackId) : null;
+      if (op.trackId && !track) throw new Error(`Faixa de destino não encontrada: ${op.trackId}`);
+      if (track && !isVisualTrack(track)) throw new Error('Cenas motion não podem ir para faixa de áudio');
+      if (!track) track = freeOverlayTrack(timeline, start, duration);
+      if (track.locked) throw new Error(`A faixa "${track.name}" está bloqueada para edição`);
+      const W = fin(timeline.settings?.width, 1920), H = fin(timeline.settings?.height, 1080);
+      const graph = motionGraph.normalizeGraph(op.graph || {});
+      if (comp) motionGraph.applyOps(graph, [{ op: 'instantiate', component: op.component, params: op.params || {}, variant: op.variant, x: op.x, y: op.y }], { components: motionComponents, W, H, duration });
+      if (Array.isArray(op.ops) && op.ops.length) motionGraph.applyOps(graph, op.ops, { components: motionComponents, W, H, duration });
+      const clip = {
+        id: safeId(op.clipId || op.id) || uid('mot'),
+        trackId: track.id, type: 'motion', graph, mediaName: null,
+        label: String(op.label || (comp ? comp.label : 'Cena motion')).replace(/\s+/g, ' ').slice(0, 60),
+        start, duration, inPoint: 0, speed: 1,
+        transform: { scale: 1, x: 0, y: 0, rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },
+        transitionIn: normTransition(), transitionOut: normTransition(),
+        audio: { volume: 1, muted: true, fadeIn: 0, fadeOut: 0, pan: 0 },
+        animation: normAnimation(op.animation || {}),
+        keyframes: {},
+        notes: String(op.notes || op.rationale || '').slice(0, 300)
+      };
+      if (op.transform) applyClipPatch(clip, { transform: op.transform });
+      if (op.pass) clip.pass = String(op.pass).slice(0, 20);
+      timeline.clips.push(clip);
+      return `Cena motion "${clip.label}" (${clip.id}) com ${graph.nodes.length} nós em ${clip.start}s por ${clip.duration}s na faixa ${track.id}`;
+    }
+
+    case 'editMotion': {
+      // lote de operações do grafo (add, update, remove, duplicate, group, reparent, keys, anim, camera, lights,
+      // params, instantiate...): transacional junto com o resto do lote da timeline
+      const clip = findClip(timeline, op.clipId, 'editar cena motion');
+      if (clip.type !== 'motion') throw new Error(`"${op.clipId}" não é uma cena motion`);
+      assertUnlocked(timeline, clip);
+      const W = fin(timeline.settings?.width, 1920), H = fin(timeline.settings?.height, 1080);
+      const graph = clip.graph && Array.isArray(clip.graph.nodes) ? clip.graph : motionGraph.emptyGraph();
+      const r = motionGraph.applyOps(graph, op.ops || [], { components: motionComponents, W, H, duration: clip.duration });
+      clip.graph = graph;
+      const patch = {};
+      for (const k of ['label', 'notes', 'duration', 'transform']) if (op[k] !== undefined) patch[k] = op[k];
+      if (Object.keys(patch).length) applyClipPatch(clip, patch);
+      if (op.start !== undefined) clip.start = round(op.start);
+      return `Cena "${clip.id}": ${r.messages.join('; ') || 'sem mudanças'}${r.created.length ? ` (novos: ${r.created.join(', ')})` : ''}`;
+    }
+
+    case 'setMotionGraph': {
+      const clip = findClip(timeline, op.clipId, 'substituir grafo');
+      if (clip.type !== 'motion') throw new Error(`"${op.clipId}" não é uma cena motion`);
+      assertUnlocked(timeline, clip);
+      clip.graph = motionGraph.normalizeGraph(op.graph || {});
+      return `Grafo da cena "${clip.id}" substituído (${clip.graph.nodes.length} nós)`;
     }
 
     /* ---------------------------------------------------------- movimentos de câmera simulados */

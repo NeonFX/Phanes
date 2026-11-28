@@ -180,6 +180,9 @@ class AutonomousProduction {
       decisions: [], phases: Object.fromEntries(PHASES.map(p => [p, { state: 'pending' }])),
       inventory: null, deliveries: [], recoveries: [], samples: [], humanReviews: [], limitations: [], log: []
     };
+    if (run.goal.format) run.contract = { revision: 1, format: run.goal.format, criteria: [], interpretations: [], updatedAt: now(), by: run.createdBy };
+    // o alvo do pedido vira o alvo do projeto (o QA técnico lê targetDurationSeconds; antes ficava o padrão de 600 s)
+    if (run.goal.durationTarget) { try { require('./storage').storage.updateProject(pid, { targetDurationSeconds: run.goal.durationTarget }); } catch {} }
     run.phases.brief = { state: 'done', at: now(), note: 'objetivo registrado' };
     if (prefs) run.phases.preferences = { state: 'done', at: now(), note: `legendas: ${prefs.captions}${prefs.intensity ? ', intensidade ' + prefs.intensity : ''}` };
     this.save(run, { by: run.createdBy, change: 'início', autonomy });
@@ -447,7 +450,7 @@ class AutonomousProduction {
     if (prefs?.captions === 'selective' && speechCaptioned > tl.duration * 0.6) out.push({ code: 'PREFERENCE_CAPTIONS_SELECTIVE', severity: 'warning', detail: `Destaques seletivos pedidos, mas ${Math.round(speechCaptioned / Math.max(1, tl.duration) * 100)}% da duração tem legenda.` });
     if (prefs?.captions === 'full' && !captionClips.length) out.push({ code: 'PREFERENCE_CAPTIONS_MISSING', severity: 'warning', detail: 'O usuário espera legendas completas e não há nenhuma.' });
     // densidade de efeitos: medida, não nota — o agente compara com a intensidade pedida
-    const fx = tl.clips.filter(c => c.compositionId || c.type === 'graphic' || c.effects?.length || (c.transition && c.transition.type && c.transition.type !== 'cut') || c.keyframes && Object.keys(c.keyframes).length);
+    const fx = tl.clips.filter(c => c.compositionId || (c.type === 'graphic' || c.type === 'motion') || c.effects?.length || (c.transition && c.transition.type && c.transition.type !== 'cut') || c.keyframes && Object.keys(c.keyframes).length);
     // taxa instável em peças curtas: janela mínima de 30 s (2 elementos em 14 s não é "intenso")
     const perMin = r3(fx.length / Math.max(0.5, tl.duration / 60));
     if (['minimal', 'restrained'].includes(prefs?.intensity) && perMin > 6) out.push({ code: 'PREFERENCE_INTENSITY_CHECK', severity: 'warning', detail: `Intensidade "${prefs.intensity}" pedida; há ${perMin} elementos tratados por minuto (${fx.length} no total; composições, gráficos, efeitos, transições, keyframes). Confirme se cada um tem função.` });
@@ -632,6 +635,11 @@ class AutonomousProduction {
     if (!input.qaReport && qaSeen) delivery.technicalQa = { passed: qaSeen.passed, errors: qaSeen.errors, warnings: qaSeen.warnings, source: 'qa_analyze_export registrado pelo gateway' };
     if (input.qaReport) delivery.technicalQa = { passed: input.qaReport.passed, errors: input.qaReport.errorCount ?? input.qaReport.metrics?.errorCount, warnings: input.qaReport.warningCount ?? input.qaReport.metrics?.warningCount };
     delivery.compliance = this.compliance(pid, run).checks;
+    // fidelidade ao pedido antes de fechar: restrição dura violada bloqueia a entrega final (como o QA reprovado)
+    const fid = require('./creative-contract').creativeContract.fidelity(pid, run);
+    if (fid.hardFailures.length && input.final !== false && !str(input.acceptFidelityGap, 400)) fail('BRIEF_FIDELITY_FAILED', `A entrega viola o que o usuário pediu: ${fid.checks.filter(c => c.hard && c.status === 'fail').map(c => `${c.label} (${c.detail})`).join('; ')}. Corrija, entregue como parcial (final:false) ou explique em acceptFidelityGap.`);
+    delivery.fidelity = { verdict: fid.verdict, checks: fid.checks.map(c => ({ id: c.id, label: c.label, status: c.status, hard: c.hard || undefined, detail: c.detail })), acceptedGap: str(input.acceptFidelityGap, 400) || undefined };
+    for (const c of fid.checks.filter(x => ['fail', 'warn'].includes(x.status))) delivery.limitations.push(`Fidelidade (${c.status === 'fail' ? 'fora' : 'atenção'}): ${c.label} — ${c.detail}`);
     run.deliveries = [...run.deliveries, delivery].slice(-20);
     run.limitations = [...new Set([...(run.limitations || []), ...delivery.limitations])].slice(-60);
     if (file) { run.phases.export = { state: 'done', at: now() }; run.phases.verify = { state: 'done', at: now(), note: `ffprobe ${delivery.probe.duration} s, ${delivery.probe.width}×${delivery.probe.height}` }; }
@@ -672,14 +680,40 @@ class AutonomousProduction {
   humanReview(pid, input = {}, actor = {}) {
     if (actor.agent) fail('HUMAN_ONLY', 'Avaliação humana é registrada por uma pessoa na interface. Um modelo não se declara avaliador humano; use creative_direction assess (fonte model).', 403);
     const run = this.get(pid, input.runId);
-    const CRIT = ['clarity', 'visual-fit', 'animation', 'cuts', 'framing', 'continuity', 'sound', 'rhythm', 'originality'];
-    const ratings = {};
-    for (const [k, v] of Object.entries(input.ratings || {})) { if (!CRIT.includes(k)) continue; const n = Number(v); if (Number.isInteger(n) && n >= 1 && n <= 5) ratings[k] = n; }
-    if (!Object.keys(ratings).length) fail('RATINGS_REQUIRED', `ratings 1–5 em: ${CRIT.join(', ')}`);
-    const r = { id: uid('hum'), at: now(), reviewer: str(input.reviewer, 80) || 'pessoa', sampleId: str(input.sampleId, 64), group: str(input.group, 80), ratings, manualInterventionNeeded: ['none', 'minor', 'major'].includes(input.manualInterventionNeeded) ? input.manualInterventionNeeded : undefined, approved: input.approved === true ? true : input.approved === false ? false : undefined, notes: str(input.notes, 3000) };
+    // E6: fidelidade ao pedido, narrativa, qualidade visual, movimento, áudio, originalidade, satisfação geral (+ critérios antigos)
+    const CRIT = ['brief-fidelity', 'narrative', 'visual-quality', 'motion', 'audio', 'originality', 'overall', 'clarity', 'visual-fit', 'animation', 'cuts', 'framing', 'continuity', 'sound', 'rhythm'];
+    const rate = obj => { const o = {}; for (const [k, v] of Object.entries(obj || {})) { if (!CRIT.includes(k)) continue; const n = Number(v); if (Number.isInteger(n) && n >= 1 && n <= 5) o[k] = n; } return o; };
+    const ratings = rate(input.ratings);
+    let blind = null;
+    if (input.pairId) {
+      const pair = (run.blindPairs || []).find(p => p.id === input.pairId); if (!pair) fail('PAIR_NOT_FOUND', 'Comparação às cegas não encontrada');
+      const A = rate(input.versions?.A), B = rate(input.versions?.B);
+      if (!Object.keys(A).length || !Object.keys(B).length) fail('RATINGS_REQUIRED', `Avalie A e B (1–5) em: ${CRIT.slice(0, 7).join(', ')}`);
+      // a pessoa vê só A/B; o mapeamento para primeira edição/revisada é resolvido aqui e fica gravado
+      blind = { pairId: pair.id, group: pair.group, A: { sampleId: pair.A, kind: pair.kinds.A, ratings: A }, B: { sampleId: pair.B, kind: pair.kinds.B, ratings: B }, preferred: ['A', 'B', 'equal'].includes(input.preferred) ? input.preferred : undefined };
+      blind.preferredKind = blind.preferred === 'equal' ? 'equal' : blind.preferred ? pair.kinds[blind.preferred] : undefined;
+    } else if (!Object.keys(ratings).length) fail('RATINGS_REQUIRED', `ratings 1–5 em: ${CRIT.join(', ')}`);
+    const seg = input.segmentToFix;
+    const r = { id: uid('hum'), at: now(), reviewer: str(input.reviewer, 80) || 'pessoa', sampleId: str(input.sampleId, 64), group: str(input.group, 80) || blind?.group, ratings: Object.keys(ratings).length ? ratings : undefined, blind: blind || undefined,
+      mainProblem: str(input.mainProblem, 600), mainQuality: str(input.mainQuality, 600), segmentToFix: seg && typeof seg === 'object' ? { start: Number(seg.start) || 0, end: Number(seg.end) || 0, note: str(seg.note, 300) } : str(seg, 300),
+      wouldPublish: ['yes', 'with-changes', 'no'].includes(input.wouldPublish) ? input.wouldPublish : undefined, manualWork: str(input.manualWork, 600),
+      manualInterventionNeeded: ['none', 'minor', 'major'].includes(input.manualInterventionNeeded) ? input.manualInterventionNeeded : undefined, approved: input.approved === true ? true : input.approved === false ? false : undefined, notes: str(input.notes, 3000) };
     run.humanReviews = [...(run.humanReviews || []), r].slice(-200);
-    this.save(run, { by: 'human:' + r.reviewer, change: 'avaliação humana' });
+    this.save(run, { by: 'human:' + r.reviewer, change: blind ? 'avaliação humana às cegas' : 'avaliação humana' });
     return { review: r };
+  }
+  /** Par às cegas (primeira edição × revisada, ordem sorteada) para o benchmark humano. Só pela interface. */
+  blindPair(pid, input = {}, actor = {}) {
+    if (actor.agent) fail('HUMAN_ONLY', 'A comparação às cegas é montada para uma pessoa na interface.', 403);
+    const run = this.get(pid, input.runId), group = str(input.group, 80) || 'default';
+    const list = (run.samples || []).filter(s => s.group === group);
+    const first = [...list].reverse().find(s => s.kind === 'first-cut'), rev = [...list].reverse().find(s => ['revised', 'final'].includes(s.kind));
+    if (!first || !rev) fail('SAMPLES_REQUIRED', 'O grupo precisa de uma primeira edição e de uma revisada (sample kind first-cut e revised/final).');
+    const flip = crypto.randomInt(2) === 1;
+    const pair = { id: uid('pair'), at: now(), group, A: flip ? rev.id : first.id, B: flip ? first.id : rev.id, kinds: { A: flip ? rev.kind : 'first-cut', B: flip ? 'first-cut' : rev.kind } };
+    run.blindPairs = [...(run.blindPairs || []), pair].slice(-50);
+    this.save(run, { by: 'user', change: 'comparação às cegas' });
+    return { pair: { id: pair.id, group, A: pair.A, B: pair.B } };
   }
   /** Aprovação/rejeição de decisão pelo usuário (UI). */
   userDecision(pid, input = {}, actor = {}) {
@@ -738,6 +772,15 @@ class AutonomousProduction {
       deliveries: run.deliveries.map(d => ({ id: d.id, at: d.at, file: d.file, duration: d.probe?.duration, sha256: d.sha256, technicalQa: d.technicalQa, limitations: d.limitations })),
       samples: (run.samples || []).map(s => ({ id: s.id, kind: s.kind, group: s.group, label: s.label, duration: s.probe?.duration })),
       validation: { technical: run.deliveries.some(d => d.technicalQa) ? 'QA técnico registrado na entrega' : 'sem QA técnico registrado', model: rv.assessments.model ? `${rv.assessments.model} avaliação(ões) do modelo` : 'sem avaliação do modelo', human: humanStatus, humanReviews: human.length },
+      benchmark: (() => {
+        // só avaliações humanas às cegas; médias por versão real (revelada depois da nota)
+        const blind = human.filter(h => h.blind); if (!blind.length) return { blindReviews: 0, note: 'Sem comparação às cegas registrada por pessoa.' };
+        const agg = {}, pref = {};
+        for (const h of blind) { for (const side of ['A', 'B']) { const v = h.blind[side]; const a = agg[v.kind] ||= {}; for (const [k, n] of Object.entries(v.ratings)) (a[k] ||= []).push(n); } const p = h.blind.preferredKind || 'sem preferência'; pref[p] = (pref[p] || 0) + 1; }
+        const mean = xs => Math.round(xs.reduce((s, x) => s + x, 0) / xs.length * 100) / 100;
+        return { blindReviews: blind.length, preferred: pref, meanRatings: Object.fromEntries(Object.entries(agg).map(([kind, a]) => [kind, Object.fromEntries(Object.entries(a).map(([k, xs]) => [k, mean(xs)]))])), wouldPublish: blind.reduce((o, h) => { if (h.wouldPublish) o[h.wouldPublish] = (o[h.wouldPublish] || 0) + 1; return o; }, {}) };
+      })(),
+      fidelity: (() => { try { const f = require('./creative-contract').creativeContract.fidelity(pid, run); return { verdict: f.verdict, checks: f.checks.map(c => ({ id: c.id, status: c.status, detail: c.detail })) }; } catch { return null; } })(),
       limitations: run.limitations,
       separation: 'QA técnico (medições), avaliação do modelo (julgamento com evidência) e avaliação humana (pessoa real) são fontes separadas e não se somam.'
     };
@@ -771,17 +814,57 @@ class AutonomousProduction {
     if (pend.length) next.push(`executar ${pend.length} decisão(ões) pendente(s)`);
     if (needs.length) next.push(`reconstruir/ajustar ${needs.map(d => d.id).slice(0, 4).join(', ')} (decide supersedes=… change=rebuild|adjust)`);
     if (!rv.assessments.model && run.decisions.some(d => d.execution === 'applied')) next.push('revisar com evidência (creative_review packet → creative_direction assess)');
-    if (!run.deliveries.length && run.decisions.some(d => d.execution === 'applied')) next.push(AUTONOMY[run.autonomy].export ? 'exportar, qa_analyze_export e deliver' : 'deliver (estado editável) ou pedir produce-export ao usuário');
+    let fidelity = null; try { fidelity = require('./creative-contract').creativeContract.fidelity(pid, run); } catch {}
+    if (fidelity?.hardFailures.length) next.push(`corrigir o que viola o pedido: ${fidelity.hardFailures.join(', ')} (action=fidelity)`);
+    let openRequests = []; try { openRequests = require('./creative-direction').creativeDirection.requests(pid).requests.filter(r => ['open', 'revise'].includes(r.status) && Date.parse(r.at) >= Date.parse(run.createdAt)); } catch {}
+    if (openRequests.length) next.push(`atender ${openRequests.length} pedido(s) de ajuste do usuário (creative_direction requests; só dentro do trecho de cada um)`);
+    if (!run.deliveries.length && run.decisions.some(d => d.execution === 'applied')) next.push(AUTONOMY[run.autonomy].export ? 'checar fidelidade (action=fidelity), exportar, qa_analyze_export e deliver' : 'deliver (estado editável) ou pedir produce-export ao usuário');
     return {
       run: this.view(pid, run), plan: pv,
       decisions: run.decisions.slice(-120).map(d => ({ id: d.id, level: d.level, sequenceId: d.sequenceId, beatId: d.beatId, range: d.range, narrativeGoal: str(d.narrativeGoal, 200), visualIntent: str(d.visualIntent, 200), approach: str(d.technique?.approach, 200), capabilities: d.technique?.capabilities, execution: d.execution, review: d.review, modelReview: rv.byDecision[d.id]?.model?.verdict, humanReview: rv.byDecision[d.id]?.human?.verdict, supersedes: d.supersedes, change: d.change, supersededBy: d.supersededBy, assetNeeds: (d.assets || []).filter(a => a.need).length || undefined })),
       review: { counts: rv.assessments, openLoops: rv.openLoops },
       compliance: this.compliance(pid, run).checks,
-      deliveries: run.deliveries.map(d => ({ id: d.id, at: d.at, file: d.file, duration: d.probe?.duration, durationMatches: d.durationMatches, limitations: d.limitations })),
+      fidelity: fidelity ? { verdict: fidelity.verdict, checks: fidelity.checks.map(c => ({ id: c.id, label: c.label, status: c.status, hard: c.hard || undefined, detail: c.detail })) } : null,
+      deliveries: run.deliveries.map(d => ({ id: d.id, at: d.at, file: d.file, duration: d.probe?.duration, durationMatches: d.durationMatches, limitations: d.limitations, fidelity: d.fidelity?.verdict })),
       samples: (run.samples || []).map(s => ({ id: s.id, kind: s.kind, label: s.label, group: s.group, duration: s.probe?.duration })),
       humanReviews: run.humanReviews || [], limitations: run.limitations, recentLog: (run.log || []).slice(-12),
       next
     };
+  }
+  /* ------------------------------------------------------------ contrato de intenção e fidelidade (E2) */
+  contract(pid, input = {}, actor = {}) {
+    const cc = require('./creative-contract').creativeContract;
+    const changes = ['sound', 'format', 'criteria', 'removeCriteria', 'interpretations', 'notes'].some(k => input[k] !== undefined);
+    if (changes) return cc.set(pid, input, actor);
+    const run = this.get(pid, input.runId);
+    return { contract: cc.build(pid, run), fidelity: cc.fidelity(pid, run) };
+  }
+  fidelity(pid, input = {}) {
+    const cc = require('./creative-contract').creativeContract, run = this.get(pid, input.runId);
+    return { fidelity: cc.fidelity(pid, run), contract: cc.build(pid, run) };
+  }
+  /* ------------------------------------------------------------ refino em linguagem natural (E5) */
+  async refine(pid, input = {}, actor = {}) {
+    const r = require('./refinement').refinement;
+    if (input.requestId) {
+      // decisão do usuário sobre a proposta: aceitar | desfazer (volta ao antes) | revisar (nova instrução)
+      if (actor.agent && ['accepted', 'rejected', 'revise'].includes(input.status)) fail('USER_DECISION_REQUIRED', 'Aceitar, desfazer ou pedir revisão é decisão do usuário (interface).', 403);
+      return require('./creative-direction').creativeDirection.updateRequest(pid, { requestId: input.requestId, status: input.status, message: input.message, takeId: input.takeId }, actor);
+    }
+    if (actor.agent && !str(input.userInstruction, 600)) fail('USER_INSTRUCTION_REQUIRED', 'Refino parte de palavras do usuário: informe userInstruction (a frase dele) — o agente não cria pedido para si mesmo.');
+    return r.request(pid, { ...input, instruction: input.instruction || input.userInstruction }, actor);
+  }
+  /** Pedidos de ajuste desta produção, com o antes/depois para a interface. */
+  refinements(pid, input = {}) {
+    let run = null; try { run = this.get(pid, input.runId); } catch {}
+    const cd = require('./creative-direction').creativeDirection;
+    const since = run ? Date.parse(run.createdAt) : 0; // refino também vale sem produção (edição comum)
+    const list = cd.requests(pid).requests.filter(r => Date.parse(r.at) >= since).slice(-30).reverse();
+    return { requests: list.map(r => {
+      let after = null;
+      for (const id of [...(r.takes || [])].reverse()) { try { const t = cd.getTake(pid, id); if (t.observationId) { after = { takeId: t.id, observationId: t.observationId, label: t.label }; break; } } catch {} }
+      return { id: r.id, instruction: r.instruction, start: r.start, end: r.end, status: r.status, preserve: r.preserve, scope: r.scope, intent: r.intent, locator: r.locator, at: r.at, before: r.baselineObservationId ? { observationId: r.baselineObservationId, range: r.baselineObservedRange } : null, after, responses: (r.responses || []).slice(-3).map(x => ({ from: x.from, message: x.message, at: x.at })), protectedRangeId: r.protectedRangeId };
+    }) };
   }
   list(pid) { return this.index(pid); }
   decision(pid, input = {}) { const run = this.get(pid, input.runId); const d = run.decisions.find(x => x.id === input.decisionId); if (!d) fail('DECISION_NOT_FOUND', 'Decisão não encontrada'); return { decision: d }; }

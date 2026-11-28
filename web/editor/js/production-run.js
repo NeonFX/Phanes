@@ -2,8 +2,8 @@
 // (creative_production). A interface não tem modelo próprio: aqui o usuário define o pedido, a autonomia e o
 // orçamento, acompanha fases/plano/decisões, aprova ou rejeita decisões, escolhe a referência (blueprint),
 // assiste às amostras e registra a avaliação humana. Nada aqui edita a timeline por conta própria.
-import { state, h, api, apiUrl, toast, on, fmtTime } from './store.js';
-import { openModal, chip, field, hint, moreButton } from './ui.js';
+import { state, h, api, apiUrl, toast, on, fmtTime, setPlayhead, selectedClips } from './store.js';
+import { openModal, chip, field, hint, moreButton, ago } from './ui.js';
 
 const call = (tool, args = {}) => api(`/creative/${tool}`, { json: { projectId: state.projectId, ...args } });
 const prod = (action, args = {}) => call('creative_production', { action, ...args });
@@ -20,13 +20,25 @@ const VERDICT = { keep: ['manter', 'ok'], adjust: ['ajustar', 'warn'], rebuild: 
 const REVIEW = { 'approved-by-user': ['aprovada por você', 'ok'], 'rejected-by-user': ['rejeitada por você', 'danger'] };
 const PHASE_LABEL = { brief: 'Pedido', preferences: 'Preferências', inventory: 'Inventário', analysis: 'Análise', understanding: 'Entendimento', structure: 'Estrutura', selection: 'Seleção', rhythm: 'Ritmo', 'art-direction': 'Direção de arte', resources: 'Recursos', 'first-cut': 'Primeiro corte', 'visual-treatment': 'Tratamento visual', compositions: 'Composições', sound: 'Som', review: 'Revisão', reconstruction: 'Reconstrução', export: 'Exportação', verify: 'Verificação', delivery: 'Entrega' };
 const SAMPLE_KIND = { raw: 'Bruto', 'first-cut': 'Primeira edição', revised: 'Revisada', reference: 'Referência', final: 'Final' };
-const CRITERIA = [['clarity', 'Clareza'], ['visual-fit', 'Visual × fala'], ['animation', 'Animações'], ['cuts', 'Cortes'], ['framing', 'Enquadramento'], ['continuity', 'Continuidade'], ['sound', 'Som'], ['rhythm', 'Ritmo'], ['originality', 'Originalidade']];
+// avaliação humana (E6): mesmos critérios na avaliação simples e na comparação às cegas
+const CRITERIA = [['brief-fidelity', 'Fidelidade ao pedido'], ['narrative', 'Narrativa'], ['visual-quality', 'Qualidade visual'], ['motion', 'Movimento'], ['audio', 'Áudio'], ['originality', 'Originalidade'], ['overall', 'Satisfação geral']];
+const OLD_CRITERIA = { clarity: 'Clareza', 'visual-fit': 'Visual × fala', animation: 'Animações', cuts: 'Cortes', framing: 'Enquadramento', continuity: 'Continuidade', sound: 'Som', rhythm: 'Ritmo' };
+const critLabel = k => (CRITERIA.find(c => c[0] === k) || [0, OLD_CRITERIA[k] || k])[1];
+const PUBLISH = { yes: 'sim', 'with-changes': 'com ajustes', no: 'não' };
+const REQ = { open: ['aguardando agente', 'info', { busy: true }], 'in-progress': ['agente ajustando', 'info', { busy: true }], proposed: ['pronto para revisar', 'accent'], 'needs-user': ['agente precisa de você', 'warn'], accepted: ['aceito', 'ok'], rejected: ['desfeito', ''], cancelled: ['cancelado', ''] };
+const INTENT = { preserve: 'manter', 'pace-faster': 'mais ágil', 'pace-slower': 'mais calmo', audio: 'som', visual: 'imagem', remove: 'remover', emphasis: 'ênfase' };
+const LOCATOR = { selection: 'pela seleção', quote: 'pela fala citada', 'time-range': 'pelos tempos', time: 'pelo tempo', sequence: 'pela sequência', 'position-start': 'começo', 'position-end': 'final', 'position-middle': 'meio', playhead: 'pelo cursor', whole: 'vídeo inteiro' };
+const FID = { pass: ['ok', 'ok'], warn: ['atenção', 'warn'], fail: ['fora do pedido', 'danger'], unknown: ['não medido', ''] };
+// jornada: Conceber (entender e planejar) → Produzir (montar, revisar, entregar) → Refinar (ajustes em palavras)
+const CONCEIVE = ['brief', 'preferences', 'inventory', 'analysis', 'understanding', 'structure', 'art-direction', 'rhythm'];
+const PRODUCE = ['selection', 'resources', 'first-cut', 'visual-treatment', 'compositions', 'sound', 'review', 'reconstruction', 'export', 'verify', 'delivery'];
 const MODES = [['follow-language', 'Seguir a linguagem'], ['adapt', 'Adaptar ao conteúdo'], ['free', 'Inspiração livre']];
 const FEATURES = [['rhythm', 'Ritmo'], ['camera', 'Câmera'], ['composition', 'Composição'], ['color', 'Cor'], ['typography', 'Tipografia'], ['animation', 'Animação'], ['transitions', 'Transições'], ['audio', 'Áudio'], ['narrative', 'Narrativa'], ['broll', 'B-roll']];
 const BUDGET = [['mcpCalls', 'Chamadas', 'mcpCalls'], ['modelReviewCycles', 'Revisões', 'modelReviewCycles'], ['renderSeconds', 'Render (s)', 'renderSeconds'], ['exports', 'Exports', 'exports'], ['wallMinutes', 'Tempo (min)', 'wallMinutes']];
 
 let host = null, pid = null, data = null, blueprints = [], loading = false, error = null, busy = false;
 const draft = { instruction: '', autonomy: 'first-cut', duration: '', approval: '' };
+const refineDraft = { text: '', question: '' };
 const refDraft = { blueprintId: '', mode: 'adapt', features: new Set(['rhythm', 'camera', 'color', 'audio']) };
 const openSections = new Set(['decisions']);
 
@@ -43,10 +55,10 @@ async function load() {
   loading = true;
   try {
     const [list, bps] = await Promise.all([prod('list'), call('creative_reference', { action: 'blueprints' }).catch(() => ({ blueprints: [] }))]);
-    let st = null;
-    if (list?.runs?.length) st = await prod('status').catch(() => null);
+    let st = null, refs = [];
+    if (list?.runs?.length) [st, refs] = await Promise.all([prod('status').catch(() => null), prod('refinements').then(r => r.requests || []).catch(() => [])]);
     if (p !== state.projectId) return;
-    data = { runs: list?.runs || [], activeRunId: list?.activeRunId || null, st };
+    data = { runs: list?.runs || [], activeRunId: list?.activeRunId || null, st, refs };
     blueprints = bps?.blueprints || [];
     error = null;
   } catch (e) { error = e.message; }
@@ -89,13 +101,13 @@ function render() {
 
   host.append(h('div', { class: 'pn-card' },
     h('p', { class: 'pn-quote' }, run.goal.instruction),
-    h('div', { class: 'pn-row wrap' }, chip(AUTONOMY.find(a => a[0] === run.autonomy)?.[1] || run.autonomy, 'accent', { plain: true }), run.model ? chip(run.model, '', { plain: true }) : null, run.goal.durationTarget ? chip(`alvo ${fmtTime(run.goal.durationTarget)}`, '', { plain: true }) : null),
+    h('div', { class: 'pn-row wrap' }, chip(AUTONOMY.find(a => a[0] === run.autonomy)?.[1] || run.autonomy, 'accent', { plain: true }), run.model ? chip(run.model, '', { plain: true }) : null, run.goal.durationTarget ? chip(`alvo ${secs(run.goal.durationTarget)}`, '', { plain: true }) : null),
     budgetMeters(run),
     run.status === 'budget-exhausted' ? h('div', { class: 'pn-banner warn' }, h('span', { class: 'grow' }, `Orçamento esgotado: ${run.budgetExhausted?.key || ''}`), h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', onclick: () => configureModal(run) }, 'Ajustar orçamento'))) : null,
     live ? h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', disabled: busy, onclick: () => configureModal(run) }, 'Autonomia e orçamento')) : null));
 
-  host.append(phaseStrip(run.phases));
-  if (st.next?.length && live) host.append(h('p', { class: 'pn-meta faint' }, 'Próximo do agente: ', st.next.slice(0, 2).join(' · ')));
+  host.append(journey(st, data.refs || [], live));
+  host.append(refineSection(data.refs || []));
   host.append(planSection(st.plan));
   host.append(decisionsSection(st.decisions || []));
   host.append(referenceSection(run));
@@ -129,6 +141,90 @@ function budgetMeters(run) {
       h('div', { class: `pn-progress${pct >= 90 ? ' warn' : ''}` }, h('i', { style: { width: `${pct}%` } })),
       h('span', { class: 'pn-meta' }, `${Math.round(used)}/${lim}`));
   }));
+}
+
+/** Conceber → Produzir → Refinar a partir do estado real (fases, plano, decisões, entregas, pedidos). Sem porcentagem estimada. */
+function journey(st, refs, live) {
+  const run = st.run, ph = run.phases || {};
+  const isDone = id => ['done', 'skipped'].includes(ph[id]?.state);
+  const cDone = CONCEIVE.filter(isDone).length, pDone = PRODUCE.filter(isDone).length;
+  const delivered = (st.deliveries || []).length > 0 || run.status === 'delivered';
+  const applied = (st.decisions || []).filter(d => d.execution === 'applied').length, total = (st.decisions || []).filter(d => !['superseded', 'dropped'].includes(d.execution)).length;
+  const cut = applied > 0 || isDone('first-cut') || delivered || (state.timeline?.clips?.length || 0) > 0;
+  // concebido = plano escrito com estrutura; uma montagem já feita também conta (o agente pode ter pulado o registro de fases)
+  const conceived = (Boolean(st.plan?.video) && isDone('structure')) || (Boolean(st.plan?.video) && cut);
+  const working = refs.filter(r => ['open', 'in-progress', 'needs-user'].includes(r.status)).length, toReview = refs.filter(r => r.status === 'proposed').length;
+  const stages = [
+    ['Conceber', conceived ? 'done' : 'active', `${cDone}/${CONCEIVE.length} etapas${st.plan?.sequences?.length ? ` · ${st.plan.sequences.length} sequência(s)` : ''}`],
+    ['Produzir', delivered ? 'done' : conceived || cut ? 'active' : 'pending', `${applied}/${total} decisões${delivered ? ' · entregue' : ` · ${pDone}/${PRODUCE.length} etapas`}`],
+    ['Refinar', !cut ? 'pending' : working || toReview ? 'active' : 'ready', toReview ? `${toReview} para revisar` : working ? `${working} em andamento` : cut ? 'peça ajustes em palavras' : 'depois do primeiro corte'],
+  ];
+  const last = (st.recentLog || []).slice(-1)[0];
+  const recent = live && run.status === 'active' && last && Date.now() - Date.parse(last.at) < 5 * 60e3;
+  return h('div', { class: 'prod-journey' },
+    h('ol', { class: 'prod-steps' }, stages.map(([label, s, meta], i) => h('li', { class: `prod-step is-${s}` },
+      h('span', { class: 'prod-step-dot', 'aria-hidden': 'true' }, s === 'done' ? '✓' : String(i + 1)),
+      h('span', { class: 'prod-step-text' }, h('span', { class: 'prod-step-label' }, label), h('span', { class: 'pn-meta faint' }, meta))))),
+    last ? h('div', { class: 'pn-row prod-now' }, recent ? chip('agora', 'info', { busy: true }) : null, h('span', { class: 'grow pn-meta prod-now-text', title: last.change || '' }, last.change || ''), last.at ? h('span', { class: 'pn-meta faint', title: last.at }, ago(last.at)) : null) : null,
+    h('details', { class: 'prod-phase-details' }, h('summary', { class: 'pn-meta faint' }, `Etapas ${cDone + pDone}/${CONCEIVE.length + PRODUCE.length}${st.next?.length && live ? ' · próximo do agente' : ''}`),
+      phaseStrip(ph), st.next?.length && live ? h('p', { class: 'pn-meta faint' }, st.next.slice(0, 3).join(' · ')) : null));
+}
+
+/** Trecho padrão do pedido: clipes selecionados ou o cursor. As palavras (frase citada, tempos, começo/final) têm prioridade no servidor só quando não há seleção. */
+function refineTarget() {
+  const sel = selectedClips();
+  if (sel.length) { const a = Math.min(...sel.map(c => c.start)), b = Math.max(...sel.map(c => c.start + c.duration)); return { args: { selection: { start: a, end: b } }, label: `seleção ${fmtTime(a)}–${fmtTime(b)}` }; }
+  return { args: { playhead: state.playhead || 0 }, label: `cursor ${fmtTime(state.playhead || 0)}` };
+}
+const secs = v => { const s = Math.round(Number(v) || 0); return s < 90 ? `${s} s` : `${Math.floor(s / 60)} min${s % 60 ? ` ${s % 60} s` : ''}`; };
+const obsUrl = id => apiUrl(`/production/sample?project=${encodeURIComponent(state.projectId)}&obs=${encodeURIComponent(id)}`);
+const clip2 = (src, cap) => h('figure', {}, h('video', { src, controls: true, preload: 'metadata', playsinline: true }), h('figcaption', { class: 'pn-meta faint' }, cap));
+
+let targetChip = null;
+function refineSection(refs) {
+  const target = refineTarget();
+  const ta = h('textarea', { rows: 2, placeholder: 'Ex.: essa parte está lenta · não mexa no final · a música no começo está alta', value: refineDraft.text, oninput: e => { refineDraft.text = e.target.value; } });
+  const send = act(async () => {
+    const text = refineDraft.text.trim(); if (!text) throw new Error('Diga o que ajustar.');
+    const r = await prod('refine', { instruction: text, ...refineTarget().args });
+    if (r.needsUser) { refineDraft.question = r.question; return; }
+    refineDraft.text = ''; refineDraft.question = '';
+    if (r.located) setPlayhead(r.located.start);
+    toast(r.request?.preserve ? `Trecho protegido ${fmtTime(r.located.start)}–${fmtTime(r.located.end)}` : `Pedido em ${fmtTime(r.located.start)}–${fmtTime(r.located.end)}: o agente conectado continua`);
+  });
+  const decide = (r, status, message, ok) => act(() => prod('refine', { requestId: r.id, status, message }), ok || { accepted: 'Ajuste aceito', rejected: 'Desfeito: voltou ao antes', cancelled: 'Pedido cancelado', revise: 'Pedido de outra versão enviado' }[status]);
+  const revise = (r, answer = false) => () => {
+    const inp = h('textarea', { rows: 2, placeholder: answer ? 'Sua resposta ao agente' : 'O que mudar nesta versão?' });
+    const m = openModal({ title: answer ? 'Responder ao agente' : 'Outra versão', width: 'min(460px, 92vw)', body: h('div', { class: 'pn' }, h('p', { class: 'pn-quote' }, r.instruction), inp),
+      footer: [h('button', { class: 'btn primary', onclick: async () => { const v = inp.value.trim(); if (!v) return; m.close(); await decide(r, 'revise', v, answer ? 'Resposta enviada ao agente' : undefined)(); } }, 'Enviar')] });
+  };
+  const item = r => h('div', { class: 'pn-card prod-req' },
+    h('p', { class: 'pn-quote' }, r.instruction),
+    h('div', { class: 'pn-row wrap' },
+      r.preserve && r.status === 'accepted' ? chip('protegido', 'ok', { title: 'Ninguém, nem o agente, muda este trecho até você liberar' }) : chip(...(REQ[r.status] || [r.status, ''])),
+      h('button', { type: 'button', class: 'btn sm', title: 'Ir para o trecho', onclick: () => setPlayhead(r.start) }, `${fmtTime(r.start)}–${fmtTime(r.end)}`),
+      (r.intent || '').split(',').filter(i => INTENT[i]).map(i => chip(INTENT[i], '', { plain: true })),
+      r.scope === 'local' && !r.preserve ? chip('só este trecho', '', { plain: true, title: 'Enquanto o pedido estiver aberto, o agente não mexe fora deste trecho (o que vem depois pode só deslocar)' }) : null,
+      r.locator?.method ? h('span', { class: 'pn-meta faint' }, LOCATOR[r.locator.method] || '') : null),
+    r.responses?.length ? h('p', { class: 'pn-meta' }, r.responses[r.responses.length - 1].message) : null,
+    r.before || r.after ? h('div', { class: 'prod-ab' }, r.before ? clip2(obsUrl(r.before.observationId), 'Antes') : null, r.after ? clip2(obsUrl(r.after.observationId), 'Depois') : null) : null,
+    r.status === 'needs-user' ? h('div', { class: 'pn-actions' },
+      h('button', { class: 'btn sm', disabled: busy, onclick: decide(r, 'cancelled') }, 'Cancelar'),
+      h('button', { class: 'btn sm primary', disabled: busy, onclick: revise(r, true) }, 'Responder')) : null,
+    r.status === 'proposed' ? h('div', { class: 'pn-actions' },
+      h('button', { class: 'btn sm', disabled: busy, title: 'Volta exatamente ao antes', onclick: decide(r, 'rejected') }, 'Desfazer'),
+      h('button', { class: 'btn sm', disabled: busy, onclick: revise(r) }, 'Outra versão'),
+      h('button', { class: 'btn sm primary', disabled: busy, onclick: decide(r, 'accepted') }, 'Aceitar')) : null,
+    ['open', 'in-progress'].includes(r.status) ? h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', disabled: busy, onclick: decide(r, 'cancelled') }, 'Cancelar')) : null);
+  const active = refs.filter(r => !['accepted', 'rejected', 'cancelled'].includes(r.status) || (r.preserve && r.status === 'accepted')), past = refs.filter(r => !active.includes(r));
+  return h('div', { class: 'pn-card prod-refine' },
+    h('div', { class: 'pn-row' }, h('b', { class: 'grow' }, 'Refinar'), targetChip = chip(target.label, '', { plain: true, title: 'Sem seleção, o trecho sai das suas palavras (frase citada, tempos, começo/final) ou do cursor' }),
+      hint(h('div', {}, h('p', {}, 'Diga o que quer mudar. O trecho vem da seleção, de uma frase citada, dos tempos ou do cursor.'), h('p', {}, '“Não mexa” protege o trecho. Num ajuste local o agente só mexe ali; você compara antes/depois e aceita, desfaz ou pede outra versão.')))),
+    ta,
+    refineDraft.question ? h('div', { class: 'pn-banner info' }, h('span', { class: 'grow' }, refineDraft.question)) : null,
+    h('div', { class: 'pn-actions' }, h('button', { class: 'btn primary', disabled: busy, onclick: send }, 'Pedir ajuste')),
+    active.map(item),
+    past.length ? h('details', {}, h('summary', { class: 'pn-meta faint' }, `Anteriores (${past.length})`), past.slice(0, 10).map(item)) : null);
 }
 
 function phaseStrip(phases) {
@@ -253,6 +349,9 @@ function reviewSection(st) {
       chip(`humano: ${c.human || 0}`, c.human ? 'ok' : '', { plain: true }),
       ['keep', 'adjust', 'rebuild'].map(v => c[v] ? chip(`${VERDICT[v][0]} ${c[v]}`, VERDICT[v][1], { plain: true }) : null),
       st.review?.openLoops?.length ? chip(`${st.review.openLoops.length} ciclo(s) aberto(s)`, 'info', { plain: true }) : null),
+    st.fidelity?.checks?.length ? h('div', { class: 'prod-fidelity' },
+      h('div', { class: 'pn-row' }, h('span', { class: 'pn-title grow' }, 'Fiel ao pedido?'), chip(...({ pass: ['sim', 'ok'], attention: ['atenção', 'warn'], fail: ['não', 'danger'] }[st.fidelity.verdict] || [st.fidelity.verdict, '']))),
+      st.fidelity.checks.map(k => h('div', { class: 'pn-row', title: k.detail || '' }, chip(...(FID[k.status] || [k.status, ''])), h('span', { class: 'pn-meta prod-fid-label' }, k.label), k.hard ? chip('restrição', '', { plain: true, title: 'Restrição firme do pedido' }) : null, h('span', { class: 'grow pn-meta faint prod-fid-detail' }, k.detail || '')))) : null,
     checks.length ? checks.map(k => h('div', { class: `pn-banner ${k.severity === 'error' ? 'danger' : k.severity === 'warning' ? 'warn' : 'info'}` }, h('span', { class: 'grow' }, k.detail))) : h('p', { class: 'pn-meta faint' }, 'Preferências respeitadas.'));
   return section('review', 'Revisão', (c.model || 0) + (c.human || 0) || null, body);
 }
@@ -264,10 +363,14 @@ function resultSection(st) {
   const body = h('div', { class: 'pn-section' },
     (st.deliveries || []).map(d => h('div', { class: 'pn-row' }, chip('entrega', 'ok', { plain: true }), h('span', { class: 'grow pn-meta' }, d.file ? d.file.split(/[\\/]/).pop() : 'estado editável'), d.duration ? h('span', { class: 'pn-meta faint' }, fmtTime(d.duration)) : null, d.durationMatches === false ? chip('duração ≠ timeline', 'warn') : null)),
     Object.entries(groups).map(([g, list]) => h('div', { class: 'pn-card' },
-      h('div', { class: 'pn-row' }, h('b', { class: 'grow pn-name' }, g === 'default' ? 'Amostras' : g), h('button', { class: 'btn sm', onclick: () => humanReviewModal(g, list) }, 'Avaliar')),
+      h('div', { class: 'pn-row' }, h('b', { class: 'grow pn-name' }, g === 'default' ? 'Amostras' : g),
+        list.some(s => s.kind === 'first-cut') && list.some(s => ['revised', 'final'].includes(s.kind)) ? h('button', { class: 'btn sm', title: 'Primeira edição × revisada em ordem sorteada, sem rótulo', onclick: () => blindModal(g) }, 'Comparar às cegas') : null,
+        h('button', { class: 'btn sm', onclick: () => humanReviewModal(g, list) }, 'Avaliar')),
       h('div', { class: 'prod-samples' }, list.map(s => h('figure', {}, h('video', { src: apiUrl(`/production/sample?project=${encodeURIComponent(state.projectId)}&run=${encodeURIComponent(st.run.id)}&sample=${encodeURIComponent(s.id)}`), controls: true, preload: 'metadata', playsinline: true }), h('figcaption', { class: 'pn-meta faint' }, `${SAMPLE_KIND[s.kind] || s.kind}${s.duration ? ' · ' + fmtTime(s.duration) : ''}`)))))),
     h('div', { class: 'pn-row' }, chip(hr.length ? `${hr.length} avaliação(ões) humana(s)` : 'não validado por humano', hr.length ? 'ok' : 'warn'), h('span', { class: 'grow' })),
-    hr.slice(-3).map(r => h('p', { class: 'pn-meta' }, `${r.reviewer}: `, Object.entries(r.ratings).map(([k, v]) => `${(CRITERIA.find(c => c[0] === k) || [0, k])[1]} ${v}`).join(' · '), r.approved === true ? ' · aprovado' : r.approved === false ? ' · não aprovado' : '')),
+    hr.slice(-3).map(r => r.blind
+      ? h('p', { class: 'pn-meta' }, `${r.reviewer} (às cegas): preferiu ${r.blind.preferredKind === 'equal' ? 'nenhuma' : SAMPLE_KIND[r.blind.preferredKind] || '—'} · geral ${SAMPLE_KIND[r.blind.A.kind] || r.blind.A.kind} ${r.blind.A.ratings.overall ?? '—'} × ${SAMPLE_KIND[r.blind.B.kind] || r.blind.B.kind} ${r.blind.B.ratings.overall ?? '—'}`, r.wouldPublish ? ` · publicaria: ${PUBLISH[r.wouldPublish]}` : '')
+      : h('p', { class: 'pn-meta' }, `${r.reviewer}: `, Object.entries(r.ratings || {}).map(([k, v]) => `${critLabel(k)} ${v}`).join(' · '), r.approved === true ? ' · aprovado' : r.approved === false ? ' · não aprovado' : '')),
     (st.limitations || []).length ? h('details', {}, h('summary', { class: 'pn-meta' }, `Limitações (${st.limitations.length})`), st.limitations.map(l => h('p', { class: 'pn-meta faint' }, l))) : null);
   return section('result', 'Resultado', (st.deliveries || []).length + samples.length || null, body);
 }
@@ -290,6 +393,36 @@ function humanReviewModal(group, list) {
   } }, 'Registrar')] });
 }
 
+/** Benchmark humano às cegas (E6): o servidor sorteia a ordem; a pessoa vê só A e B, nunca qual é a revisada. */
+async function blindModal(group) {
+  let pair; try { pair = (await prod('blind-pair', { group })).pair; } catch (e) { toast(e.message, 'error'); return; }
+  const src = id => apiUrl(`/production/sample?project=${encodeURIComponent(state.projectId)}&run=${encodeURIComponent(data.st.run.id)}&sample=${encodeURIComponent(id)}`);
+  const ratings = { A: {}, B: {} };
+  const stars = (side, k, label) => h('div', { class: 'prod-stars', role: 'group', 'aria-label': `${label} ${side}` }, [1, 2, 3, 4, 5].map(n => h('button', { type: 'button', class: 'btn sm prod-star', 'aria-label': `${label} ${side}: ${n}`,
+    onclick: e => { ratings[side][k] = n; e.currentTarget.parentElement.querySelectorAll('.prod-star').forEach((b, i) => b.classList.toggle('on', i < n)); } }, String(n))));
+  const grid = h('div', { class: 'prod-blind-grid' }, h('span', {}), h('b', { class: 'pn-meta' }, 'A'), h('b', { class: 'pn-meta' }, 'B'),
+    CRITERIA.flatMap(([k, label]) => [h('span', { class: 'pn-meta' }, label), stars('A', k, label), stars('B', k, label)]));
+  const sel = (opts, ph) => h('select', { 'aria-label': ph }, [['', ph], ...opts].map(([v, l]) => h('option', { value: v }, l)));
+  const preferred = sel([['A', 'A'], ['B', 'B'], ['equal', 'Iguais']], 'Qual você prefere?');
+  const publish = sel([['yes', 'Sim'], ['with-changes', 'Com ajustes'], ['no', 'Não']], 'Publicaria a melhor?');
+  const manual = sel([['none', 'Nenhum'], ['minor', 'Pequeno'], ['major', 'Grande']], 'Trabalho manual que faltaria');
+  const txt = ph => h('input', { type: 'text', placeholder: ph, 'aria-label': ph });
+  const problem = txt('Principal problema'), quality = txt('Principal qualidade'), segment = txt('Trecho a corrigir (ex.: 0:12–0:18)'), work = txt('O que você faria à mão'), who = txt('Seu nome');
+  const sec = t => t.includes(':') ? t.split(':').reduce((a, x) => a * 60 + Number(x.replace(',', '.')), 0) : Number(t.replace(',', '.'));
+  const m = openModal({ title: 'Comparação às cegas', width: 'min(780px, 96vw)', body: h('div', { class: 'pn' },
+    h('div', { class: 'prod-ab' }, clip2(src(pair.A), 'A'), clip2(src(pair.B), 'B')),
+    grid, h('div', { class: 'pn-grid2' }, preferred, publish, manual, segment), problem, quality, work, who),
+  footer: [h('button', { class: 'btn primary', onclick: async () => {
+    try {
+      if (!Object.keys(ratings.A).length || !Object.keys(ratings.B).length) { toast('Dê notas de 1 a 5 para A e para B.', 'error'); return; }
+      const seg = segment.value.match(/(\d+(?::\d+)?(?:[.,]\d+)?)\s*[–-]\s*(\d+(?::\d+)?(?:[.,]\d+)?)/);
+      await prod('human-review', { pairId: pair.id, group, versions: ratings, preferred: preferred.value || undefined, wouldPublish: publish.value || undefined, manualInterventionNeeded: manual.value || undefined,
+        mainProblem: problem.value, mainQuality: quality.value, segmentToFix: seg ? { start: sec(seg[1]), end: sec(seg[2]), note: segment.value } : (segment.value || undefined), manualWork: work.value, reviewer: who.value || 'pessoa' });
+      m.close(); toast('Avaliação às cegas registrada'); load();
+    } catch (e) { toast(e.message, 'error'); }
+  } }, 'Registrar')] });
+}
+
 async function showReport() {
   try {
     const r = await prod('report');
@@ -297,6 +430,9 @@ async function showReport() {
       h('div', { class: 'pn-row wrap' }, chip(`QA técnico: ${r.validation.technical}`, '', { plain: true }), chip(r.validation.model, '', { plain: true }), chip(r.validation.human, r.validation.humanReviews ? 'ok' : 'warn')),
       h('p', { class: 'pn-meta' }, `${r.decisions.live} decisões (${r.decisions.applied} aplicadas), ${r.decisions.rebuilt.length} reconstrução(ões).`),
       r.decisions.rebuilt.map(x => h('p', { class: 'pn-meta' }, chip('reconstruída', 'accent', { plain: true }), ` ${x.from} → ${x.to}`, h('span', { class: 'pn-meta faint' }, ` — ${x.why}`))),
+      r.fidelity ? h('p', { class: 'pn-meta' }, `Fidelidade ao pedido: ${({ pass: 'atende', attention: 'atenção', fail: 'fora do pedido' })[r.fidelity.verdict] || r.fidelity.verdict}`, ` · ${r.fidelity.checks.filter(c => c.status === 'pass').length}/${r.fidelity.checks.length} critérios ok`) : null,
+      r.benchmark?.blindReviews ? h('p', { class: 'pn-meta' }, `Às cegas (${r.benchmark.blindReviews}): preferência `, Object.entries(r.benchmark.preferred).map(([k, n]) => `${k === 'equal' ? 'iguais' : SAMPLE_KIND[k] || k} ${n}`).join(' · '),
+        ' · satisfação geral ', Object.entries(r.benchmark.meanRatings).map(([k, a]) => `${SAMPLE_KIND[k] || k} ${a.overall ?? '—'}`).join(' × ')) : h('p', { class: 'pn-meta faint' }, r.benchmark?.note || ''),
       h('p', { class: 'pn-meta faint' }, 'Capacidades: ', Object.entries(r.capabilitiesUsed).map(([k, v]) => `${k} ${v}`).join(', ') || '—'),
       h('p', { class: 'pn-meta faint' }, r.separation)) });
   } catch (e) { toast(e.message, 'error'); }
@@ -315,6 +451,9 @@ async function showMetrics() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-let feedTimer = null;
-on('creative-changed', event => { if (event?.kind !== 'production' || !host?.isConnected) return; clearTimeout(feedTimer); feedTimer = setTimeout(load, 400); });
+let feedTimer = null, targetTimer = null;
+// o trecho padrão do pedido acompanha cursor e seleção sem redesenhar o painel (os vídeos de antes/depois não recarregam)
+const syncTarget = () => { clearTimeout(targetTimer); targetTimer = setTimeout(() => { if (targetChip?.isConnected) targetChip.textContent = refineTarget().label; }, 150); };
+on('playhead', syncTarget); on('selection', syncTarget);
+on('creative-changed', event => { if (!['production', 'direction-request'].includes(event?.kind) || !host?.isConnected) return; clearTimeout(feedTimer); feedTimer = setTimeout(load, 400); });
 on('project', () => { data = null; blueprints = []; if (host?.isConnected) productionRunView(); });

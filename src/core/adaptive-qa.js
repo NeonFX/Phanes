@@ -189,7 +189,7 @@ class AdaptiveQa {
       if (c.disabled || c.fx || c.sfx) continue;
       const tr = timeline.tracks.find(t => t.id === c.trackId);
       if (c.type === 'text' && tr?.type !== 'caption') firstEvents.push(c.start);
-      if (c.type === 'graphic' || c.compositionId) firstEvents.push(c.start);
+      if ((c.type === 'graphic' || c.type === 'motion') || c.compositionId) firstEvents.push(c.start);
       if (c.cameraMove) firstEvents.push(c.start + (c.cameraMove.at || 0));
       if (c.trackId === 'v1' && c.start > 0.05) firstEvents.push(c.start);
     }
