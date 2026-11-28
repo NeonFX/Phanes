@@ -573,6 +573,21 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   assert.deepEqual(v.map(x => x.start), [0, 2, 4, 6, 8, 9.5]); assert.equal(tl.duration, total, 'a duração total não muda');
   assert.ok(v.every((x, i) => !i || Math.abs(v[i - 1].start + v[i - 1].duration - x.start) < 1e-6), 'sem buracos nem sobreposição');
   assert.equal(v[1].inPoint, 29.9, 'o material acompanha o corte (roll edit)');
+  // fala: levar um corte à batida não pode cortar uma palavra nem devolver uma que a edição tirou
+  const se = req('src/core/speech-editing.js').speechEditingService, realWords = se.words;
+  const fid = storage.createProject({ name: 'montagem com fala' }).id;
+  te.applyOperations(fid, [
+    { type: 'addClip', clipId: 'f0', trackId: 'v1', clipType: 'media', mediaName: 'fala.mp4', start: 0, duration: 2.1, inPoint: 10 },
+    { type: 'addClip', clipId: 'f1', trackId: 'v1', clipType: 'media', mediaName: 'fala.mp4', start: 2.1, duration: 1.9, inPoint: 30 },
+    { type: 'setSettings', beatGrid: { bpm: 120, offset: 0 } }
+  ], { client: 'qa' });
+  try {
+    se.words = (p, name) => (name === 'fala.mp4' ? [{ start: 11.6, end: 12.06, text: 'palavra' }] : []); // a última palavra de f0 termina no trecho que o corte recuaria
+    const kept = montage.snap(fid, { dryRun: true });
+    assert.equal(kept.moved, 0); assert.equal(kept.keptSpeech, 1); assert.match(kept.note, /fala/);
+    se.words = () => [{ start: 5, end: 6, text: 'longe' }];
+    assert.equal(montage.snap(fid, { dryRun: true }).wouldMove, 1, 'sem fala na borda o corte vai para a batida');
+  } finally { se.words = realWords; }
   te.applyOperations(mid, [{ type: 'setSettings', beatGrid: null }], { client: 'qa' });
   assert.equal(te.getTimeline(mid).settings.beatGrid, undefined);
   assert.throws(() => te.applyOperations(mid, [{ type: 'setSettings', beatGrid: { bpm: 900 } }], { client: 'qa' }), /beatGrid/);

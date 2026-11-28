@@ -1268,6 +1268,7 @@ function createHttpServer(options = {}) {
         ].map(t => t.name));
         allowed.add('speech_edit');
         allowed.add('audio_balance');
+        allowed.add('creative_plan_apply'); // aplicar pela tela o plano que o agente montou
         if (!allowed.has(name)) return sendError(res, 404, 'Operação criativa desconhecida');
         const body = await readJsonBody(req);
         const result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] });

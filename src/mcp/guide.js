@@ -45,7 +45,7 @@ const GUIDE_TOPICS = [
 Duas decisões antes de qualquer corte: que vídeo é este (gênero) e quanto construir por cima do material (nível). Veja o tema generos.
 
 ## Caminhos pelo material
-- Gravação falada (apresentador, aula, entrevista): media action=analyze → speech_edit (remove-pauses, remove-candidates ou delete-words) → editorial_director analyze → plan → build → approve → apply, ou um plano próprio com plan create → validate → apply. Inserts autorais com creative_composition, motion_scene ou creative_world.
+- Gravação falada (apresentador, aula, entrevista): media action=analyze → speech_edit (first-cut, ou remove-pauses, remove-candidates e delete-words) → editorial_director analyze → plan → build → approve → apply, ou um plano próprio com plan create → validate → apply. Inserts autorais com creative_composition, motion_scene ou creative_world.
 - Música conduz (recap, viagem, evento, trailer): montage grid → scout → build; montage snap ajusta cortes feitos à mão.
 - Duas ou mais pessoas: speakers detect → frame (em vertical, o recorte segue quem fala).
 - Roteiro sem gravação: retention blueprint → script-check → voice_narration generate → creative_direction plan → creative_composition.
@@ -230,7 +230,7 @@ Uma fonte autoral com relógio próprio, objetos persistentes e estado que evolu
 ## Editar pela fala (speech_edit)
 - document projeta palavras com IDs estáveis, pausas acústicas e candidatos de disfluência na timeline editada. Lista também untranscribed: som entre palavras que a transcrição perdeu (por exemplo, a retomada limpa). Ouça antes de cortar ali.
 - words devolve as palavras no tempo da timeline; delete-words corta por índices, trechos ou citação em todas as faixas, com a borda ajustada à pausa (dryRun mostra antes); fillers tira as hesitações recomendadas. Retomadas se revisam no contexto: não entram em fillers.
-- cut, remove-pauses e remove-candidates editam numa transação reversível. O ajuste ao silêncio só anda por áudio medido silencioso, e o corte avisa quando cresceu além do pedido (adjustments).
+- cut, first-cut, remove-pauses e remove-candidates editam numa transação reversível. O ajuste ao silêncio só anda por áudio medido silencioso, e o corte avisa quando cresceu além do pedido (adjustments).
 - overdub-plan → overdub-preview → overdub-apply trocam palavras com voz clonada local e autorizada. Em vídeo, troca só o áudio, sem sincronia labial.
 - media action=correct-transcript corrige palavras mal reconhecidas sem retranscrever.
 

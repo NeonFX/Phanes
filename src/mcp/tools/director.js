@@ -13,7 +13,7 @@ const { getToolCapabilities } = require('../../integrations/tool-locator');
 const { DIRECTOR_TOOL_SCOPES } = require('../schemas/director');
 
 const SPEECH_EDIT_READ = new Set(['document', 'overdub-plan', 'overdub-preview']);
-const SPEECH_EDIT_EDIT = new Set(['cut', 'remove-pauses', 'remove-candidates', 'highlight-keyword', 'overdub-apply']);
+const SPEECH_EDIT_EDIT = new Set(['cut', 'first-cut', 'remove-pauses', 'remove-candidates', 'highlight-keyword', 'overdub-apply']);
 
 function directorActionScope(toolName, actionOrArgs) {
   if (!Object.hasOwn(DIRECTOR_TOOL_SCOPES, toolName)) return null;
@@ -235,6 +235,8 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
           return textEditingService.getDocument(pid, ctx);
         case 'cut':
           return textEditingService.cutRanges(pid, ctx);
+        case 'first-cut':
+          return textEditingService.firstCut(pid, ctx);
         case 'remove-pauses':
           return textEditingService.removePauses(pid, ctx);
         case 'remove-candidates':

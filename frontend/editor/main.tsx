@@ -11,6 +11,7 @@ import { Topbar } from './panels/Topbar';
 import { MediaLibrary } from './panels/MediaLibrary';
 import { Inspector } from './panels/inspector/Inspector';
 import { TranscriptPanel } from './panels/transcript/TranscriptPanel';
+import { ReviewPanel } from './panels/ReviewPanel';
 import './ds/ds.css';
 
 function island<P extends object>(Component: ComponentType<P>) {
@@ -31,6 +32,7 @@ registerIsland('media-library', island(MediaLibrary));
 registerIsland('audio-library', island(MediaLibrary));
 registerIsland('inspector', island(Inspector));
 registerIsland('transcript', island(TranscriptPanel));
+registerIsland('review', island(ReviewPanel));
 
 // Toasts: o store legado passa a entregar todas as notificações ao Toaster React.
 const toastHost = document.createElement('div');

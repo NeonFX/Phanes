@@ -141,12 +141,20 @@ function projectsPage({ openEditor }) {
   function openNewProject() {
     const blank = templates.find(t => t.id?.startsWith('blank')) || templates[0] || { id: 'blank-16x9', format: '16:9', fps: 30 };
     let title = uniqueTitle('Sem título'), templateId = blank.id, format = blank.format || '16:9', resolution = '1080p', fps = Number(blank.fps) || 30, sending = false, error = null;
+    // tipo de vídeo (opcional): grava o brief do projeto, que ajusta a régua do check-up e das ferramentas
+    let genre = '', genres = [];
+    api('/creative/edit_brief', { json: { action: 'genres' } }).then(r => { genres = r.genres || []; if (!sending) render(); }).catch(() => {});
     const content = h('div', { class: 'stack' }), footer = h('div', { class: 'row', style: { width: '100%', justifyContent: 'flex-end' } });
     const dlg = openModal({ title: 'Novo projeto', width: 'min(480px, 94vw)', body: content, footer });
     const submit = async () => {
       if (sending) return;
       sending = true; error = null; render();
-      try { const p = await create({ title: title.trim() || 'Sem título', templateId, format, resolution, fps }); dlg.close(); openEditor(p.id); }
+      try {
+        const p = await create({ title: title.trim() || 'Sem título', templateId, format, resolution, fps });
+        const g = genres.find(x => x.id === genre);
+        if (g) await api('/creative/edit_brief', { json: { projectId: p.id, action: 'set', genre: g.id, level: g.defaultLevel } }).catch(() => {});
+        dlg.close(); openEditor(p.id);
+      }
       catch (err) { sending = false; error = cleanUiErrorMessage(err); render(); }
     };
     const seg = (items, current, onPick, cls = '') => h('div', { class: `seg${cls ? ` ${cls}` : ''}`, role: 'group' }, items.map(([value, label, extra]) =>
@@ -156,6 +164,13 @@ function projectsPage({ openEditor }) {
       const nameIn = h('input', { type: 'text', class: 'field', value: title, disabled: sending, 'aria-label': 'Nome do projeto', oninput: e => { title = e.target.value; }, onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } } });
       put(content, 
         h('label', { class: 'pn-field' }, h('span', {}, 'Nome'), nameIn),
+        genres.length ? h('label', { class: 'pn-field' }, h('span', {}, 'Tipo de vídeo'),
+          h('select', { class: 'field', disabled: sending, title: genres.find(x => x.id === genre)?.label || 'Ajusta o check-up e as edições automáticas', onchange: e => {
+            genre = e.target.value;
+            // tipos verticais por natureza já começam em 9:16
+            if (['short', 'podcast-clip'].includes(genre) && format !== '9:16') { format = '9:16'; templateId = (templates.find(x => x.id?.startsWith('blank') && x.format === '9:16') || blank).id; }
+            render();
+          } }, h('option', { value: '', selected: !genre }, 'Decidir depois'), genres.map(g => h('option', { value: g.id, selected: genre === g.id }, g.name)))) : null,
         h('div', { class: 'pn-field' }, h('span', {}, 'Formato'), seg([['16:9', 'Horizontal', aspectShape('16:9', 16)], ['9:16', 'Vertical', aspectShape('9:16', 16)], ['1:1', 'Quadrado', aspectShape('1:1', 16)]], format, v => {
           format = v; const t = templates.find(x => x.id === templateId);
           if (!t || t.format !== v) templateId = (templates.find(x => x.id?.startsWith('blank') && x.format === v) || blank).id;

@@ -3,6 +3,8 @@
 // Quatro tools com "action" (poucas tools, respostas compactas, parâmetros validados pelo Ajv).
 const S = { type: 'string' }, N = { type: 'number' }, B = { type: 'boolean' }, O = { type: 'object' };
 const SA = { type: 'array', items: S };
+// revisão base: o id ("revision-N") ou o número, como a timeline devolve
+const REV = { type: ['string', 'number'] };
 const def = (name, description, actions, properties, project = true) => ({ name, description, inputSchema: { type: 'object', required: ['action'], properties: { projectId: { type: 'string', description: project ? 'ID do projeto (obrigatório exceto em ações de catálogo)' : 'ID do projeto' }, action: { type: 'string', enum: actions }, ...properties } } });
 
 const EFFECTS = ['keyword', 'text-behind', 'depth-orbit', 'hand-carousel', 'photo-reveal', 'cutout-freeze', 'screen-composition', 'background-replace'];
@@ -53,7 +55,7 @@ DEPTH_TOOL_DEFINITIONS.push(
     regions: { type: 'object', description: 'set: rosto de cada falante — id de assento ("F1") ou { x, y, w, h } em fração do quadro da mídia.' },
     turns: { type: 'array', items: { type: 'object', properties: { start: N, end: N, speaker: S } }, description: 'set: substitui os turnos (tempo da mídia).' },
     minTurn: { ...N, description: 'frame: duração mínima (s) de uma fala para ganhar plano individual (padrão pelo gênero, ~3 s).' },
-    minHold: N, zoom: { ...N, description: 'frame: ampliação máxima do plano individual (padrão 2).' }, wide: B, replace: B, dryRun: B, expectedRevision: N
+    minHold: N, zoom: { ...N, description: 'frame: ampliação máxima do plano individual (padrão 2).' }, wide: B, replace: B, dryRun: B, expectedRevision: REV
   }),
   def('montage', 'Montagem NA BATIDA da música — recap, viagem, evento, esporte, trailer, trechos musicais de vlog: o tipo de edição em que a trilha manda e não há (ou quase não há) fala. patterns: padrões de ritmo. grid: descobre o andamento da trilha (BPM conhecido das camas da biblioteca, bpm/offset informados, ou detecção) e grava a grade de batidas na timeline. build: distribui planos na grade — cada plano dura um número inteiro de tempos conforme pattern (crescendo: 4 → 2 → 1 tempos e um plano longo no fim; steady; impact; breathe; ou lista própria como [4,4,2,2,1,1,1,1]); music = id de trilha da biblioteca (sound_library_list, ex.: bed-drive) ou mídia do projeto; sources = [{ mediaName, in, out }] (repita a mídia com in/out diferentes para escolher trechos; sem sources usa todos os vídeos e fotos do projeto); cada plano fica com o MELHOR trecho da sua faixa do material (select=best, padrão: nitidez, movimento legível, exposição, sem corte interno nem tela preta, sem repetir a mesma imagem; select=spread só espalha), o áudio das fontes entra mudo (mute=false mantém) e planos de 2+ tempos ganham um avanço lento de câmera (push=false desliga). dryRun devolve o plano de planos sem aplicar; replace=true remonta a faixa principal. snap: move para a batida mais próxima os cortes de uma montagem feita à mão (a duração total não muda). scout: mede as fontes antes de montar (nota técnica, % aproveitável, melhores trechos e trechos a evitar com o motivo, tela × câmera). grid detecta o andamento no áudio (fluxo espectral; devolve confiança e alternativas dobro/metade) e, em trilha de andamento variável, grava a LISTA de batidas — build, snap e a auditoria seguem a lista. A nota é técnica: qual momento importa para a história é decisão sua — olhe o material (media_get_storyboard, scout), passe in/out quando quiser um trecho, depois confira com retention action=audit genre=montage (BEAT_SYNC, SHOT_LENGTH) e os quadros com render_frame.', ['patterns', 'scout', 'grid', 'build', 'snap'], {
     music: { ...S, description: 'Id de trilha da biblioteca sonora (ex.: bed-drive) ou nome de mídia de áudio do projeto. Sem music usa a trilha já na timeline.' },
@@ -61,7 +63,7 @@ DEPTH_TOOL_DEFINITIONS.push(
     pattern: { description: 'crescendo | steady | impact | breathe, ou lista de tempos por plano.' },
     select: { type: 'string', enum: ['best', 'spread'], description: 'build: best (padrão) escolhe o melhor trecho de cada faixa do material; spread só espalha.' },
     window: { ...N, description: 'scout: duração (s) da janela avaliada (padrão 2,5).' },
-    duration: N, start: N, bpm: N, offset: N, mute: B, push: B, replace: B, maxShift: N, dryRun: B, expectedRevision: N
+    duration: N, start: N, bpm: N, offset: N, mute: B, push: B, replace: B, maxShift: N, dryRun: B, expectedRevision: REV
   })
 );
 const DEPTH_TOOL_SCOPES = Object.fromEntries(DEPTH_TOOL_DEFINITIONS.map(t => [t.name, 'read']));
