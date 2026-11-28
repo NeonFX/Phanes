@@ -299,6 +299,8 @@ const GENRES = {
   })
 };
 const GENRE_IDS = Object.keys(GENRES);
+// nome curto para listas e menus (o label completo descreve o gênero)
+const GENRE_NAMES = { explainer: 'Explicação', 'motion-ad': 'Anúncio motion', short: 'Short vertical', tutorial: 'Tutorial de tela', 'course-lesson': 'Aula', podcast: 'Podcast', 'podcast-clip': 'Corte de podcast', testimonial: 'Depoimento', vlog: 'Vlog', documentary: 'Documentário', montage: 'Montagem musical', trailer: 'Trailer', 'product-demo': 'Demo de produto', gameplay: 'Gameplay', commentary: 'Comentário', corporate: 'Institucional', 'lyric-video': 'Lyric video' };
 const GENRE_ALIASES = { ad: 'motion-ad', motion: 'motion-ad', longform: 'explainer', youtube: 'explainer', shorts: 'short', reels: 'short', tiktok: 'short', screencast: 'tutorial', 'software-demo': 'tutorial', lesson: 'course-lesson', course: 'course-lesson', interview: 'podcast', clip: 'podcast-clip', case: 'testimonial', travel: 'vlog', 'video-essay': 'documentary', essay: 'documentary', recap: 'montage', highlights: 'montage', teaser: 'trailer', product: 'product-demo', gaming: 'gameplay', react: 'commentary', news: 'commentary', review: 'commentary', institutional: 'corporate', lyric: 'lyric-video' };
 const genreKey = g => GENRES[g] ? g : GENRE_ALIASES[fold(g)] || null;
 
@@ -471,7 +473,7 @@ function describe(genre, level, calibration = null) {
 
 function catalog() {
   return {
-    genres: GENRE_IDS.map(id => { const d = GENRES[id]; return { id, label: d.label, when: d.when, staysFor: d.staysFor, family: d.family, auditBase: d.base, speech: d.speech, defaultLevel: d.defaultLevel, minLevel: d.minLevel, approaches: d.approaches.map(a => a[0]) }; }),
+    genres: GENRE_IDS.map(id => { const d = GENRES[id]; return { id, name: GENRE_NAMES[id] || d.label, label: d.label, when: d.when, staysFor: d.staysFor, family: d.family, auditBase: d.base, speech: d.speech, defaultLevel: d.defaultLevel, minLevel: d.minLevel, approaches: d.approaches.map(a => a[0]) }; }),
     levels: LEVEL_IDS.map(id => ({ id, label: LEVELS[id].label, what: LEVELS[id].what, when: LEVELS[id].when })),
     note: 'Gênero = POR QUE o espectador fica neste tipo de vídeo (muda a régua). Nível = QUANTO se constrói por cima do material. O brief (edit_brief action=set) ajusta retention, sound_design e o QA. Vídeo fora da lista: use o gênero mais próximo e passe targets próprios em retention action=audit.'
   };

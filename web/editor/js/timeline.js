@@ -13,8 +13,8 @@ const HEAD_W_MAX = 260;
 
 function loadHeadWidth() {
   try {
-    const saved = Number(localStorage.getItem(TL_HEAD_W_KEY));
-    if (Number.isFinite(saved)) return Math.max(HEAD_W_MIN, Math.min(HEAD_W_MAX, Math.round(saved)));
+    const saved = Number(localStorage.getItem(TL_HEAD_W_KEY) || NaN); // nada salvo: Number(null) seria 0 e prenderia no mínimo
+    if (Number.isFinite(saved) && saved > 0) return Math.max(HEAD_W_MIN, Math.min(HEAD_W_MAX, Math.round(saved)));
   } catch {}
   return HEAD_W_DEFAULT;
 }
@@ -339,6 +339,9 @@ function toggleRetention(on = !showRetention) {
   render();
 }
 
+// nomes padrão cabem na coluna estreita; os renomeados pelo usuário aparecem como estão
+const SHORT_TRACK = { 'Vídeo principal': 'Principal', 'Vídeo 2': 'B-roll', 'Sobreposição': 'Sobrepor', 'Áudio / Voz': 'Voz', 'Efeitos sonoros': 'Efeitos' };
+
 function render() {
   const tl = state.timeline;
   if (!tl || !scrollEl) return;
@@ -356,7 +359,7 @@ function render() {
     const upd = patch => commit({ type: 'updateTrack', trackId: track.id, ...patch }, 'Faixa atualizada');
     headsInner.append(h('div', { class: 'th', style: { height: `${hgt}px` }, dataset: { track: track.id }, oncontextmenu: ev => trackMenu(ev, track) },
       h('span', { class: 'dot', style: { background: color } }),
-      h('span', { class: 'nm', title: `${track.name} (${track.type || 'faixa'}) — clique direito para opções` }, track.name),
+      h('span', { class: `nm${track.role === 'main' ? ' main' : ''}`, title: `${track.name} (${track.type || 'faixa'}) — clique direito para opções` }, SHORT_TRACK[track.name] || track.name),
       h('button', { class: `ib${track.locked ? ' on' : ''}`, title: track.locked ? 'Desbloquear faixa' : 'Bloquear faixa', onclick: () => upd({ locked: !track.locked }), html: icon(track.locked ? 'lock' : 'unlock') }),
       isAudio ? null : h('button', { class: `ib${track.hidden ? ' on' : ''}`, title: track.hidden ? 'Mostrar faixa' : 'Ocultar faixa', onclick: () => upd({ hidden: !track.hidden }), html: icon(track.hidden ? 'eyeoff' : 'eye') }),
       track.type === 'text' || track.type === 'caption' ? null : h('button', { class: `ib${track.muted ? ' on' : ''}`, title: track.muted ? 'Ativar som' : 'Silenciar faixa', onclick: () => upd({ muted: !track.muted }), html: icon(track.muted ? 'mute' : 'vol') })
@@ -914,12 +917,12 @@ function bindDrop() {
     if (!item) {
       if (ev.dataTransfer?.files?.length) {
         const added = await uploadFiles(ev.dataTransfer.files, msg => msg && toast(msg));
-        let at = start;
+        let at = start, trackId = lane?.dataset.track;
         for (const a of added) {
           const media = state.medias.find(m => m.name === a.name);
           if (!media) continue;
-          const clip = await A.addMedia(media, { trackId: lane?.dataset.track, start: at });
-          if (clip) at = clip.start + clip.duration;
+          const clip = await A.addMedia(media, { trackId, start: at });
+          if (clip) { at = clip.start + clip.duration; trackId = clip.trackId; } // as próximas seguem a primeira
         }
       }
       return;

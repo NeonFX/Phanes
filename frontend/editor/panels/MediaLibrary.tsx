@@ -13,6 +13,7 @@ import { Badge, Button, EmptyState, IconButton, Input, ProgressBar, SegmentedTab
 import { ContextMenu, confirmDialog, type MenuItem } from '../ds/overlays';
 import { Icon } from '../ds/Icon';
 import { VoiceRecorder } from './VoiceRecorder';
+import { SoundCard } from './SoundCard';
 
 export interface MediaLibraryProps {
   variant: 'visual' | 'audio';
@@ -176,6 +177,7 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
         {isAudio && <Button size="sm" variant="subtle" icon="mic" aria-label="Gravar voz" title="Gravar voz pelo microfone" onClick={() => setRecorderOpen(true)}>Gravar voz</Button>}
         <Button size="sm" variant="primary" icon="upload" aria-label="Importar" title="Importar" onClick={() => onImport(accept)} loading={Boolean(importMessage)}>Importar</Button>
       </header>
+      {isAudio && <SoundCard />}
       {items.all.length > 0 && (
         <div className="cs-library__tools">
           <Input icon="search" placeholder={isAudio ? 'Buscar áudio' : 'Buscar mídia'} value={query} onChange={e => setQuery(e.target.value)} aria-label="Buscar na biblioteca"
@@ -198,9 +200,9 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
       )}
       {importMessage && <div className="cs-callout cs-callout--info" role="status"><Icon name="upload" size={14} /><span>{importMessage}</span></div>}
       {items.all.length === 0
-        ? <EmptyState icon={isAudio ? 'audio' : 'media'} title={isAudio ? 'Nenhum áudio no projeto' : 'Nenhuma mídia no projeto'}
+        ? <EmptyState icon={isAudio ? 'audio' : 'media'} title={isAudio ? 'Músicas e narrações' : 'Nenhuma mídia no projeto'}
             action={<Button size="sm" icon="upload" onClick={() => onImport(accept)}>Importar arquivos</Button>}>
-            {isAudio ? 'Importe ou solte músicas, narrações e efeitos sonoros aqui.' : 'Importe ou solte vídeos e imagens aqui. Arraste da biblioteca para a timeline.'}
+            {isAudio ? 'Solte aqui trilhas, narrações e efeitos.' : 'Importe ou solte vídeos e imagens aqui. Arraste da biblioteca para a timeline.'}
           </EmptyState>
         : items.shown.length === 0
           ? <EmptyState icon="search" title="Nada encontrado">Nenhum item corresponde a “{query}”.</EmptyState>
@@ -208,7 +210,6 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
               {items.shown.map(m => listView ? <MediaRow key={m.name} m={m} /> : <MediaCard key={m.name} m={m} />)}
             </div>}
       {isAudio && <>
-        <p className="cs-hint">Músicas vão para a faixa Música; narrações e efeitos podem ser soltos em qualquer faixa de áudio. Volume, fades e balanço ficam no painel de propriedades.</p>
         <Button size="sm" icon="detach" disabled={!canDetach} onClick={() => detachAudio()} title={canDetach ? undefined : 'Selecione um clipe de vídeo na timeline'}>Separar áudio do vídeo selecionado</Button>
         <VoiceRecorder open={recorderOpen} onOpenChange={setRecorderOpen} />
       </>}

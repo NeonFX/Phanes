@@ -254,6 +254,15 @@ const montage = {
     const main = mainTrackId(tl);
     const clips = tl.clips.filter(c => c.trackId === main && !c.disabled).sort((a, b) => a.start - b.start);
     const ops = [], moved = [];
+    // fala: mover o corte não pode cortar uma palavra nem trazer de volta uma que a edição tirou
+    const wordsOf = new Map();
+    const speechIn = (clip, s0, s1) => {
+      if (!clip.mediaName || clip.mediaKind === 'image' || clip.audio?.muted) return false;
+      if (!wordsOf.has(clip.mediaName)) { let w = []; try { w = require('./speech-editing').speechEditingService.words(pid, clip.mediaName) || []; } catch {} wordsOf.set(clip.mediaName, w); }
+      const lo = Math.min(s0, s1), hi = Math.max(s0, s1);
+      return wordsOf.get(clip.mediaName).some(w => w.end > lo + 0.02 && w.start < hi - 0.02);
+    };
+    let keptSpeech = 0;
     for (let i = 1; i < clips.length; i++) {
       const a = clips[i - 1], b = clips[i];
       if (Math.abs(a.start + a.duration - b.start) > 0.05 || a.locked || b.locked || a.speedRamp || b.speedRamp) continue;
@@ -261,6 +270,8 @@ const montage = {
       const limit = clamp(Number(maxShift) || nb.beatLen * 0.5, 0.02, nb.beatLen * 0.5);
       if (Math.abs(d) < 0.012 || Math.abs(d) > limit) continue;
       const sp = Number(b.speed) || 1, spA = Number(a.speed) || 1;
+      const aEnd = (a.inPoint || 0) + a.duration * spA, bIn = b.inPoint || 0;
+      if (speechIn(a, aEnd, aEnd + d * spA) || speechIn(b, bIn, bIn + d * sp)) { keptSpeech++; continue; }
       // limites: b precisa ter material antes do inPoint (corte recua) e a precisa ter material depois (corte avança)
       if (d < 0 && b.mediaKind !== 'image' && (b.inPoint || 0) + d * sp < -0.002) continue;
       if (d > 0 && a.mediaKind !== 'image' && a.mediaDuration && (a.inPoint || 0) + (a.duration + d) * spA > a.mediaDuration + 0.01) continue;
@@ -271,10 +282,11 @@ const montage = {
       // os clipes seguintes leem os valores já ajustados
       a.duration += d; b.start = beat; b.inPoint = Math.max(0, (b.inPoint || 0) + d * sp); b.duration -= d;
     }
-    if (!moved.length) return { ok: true, moved: 0, note: 'Nenhum corte a ajustar: já estão na grade ou longe demais dela (maxShift).' };
-    if (dryRun) return { ok: true, dryRun: true, wouldMove: moved.length, cuts: moved };
+    const speechNote = keptSpeech ? `${keptSpeech} corte(s) ficaram onde estão porque mover cortaria ou devolveria fala.` : undefined;
+    if (!moved.length) return { ok: true, moved: 0, keptSpeech, note: speechNote || 'Nenhum corte a ajustar: já estão na grade ou longe demais dela (maxShift).' };
+    if (dryRun) return { ok: true, dryRun: true, wouldMove: moved.length, keptSpeech, cuts: moved, note: speechNote };
     const res = timelineEngine.applyOperations(pid, ops, { client, transport, tool: 'montage', summary: `${moved.length} cortes ajustados à batida`, expectedRevision });
-    return { ok: true, moved: moved.length, cuts: moved.slice(0, 60), revision: res?.revision, next: 'retention action=audit para conferir BEAT_SYNC.' };
+    return { ok: true, moved: moved.length, keptSpeech, note: speechNote, cuts: moved.slice(0, 60), revision: res?.revision, next: 'retention action=audit para conferir BEAT_SYNC.' };
   }
 };
 

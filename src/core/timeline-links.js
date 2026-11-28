@@ -51,8 +51,9 @@ function syncLinks(before, timeline, op) {
     if (!anchor || !prev || op.clipId === cap.id) continue;
     const source = byId.get(anchor.clipId);
     const prevSource = old.get(anchor.clipId);
-    if (!source || !prevSource) { dropped.add(cap.id); continue; }
-    if (same(source.start, prevSource.start) && same(source.inPoint, prevSource.inPoint) && same(source.duration, prevSource.duration) && source.speed === prevSource.speed && JSON.stringify(source.speedRamp) === JSON.stringify(prevSource.speedRamp)) continue;
+    if (!source) { dropped.add(cap.id); continue; }
+    // pedaço novo (divisão reancorou a legenda nele): reposiciona pela origem, nunca descarta
+    if (prevSource && same(source.start, prevSource.start) && same(source.inPoint, prevSource.inPoint) && same(source.duration, prevSource.duration) && source.speed === prevSource.speed && JSON.stringify(source.speedRamp) === JSON.stringify(prevSource.speedRamp)) continue;
     const start = source.start + C.localTimeForSource(source, anchor.start);
     const end = source.start + C.localTimeForSource(source, anchor.end);
     if (end <= start + 1e-8) { dropped.add(cap.id); continue; }

@@ -15,11 +15,25 @@ import { scriptTab } from './script-tab.js';
 import { hasIsland, islandHost } from './islands.js';
 import { scenesGallery } from './motion-studio.js';
 
-const TABS = [
-  ['media', 'media', 'Mídia'], ['script', 'doc', 'Roteiro'], ['transcript', 'transcript', 'Transcrição'], ['audio', 'audio', 'Áudio'], ['voices', 'mic', 'Vozes IA'], ['text', 'text', 'Texto'],
-  ['captions', 'captions', 'Legendas'], ['graphics', 'shapes', 'Gráficos'], ['sounds', 'wave', 'Sons'], ['transitions', 'transition', 'Transições'], ['effects', 'effects', 'Efeitos'],
-  ['direction', 'clapper', 'Direção'], ['creative', 'layers', 'Creative'], ['motion', 'motion', 'Motion'], ['intel', 'insight', 'Inteligência'], ['agent', 'agent', 'Agente']
+// Painéis (state.libraryTab guarda sempre o painel; quem pula para um painel continua usando o id dele).
+const TAB_LABEL = {
+  media: 'Mídia', transcript: 'Transcrição', script: 'Roteiro', captions: 'Legendas', audio: 'Áudio', sounds: 'Sons', voices: 'Vozes IA',
+  text: 'Texto', graphics: 'Gráficos', motion: 'Motion', transitions: 'Transições', effects: 'Efeitos',
+  review: 'Check-up', agent: 'Agente', direction: 'Direção', creative: 'Creative', intel: 'Inteligência'
+};
+// A barra lateral mostra só as áreas de edição; os painéis de cada área viram abas no topo.
+const GROUPS = [
+  ['media', 'media', 'Mídia', ['media']],
+  ['speech', 'transcript', 'Fala', ['transcript', 'script']],
+  ['captions', 'captions', 'Legendas', ['captions']],
+  ['sound', 'audio', 'Áudio', ['audio', 'sounds', 'voices']],
+  ['titles', 'text', 'Títulos', ['text', 'graphics', 'motion']],
+  ['fx', 'effects', 'Efeitos', ['transitions', 'effects']],
+  ['review', 'checklist', 'Revisar', ['review']],
+  ['ai', 'agent', 'IA', ['agent', 'direction', 'creative', 'intel']]
 ];
+const groupOf = tab => GROUPS.find(g => g[3].includes(tab)) || GROUPS[0];
+const lastTab = {};
 const MOTION_TEMPLATES = [
   { id: 'cinematic-title', glyph: 'title', name: 'Título cinematográfico 3D', category: '3D · Títulos', defaultDuration: 4.0 },
   { id: 'system-architecture-3d', glyph: 'nodes', name: 'Arquitetura 3D em nós', category: '3D · Explicativo', defaultDuration: 6.0 },
@@ -41,7 +55,7 @@ const TRANSITIONS = [
 const EFFECTS = [['blur', 'Desfoque', 30], ['grayscale', 'Preto e branco', 100], ['sepia', 'Sépia', 80], ['invert', 'Inverter', 100], ['hue', 'Matiz', 40], ['vignette', 'Vinheta', 60]];
 const ANIMS = [['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
 
-let tabsEl, bodyEl;
+let tabsEl, subEl, bodyEl, openTab;
 let importMsg = null;
 let capJob = null;
 let whisper = null;
@@ -186,6 +200,13 @@ function transcriptTab() {
   const host = islandHost('transcript', {});
   if (host) { host.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0'; return host; }
   return h('div', { class: 'note' }, 'A edição pelo texto precisa da interface nova. Abra Inteligência para ver a transcrição.');
+}
+
+/** Revisar: check-up do vídeo e edições automáticas (ilha React). */
+function reviewTab() {
+  const host = islandHost('review', {});
+  if (host) { host.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0'; return host; }
+  return h('div', { class: 'note' }, 'O check-up precisa da interface nova.');
 }
 
 function libraryIsland(variant) {
@@ -572,9 +593,13 @@ function motionTab() {
 function render() {
   if (!bodyEl || !state.timeline) return;
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
-  for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.tab === state.libraryTab);
+  const group = groupOf(state.libraryTab);
+  lastTab[group[0]] = state.libraryTab;
+  for (const b of tabsEl.children) b.classList.toggle('on', b.dataset.group === group[0]);
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
-  const fn = { media: mediaTab, script: scriptTab, transcript: transcriptTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  subEl.hidden = group[3].length < 2;
+  subEl.replaceChildren(...(group[3].length < 2 ? [] : group[3].map(id => h('button', { type: 'button', class: id === state.libraryTab ? 'on' : '', dataset: { tab: id }, onclick: () => openTab(id) }, TAB_LABEL[id]))));
+  const fn = { media: mediaTab, script: scriptTab, transcript: transcriptTab, review: reviewTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;
@@ -587,24 +612,27 @@ function render() {
 }
 
 export function mountLibrary(root) {
-  tabsEl = h('div', { class: 'lib-tabs' }, TABS.map(([id, ic, label]) =>
+  openTab = id => {
+    state.libraryTab = id;
+    if (id !== 'intel' && id !== 'agent' && root.classList.contains('expanded')) {
+      root.classList.remove('expanded');
+      window.dispatchEvent(new Event('resize'));
+    }
+    document.activeElement?.blur?.();
+    refreshIntelligenceTab(id);
+    emit('library-tab', id); // desenha o painel (on('library-tab') → render) e avisa as ilhas React
+  };
+  tabsEl = h('div', { class: 'lib-tabs' }, GROUPS.map(([gid, ic, label, tabs]) =>
     h('button', {
       class: 'lib-tab',
-      dataset: { tab: id },
-      onclick: () => {
-        state.libraryTab = id;
-        if (id !== 'intel' && id !== 'agent' && root.classList.contains('expanded')) {
-          root.classList.remove('expanded');
-          window.dispatchEvent(new Event('resize'));
-        }
-        document.activeElement?.blur?.();
-        refreshIntelligenceTab(id);
-        render();
-      },
+      dataset: { group: gid, tab: tabs[0] },
+      title: tabs.length > 1 ? tabs.map(t => TAB_LABEL[t]).join(' · ') : label,
+      onclick: () => openTab(lastTab[gid] || tabs[0]),
       html: `${icon(ic, 18)}<span>${label}</span>`
     })));
+  subEl = h('div', { class: 'lib-sub', role: 'tablist', hidden: true });
   bodyEl = h('div', { class: 'lib-body' });
-  root.append(tabsEl, bodyEl);
+  root.append(tabsEl, h('div', { class: 'lib-main' }, subEl, bodyEl));
 
   bodyEl.addEventListener('dragover', ev => { if ([...ev.dataTransfer.types].includes('Files')) { ev.preventDefault(); bodyEl.classList.add('over'); } });
   bodyEl.addEventListener('dragleave', () => bodyEl.classList.remove('over'));
@@ -613,7 +641,7 @@ export function mountLibrary(root) {
   mountIntelligence();
   onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction', 'transcript'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction', 'transcript', 'review'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
   on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });

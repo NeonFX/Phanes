@@ -677,31 +677,46 @@ function adjustNote(adjustments = []) {
   return { adjustments, warnings: grew.length ? [`O ajuste ao silêncio aumentou ${grew.length} corte(s) em ${r3(grew.reduce((s, a) => s + a.grewSeconds, 0))} s além do pedido (só por áudio silencioso medido). Confira com dryRun ou use snapToSilence:false.`] : [] };
 }
 
-/** Remove ou encurta pausas longas na timeline editada. */
-function removePauses(projectId, opts = {}) {
+/** Pausas longas da fala editada e o trecho de cada uma que sai (fica um respiro de keepBreath). */
+function pauseCuts(projectId, opts = {}) {
   const minDuration = Math.max(0.25, Math.min(10, Number(opts.minDuration ?? 0.55) || 0.55));
   const keepBreath = Math.max(0.04, Math.min(minDuration - 0.05, Number(opts.keepBreath ?? 0.16)));
   const acousticOnly = opts.acousticOnly !== false;
   const doc = getDocument(projectId, { includePauses: true, includeCandidates: false, minPauseSeconds: minDuration });
   const selectedIds = Array.isArray(opts.pauseIds) && opts.pauseIds.length ? new Set(opts.pauseIds) : null;
-
-  const targetPauses = doc.pauses.filter(p => {
+  const pauses = doc.pauses.filter(p => {
     if (selectedIds && !selectedIds.has(p.id)) return false;
     if (acousticOnly && !p.acousticSilent) return false;
     if (opts.includeEdges === false && p.kind !== 'internal') return false;
     return p.duration - keepBreath >= 0.08;
   });
-
-  if (!targetPauses.length) {
-    return { ok: true, applied: false, dryRun: Boolean(opts.dryRun), cutCount: 0, removedSeconds: 0, revision: doc.revision, note: 'Nenhuma pausa elegível para encurtar.' };
-  }
-
   const half = keepBreath / 2;
-  const ranges = targetPauses.map(p => {
+  const ranges = pauses.map(p => {
     if (p.kind === 'leading') return { ownerClipId: p.ownerClipId, start: p.start, end: Math.max(p.start + 0.04, p.end - keepBreath), snap: false };
     if (p.kind === 'trailing') return { ownerClipId: p.ownerClipId, start: Math.min(p.end - 0.04, p.start + keepBreath), end: p.end, snap: false };
     return { ownerClipId: p.ownerClipId, start: p.start + half, end: p.end - half, snap: false };
   });
+  return { doc, pauses, ranges };
+}
+
+/** Primeiro corte de uma gravação falada: tira retomadas e hesitações recomendadas e encurta as pausas longas numa transação só. */
+function firstCut(projectId, opts = {}) {
+  const cands = getDocument(projectId, { includePauses: true, includeCandidates: true, minConfidence: 'low' }).candidates.filter(c => c.recommend === 'cut' && c.phraseSafe);
+  const { doc, pauses, ranges: pauseRanges } = pauseCuts(projectId, opts);
+  const ranges = [...cands.map(c => ({ ownerClipId: c.ownerClipId, start: c.start, end: c.end, snap: false })), ...pauseRanges];
+  if (!ranges.length) {
+    return { ok: true, applied: false, dryRun: Boolean(opts.dryRun), cutCount: 0, removedSeconds: 0, retakes: 0, pauses: 0, revision: doc.revision, note: 'A fala já está limpa: nenhuma retomada nem pausa longa para tirar.' };
+  }
+  const parts = [cands.length && `${cands.length} retomada(s)/hesitação(ões)`, pauses.length && `${pauses.length} pausa(s)`].filter(Boolean).join(', ');
+  return { ...cutRanges(projectId, { ...opts, ranges, snapToSilence: false, summary: `Primeiro corte (${parts})` }), retakes: cands.length, pauses: pauses.length };
+}
+
+/** Remove ou encurta pausas longas na timeline editada. */
+function removePauses(projectId, opts = {}) {
+  const { doc, pauses: targetPauses, ranges } = pauseCuts(projectId, opts);
+  if (!targetPauses.length) {
+    return { ok: true, applied: false, dryRun: Boolean(opts.dryRun), cutCount: 0, removedSeconds: 0, revision: doc.revision, note: 'Nenhuma pausa elegível para encurtar.' };
+  }
 
   return cutRanges(projectId, {
     ...opts,
@@ -849,6 +864,7 @@ module.exports = {
     getDocument,
     cutRanges,
     removePauses,
+    firstCut,
     removeCandidates,
     highlightKeyword,
     audibleSpeechClips,

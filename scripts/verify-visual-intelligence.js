@@ -7,7 +7,6 @@
  *   node scripts/verify-visual-intelligence.js --phase prepare   # folhas de quadros por cena → .qa/visual-intelligence/<caso>
  *   (o modelo conectado — aqui, o agente que conduz a verificação — olha as folhas e escreve annotations.json)
  *   node scripts/verify-visual-intelligence.js --phase verify    # registra leituras e testa o resto
- *   node scripts/verify-visual-intelligence.js --phase provider  # caminho de provedor com servidor local compatível (mock)
  *
  * Reaproveita os projetos analisados pela suíte de aceitação (.qa/product-parity/acceptance/workspace).
  * Não há código condicionado a nome de arquivo ou tema: as consultas vêm da fala transcrita.
@@ -163,34 +162,6 @@ async function verify() {
   fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
 }
 
-async function provider() {
-  // servidor local compatível com /chat/completions: devolve leituras para os sceneIds pedidos (prova o encanamento,
-  // não a qualidade de um modelo). Nenhum serviço pago.
-  let seen = 0;
-  const srv = http.createServer((req, res) => {
-    let body = ''; req.on('data', d => { body += d; }); req.on('end', () => {
-      const j = JSON.parse(body); seen++;
-      const text = j.messages[1].content.find(x => x.type === 'text').text;
-      const hasImage = j.messages[1].content.some(x => x.type === 'image_url' && /^data:image\/jpeg;base64,/.test(x.image_url.url));
-      const ids = [...text.matchAll(/"sceneId":"([^"]+)"/g)].map(m => m[1]);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ model: 'mock-vision', choices: [{ message: { content: '```json\n' + JSON.stringify(ids.map(id => ({ sceneId: id, summary: hasImage ? 'leitura do provedor local (mock)' : 'sem imagem', objects: ['objeto'], terms: ['mock'] }))) + '\n```' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
-    });
-  });
-  await new Promise(r => srv.listen(0, '127.0.0.1', r));
-  const base = `http://127.0.0.1:${srv.address().port}/v1`;
-  await connect({ CREATIVE_STUDIO_VISION_PROVIDER: 'openai-compatible', CREATIVE_STUDIO_VISION_MODEL: 'mock-vision', CREATIVE_STUDIO_VISION_BASE_URL: base, CREATIVE_STUDIO_VISION_API_KEY: '' });
-  // projeto descartável: copia leituras? não — usa um caso e só as cenas ainda sem leitura do provedor
-  const pid = pidOf(CASES[0]);
-  const st = (await call('media_semantics', { projectId: pid, action: 'status' })).data;
-  const run = await call('media_semantics', { projectId: pid, action: 'run', maxScenes: 2, perCall: 2, temporal: true }, { allowError: true });
-  const after = (await call('media_semantics', { projectId: pid, action: 'get', sceneIds: run.data?.status ? undefined : undefined, mediaName: undefined })).data.scenes.filter(x => x.semantic?.by?.provider === 'openai-compatible').map(x => ({ sceneId: x.sceneId, by: x.semantic.by, temporal: x.semantic.temporal }));
-  const out = { recordedByProvider: after, provider: st.provider, run: run.isError ? run.text.slice(0, 300) : { calls: run.data.calls, recorded: run.data.recorded, failed: run.data.failed, model: run.data.model }, requests: seen };
-  fs.writeFileSync(path.join(OUT, 'provider.json'), JSON.stringify(out, null, 2));
-  console.log(JSON.stringify(out));
-  srv.close();
-}
-
 // Autoria presa ao material filmado: o rastreio vira keyframes de um texto (applyTo) e alimenta uma composição
 // do Creative Engine (sync.tracks → trackAt), que passa por render → review → attach → take observado.
 const RING = `<canvas width="1920" height="1080"></canvas><script type="module">
@@ -244,8 +215,7 @@ async function engine() {
 }
 
 (async () => {
-  if (PHASE === 'provider') await provider();
-  else if (PHASE === 'engine') { await connect(); await engine(); }
+  if (PHASE === 'engine') { await connect(); await engine(); }
   else { await connect(); if (PHASE === 'prepare') await prepare(); else await verify(); }
   await client.close();
   process.exit(0);

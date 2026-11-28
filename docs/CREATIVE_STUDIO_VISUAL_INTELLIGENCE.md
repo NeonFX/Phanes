@@ -62,7 +62,7 @@ Antes de implementar, o fluxo foi lido de ponta a ponta para achar as causas, n�
 | Preferências editoriais | Legendas (`free` padrão, `none`, `selective`, `full`), intensidade, ritmo, estilo em texto livre, objetivo, público, formato, política de texto, restrições, material obrigatório; histórico com origem (`user`/`agent`) e revisão | `src/core/editorial-preferences.js` (novo) |
 | Transcrição ≠ legenda | Plano com `captions.mode` `none` / `transcript` / `custom` / `phrases` + `reason`; bloqueios por preferência no compilador e no transporte MCP; SRT exportável pela transcrição sem legenda visível | `creative-plan-service.js`, `caption-service.js`, `mcp/tools/index.js`, `style-profiles.js`, `skill-execution.js`, `voice-service.js` |
 | Leitura semântica | Cenas → quadros representativos → folha → leitura (observado / hipótese / incerto, salientes com caixa, eventos com tempo, pontos de inserção, o que manter visível) → cache por hash da mídia, provedor, modelo e parâmetros | `src/core/scene-semantics.js` (novo) |
-| Provedores de visão | `agent` (padrão: o modelo conectado lê as folhas), `anthropic` (Messages API), `openai-compatible` (OpenAI, Ollama, LM Studio, vLLM) | `src/core/vision-providers.js` (novo) |
+| Quem lê as cenas | O modelo conectado ao MCP, com a assinatura do próprio usuário (provedores por chave de API foram removidos em 2026-11-28) | `scene-semantics.js` |
 | Busca e casamento | `search` por consulta; `match` frase → cena com candidatos, termos casados, campo de origem, sugestão sem repetir mídia, `noFootage` | `scene-semantics.js` |
 | Revisão de insertos | `insertRelation` na evidência: o que se diz × o que se mostra por inserto, vínculo lexical, `INSERTS_UNREAD`, `INSERTS_WITHOUT_LEXICAL_LINK` | `review-evidence.js` |
 | Rastreio | Caixa de um saliente (ou retângulo) seguida no material; cache; `applyTo` grava keyframes x/y em um clipe | `src/core/motion-track.js` (novo) |
@@ -84,10 +84,8 @@ Antes de implementar, o fluxo foi lido de ponta a ponta para achar as causas, n�
 | Provedor | Como funciona | Custo / dependência | Exercitado |
 |---|---|---|---|
 | `agent` (padrão) | `media_semantics action=pending` devolve folhas de quadros e a fala de cada cena; o modelo conectado ao MCP (Claude, GPT ou outro) olha as imagens e devolve `action=record` | Nenhum além da conversa | Sim: as 36 cenas desta verificação foram lidas assim, pelo modelo que conduziu a task |
-| `anthropic` | `POST /v1/messages` com blocos de imagem base64; modelo padrão `claude-haiku-5-5`, configurável | Pago, opcional, só com chave | **Não chamado** (nenhum serviço pago foi usado) |
-| `openai-compatible` | `POST /chat/completions` com imagens em data URI; serve OpenAI, Ollama, LM Studio, vLLM | Local gratuito ou pago, opcional | Sim, contra um servidor local simulado |
 
-A configuração fica em variáveis de ambiente (`CREATIVE_STUDIO_VISION_PROVIDER`, `_MODEL`, `_BASE_URL`, `_API_KEY`, ou `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) ou nas configurações do desktop (`visionProvider`, `visionModel`, `visionBaseUrl`). Nada é baixado automaticamente e nenhum checkpoint pesado é obrigatório. `status` informa se o provedor é local, quando os quadros saem da máquina e para onde.
+Não há provedor por chave de API: o Phanes não chama modelos sozinho. Quem enxerga é o cliente MCP do usuário.
 
 **Fluxo hierárquico**:
 
@@ -374,7 +372,7 @@ A verificação cruzou três classes de material com o mesmo código, sem heurí
 **MCP**:
 
 - `media_semantics`, ações:
-  - `status`, `pending`, `record`, `run` (provedor configurado, orçamento `maxScenes`/`perCall`);
+  - `status`, `pending`, `record`;
   - `get` (com folha opcional), `search`, `match`, `track` (com `applyTo`).
 
   `pending`, `get` e `match` devolvem as folhas como imagens na resposta.
@@ -486,7 +484,6 @@ Novos:
 
 - `src/core/editorial-preferences.js`
 - `src/core/scene-semantics.js`
-- `src/core/vision-providers.js`
 - `src/core/motion-track.js`
 - `scripts/verify-visual-intelligence.js`
 - `docs/CREATIVE_STUDIO_VISUAL_INTELLIGENCE.md`

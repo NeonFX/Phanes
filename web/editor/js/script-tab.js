@@ -1,17 +1,15 @@
 // Roteiro dentro do editor: o texto ligado a este projeto, as seções (clique leva ao marcador) e o que já foi
 // gravado de cada fala (todas as tomadas). "Montar corte" põe na timeline as tomadas escolhidas, na ordem do roteiro.
-import { state, h, put, api, toast, setPlayhead, commit, cleanUiErrorMessage, fmtDur, emit } from './store.js';
+import { state, h, put, api, toast, setPlayhead, commit, cleanUiErrorMessage, fmtDur } from './store.js';
 import { icon } from './icons.js';
 import { hint, chip, iconEl, openMenu, moreButton, ago } from './ui.js';
 import { openTeleprompter, clock } from './organizer.js';
-import { hasIsland, islandHost } from './islands.js';
 
 const docs = (action, args = {}) => api('/organizer', { json: { tool: 'script_documents', action, ...args } });
 const pl = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const HELP = 'O roteiro ligado a este vídeo. Depois de gravar e transcrever, cada fala mostra as tomadas encontradas na gravação; “Montar corte” leva para a timeline a última tomada boa de cada fala, na ordem do texto.';
 
-let mount = null, scriptPane = null, transcriptPane = null, btnScript = null, btnTranscript = null, mountedHost = null;
-let mode = 'roteiro';
+let mount = null, scriptPane = null;
 let projectId = null, script, all = [], takes = null, loading = false, busy = false, error = null, token = 0;
 
 async function load() {
@@ -96,56 +94,6 @@ function sectionsView() {
     h('span', {}, s.title), h('span', { class: 'rt-time' }, clock(s.estimatedSeconds))));
 }
 
-function syncMode() {
-  if (!mount) return;
-  const isScript = mode === 'roteiro';
-  if (btnScript) {
-    btnScript.classList.toggle('on', isScript);
-    btnScript.setAttribute('aria-selected', isScript ? 'true' : 'false');
-  }
-  if (btnTranscript) {
-    btnTranscript.classList.toggle('on', !isScript);
-    btnTranscript.setAttribute('aria-selected', !isScript ? 'true' : 'false');
-  }
-  if (scriptPane) scriptPane.hidden = !isScript;
-  if (transcriptPane) {
-    transcriptPane.hidden = isScript;
-    if (!isScript) ensureTranscriptPane();
-  }
-}
-
-function setMode(next) {
-  mode = next === 'transcricao' ? 'transcricao' : 'roteiro';
-  syncMode();
-  if (mode === 'roteiro') draw();
-}
-
-function ensureTranscriptPane() {
-  if (!transcriptPane) return;
-  if (hasIsland('transcript-editor')) {
-    const host = islandHost('transcript-editor', {});
-    if (host && (mountedHost !== host || host.parentNode !== transcriptPane)) {
-      mountedHost = host;
-      put(transcriptPane, host);
-    }
-    return;
-  }
-  mountedHost = null;
-  put(transcriptPane,
-    h('div', { class: 'pn-card' },
-      h('div', { class: 'pn-name' }, 'Edição por transcrição'),
-      h('div', { class: 'pn-meta' }, 'O painel interativo de edição por texto não carregou neste navegador. Use a aba Inteligência para analisar mídias, revisar falas e corrigir trechos.'),
-      h('div', { class: 'pn-actions' },
-        h('button', {
-          type: 'button',
-          class: 'btn sm primary',
-          onclick: () => { state.libraryTab = 'intel'; emit('library-tab'); }
-        }, 'Abrir Inteligência')
-      )
-    )
-  );
-}
-
 function draw() {
   if (!scriptPane) return;
   const head = h('div', { class: 'pn-head' }, h('b', {}, 'Roteiro'), hint(HELP, 'Roteiro do vídeo'), h('span', { class: 'sp' }),
@@ -189,17 +137,10 @@ function draw() {
 
 export function scriptTab() {
   if (!mount) {
-    btnScript = h('button', { type: 'button', class: 'on', role: 'tab', 'aria-selected': 'true', onclick: () => setMode('roteiro') }, 'Roteiro');
-    btnTranscript = h('button', { type: 'button', role: 'tab', 'aria-selected': 'false', onclick: () => setMode('transcricao') }, 'Transcrição');
-    const switcher = h('div', { class: 'pn-row' },
-      h('div', { class: 'seg', role: 'tablist', 'aria-label': 'Modo de texto' }, btnScript, btnTranscript)
-    );
     scriptPane = h('div', { class: 'pn' });
-    transcriptPane = h('div', { class: 'pn', hidden: true });
-    mount = h('div', { class: 'pn rt' }, switcher, scriptPane, transcriptPane);
+    mount = h('div', { class: 'pn rt' }, scriptPane);
   }
-  syncMode();
   if (projectId !== state.projectId) { projectId = state.projectId; script = undefined; takes = null; all = []; load(); }
-  else if (mode === 'roteiro') draw();
+  else draw();
   return [mount];
 }

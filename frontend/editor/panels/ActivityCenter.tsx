@@ -78,7 +78,7 @@ export function ActivityCenter() {
         resolved.push({ ...j, finishedAt: Date.now(), outcome, durationMs });
         const name = j.title || KIND_LABEL[j.kind] || 'Tarefa';
         if (outcome === 'failed') toast(`${name} falhou. Veja os detalhes no painel correspondente.`, true);
-        else if (outcome === 'completed' && durationMs && durationMs > LONG_MS) toast(`${name} concluída em ${fmt(durationMs)}`);
+        else if (outcome === 'completed' && (RENDER_KINDS.has(j.kind) || (durationMs && durationMs > LONG_MS))) toast(durationMs ? `${name} concluída em ${fmt(durationMs)}` : `${name} concluída`);
       }
       setFinished(f => [...resolved, ...f].slice(0, 6));
     })();

@@ -275,6 +275,13 @@ async function runPhase1Mcp({ a1VideoMp4 }) {
       cutApplied.data.applied === true && cutApplied.data.removedSeconds > 0.1 && tl.duration < srcDur && captionsAfterCut === 0,
       `removed=${cutApplied.data.removedSeconds}s, newDur=${tl.duration}s`);
 
+    // first-cut (botão "Primeiro corte"): retomadas + pausas numa transação; dryRun não muda a timeline
+    const revBeforeFirst = (await getTl()).revision;
+    const firstRes = await call('speech_edit', { projectId: pid, action: 'first-cut', dryRun: true, expectedRevision: revBeforeFirst });
+    check('speech_edit first-cut (dryRun) conta retomadas e pausas sem mexer na timeline',
+      firstRes.data.ok === true && Number.isInteger(firstRes.data.retakes) && Number.isInteger(firstRes.data.pauses) && (await getTl()).revision === revBeforeFirst,
+      `retakes=${firstRes.data.retakes}, pauses=${firstRes.data.pauses}, cutCount=${firstRes.data.cutCount}`);
+
     // Testa remove-pauses na timeline editada
     const docBeforePause = await call('speech_edit', { projectId: pid, action: 'document', includePauses: true, minPauseSeconds: 0.4 });
     const pauseRes = await call('speech_edit', {

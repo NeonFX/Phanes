@@ -174,6 +174,19 @@ const WORDS = [['Olá', 0.5, 0.8], ['ahn', 1.1, 1.4], ['pessoal', 1.7, 2.2], ['h
       await assert.rejects(Promise.resolve().then(() => te.applyOperations(pid, [{ type: 'removeTimeRanges', ranges: [] }], { client: 'qa' })), /ranges/);
     });
 
+    await check('dividir + apagar com ripple (como "Encurtar pausas"): legenda depois da divisão segue a fala', async () => {
+      te.undo(pid, { client: 'qa' });
+      const leg = byTrack('cap1')[0], src = leg.sourceAnchor?.clipId;
+      assert.ok(src, 'legenda ancorada');
+      te.applyOperations(pid, [{ type: 'splitClip', clipId: src, at: 1.5, newClipId: 'resto' }, { type: 'deleteClips', clipIds: [src], ripple: true }], { client: 'qa' });
+      const after = byTrack('cap1');
+      assert.equal(after.length, 1, 'a legenda reancorada no pedaço novo não pode sumir');
+      assert.equal(after[0].sourceAnchor.clipId, 'resto');
+      near(after[0].start, 0.2, 0.002, 'legenda acompanha o ripple');
+      assert.equal(after[0].words.length, 4);
+      te.undo(pid, { client: 'qa' });
+    });
+
     console.log(`[verify-transcript-edit] ${passed} verificações passaram.`);
   } catch (err) {
     console.error('[verify-transcript-edit] FALHOU:', err.stack || err.message);

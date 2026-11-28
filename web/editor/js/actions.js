@@ -176,6 +176,10 @@ export async function addMedia(media, { trackId = null, start = null } = {}) {
   const dur = defaultDuration(media);
   let at = start ?? snapFrame(state.playhead);
   let track = trackId ? trackById(trackId) : null;
+  // Primeira gravação de um projeto vazio vai para a faixa principal, no zero, como em qualquer editor.
+  // Solta em V2 ou no meio da régua, virava B-roll (fora do texto e da fala) com preto antes.
+  const main = state.timeline.tracks.find(t => t.role === 'main' && !t.locked);
+  if (media.kind === 'video' && main && !state.timeline.clips.some(c => c.mediaName && c.type !== 'caption')) { track = main; at = 0; }
   const ops = [];
   if (!track || !compatibleTrack(media, track)) {
     track = pickTrack(media, at, dur);

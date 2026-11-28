@@ -83,6 +83,11 @@
 .cs-empty b { color: var(--cs-text); font-size: var(--cs-fs-md); font-weight: 600; }
 .cs-empty p { margin: 0 0 4px; font-size: var(--cs-fs-sm); line-height: 1.45; max-width: 240px; }
 .cs-hint { margin: 10px 0; color: var(--cs-text-3); font-size: var(--cs-fs-sm); line-height: 1.45; }
+.cs-sound-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--cs-hairline-strong, var(--cs-border)); border-radius: var(--cs-radius); background: var(--cs-surface-1); }
+.cs-sound-card__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.cs-sound-card__head b { font-size: var(--cs-fs-md, 13px); font-weight: 600; color: var(--cs-text); }
+.cs-sound-card__head span { color: var(--cs-text-3); font-size: var(--cs-fs-xs); }
+.cs-sound-card__actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
 .cs-callout { display: flex; align-items: center; gap: 8px; padding: 7px 9px; margin-bottom: 10px; border-radius: var(--cs-radius); font-size: var(--cs-fs-sm); border: 1px solid transparent; }
 .cs-callout > span { flex: 1; }
 .cs-callout--danger { background: var(--cs-danger-subtle); border-color: rgba(236, 107, 95, .32); color: var(--cs-gray-12); }
@@ -358,7 +363,8 @@
 .cs-tx { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 8px; container: tx / inline-size; }
 .cs-tx__head { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .cs-tx__head b { font-size: var(--cs-fs-lg); letter-spacing: -.01em; }
-.cs-tx__meta { color: var(--cs-text-3); font-size: var(--cs-fs-xs); font-variant-numeric: tabular-nums; }
+.cs-tx__meta { color: var(--cs-text-3); font-size: var(--cs-fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cs-tx-fix .cs-input { display: flex; width: 100%; height: var(--cs-control-md, 30px); }
 .cs-tx__spacer { flex: 1; }
 .cs-tx__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .cs-tx__search { position: relative; display: flex; align-items: center; flex: 1 1 140px; min-width: 120px; }
