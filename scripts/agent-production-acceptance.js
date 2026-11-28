@@ -102,7 +102,10 @@ async function main() {
   await connect();
   const tools = (await client.listTools()).tools.map(t => t.name);
   const required = ['media_analyze_project', 'media_get_analysis_status', 'media_list_segments', 'media_get_segment', 'media_get_storyboard', 'media_get_transcript_range', 'media_search_transcript', 'media_get_audio_events', 'media_get_visual_events', 'media_get_frame', 'media_tag_segments', 'creative_plan_create', 'creative_plan_get', 'creative_plan_update', 'creative_plan_validate', 'creative_plan_apply', 'production_get_status'];
-  check('tools de inteligência, plano e produção anunciadas', required.every(t => tools.includes(t)), `${tools.length} tools; faltando: ${required.filter(t => !tools.includes(t)).join(', ') || 'nenhuma'}`);
+  // a lista pública agrupa as internas por área (media, plan, project…): cada uma precisa ter uma ação pública
+  const { AREAS } = require(require('path').join(__dirname, '..', 'src/mcp/surface'));
+  const reachable = new Set(AREAS.filter(a => tools.includes(a.name)).flatMap(a => Object.values(a.actions).map(x => x.tool)).filter(Boolean));
+  check('tools de inteligência, plano e produção anunciadas', required.every(t => reachable.has(t)), `${tools.length} tools; faltando: ${required.filter(t => !reachable.has(t)).join(', ') || 'nenhuma'}`);
 
   const { data: created } = await call('project_create', { title: 'Aceite · Produção por agente', format: '16:9', resolution: '720p', fps: 30, targetDurationSeconds: 20 });
   const projectId = created.project.id;

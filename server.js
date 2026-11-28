@@ -53,7 +53,9 @@ const { trackingService } = require('./src/core/tracking-service');
 const { getStudioCapabilities } = require('./src/mcp/capabilities');
 const { handleMcpHttpRequest, httpTransports } = require('./src/mcp/http');
 const { listActiveMcpSessions, validateHttpOriginAndHost } = require('./src/mcp/security');
-const { TOOL_DEFINITIONS, executeMcpTool } = require('./src/mcp/tools');
+const { executeMcpTool } = require('./src/mcp/tools');
+// o que os agentes enxergam (painel MCP, autoteste): a superfície pública organizada por área
+const { PUBLIC_TOOL_DEFINITIONS: TOOL_DEFINITIONS } = require('./src/mcp/surface');
 const { RESOURCE_TEMPLATES, listConcreteResources } = require('./src/mcp/resources');
 const { PROMPT_DEFINITIONS } = require('./src/mcp/prompts');
 

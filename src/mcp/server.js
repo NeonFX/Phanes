@@ -11,11 +11,28 @@ const {
   GetPromptRequestSchema
 } = require('@modelcontextprotocol/sdk/types.js');
 
-const { TOOL_DEFINITIONS, executeMcpTool } = require('./tools');
+const { executeMcpTool } = require('./tools');
 const { RESOURCE_TEMPLATES, listConcreteResources, readResourceByUri } = require('./resources');
 const { PROMPT_DEFINITIONS, getPromptByName } = require('./prompts');
 const { touchMcpSession, DEFAULT_SCOPES } = require('./security');
 const { SERVER_INSTRUCTIONS } = require('./guide');
+const { PUBLIC_TOOL_DEFINITIONS, resolvePublicCall, toPublicText, runGuide } = require('./surface');
+
+/** Executa uma chamada pública: traduz para a ferramenta interna (escopos, receitas e guarda continuam nela). */
+async function executePublicTool(toolName, toolArgs, context) {
+  const resolved = resolvePublicCall(toolName, toolArgs);
+  if (resolved.special === 'guide') return runGuide(resolved.args);
+  return executeMcpTool(resolved.tool, resolved.args, context);
+}
+
+/** Textos de prompt e recurso também citam só a forma pública das ferramentas. */
+function publicMessages(prompt) {
+  if (!prompt || !Array.isArray(prompt.messages)) return prompt;
+  return {
+    ...prompt,
+    messages: prompt.messages.map(m => (m?.content?.type === 'text' ? { ...m, content: { ...m.content, text: toPublicText(m.content.text) } } : m))
+  };
+}
 
 function createMcpServerInstance(sessionMeta = {}) {
   const server = new Server(
@@ -36,7 +53,7 @@ function createMcpServerInstance(sessionMeta = {}) {
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
-    return { tools: TOOL_DEFINITIONS };
+    return { tools: PUBLIC_TOOL_DEFINITIONS };
   });
 
   server.setRequestHandler(CallToolRequestSchema, async request => {
@@ -45,7 +62,7 @@ function createMcpServerInstance(sessionMeta = {}) {
     if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
 
     try {
-      const result = await executeMcpTool(toolName, toolArgs, {
+      const result = await executePublicTool(toolName, toolArgs, {
         sessionId: sessionMeta.sessionId || null,
         clientName: sessionMeta.clientName || 'mcp-client',
         transport: sessionMeta.transport || 'stdio',
@@ -54,7 +71,7 @@ function createMcpServerInstance(sessionMeta = {}) {
 
       // Imagens (quadros, storyboards) seguem como conteúdo de imagem do protocolo, fora do JSON de texto.
       const { _images, _audio, ...payload } = result && typeof result === 'object' && !Array.isArray(result) ? result : { value: result };
-      const content = [{ type: 'text', text: JSON.stringify(result && typeof result === 'object' && !Array.isArray(result) ? payload : result, null, 2) }];
+      const content = [{ type: 'text', text: toPublicText(JSON.stringify(result && typeof result === 'object' && !Array.isArray(result) ? payload : result, null, 2)) }];
       for (const img of Array.isArray(_images) ? _images.slice(0, 6) : []) {
         if (img?.data) content.push({ type: 'image', data: img.data, mimeType: img.mimeType || 'image/jpeg' });
       }
@@ -68,7 +85,7 @@ function createMcpServerInstance(sessionMeta = {}) {
         error: true,
         code: err.code || 'MCP_TOOL_ERROR',
         tool: toolName,
-        message: err.message || String(err),
+        message: toPublicText(err.message || String(err)),
         expectedRevision: err.expectedRevision || undefined,
         currentRevision: err.currentRevision || undefined,
         errors: Array.isArray(err.errors) ? err.errors.slice(0, 30) : undefined
@@ -98,7 +115,9 @@ function createMcpServerInstance(sessionMeta = {}) {
   server.setRequestHandler(ReadResourceRequestSchema, async request => {
     if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
     const uri = request.params?.uri;
-    return await readResourceByUri(uri);
+    const res = await readResourceByUri(uri);
+    if (!res || !Array.isArray(res.contents)) return res;
+    return { ...res, contents: res.contents.map(c => (typeof c?.text === 'string' ? { ...c, text: toPublicText(c.text) } : c)) };
   });
 
   server.setRequestHandler(ListPromptsRequestSchema, async () => {
@@ -108,12 +127,13 @@ function createMcpServerInstance(sessionMeta = {}) {
 
   server.setRequestHandler(GetPromptRequestSchema, async request => {
     if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
-    return getPromptByName(request.params?.name, request.params?.arguments || {});
+    return publicMessages(await getPromptByName(request.params?.name, request.params?.arguments || {}));
   });
 
   return server;
 }
 
 module.exports = {
-  createMcpServerInstance
+  createMcpServerInstance,
+  executePublicTool
 };

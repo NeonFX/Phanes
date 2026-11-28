@@ -119,8 +119,8 @@ function listConcreteResources() {
   const resources = [
     {
       uri: 'studio://guide/tier-s',
-      name: 'Padrão Tier S (guia de produção)',
-      description: 'Como chegar ao nível das referências profissionais: estrutura, visual, movimento, gramática de som por beat, mixagem e antipadrões, com números medidos. Leia antes de produzir.',
+      name: 'Guia de produção do Phanes',
+      description: 'Todos os temas do manual juntos (studio action=guide serve um tema por vez): produção, gêneros, retenção, visual, movimento, fala, som, entrega e autonomia.',
       mimeType: 'text/markdown'
     },
     {

@@ -13,7 +13,7 @@ async function main() {
  transport.stderr?.on('data',b=>fs.appendFileSync(path.join(qa,'stderr.log'),b));
  const call=async(name,args)=>{const r=await client.callTool({name,arguments:args},undefined,{timeout:120000});assert(!r.isError,JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text)};
  try {
-  await client.connect(transport);const tools=await client.listTools();assert(tools.tools.some(t=>t.name==='creative_composition'));assert(tools.tools.some(t=>t.name==='creative_workflow'));
+  await client.connect(transport);const tools=await client.listTools();assert(tools.tools.some(t=>t.name==='creative_composition'));assert(tools.tools.some(t=>t.name==='creative_production'));
   const caps=await call('creative_catalog',{action:'capabilities'});
   assert(caps.contract.adapters.some(a=>a.id==='hyperframes-waapi'));assert(/^[a-f0-9]{64}$/.test(caps.contract.libraries.professional));
   // biblioteca padrão distribuída: o MCP empacotado vê os mesmos recursos que o editor instalado (mesma operação)

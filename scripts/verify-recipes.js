@@ -184,7 +184,8 @@ const kfOf = c => JSON.stringify(c.keyframes || c.animation || {});
   await check('guia do agente: receitas, teste A/B, ênfase, gancho, cor e estabilização documentados', async () => {
     const g = require(path.join(__dirname, '..', 'src/mcp/guide.js'));
     assert.ok(g.SERVER_INSTRUCTIONS.length < 4500, `SERVER_INSTRUCTIONS com ${g.SERVER_INSTRUCTIONS.length} caracteres`);
-    for (const s of ['## 10. Receitas', 'recipes journal', 'dryRun', 'test-start', 'test-result', 'test-history', 'retention emphasis', 'retention hook', 'color_grade', 'stabilize', 'timeline_set_motion']) {
+    assert.ok(g.GUIDE_TOPICS.some(t => t.id === 'receitas'), 'tema receitas no manual');
+    for (const s of ['recipes journal', 'dryRun', 'test-start', 'test-result', 'test-history', 'retention emphasis', 'retention hook', 'color_grade', 'stabilize', 'timeline action=motion']) {
       assert.ok(g.TIER_S_GUIDE.includes(s), `guia sem "${s}"`);
     }
   });

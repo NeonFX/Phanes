@@ -78,9 +78,9 @@ ok('formatos: perfis completos e inferência pela cobertura de inserts', () => {
 
 ok('MCP: instruções do servidor, guia, prompts sem tools antigas', () => {
   const { SERVER_INSTRUCTIONS, TIER_S_GUIDE } = req('src/mcp/guide.js');
-  for (const s of ['sound_design', 'studio://guide/tier-s', 'action=events', 'audio_balance', 'qa_analyze_export']) assert.ok(SERVER_INSTRUCTIONS.includes(s), s);
+  for (const s of ['sound_design', 'studio action=guide', 'audio action=balance', 'qa action=export']) assert.ok(SERVER_INSTRUCTIONS.includes(s), s);
   assert.ok(SERVER_INSTRUCTIONS.length < 4500, 'instruções curtas o bastante para todo cliente');
-  assert.ok(/Gramática|gramática/.test(TIER_S_GUIDE) && TIER_S_GUIDE.includes('drop-out'));
+  assert.ok(/Gramática|gramática/.test(TIER_S_GUIDE) && TIER_S_GUIDE.includes('action=events'));
   assert.ok(fs.readFileSync(path.join(ROOT, 'src/mcp/server.js'), 'utf8').includes('instructions: SERVER_INSTRUCTIONS'));
   assert.ok(fs.readFileSync(path.join(ROOT, 'src/mcp/resources/index.js'), 'utf8').includes("'studio://guide/tier-s'"));
   const prompts = req('src/mcp/prompts/index.js');

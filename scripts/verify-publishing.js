@@ -1217,7 +1217,7 @@ if (MAIN) (async () => {
       const guide = require(path.join(ROOT, 'src/mcp/guide.js'));
       assert.match(guide.SERVER_INSTRUCTIONS, /publishing/);
       assert.ok(guide.SERVER_INSTRUCTIONS.length < 4500);
-      assert.match(guide.TIER_S_GUIDE, /## 9\. Publicação/);
+      assert.ok(guide.GUIDE_TOPICS.some(t => t.id === 'publicacao' && /aprova/.test(t.body)));
       const def = TOOL_DEFINITIONS.find(t => t.name === 'publishing');
       assert.deepStrictEqual(def.inputSchema.properties.action.enum, ['accounts', 'sources', 'playlists', 'prepare', 'update', 'schedule', 'check', 'list', 'status', 'cancel', 'performance', 'retention', 'variants', 'test-start', 'test-result', 'test-history']);
       assert.ok(!('captionsPath' in def.inputSchema.properties) && !('filePath' in def.inputSchema.properties), 'arquivo do computador é escolha do usuário, não do agente');
