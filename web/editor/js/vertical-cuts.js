@@ -28,8 +28,9 @@ const openCalendar = () => { lsSet('cs.board.view', 'calendar'); location.hash =
 /**
  * @param {{ projectId: string }} opts
  */
-export function openVerticalCutsDialog({ projectId } = {}) {
+export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {}) {
   if (!projectId) return;
+  let transcribing = null;
   let len = LENGTHS.some(l => l[0] === lsGet('cs.vcuts.len', 'mid')) ? lsGet('cs.vcuts.len', 'mid') : 'mid';
   let data = null, error = null, loading = false, closed = false, creating = false, done = false;
   let cuts = [], startTouched = false;
@@ -89,7 +90,8 @@ export function openVerticalCutsDialog({ projectId } = {}) {
       segs.length ? h('span', { class: 'vc-count' }, `${chosen().length} de ${segs.filter(s => !s.alreadyCut).length}`) : null);
     let list;
     if (loading && !data) list = h('div', { class: 'vc-list' }, [0, 1, 2].map(() => h('div', { class: 'vc-row is-skel' }, h('i'), h('div', {}, h('b'), h('b'), h('b')))));
-    else if (error) list = h('div', { class: 'pn-empty' }, h('b', {}, error.title), error.message);
+    else if (transcribing) list = h('div', { class: 'pn-empty' }, h('span', { class: 'spin' }), h('b', {}, 'Transcrevendo a fala…'), transcribing);
+    else if (error) list = h('div', { class: 'pn-empty' }, h('b', {}, error.title), error.message, error.transcribe ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => transcribe() }, 'Transcrever agora') : null);
     else if (!segs.length) list = h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhum trecho fecha sozinho'), 'Tente outra duração.');
     else list = h('div', { class: `vc-list${loading ? ' is-busy' : ''}` }, segs.map(s => row(s, data.sourceDuration || 1)));
     const plans = segs.length && !error ? h('div', { class: 'vc-plan' },
@@ -146,10 +148,43 @@ export function openVerticalCutsDialog({ projectId } = {}) {
     } catch (err) {
       data = null;
       error = err?.code === 'NO_TRANSCRIPT' || /transcri/i.test(err?.message || '')
-        ? { title: 'Sem fala transcrita', message: 'Transcreva a gravação na aba Transcrição para achar os trechos.' }
+        ? { title: 'Sem fala transcrita', message: 'Os trechos saem da fala.', transcribe: true }
         : { title: 'Não deu para ler a timeline', message: cleanUiErrorMessage(err) };
+      if (error.transcribe && autoTranscribe && !transcribing) { loading = false; return transcribe(); }
     }
     loading = false; paint();
+  }
+
+  /** Transcreve as gravações do projeto e volta a procurar os trechos quando a fala estiver pronta. */
+  async function transcribe() {
+    if (transcribing || closed) return;
+    transcribing = 'Isso leva cerca de um terço da duração do vídeo.'; error = null; paint();
+    try { await api(`/projects/${encodeURIComponent(projectId)}/intelligence/analyze`, { method: 'POST', json: { transcribe: true, client: 'web-ui' } }); }
+    catch (err) { transcribing = null; error = { title: 'Não deu para transcrever', message: cleanUiErrorMessage(err) }; paint(); return; }
+    const started = Date.now();
+    let misses = 0;
+    while (!closed && Date.now() - started < 30 * 60 * 1000) {
+      await new Promise(r => setTimeout(r, 4000));
+      if (closed) return;
+      try {
+        // visão geral da análise: status "running" enquanto o job transcreve; o job diz se falhou
+        const ov = await api(`/projects/${encodeURIComponent(projectId)}/intelligence`).catch(() => null);
+        const job = ov?.job;
+        const pct = Number(job?.progress);
+        if (Number.isFinite(pct) && pct > 0) transcribing = `${Math.round(pct <= 1 ? pct * 100 : pct)}% · isso leva cerca de um terço da duração do vídeo.`;
+        if (job?.status === 'failed') throw new Error(job.error || 'A transcrição falhou');
+        paint();
+        if (ov && ov.status !== 'running') {
+          const args = LENGTHS.find(l => l[0] === len)[2];
+          await call('propose', { projectId, count: 1, ...args });
+          transcribing = null; await load(); return;
+        }
+      } catch (err) {
+        // análise parada e ainda sem fala: depois de duas tentativas, a gravação não tem fala para cortar
+        if (err?.code === 'NO_TRANSCRIPT' || /transcri/i.test(err?.message || '')) { if (++misses < 2) continue; transcribing = null; error = { title: 'Não encontrei fala', message: 'Os cortes verticais saem da fala; esta gravação não tem fala transcrita.' }; paint(); return; }
+        transcribing = null; error = { title: 'Não deu para transcrever', message: cleanUiErrorMessage(err) }; paint(); return;
+      }
+    }
   }
 
   async function create() {

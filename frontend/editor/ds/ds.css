@@ -597,3 +597,9 @@ html[data-ph-theme="nyx"] .cs-topbar__mark { box-shadow: var(--cs-shadow-accent)
 .cs-modal__head { border-bottom-color: var(--ph-rule); }
 .cs-menu__item:hover, .cs-menu__item[data-highlighted] { background: rgba(238, 184, 121, .08); color: var(--ph-ivory); }
 .cs-tooltip { background: #1d1913; color: var(--ph-ivory); box-shadow: var(--cs-shadow-pop), inset 0 0 0 1px rgba(238, 184, 121, .2); }
+
+/* Menu simples dentro de um Popover (ex.: "Mais" da barra superior) */
+.cs-menu-list { display: flex; flex-direction: column; padding: 4px; margin: -4px; }
+.cs-menu-list .cs-menu__item { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: var(--cs-radius-sm); cursor: pointer; font-size: var(--cs-fs-sm); color: var(--cs-text); }
+.cs-menu-list .cs-menu__item:hover, .cs-menu-list .cs-menu__item:focus-visible { background: var(--cs-surface-3); }
+.cs-menu-list .cs-menu__item > span:nth-child(2) { flex: 1; }

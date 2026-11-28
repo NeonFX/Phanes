@@ -80,7 +80,7 @@ class CaptionService {
   }
 
   /** Transcreve uma mídia (com cache em analysis/<nome>.whisper.json). */
-  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress, localFilesOnly } = {}) {
+  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress, localFilesOnly, reuseExisting = false } = {}) {
     const status = this.whisperStatus();
     if (!status.available) {
       throw new Error('Faster-Whisper não está disponível. Instale com: .venv\\Scripts\\python -m pip install faster-whisper (ou importe um arquivo SRT).');
@@ -92,6 +92,14 @@ class CaptionService {
     const outFile = path.join(paths.analysis, `${path.basename(mediaName)}.whisper.${selectedModel}.${language}.json`);
     if (fs.existsSync(outFile)) {
       try { return JSON.parse(await fsp.readFile(outFile, 'utf8')); } catch {}
+    }
+    // sem modelo escolhido: a fala já transcrita (pela análise automática da importação, com outro modelo) serve
+    if (reuseExisting) {
+      const base = `${path.basename(mediaName)}.whisper.`;
+      let names = []; try { names = fs.readdirSync(paths.analysis); } catch {}
+      const other = names.filter(n => n.startsWith(base) && (language === 'auto' || n.endsWith(`.${language}.json`) || n.endsWith('.auto.json')) && n.endsWith('.json'))
+        .map(n => path.join(paths.analysis, n)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+      if (other) { try { return JSON.parse(await fsp.readFile(other, 'utf8')); } catch {} }
     }
     const script = path.resolve(__dirname, '..', '..', 'transcribe_json.py');
     const tmp = `${outFile}.${uid('whisper')}.tmp`;
@@ -193,6 +201,7 @@ class CaptionService {
       const tr = await this.transcribeFile(projectId, medias[i], {
         language: options.language || 'auto',
         model: options.model || getDesktopSettings().whisperDefaultModel || 'small',
+        reuseExisting: !options.model,
         signal: hooks.signal,
         onProgress: (p, msg) => hooks.onProgress?.(p !== null ? (i + p) / medias.length : null, msg)
       });

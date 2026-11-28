@@ -185,7 +185,8 @@ async function executeDepthTool(name, args, context = {}) {
     if (action === 'looks') return { looks: Object.entries(styles.LOOKS).map(([id, l]) => ({ id, name: l.name, display: l.display, accent: l.accent, motion: l.motion, transitions: l.transitions, sound: l.sound.categories })), current: pid ? styles.resolveLook(null, pid)?.id || null : null };
     if (action === 'set-look') return { look: styles.saveLook(pid, args.look, args.overrides || {}) };
     if (action === 'generate') return ds.generate(pid, { mode: args.mode || (() => { try { const p = require('../../core/edit-genres').editBrief.profile(pid); return p ? require('../../core/edit-genres').GENRES[p.genre].direction : undefined; } catch { return undefined; } })(), look: args.look, assets: args.assets, depth: args.depth });
-    if (action === 'get') return ds.get(pid, { full: args.full });
+    // projeto sem storyboard é um estado normal (todo projeto novo), não um erro: a tela consultava e recebia 404
+    if (action === 'get') { try { return ds.get(pid, { full: args.full }); } catch (err) { if (err.code === 'NO_STORYBOARD') return { storyboard: null, hint: 'Nenhum storyboard ainda: use action=generate.' }; throw err; } }
     if (action === 'edit') return ds.edit(pid, args.changes || []);
     if (action === 'apply') return ds.apply(pid, { sceneIds: args.sceneIds, dryRun: args.dryRun, quality: args.quality, sound: args.sound }, ctx);
     if (action === 'review') {

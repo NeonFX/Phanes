@@ -15,7 +15,9 @@ const USER_TRANSPORTS = new Set(['web', 'rest-api', 'http', 'internal', 'web-ui'
 
 function describe(context = {}) {
   const transport = context.transport || 'mcp';
-  return { transport, clientName: context.clientName || 'mcp-client', agent: !USER_TRANSPORTS.has(transport) };
+  const agent = !USER_TRANSPORTS.has(transport);
+  // sessão e app do cliente MCP: agrupam o que o agente fez ("o que o agente fez" no Revisar)
+  return { transport, clientName: context.clientName || 'mcp-client', agent, ...(agent && context.sessionId ? { sessionId: String(context.sessionId) } : {}), ...(agent && context.clientApp ? { clientApp: String(context.clientApp).slice(0, 60) } : {}) };
 }
 /** Executa fn dentro do contexto; um contexto externo (ex.: workflow iniciado pelo agente) prevalece. */
 function run(context, fn) {

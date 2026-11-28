@@ -538,7 +538,9 @@ function detachLinked(timeline, clip) {
 function executeExtendedOperation(engine, timeline, op) {
   switch (op.type) {
     case 'addText': {
-      const presetKey = TEXT_PRESETS[op.preset] ? op.preset : (op.asCaption ? 'caption' : 'minimal');
+      // legenda sem preset pedido usa o da marca (legenda simples ou destacada)
+      const brandCaption = op.asCaption && !op.preset && timeline.brand?.captionPreset;
+      const presetKey = TEXT_PRESETS[op.preset] ? op.preset : brandCaption && TEXT_PRESETS[brandCaption] ? brandCaption : (op.asCaption ? 'caption' : 'minimal');
       const preset = TEXT_PRESETS[presetKey];
       const isCaption = Boolean(op.asCaption) || op.clipType === 'caption';
       const track = op.trackId
@@ -550,7 +552,10 @@ function executeExtendedOperation(engine, timeline, op) {
       const W = timeline.settings.width;
       const H = timeline.settings.height;
       const k = Math.min(W, H) / 1080; // presets desenhados para 1080p
-      const baseStyle = { ...preset.style, preset: presetKey };
+      // marca do projeto (fonte, cores, caixa): entra entre o preset e o estilo pedido; brand=false ignora
+      const brandStyle = op.brand === false ? null : require('./brand-kits').brandKits.styleFor(timeline, presetKey);
+      const { kinetic: brandKinetic, ...brandPlain } = brandStyle || {};
+      const baseStyle = { ...preset.style, ...brandPlain, ...(brandKinetic ? { kinetic: { ...(preset.style.kinetic || {}), ...brandKinetic } } : {}), preset: presetKey };
       for (const key of ['fontSize', 'letterSpacing', 'bgPadding', 'bgRadius', 'strokeWidth', 'shadowBlur', 'shadowY']) {
         if (baseStyle[key]) baseStyle[key] = Math.round(baseStyle[key] * k * 100) / 100;
       }
@@ -566,7 +571,7 @@ function executeExtendedOperation(engine, timeline, op) {
         duration: Math.max(0.1, round(op.duration ?? 4)),
         inPoint: 0,
         speed: 1,
-        transform: { scale: 1, x: Math.round(preset.pos.x * W), y: Math.round(preset.pos.y * H), rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },
+        transform: { scale: 1, x: Math.round(preset.pos.x * W), y: Math.round((isCaption && op.brand !== false && timeline.brand?.captionY != null ? timeline.brand.captionY : preset.pos.y) * H), rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },
         transitionIn: normTransition(),
         transitionOut: normTransition(),
         audio: { volume: 1, muted: true, fadeIn: 0, fadeOut: 0, pan: 0 },
@@ -1392,6 +1397,12 @@ function executeExtendedOperation(engine, timeline, op) {
       B.jlCut = mode === 'NONE' ? undefined : { mode, offset: applied, requestedOffset: off };
       return mode === 'NONE' ? `Áudio de "${A.id}"/"${B.id}" realinhado ao vídeo` : `${mode}-cut de ${applied}s entre "${A.id}" e "${B.id}"`;
     }
+
+    case 'fillTemplateSlot':
+      return require('./project-templates').projectTemplates.fillSlot(engine, timeline, op);
+
+    case 'setBrand':
+      return require('./brand-kits').brandKits.setBrand(engine, timeline, op);
 
     case 'styleAllCaptions': {
       const trackId = op.trackId || null;

@@ -3,7 +3,7 @@
 // Re-renderização: seleção/timeline/mídia; `livechange` (arrastes no canvas e gestos locais); playhead SÓ com
 // a reprodução parada e SÓ se o clipe tem keyframes (valores interpolados) — nunca a cada quadro de playback.
 import { useEffect, useRef, useState } from 'react';
-import { Badge, EmptyState, IconButton } from '../../ds/components';
+import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
 import { state, subscribe, primaryClip, clipKind, select, type Clip } from 'legacy:store';
 import { refreshLegacySlots } from 'legacy:inspector';
 import { useEditorState } from '../../bridge/store';
@@ -62,7 +62,10 @@ export function Inspector() {
     lastId.current = id;
   }, [clip?.id]);
 
-  if (!view.projectId || !state.timeline) return <div className="cs-inspector"><EmptyState icon="sliders" title="Nenhum projeto aberto" /></div>;
+  // abrindo um projeto (rota #/project/…): carregando, não "nenhum projeto"
+  if (!view.projectId || !state.timeline) return <div className="cs-inspector">{location.hash.startsWith('#/project/')
+    ? <div className="cs-loading" style={{ padding: 16 }}><Spinner /> Abrindo projeto…</div>
+    : <EmptyState icon="sliders" title="Nenhum projeto aberto" />}</div>;
   const kind = clip ? clipKind(clip) : null;
   const locked = clip ? isLocked(clip) : false;
   return (

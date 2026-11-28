@@ -375,6 +375,9 @@ class TimelineEngine {
     const id = safeId(projectId);
     const file = this.getTimelineFilePath(id);
     this.recomputeDuration(timeline);
+    // quem gravou esta revisão: o usuário (editor) ou um agente (MCP), com sessão e app do cliente
+    const actor = require('./agent-context').current();
+    timeline.lastActor = actor?.agent ? { agent: true, client: actor.clientName, ...(actor.clientApp ? { app: actor.clientApp } : {}), ...(actor.sessionId ? { session: actor.sessionId } : {}) } : { agent: false };
 
     atomicWriteJsonSync(file, timeline, { backup: true });
 
@@ -387,6 +390,7 @@ class TimelineEngine {
         savedAt: timeline.updatedAt,
         updatedBy: timeline.updatedBy || 'local',
         summary: timeline.lastSummary || '',
+        by: timeline.lastActor,
         duration: timeline.duration,
         clipCount: timeline.clips.length,
         timeline
@@ -471,7 +475,7 @@ class TimelineEngine {
       set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
       remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips',
-      add_adjustment_layer: 'addAdjustmentLayer', set_adjustment: 'setAdjustment', set_camera: 'setCamera', remove_time_ranges: 'removeTimeRanges'
+      add_adjustment_layer: 'addAdjustmentLayer', set_adjustment: 'setAdjustment', set_camera: 'setCamera', remove_time_ranges: 'removeTimeRanges', set_brand: 'setBrand', fill_template_slot: 'fillTemplateSlot'
     };
     for (const key of ['startFrame','durationFrames','atFrame','inPointFrame']) if (rawOp[key] !== undefined && (!Number.isSafeInteger(rawOp[key]) || rawOp[key] < (key === 'durationFrames' ? 1 : 0))) throw new Error(`${key} deve ser um índice inteiro não negativo (duração ≥ 1).`);
     const rawType = rawOp.type || rawOp.op;
@@ -884,7 +888,7 @@ class TimelineEngine {
           const before = timeline.clips.length;
           ext.executeExtendedOperation(this, timeline, {
             type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration,
-            preset: ['caption', 'highlight', 'minimal'].includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : 'caption',
+            preset: ['caption', 'highlight', 'minimal'].includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : (timeline.brand?.captionPreset || 'caption'),
             style: { ...(op.style || {}), ...(item.style || {}), ...(op.fontFamily ? { fontFamily: op.fontFamily } : {}), ...(op.fontSize ? { fontSize: op.fontSize } : {}), ...(op.primaryColor ? { color: op.primaryColor } : {}) },
             transform: item.transform || op.transform,
             words: item.words,
@@ -981,6 +985,8 @@ class TimelineEngine {
     const ids = new Set(working.clips.map(c => c.id));
     working.clips = working.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
     if (protectionBaseline) require('./range-protection').enforce(protectionBaseline, working, actor);
+    // logo da marca: do início ao fim do conteúdo (depois da verificação de proteções: não é edição do agente)
+    if (working.brand?.logo || working.clips.some(c => c.brandLogo)) require('./brand-kits').brandKits.followLogo(this, working);
     if (options.previewOnly === true) {
       this.recomputeDuration(working);
       return { ok: true, projectId, previousRevision: current.revision, summaries: appliedSummaries, timeline: working };
@@ -1147,6 +1153,7 @@ class TimelineEngine {
           savedAt: raw.savedAt,
           updatedBy: raw.updatedBy || 'local',
           summary: raw.summary || '',
+          by: raw.by || null,
           duration: raw.duration || 0,
           clipCount: raw.clipCount || 0,
           bytes: stat.size
@@ -1181,7 +1188,9 @@ class TimelineEngine {
     restored.revision = `revision-${restored.revisionNumber}`;
     restored.updatedAt = new Date().toISOString();
     restored.updatedBy = options.client || 'rollback';
-    restored.lastSummary = `Restaurado de ${targetRevision}`;
+    restored.lastSummary = String(options.summary || `Restaurado de ${targetRevision}`).slice(0, 200);
+    // decisões do usuário feitas depois do ponto restaurado (trechos protegidos) continuam valendo
+    if (options.keepProtectedRanges) restored.protectedRanges = JSON.parse(JSON.stringify(current.protectedRanges || []));
     restored.history = { undo: [...(current.history?.undo || []), Number(current.revisionNumber) || 1].slice(-150), redo: [] };
 
     this.saveTimelineToDisk(projectId, restored, { saveRevisionSnapshot: true });

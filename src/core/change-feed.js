@@ -43,6 +43,7 @@ function publishTimeline(projectId, timeline) {
     revision: timeline?.revision || null,
     revisionNumber: n,
     updatedBy: timeline?.updatedBy || null,
+    agent: Boolean(timeline?.lastActor?.agent),
     summary: timeline?.lastSummary || ''
   });
 }

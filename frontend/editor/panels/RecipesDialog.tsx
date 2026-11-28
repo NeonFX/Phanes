@@ -29,7 +29,7 @@ export function RecipesButton() {
   </>;
 }
 
-function RecipesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+export function RecipesDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const [tab, setTab] = useState<'library' | 'save'>('library');
   return (
     <Modal open={open} onOpenChange={onOpenChange} title="Receitas" width={640}>

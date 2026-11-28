@@ -278,6 +278,13 @@ class MediaService {
 
     const seen = new Set();
     const items = [];
+    // a análise grava a fala em <mídia>.whisper.<modelo>.<idioma>.json; o antigo <mídia>.transcript.json quase não
+    // existe mais, e só olhar para ele fazia toda mídia transcrita aparecer como "sem transcrição"
+    let analysisNames = null;
+    const hasWhisper = name => {
+      if (!analysisNames) { try { analysisNames = fs.readdirSync(paths.analysis); } catch { analysisNames = []; } }
+      return analysisNames.some(f => f.startsWith(`${name}.whisper.`) && f.endsWith('.json'));
+    };
 
     for (const dir of dirsToScan) {
       let names = [];
@@ -357,7 +364,7 @@ class MediaService {
           hasWaveform: fs.existsSync(waveformFile),
           hasSilencesAnalysis: fs.existsSync(silencesFile),
           hasScenesAnalysis: fs.existsSync(scenesFile),
-          hasTranscript: fs.existsSync(transcriptFile)
+          hasTranscript: fs.existsSync(transcriptFile) || hasWhisper(name)
         });
       }
     }

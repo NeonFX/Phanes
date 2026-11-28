@@ -33,6 +33,7 @@ Barras de qualidade
 - Nunca afirme na tela número que você não mediu, nem mostre interface ou dado inventado como se fosse real.
 
 O que é do usuário
+- "Isso", "aqui", "esse trecho": project action=context traz now (o que ele tem aberto, marcado ou selecionado no Phanes agora: fala, clipes, proteções). Uma linha [Phanes · … · phanes:…] colada no chat é uma referência: passe-a em ref (aceita várias) e ela volta resolvida no estado atual da timeline. Resolva de novo depois de cada corte.
 - kanban_board, script_documents, recipes e publishing: leia, e altere só a pedido. Na publicação você propõe e ele aprova.
 - Download de modelos, instalação e exclusão permanente exigem a confirmação explícita dele.`;
 

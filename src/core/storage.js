@@ -1399,6 +1399,8 @@ class StorageManager {
       timestamp: new Date().toISOString(),
       client: entry.client || 'local',
       transport: entry.transport || 'internal',
+      // quem agiu: agente (MCP) ou o usuário, mesmo quando a ação passa por serviços internos
+      agent: entry.agent ?? (() => { try { const a = require('./agent-context').current(); return a ? Boolean(a.agent) : null; } catch { return null; } })(),
       tool: entry.tool || 'unknown',
       projectId: entry.projectId || null,
       status: entry.status || 'ok',
@@ -1609,7 +1611,7 @@ class StorageManager {
       'title', 'type', 'format', 'resolution', 'fps', 'topic', 'hook', 'stage',
       'duration', 'targetDurationSeconds', 'editingNotes', 'notes', 'archived',
       'thumbStatus', 'thumbConcept', 'thumbUrl', 'thumbnailAsset', 'altTitle', 'expectedRetention',
-      'publishDate', 'publishUrl', 'workspaceId', 'pinned', 'lastOpenedAt'
+      'publishDate', 'publishUrl', 'workspaceId', 'pinned', 'lastOpenedAt', 'brandKitId', 'templateId'
     ];
     for (const key of allowedScalar) {
       if (patch[key] !== undefined) project[key] = patch[key];
@@ -1845,10 +1847,16 @@ class StorageManager {
     if (deleteFiles !== false && fs.existsSync(projectBase)) {
       const resolvedTarget = path.resolve(projectBase);
       if (isSubPath(resolvedTarget, projectsRoot) && resolvedTarget !== projectsRoot) {
+        // No Windows um vídeo ainda aberto (preview, proxy, miniatura) trava a exclusão por instantes: sem novas
+        // tentativas a pasta ficava pela metade, sem projeto, e aparecia em Armazenamento só com o id.
+        const removeAll = () => fs.rmSync(resolvedTarget, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
         try {
-          fs.rmSync(resolvedTarget, { recursive: true, force: true });
+          removeAll();
         } catch (err) {
-          console.warn(`[Storage] Não foi possível remover todos os arquivos de ${id}:`, err.message);
+          console.warn(`[Storage] Arquivos de ${id} ainda em uso; nova tentativa em segundo plano:`, err.message);
+          let left = 6;
+          const retry = () => { if (this.getProject(id)) return; /* restaurado nesse meio-tempo */ try { removeAll(); } catch { if (--left > 0) setTimeout(retry, 10000).unref?.(); } };
+          setTimeout(retry, 5000).unref?.();
         }
       }
     }

@@ -154,7 +154,7 @@ function getPromptByName(name, args = {}) {
           role: 'user',
           content: {
             type: 'text',
-            text: `Consulte project_get_editor_context${args.projectId ? ` para o projeto "${args.projectId}"` : ''} para identificar o intervalo selecionado pelo usuário na timeline e os clipes envolvidos.\nExecute a seguinte modificação solicitada pelo usuário apenas sobre esse contexto, informando expectedRevision em timeline_apply_operations:\n"${args.instruction || 'Refinar trecho selecionado'}"`
+            text: `Consulte project_get_editor_context${args.projectId ? ` para o projeto "${args.projectId}"` : ''} para identificar o trecho que o usuário aponta (now: trecho marcado, texto selecionado na transcrição, clipes selecionados ou o playhead) e os clipes envolvidos.\nExecute a seguinte modificação solicitada pelo usuário apenas sobre esse contexto, informando expectedRevision em timeline_apply_operations:\n"${args.instruction || 'Refinar trecho selecionado'}"`
           }
         }
       ]

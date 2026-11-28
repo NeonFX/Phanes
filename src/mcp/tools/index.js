@@ -261,21 +261,61 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'project_get_editor_context': {
+      // o que o usuário aponta: o "agora" do editor e as referências que ele colou no chat
+      const { editorFocus } = require('../../core/editor-focus');
+      const refs = editorFocus.parseRefs([].concat(args.ref || [], args.refs || []).join(' ')).slice(0, 12);
+      const live = editorFocus.live();
       const state = storage.getState();
-      const pid = args.projectId || state.activeProjectId || state.projects[0]?.id;
+      const pid = args.projectId || refs[0]?.projectId || (live?.view === 'editor' && live.projectId) || state.activeProjectId || state.projects[0]?.id;
       if (!pid) throw new Error('Nenhum projeto ativo encontrado');
       const project = storage.getProject(pid);
-      const selectionContext = timelineEngine.getSelectionContext(pid);
+      if (!project) throw Object.assign(new Error(`Projeto "${pid}" não encontrado`), { status: 404, code: 'NOT_FOUND' });
+      const timeline = timelineEngine.getTimeline(pid);
       let script = null;
       try {
         const linked = require('../../core/organizer').listScripts({ projectId: pid })[0];
         if (linked) script = { id: linked.id, title: linked.title, estimatedSeconds: linked.estimatedSeconds, targetSeconds: linked.targetSeconds || null, folder: linked.folderName || null, read: 'script_documents get (texto, seções e briefing da pasta) · takes (o que já foi gravado de cada fala)' };
       } catch {}
       return {
-        project: project ? { id: project.id, title: project.title, workspaceId: project.workspaceId, stage: project.stage, format: project.format } : null,
+        project: { id: project.id, title: project.title, workspaceId: project.workspaceId, stage: project.stage, format: project.format },
+        revision: timeline.revision, duration: timeline.duration,
+        now: editorFocus.now(pid),
+        ...(refs.length ? { refs: refs.map(r => editorFocus.resolveRef(r)) } : (args.ref || args.refs) ? { refs: [], refNote: 'Nenhuma referência phanes:… encontrada no texto.' } : {}),
         script,
-        editorContext: selectionContext
+        brand: require('../../core/brand-kits').brandKits.summary(timeline),
+        ...(timeline.template && !timeline.template.filled ? { template: { name: timeline.template.name, waiting: 'A gravação ainda não entrou: importe e use project action=template-fill' } } : {}),
+        recent: timelineEngine.getHistory(pid).slice(0, 6).map(h => ({ revision: h.revision, at: h.savedAt || h.at, summary: h.summary, ...(h.by?.agent ? { byAgent: true } : {}) }))
       };
+    }
+
+    case 'brand_kits': {
+      const { brandKits } = require('../../core/brand-kits');
+      if (['save', 'logo', 'apply'].includes(args.action)) authorizeToolCall('timeline_apply_operations', context.scopes);
+      switch (args.action) {
+        case 'list': return brandKits.list();
+        case 'get': return brandKits.get(args.kitId);
+        case 'save': return brandKits.save({ id: args.kitId, name: args.name, colors: args.colors, fonts: args.fonts, captions: args.captions, titles: args.titles, logoPlacement: args.logoPlacement, logoOnVideos: args.logoOnVideos, isDefault: args.isDefault });
+        case 'logo': return brandKits.setLogo(args.kitId, { sourcePath: args.logoPath });
+        case 'apply': {
+          if (!args.projectId) throw Object.assign(new Error('projectId é obrigatório em apply'), { code: 'INVALID_ARGUMENTS' });
+          return brandKits.applyToProject(args.projectId, args.kitId || null, { restyle: args.restyle !== false, logo: args.logo !== false, expectedRevision: args.expectedRevision, client: clientName, transport });
+        }
+        default: throw Object.assign(new Error('Ação desconhecida em brand_kits'), { code: 'INVALID_ACTION' });
+      }
+    }
+
+    case 'project_templates': {
+      const { projectTemplates } = require('../../core/project-templates');
+      if (['save', 'create', 'fill', 'delete'].includes(args.action)) authorizeToolCall('timeline_apply_operations', context.scopes);
+      switch (args.action) {
+        case 'list': return projectTemplates.list();
+        case 'inspect': return projectTemplates.inspect(args.projectId);
+        case 'save': return projectTemplates.save(args.projectId, { name: args.name, contentMedia: args.contentMedia, id: args.templateId });
+        case 'create': return projectTemplates.create(args.templateId, { title: args.title });
+        case 'fill': return projectTemplates.fill(args.projectId, args.mediaNames, { client: clientName, transport, expectedRevision: args.expectedRevision });
+        case 'delete': return projectTemplates.remove(args.templateId);
+        default: throw Object.assign(new Error('Ação desconhecida em project_templates'), { code: 'INVALID_ACTION' });
+      }
     }
 
     case 'project_set_editor_context': {

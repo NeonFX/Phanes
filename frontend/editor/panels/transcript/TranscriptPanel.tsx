@@ -8,6 +8,7 @@ import { Modal } from '../../ds/overlays';
 import { state, api, toast, subscribe, setPlayhead, reloadTimeline, flushDebounced, whenIdle, commit } from 'legacy:store';
 import { play, pause } from 'legacy:player';
 import { OverdubDialog, type OverdubRange } from './OverdubDialog';
+import { setRange, copyForAgent } from 'legacy:agent-focus';
 
 type Word = { i: number; text: string; start: number; end: number; clipId: string; mediaName: string; src: number; src1: number; p: number | null };
 type Mark = { id: string; type: string; confidence: string; recommended: boolean; removes: string; note?: string; start: number; end: number; words: number[]; wordLevel: boolean };
@@ -38,6 +39,13 @@ export function TranscriptPanel() {
   const [hit, setHit] = useState(0);
   const anchor = useRef<number | null>(null);
   const dragging = useRef(false);
+  // o texto selecionado é o trecho que o agente vê agora ("corta isso", "melhora essa parte")
+  useEffect(() => {
+    const w = data?.words;
+    if (sel && w && w[sel[0]] && w[sel[1]]) setRange({ start: w[sel[0]].start, end: w[sel[1]].end }, 'transcript');
+    else setRange(null, 'transcript');
+  }, [sel, data]);
+  useEffect(() => () => setRange(null, 'transcript'), []);
   const rev = useRef<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const text = useRef<HTMLDivElement>(null);
@@ -266,6 +274,7 @@ export function TranscriptPanel() {
 
   const missing = data.medias.filter(m => !m.transcribed && m.kind !== 'image');
   const job = data.transcribing;
+  const selRange = () => (sel && words[sel[0]] && words[sel[1]] ? { start: words[sel[0]].start, end: words[sel[1]].end } : null);
   const selInfo = sel && words[sel[0]] && words[sel[1]] ? { n: sel[1] - sel[0] + 1, dur: words[sel[1]].end - words[sel[0]].start } : null;
   const pct = job?.items?.length ? job.items.reduce((s, i) => s + (Number(i.progress) || 0), 0) / job.items.length : (job?.progress ?? 0);
 
@@ -373,6 +382,7 @@ export function TranscriptPanel() {
           <IconButton icon="edit" size="sm" label="Corrigir o texto (a grafia, sem mexer no áudio)" onClick={() => { const t = selWords().map(w => w.text).join(' '); setFixing({ text: t, draft: t }); }} />
           <IconButton icon="sparkle" size="sm" label="Destacar na tela enquanto é dito" onClick={() => void highlight()} />
           <IconButton icon="mic" size="sm" label="Trocar a fala com uma voz sua" onClick={() => { const ws = selWords(); if (ws.length) setOverdub({ start: ws[0].start, end: ws[ws.length - 1].end, text: ws.map(w => w.text).join(' ') }); }} />
+          <IconButton icon="agent" size="sm" label="Copiar para o agente (Ctrl+Shift+C): cole no chat e peça o que quiser sobre esse trecho" onClick={() => { const r = selRange(); if (r) void copyForAgent(r); }} />
           <IconButton icon="x" size="sm" label="Limpar seleção (Esc)" onClick={() => { setSel(null); anchor.current = null; }} />
           <Button size="sm" variant="danger" icon="split" kbd="Del" loading={busy === 'cut'} onClick={() => void cut()}>Cortar</Button>
         </div>

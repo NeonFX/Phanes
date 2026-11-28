@@ -206,7 +206,22 @@ export const fmtDur = sec => {
 export const fps = () => state.timeline?.settings?.fps || 30;
 export const frameDur = () => 1 / fps();
 export const snapFrame = t => Math.max(0, window.CSTimebase.snap(t, state.timeline?.settings?.fpsRate || fps()));
-export const mediaUrl = (name, proxy = true) => apiUrl(`/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}${proxy && !/^(creative|matte)_.*\.webm$/i.test(name) ? '&proxy=1' : ''}`);
+// O servidor manda o estado do proxy como texto ('running:40', 'ready', 'needed', 'none', 'failed');
+// o cliente trabalha com { status, progress }.
+export function normalizeMedia(m) {
+  if (!m || typeof m.proxy !== 'string') return m;
+  const [status, progress] = m.proxy.split(':');
+  return { ...m, proxy: { status, progress: Number(progress) || 0 } };
+}
+// URL de preview versionada pelo estado do proxy: enquanto ele é gerado a URL aponta para o original
+// (v=o) e só passa a apontar para o proxy (v=p) quando ele existe. Sem isso a mesma URL servia o original
+// e depois o proxy, e as requisições por faixa de bytes misturavam dois arquivos (preview preto).
+export const mediaUrl = (name, proxy = true) => {
+  const base = `/media/file?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`;
+  if (!proxy || /^(creative|matte)_.*\.webm$/i.test(name)) return apiUrl(base);
+  const m = state.medias.find(x => x.name === name);
+  return apiUrl(`${base}&proxy=1&v=${m?.proxy?.status === 'ready' ? 'p' : 'o'}`);
+};
 export const thumbUrl = name => apiUrl(`/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`);
 
 export const clipById = id => state.timeline?.clips.find(c => c.id === id) || null;
@@ -361,7 +376,7 @@ export const canUndo = () => (state.timeline?.history?.undo?.length || 0) > 0;
 export const canRedo = () => (state.timeline?.history?.redo?.length || 0) > 0;
 
 export async function refreshMedias() {
-  state.medias = await api(`/media?project=${encodeURIComponent(state.projectId)}`);
+  state.medias = (await api(`/media?project=${encodeURIComponent(state.projectId)}`)).map(normalizeMedia);
   emit('medias');
   return state.medias;
 }
@@ -370,7 +385,7 @@ export async function loadProject(id, { resetView = true } = {}) {
   const bundle = await api(`/projects/${encodeURIComponent(id)}${resetView ? '?open=1' : ''}`);
   state.projectId = id;
   state.project = bundle.project;
-  state.medias = bundle.medias || [];
+  state.medias = (bundle.medias || []).map(normalizeMedia);
   state.compositions = bundle.compositions || [];
   if (resetView) {
     state.selection = new Set();

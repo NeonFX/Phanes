@@ -970,6 +970,33 @@ class MediaIntelligenceService {
   }
 
   /**
+   * Transcrição automática ao importar pela interface: legendas, corte pelo texto, Revisar e o agente
+   * dependem da fala, e antes ela só existia depois de um clique em cada painel. Só roda com o modelo de
+   * transcrição já instalado (nunca baixa nada por conta própria), espera a análise em curso do projeto
+   * terminar e junta importações seguidas numa análise só. CREATIVE_STUDIO_NO_AUTO_TRANSCRIBE=1 desliga.
+   */
+  scheduleAutoAnalysis(projectId, delay = 1500) {
+    const id = safeId(projectId);
+    if (!id || process.env.CREATIVE_STUDIO_NO_AUTO_TRANSCRIBE === '1') return false;
+    if (!this._autoTimers) this._autoTimers = new Map();
+    clearTimeout(this._autoTimers.get(id));
+    const timer = setTimeout(async () => {
+      this._autoTimers.delete(id);
+      if (this.activeJob(id)) { this.scheduleAutoAnalysis(id, 8000); return; }
+      try {
+        const { whisperModelManager } = require('./whisper-model-manager');
+        const preferred = whisperModelManager.getDefaultModelId();
+        const model = ['base', 'small', 'medium', 'large-v3'].includes(preferred) ? preferred : 'small';
+        if (!whisperModelManager.resolveModelPath(model).local) return;
+        await this.startAnalysis(id, { transcribe: true, whisperModel: model, localFilesOnly: true, client: 'auto-import' });
+      } catch (err) { console.warn(`[Análise automática] ${id}: ${err.message}`); }
+    }, delay);
+    timer.unref?.();
+    this._autoTimers.set(id, timer);
+    return true;
+  }
+
+  /**
    * Inicia (ou reaproveita) a análise do projeto. Idempotente: arquivos já analisados e inalterados
    * não são reprocessados; se já existe um job em execução para o projeto, ele é retornado.
    */

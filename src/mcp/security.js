@@ -27,6 +27,8 @@ const TOOL_REQUIRED_SCOPE = {
   project_update: 'edit',
   project_get_editor_context: 'read',
   project_set_editor_context: 'edit',
+  brand_kits: 'read',
+  project_templates: 'read',
   project_duplicate: 'edit',
   project_delete: 'edit',
   project_inspect_integrity: 'read',

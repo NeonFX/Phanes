@@ -1,5 +1,5 @@
 // Boot do Editor de Vídeo: roteamento (projetos ↔ editor), barra superior e painéis redimensionáveis.
-import { state, on, h, toast, api, openProject, loadProject, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon } from './store.js';
+import { state, on, emit, h, toast, api, select, openProject, loadProject, reloadTimeline, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon } from './store.js';
 import { icon } from './icons.js';
 import { mountPlayer, pause } from './player.js';
 import { mountTimeline } from './timeline.js';
@@ -9,7 +9,10 @@ import { openExport } from './exporter.js';
 import { openVerticalCutsDialog } from './vertical-cuts.js';
 import { initShortcuts, openShortcuts } from './shortcuts.js';
 import { openProjectHistoryModal, openExportPackageModal } from './home.js';
-import { showHome, HOME_PAGES, PLACE_KEY } from './shell.js';
+import { showHome, HOME_PAGES, PLACE_KEY, OPEN_AT_KEY } from './shell.js';
+import { initAgentFocus, notifyView } from './agent-focus.js';
+import { loadBrandFonts } from './brand.js';
+import { requestRender } from './player.js';
 import * as A from './actions.js';
 import { ensureFonts } from './director.js';
 import { hasIsland, islandHost } from './islands.js';
@@ -213,11 +216,13 @@ function buildEditor() {
   mountLibrary(library);
   mountPlayer(center);
   ensureFonts(); // fontes do pacote (Inter, EB Garamond, JetBrains Mono) usadas por legendas e componentes
+  loadBrandFonts().then(fonts => { if (fonts.length) requestRender(); }); // fontes enviadas no kit de marca
   // Inspetor: ilha React quando disponível (dona exclusiva do hospedeiro); senão o inspetor legado.
   if (hasIsland('inspector')) { const host = islandHost('inspector', {}); host.style.cssText = 'display:flex;flex-direction:column;flex:1;min-height:0'; inspector.append(host); }
   else mountInspector(inspector);
   mountTimeline(lower);
   initShortcuts();
+  initAgentFocus();
 
   on('toggle-full', () => { workspace.classList.toggle('fullpreview'); window.dispatchEvent(new Event('resize')); });
 }
@@ -227,6 +232,15 @@ async function placeDropped(projectId, seq) {
   let pending = null;
   try { pending = JSON.parse(sessionStorage.getItem(PLACE_KEY) || 'null'); sessionStorage.removeItem(PLACE_KEY); } catch {}
   if (!pending || pending.projectId !== projectId || !Array.isArray(pending.names)) return;
+  // projeto de um modelo: a gravação entra no espaço (o encerramento anda, a trilha estica)
+  const tpl = state.timeline?.template;
+  if (tpl && !tpl.filled && pending.names.length) {
+    try {
+      await api(`/projects/${encodeURIComponent(projectId)}/template/fill`, { json: { mediaNames: pending.names, expectedRevision: state.timeline.revision } });
+      if (seq === routeSeq) { await reloadTimeline(true); toast('Gravação no espaço do modelo'); }
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   const cursor = { visual: 0, audio: 0 }; // imagem e vídeo em sequência numa faixa; áudio em sequência na dele
   for (const name of pending.names) {
     if (seq !== routeSeq) return;
@@ -235,6 +249,23 @@ async function placeDropped(projectId, seq) {
     const lane = media.kind === 'audio' ? 'audio' : 'visual';
     try { const clip = await A.addMedia(media, { start: cursor[lane] }); if (clip) cursor[lane] = clip.start + clip.duration; } catch (err) { toast(err.message, true); }
   }
+  // próximo passo de quem acabou de trazer uma gravação: a fala (que já está sendo transcrita), não as
+  // propriedades técnicas do clipe recém-colocado; o inspetor fica no projeto
+  if (seq !== routeSeq) return;
+  const spoken = pending.names.some(n => { const m = state.medias.find(x => x.name === n); return m && m.audio && m.kind !== 'image'; });
+  if (spoken) { select([]); emit('open-tab', 'transcript'); }
+}
+
+/** A tela inicial pediu para abrir o projeto num painel (Revisar) ou direto nos cortes verticais. */
+function openAtFromHub(projectId, seq) {
+  let at = null;
+  try { at = JSON.parse(sessionStorage.getItem(OPEN_AT_KEY) || 'null'); sessionStorage.removeItem(OPEN_AT_KEY); } catch {}
+  if (!at || at.projectId !== projectId || seq !== routeSeq) return;
+  setTimeout(() => {
+    if (seq !== routeSeq || state.projectId !== projectId) return;
+    if (at.shorts) openVerticalCutsDialog({ projectId, autoTranscribe: true });
+    if (at.tab) emit('open-tab', at.tab);
+  }, 0);
 }
 
 let routeSeq = 0;
@@ -250,6 +281,7 @@ async function route() {
     state.projectId = null;
     state.timeline = null;
     connectProject(null);
+    notifyView();
     // a casa monta na hora (cada página carrega os próprios dados), então não há montagem tardia cobrindo o editor
     return showHome(app, pid => { location.hash = `#/project/${pid}`; }, page || 'projects', pageArg);
   }
@@ -265,6 +297,8 @@ async function route() {
     document.title = `${state.project.title} — Editor de Vídeo`;
     window.dispatchEvent(new Event('resize'));
     await placeDropped(id, seq);
+    notifyView();
+    openAtFromHub(id, seq);
   } catch (err) {
     if (seq !== routeSeq) return;
     toast(`Não foi possível abrir o projeto: ${err.message}`, true);
