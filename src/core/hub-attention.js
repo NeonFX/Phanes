@@ -70,8 +70,11 @@ function attention() {
       const seen = ms(projects.find(p => p.id === j.projectId)?.lastOpenedAt);
       lastByProject.add(j.projectId);
       if (j.status === 'completed') {
-        byProject[j.projectId].exported = { at: j.completedAt, file: j.outputPath ? path.basename(j.outputPath) : j.outputName || null };
-        if (at > seen) add({ kind: 'export', projectId: j.projectId, at: j.completedAt, title: 'Vídeo exportado', detail: j.outputPath ? path.basename(j.outputPath) : (j.outputName || ''), outputPath: j.outputPath || null, action: 'reveal' });
+        // "exportado" (selo do card, pronto para publicar) é só vídeo; áudio, GIF e quadro só avisam
+        const kind = require('./export-formats').formatInfo(j.format).kind;
+        if (kind === 'video') byProject[j.projectId].exported = { at: j.completedAt, file: j.outputPath ? path.basename(j.outputPath) : j.outputName || null };
+        else lastByProject.delete(j.projectId);
+        if (at > seen) add({ kind: 'export', projectId: j.projectId, at: j.completedAt, title: { audio: 'Áudio exportado', gif: 'GIF exportado', still: 'Quadro exportado' }[kind] || 'Vídeo exportado', detail: j.outputPath ? path.basename(j.outputPath) : (j.outputName || ''), outputPath: j.outputPath || null, action: 'reveal' });
       } else if (at > seen) add({ kind: 'export-failed', projectId: j.projectId, at: j.completedAt || j.updatedAt, title: 'A exportação falhou', detail: clean(j.error).slice(0, 160), action: 'open' });
     }
   } catch {}

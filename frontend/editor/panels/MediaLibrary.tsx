@@ -6,7 +6,7 @@ import {
   state, api, toast, thumbUrl, fmtDur, refreshMedias, reloadTimeline, desktopOpenPath, desktopPickPath,
   selectedClips, clipKind, type MediaItem, type ApiError
 } from 'legacy:store';
-import { addMedia, detachAudio } from 'legacy:actions';
+import { addMedia, detachAudio, placeMedia, holdMedia } from 'legacy:actions';
 import { setDragItem } from 'legacy:timeline';
 import { useEditorState } from '../bridge/store';
 import { Badge, Button, EmptyState, IconButton, Input, ProgressBar, SegmentedTabs, Thumbnail, Tooltip } from '../ds/components';
@@ -62,6 +62,8 @@ function menuFor(m: MediaItem): MenuItem[] {
   const missing = isMissing(m);
   return [
     { label: 'Adicionar no playhead', icon: 'plus', disabled: missing, onSelect: () => addMedia(m) },
+    { label: 'Inserir no playhead', icon: 'insert', kbd: ',', disabled: missing, onSelect: () => placeMedia(m, 'insert') },
+    { label: 'Sobrescrever no playhead', icon: 'overwrite', kbd: '.', disabled: missing, onSelect: () => placeMedia(m, 'overwrite') },
     { label: 'Revelar no Explorador', icon: 'folder', disabled: missing && !m.resolvedPath && !m.path, onSelect: () => revealMedia(m) },
     ...(missing ? [{ label: 'Relinkar mídia…', icon: 'link', onSelect: () => relinkMedia(m) }] : []),
     { label: 'Remover do projeto', icon: 'trash', danger: true, onSelect: () => removeMedia(m) }
@@ -93,8 +95,8 @@ function MediaCard({ m }: { m: MediaItem }) {
     <ContextMenu items={menuFor(m)}>
       <div className={`cs-asset${missing ? ' is-missing' : ''}`} role="listitem" tabIndex={0} {...dragProps(m)}
         aria-label={`${label(m)}${missing ? ', arquivo ausente' : `, ${m.kind === 'image' ? 'imagem' : fmtDur(m.duration)}`}`}
-        title={missing ? `${label(m)}\nArquivo ausente — use Relinkar` : `${label(m)}\nClique duplo, Enter ou + para adicionar no playhead · arraste para a timeline`}
-        onDoubleClick={primary}
+        title={missing ? `${label(m)}\nArquivo ausente — use Relinkar` : `${label(m)}\nClique duplo ou Enter adiciona · , insere e . sobrescreve no playhead · arraste para a timeline`}
+        onDoubleClick={primary} onFocus={() => { if (!missing) holdMedia(m); }}
         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); primary(); } }}>
         <Thumbnail src={missing ? null : thumbUrl(m.name)} alt="" fallbackIcon={missing ? 'warn' : m.kind === 'image' ? 'image' : 'film'}>
           <span className="cs-asset__corner">{m.kind === 'image' ? 'IMG' : missing ? '' : fmtDur(m.duration)}</span>
@@ -124,8 +126,8 @@ function MediaRow({ m }: { m: MediaItem }) {
   return (
     <ContextMenu items={menuFor(m)}>
       <div className={`cs-asset-row${missing ? ' is-missing' : ''}`} role="listitem" tabIndex={0} {...dragProps(m)}
-        title={missing ? 'Arquivo ausente — clique em Relinkar' : 'Arraste para uma faixa · clique duplo ou Enter adiciona no playhead'}
-        onDoubleClick={primary}
+        title={missing ? 'Arquivo ausente — clique em Relinkar' : 'Arraste para uma faixa · clique duplo ou Enter adiciona · , insere e . sobrescreve no playhead'}
+        onDoubleClick={primary} onFocus={() => { if (!missing) holdMedia(m); }}
         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); primary(); } }}>
         {m.kind === 'audio'
           ? <span className="cs-asset-row__icon"><Icon name="audio" size={15} /></span>

@@ -1158,6 +1158,41 @@ async function renderSegment(req, onFrame) {
   }
 }
 
+/**
+ * Exporta só a mixagem da timeline (MP3/WAV), com a mesma limpeza, ducking, loudness e limitador da exportação de vídeo,
+ * sem compor nenhum quadro. opts: { format, audioBitrate, audioSampleRate, audioNormalize, clippingProtection, range, signal, onProgress, log }
+ */
+async function exportAudioToFile(projectId, timeline, outPath, opts = {}) {
+  if (opts.signal?.aborted) throw new Error('Exportação cancelada');
+  const caps = getToolCapabilities();
+  if (!caps.ffmpeg.available) throw new Error('FFmpeg não encontrado no sistema local');
+  const t0 = Math.max(0, Number(opts.range?.start) || 0);
+  const t1 = Math.min(timeline.duration, Number(opts.range?.end) > t0 ? Number(opts.range.end) : timeline.duration);
+  const total = Math.max(0.05, t1 - t0);
+  const started = Date.now();
+  opts.onProgress?.(0.05);
+  const a = await audioPlan(projectId, timeline, t0, t1, { ...opts, onStage: (stage, f) => opts.onProgress?.(0.05 + 0.45 * (Number(f) || 0)) }, 0);
+  const codec = require('./export-formats').audioCodecArgs(opts.format, opts);
+  opts.log?.(`Áudio: ${opts.format === 'wav' ? 'WAV 24 bits' : `MP3 ${codec[3]}`} · ${total.toFixed(1)} s`);
+  opts.onProgress?.(0.5);
+  if (opts.signal?.aborted) throw new Error('Exportação cancelada');
+  const procs = new Set();
+  const kill = () => { for (const p of procs) killProcessTree(p); };
+  opts.signal?.addEventListener('abort', kill);
+  try {
+    await runFfmpeg(caps.ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', ...a.inputs, '-filter_complex', a.filter, '-map', '[aout]',
+      ...codec, '-t', total.toFixed(3), '-f', opts.format === 'wav' ? 'wav' : 'mp3', outPath], procs);
+  } catch (err) {
+    removeFileWithRetries(outPath);
+    if (opts.signal?.aborted) throw new Error('Exportação cancelada');
+    throw err;
+  } finally {
+    opts.signal?.removeEventListener('abort', kill);
+  }
+  opts.onProgress?.(1);
+  return { outPath, duration: total, seconds: (Date.now() - started) / 1000, encoder: codec[1] };
+}
+
 /** Renderiza um único quadro da timeline (PNG/JPEG) — útil para QA, capas e agentes MCP. */
 async function renderStill(projectId, timeline, time, opts = {}) {
   const { createCanvas } = loadCanvas();
@@ -1184,4 +1219,4 @@ async function renderStill(projectId, timeline, time, opts = {}) {
   }
 }
 
-module.exports = { exportTimelineToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers };
+module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers };

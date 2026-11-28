@@ -278,7 +278,7 @@ class CreativePlanService {
         mode: ['none', 'transcript', 'custom', 'phrases'].includes(c.mode) ? c.mode : 'none',
         reason: str(c.reason || c.rationale, 400) || undefined,
         phrases: Array.isArray(c.phrases) ? c.phrases.slice(0, 120).map(p => typeof p === 'string' ? { quote: str(p, 200) } : { quote: str(p?.quote || p?.text, 200), nth: fin(p?.nth) ? Math.max(0, Math.round(+p.nth)) : undefined, kinetic: compositor.KINETIC_MODES.includes(p?.kinetic) ? p.kinetic : undefined, emphasis: Array.isArray(p?.emphasis) ? p.emphasis.map(x => str(x, 40)).slice(0, 20) : undefined }).filter(p => p.quote) : undefined,
-        stylePreset: ['caption', 'highlight', 'minimal'].includes(c.stylePreset) ? c.stylePreset : 'caption',
+        stylePreset: require('./compositor').CAPTION_PRESETS.includes(c.stylePreset) ? c.stylePreset : 'caption',
         maxChars: fin(c.maxChars) ? clamp(+c.maxChars, 8, 90) : 42,
         maxWords: fin(c.maxWords) ? clamp(Math.round(+c.maxWords), 1, 16) : undefined,
         kinetic: compositor.KINETIC_MODES.includes(c.kinetic) ? c.kinetic : undefined,

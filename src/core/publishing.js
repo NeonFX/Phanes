@@ -472,7 +472,9 @@ function jobFile(job) {
 }
 const exportJobs = projectId => {
   const { renderService } = require('./render-service');
-  return renderService.listJobs(projectId || null).filter(j => j.kind === 'export' && ['completed', 'done'].includes(j.status));
+  // só vídeo vai para as redes: GIF, áudio e quadro exportados ficam de fora
+  return renderService.listJobs(projectId || null).filter(j => j.kind === 'export' && ['completed', 'done'].includes(j.status)
+    && require('./export-formats').formatInfo(j.format).kind === 'video');
 };
 /** Exportações prontas que podem ser publicadas (as mais novas primeiro). */
 function listSources({ projectId, limit = 30 } = {}) {

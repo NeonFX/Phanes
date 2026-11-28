@@ -315,7 +315,7 @@ function targetLine(clip, emptyText, extra = null) {
 }
 
 function textTab() {
-  const presets = Object.entries(C.TEXT_PRESETS).filter(([k]) => k !== 'caption');
+  const presets = Object.entries(C.TEXT_PRESETS).filter(([k, p]) => k !== 'caption' && !p.caption);
   return h('div', { class: 'pn' },
     h('div', { class: 'pn-head' }, h('b', {}, 'Texto'),
       hint('Clique num estilo para adicionar no playhead, ou arraste para a timeline. Depois, mude o conteúdo, a fonte, as cores e a animação nas propriedades — ou direto no player.'),
@@ -380,7 +380,40 @@ function importSrt() {
 
 const CAP_LANGS = [['auto', 'Detectar sozinho'], ['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol']];
 const CAP_MODELS = [['small', 'Equilibrado'], ['tiny', 'Mais rápido'], ['base', 'Rápido'], ['medium', 'Mais preciso'], ['large-v3-turbo', 'Máxima precisão']];
-const CAP_STYLES = [['caption', 'Padrão'], ['highlight', 'Destacada'], ['minimal', 'Minimalista']];
+const CAP_NAMES = { caption: 'Padrão', highlight: 'Destacada', minimal: 'Minimalista' };
+const KINETIC_LABEL = { karaoke: 'acende ao falar', pop: 'salta ao falar', highlight: 'destaca ao falar', reveal: 'entra ao falar', heat: 'brilha ao falar' };
+
+/** Prévia de um estilo de legenda: a segunda palavra mostra a cor da palavra falada nos estilos cinéticos. */
+function capPreview(p) {
+  const s = p.style || {};
+  const kin = s.kinetic?.mode && s.kinetic.mode !== 'none' ? s.kinetic : null;
+  const words = ['Sua', 'legenda']; // curta de propósito: cabe no cartão e mostra a palavra falada
+  const stroke = s.strokeWidth ? `0 0 ${Math.min(3, s.strokeWidth / 2.5)}px ${s.strokeColor || '#000'}, 0 0 1px ${s.strokeColor || '#000'}` : s.shadowOpacity ? '0 1px 4px rgba(0,0,0,.8)' : 'none';
+  return h('span', { class: 'cap-sample', style: {
+    fontFamily: `"${s.fontFamily || 'Segoe UI'}", "Segoe UI", sans-serif`, fontWeight: s.bold ? 800 : 400, fontStyle: s.italic ? 'italic' : 'normal',
+    textTransform: s.uppercase ? 'uppercase' : 'none', color: s.color || '#fff', textShadow: stroke, textAlign: s.align === 'left' ? 'left' : 'center',
+    background: s.bgOpacity > 0 ? s.bgColor || '#000' : 'transparent', padding: s.bgOpacity > 0 ? '3px 7px' : 0, borderRadius: s.bgOpacity > 0 ? `${Math.min(6, (s.bgRadius || 0) / 2)}px` : 0,
+    borderLeft: s.accentBar ? `3px solid ${s.accentColor || '#ffcc00'}` : 'none'
+  } }, words.map((w, i) => h('span', { style: kin && i === 1 ? { color: kin.activeColor || '#E8B04B' } : kin?.mode === 'karaoke' && i > 1 ? { opacity: kin.inactiveOpacity ?? 0.55 } : {} }, (i ? ' ' : '') + w)));
+}
+
+/** Grade de estilos: sem legendas escolhe o estilo do gerador; com legendas, um clique troca o de todas. */
+function captionStyles(caps) {
+  const counts = {};
+  for (const c of caps) { const k = c.style?.preset || 'caption'; counts[k] = (counts[k] || 0) + 1; }
+  const current = caps.length ? Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0] : capOpts.stylePreset;
+  const pick = key => {
+    if (!caps.length) { capOpts.stylePreset = key; return render(); }
+    if (key !== current || Object.keys(counts).length > 1) commit({ type: 'styleAllCaptions', preset: key }, `Legendas: ${CAP_NAMES[key] || C.TEXT_PRESETS[key].label}`);
+  };
+  return h('div', { class: 'tile-grid c3 cap-styles', role: 'group', 'aria-label': 'Estilo das legendas' }, C.CAPTION_PRESETS.map(key => {
+    const p = C.TEXT_PRESETS[key];
+    const mode = p.style?.kinetic?.mode;
+    return tile({ stage: capPreview(p), name: CAP_NAMES[key] || p.label, on: current === key, badge: 'none',
+      title: [mode ? `Palavra por palavra: ${KINETIC_LABEL[mode] || mode}` : null, caps.length ? 'Clique para aplicar a todas as legendas' : 'Estilo das legendas geradas'].filter(Boolean).join(' · '),
+      onclick: () => pick(key) });
+  }));
+}
 // escolhas do gerador: ficam entre um desenho e outro do painel (antes voltavam ao padrão a cada atualização)
 const capOpts = { language: 'auto', model: 'small', stylePreset: 'caption', onlySelected: false };
 /** com legendas já na timeline, o gerador fica recolhido atrás de "Refazer da fala" */
@@ -422,7 +455,6 @@ function captionsTab() {
         transcribed
           ? chip('Fala já transcrita', 'ok', { plain: true, title: 'As legendas usam a transcrição que já existe; nada é transcrito de novo' })
           : h('div', { class: 'pn-grid2' }, field('Idioma', sel('language', CAP_LANGS)), field('Transcrição', sel('model', CAP_MODELS))),
-        field('Estilo', sel('stylePreset', CAP_STYLES)),
         h('label', { class: 'pn-check' }, h('input', { type: 'checkbox', checked: capOpts.onlySelected, onchange: e => { capOpts.onlySelected = e.target.checked; } }), 'Só os clipes selecionados'),
         whisper && !ready ? h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, h('b', {}, 'Transcrição ainda não instalada'),
           h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', onclick: () => openDesktopSettings('whisper') }, 'Abrir configurações')))) : null,
@@ -430,6 +462,8 @@ function captionsTab() {
           h('button', { class: 'btn primary grow', disabled: !ready, onclick: () => { capRedo = false; generateCaptions(transcribed ? { ...capOpts, model: undefined } : capOpts); } }, caps.length ? 'Gerar de novo' : 'Gerar legendas'),
           h('button', { class: 'btn icon', title: 'Modelos de transcrição', 'aria-label': 'Modelos de transcrição', onclick: () => openDesktopSettings('whisper'), html: icon('gear', 14) })))));
   }
+
+  out.push(h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Estilo'), captionStyles(caps)));
 
   if (caps.length) {
     const list = h('div', { class: 'cap-list' });

@@ -10,6 +10,7 @@ const { mediaService } = require('./media-service');
 const { motionService } = require('./motion-service');
 const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
 const frameExporter = require('./frame-exporter');
+const exportFormats = require('./export-formats');
 
 function escapeDrawtext(str) {
   return String(str ?? '')
@@ -66,11 +67,12 @@ class RenderService {
         candidates.push(job.outputPath);
       }
       if (!job.isCustomOutputTarget) {
+        const ext = exportFormats.formatInfo(job.format).ext;
         candidates.push(
-          path.join(paths.exports, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
-          path.join(paths.exports, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`),
-          path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'export'}-${job.id}.mp4`),
-          path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'preview'}-${job.id}.mp4`)
+          path.join(paths.exports, `${job.projectId}-${job.kind || 'export'}-${job.id}.${ext}`),
+          path.join(paths.exports, `${job.projectId}-${job.kind || 'preview'}-${job.id}.${ext}`),
+          path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'export'}-${job.id}.${ext}`),
+          path.join(paths.legacyOutputs, `${job.projectId}-${job.kind || 'preview'}-${job.id}.${ext}`)
         );
       }
       for (const f of candidates.filter(Boolean)) {
@@ -88,7 +90,8 @@ class RenderService {
       try { entries = fs.readdirSync(dir); } catch { continue; }
       for (const name of entries) {
         if (!name.includes(job.id)) continue;
-        if (job.status === 'completed' && name.endsWith('.mp4') && !/\.part\.mp4$/i.test(name)) continue;
+        // a saída de um job concluído fica; só o que ainda é ".part" (mestre, temporário) sai
+        if (job.status === 'completed' && !exportFormats.PART_RE.test(name) && !/\.part\./i.test(name)) continue;
         try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); removed++; } catch {}
       }
     }
@@ -132,7 +135,7 @@ class RenderService {
         for (const name of entries) {
           const full = path.join(dir, name);
           if ([...activeIds].some(id => name.includes(id))) continue;
-          if (/\.(tmp|part(?:\.mp4)?)$/i.test(name)) {
+          if (/\.tmp$/i.test(name) || exportFormats.PART_RE.test(name)) {
             let stale = false;
             try { stale = now - fs.statSync(full).mtimeMs > STALE_ORPHAN_MS; } catch {}
             if (stale || [...deadJobIds].some(id => name.includes(id))) {
@@ -140,7 +143,7 @@ class RenderService {
             }
             continue;
           }
-          const m = /-(?:export|preview)-(job-[^.]+)\.mp4$/i.exec(name);
+          const m = exportFormats.DEFAULT_OUTPUT_RE.exec(name);
           if (m && deadJobIds.has(m[1])) {
             try { fs.rmSync(full, { force: true }); removed++; } catch {}
           }
@@ -330,6 +333,13 @@ class RenderService {
       ? { start: Math.max(0, Number(options.range.start)), end: Number(options.range.end) }
       : null;
 
+    // formato de saída (só a exportação; o preview segue em MP4)
+    const format = mode === 'export' ? exportFormats.normalizeFormat(options.format) : 'mp4';
+    const fmt = exportFormats.formatInfo(format);
+    const stillTime = fmt.kind === 'still'
+      ? Math.max(0, Math.min(Math.max(0, timeline.duration - 0.001), Number(options.time ?? range?.start ?? 0) || 0))
+      : null;
+
     const overwrite = Boolean(options.overwrite);
     const jobId = uid('job');
     const paths = storage.projectPaths(id);
@@ -338,7 +348,7 @@ class RenderService {
     const isCustomOutputTarget = Boolean(rawOutDir || rawOutFileName);
 
     let targetDir = paths.exports;
-    let targetFileName = `${id}-${mode}-${jobId}.mp4`;
+    let targetFileName = `${id}-${mode}-${jobId}.${fmt.ext}`;
 
     if (isCustomOutputTarget) {
       if (rawOutDir) {
@@ -356,19 +366,19 @@ class RenderService {
         targetDir = checkedDir.path;
       }
       const proj = storage.getProject(id);
-      targetFileName = normalizeMp4FileName(rawOutFileName, `${proj?.title || id}-${resolution}`);
+      targetFileName = exportFormats.exportFileName(rawOutFileName, `${proj?.title || id}-${fmt.kind === 'audio' ? 'audio' : resolution}`, format);
     }
 
     const targetOutputPath = path.join(targetDir, targetFileName);
     if (isCustomOutputTarget && !overwrite && fs.existsSync(targetOutputPath)) {
       throw Object.assign(
-        new Error(`Já existe um arquivo de vídeo em "${targetOutputPath}". Habilite sobrescrever ou escolha outro nome.`),
+        new Error(`Já existe um arquivo em "${targetOutputPath}". Habilite sobrescrever ou escolha outro nome.`),
         { statusCode: 409, code: 'OUTPUT_FILE_EXISTS', path: targetOutputPath }
       );
     }
 
-    const baseNoExt = targetFileName.replace(/\.mp4$/i, '') || 'export';
-    const tempOutputPath = path.join(targetDir, `.${baseNoExt}.${jobId}.part.mp4`);
+    const baseNoExt = targetFileName.replace(/\.[a-z0-9]{3,4}$/i, '') || 'export';
+    const tempOutputPath = path.join(targetDir, `.${baseNoExt}.${jobId}.part.${fmt.ext}`);
     const estDuration = range ? Math.max(0.1, range.end - range.start) : Math.max(0.5, timeline.duration || 1);
     const estTotalFrames = Math.max(1, Math.round(estDuration * fps));
 
@@ -379,6 +389,8 @@ class RenderService {
       kind: mode,
       engine,
       presetId,
+      format,
+      stillTime,
       aspectRatio,
       resolution,
       width,
@@ -414,7 +426,7 @@ class RenderService {
       outputPath: null,
       outputMeta: null,
       compositionDir: null,
-      mime: 'video/mp4',
+      mime: fmt.mime,
       logs: [],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -569,11 +581,12 @@ class RenderService {
       this._syncJobToState(job);
       storage.saveStateSync();
 
-      const outFileName = job.targetFileName || `${projectId}-${job.kind}-${job.id}.mp4`;
+      const fmt = exportFormats.formatInfo(job.format);
+      const outFileName = job.targetFileName || `${projectId}-${job.kind}-${job.id}.${fmt.ext}`;
       const outPath = job.targetOutputPath || path.join(paths.exports, outFileName);
       const outDir = path.dirname(outPath);
-      const baseNoExt = outFileName.replace(/\.mp4$/i, '') || 'export';
-      const tempOutPath = job.tempOutputPath || path.join(outDir, `.${baseNoExt}.${job.id}.part.mp4`);
+      const baseNoExt = outFileName.replace(/\.[a-z0-9]{3,4}$/i, '') || 'export';
+      const tempOutPath = job.tempOutputPath || path.join(outDir, `.${baseNoExt}.${job.id}.part.${fmt.ext}`);
       job.tempOutputPath = tempOutPath;
       job.targetOutputPath = outPath;
       job.targetFileName = outFileName;
@@ -583,18 +596,58 @@ class RenderService {
         await fsp.mkdir(paths.legacyOutputs, { recursive: true });
       }
 
-      if (job.engine === 'ffmpeg-legacy') {
+      // HEVC, ProRes e GIF: o exportador grava um mestre H.264 de qualidade máxima e a etapa final converte
+      const masterPath = fmt.transcode ? path.join(outDir, `.${baseNoExt}.${job.id}.master.part.mp4`) : tempOutPath;
+      const renderShare = fmt.transcode ? 0.8 : 1;
+      const saveJob = () => { job.updatedAt = new Date().toISOString(); this._syncJobToState(job); storage.saveStateSync(); };
+
+      if (fmt.kind === 'audio') {
+        job.step = 'Mixando o áudio da timeline';
+        saveJob();
+        const info = await frameExporter.exportAudioToFile(projectId, timeline, tempOutPath, {
+          format: job.format,
+          audioBitrate: job.audioBitrate,
+          audioSampleRate: job.audioSampleRate,
+          audioNormalize: job.audioNormalize,
+          clippingProtection: job.clippingProtection,
+          range: job.range,
+          signal,
+          log: line => this.pushJobLog(job, line),
+          onProgress: f => { job.progress = Math.min(99, Math.round(3 + f * 96)); saveJob(); }
+        });
+        job.encoder = info.encoder;
+        job.renderSeconds = Math.round(info.seconds * 10) / 10;
+        job.elapsedSeconds = job.renderSeconds;
+        job.etaSeconds = 0;
+        job.outputDuration = info.duration;
+        job.renderedFrames = null;
+        job.totalFrames = null;
+      } else if (fmt.kind === 'still') {
+        job.step = 'Renderizando o quadro';
+        saveJob();
+        const started = Date.now();
+        const still = await frameExporter.renderStill(projectId, timeline, job.stillTime || 0, { format: 'png', width: job.width });
+        await fsp.writeFile(tempOutPath, still.buffer);
+        job.encoder = 'png';
+        job.renderedFrames = 1;
+        job.totalFrames = 1;
+        job.renderSeconds = Math.round((Date.now() - started) / 100) / 10;
+        job.elapsedSeconds = job.renderSeconds;
+        job.etaSeconds = 0;
+        job.outputDuration = 0;
+      } else if (job.engine === 'ffmpeg-legacy') {
         await this.compileFfmpegTimeline(projectId, timeline, mediaMap, job, tempOutPath, signal);
       } else {
         let lastSave = 0;
-        const info = await frameExporter.exportTimelineToFile(projectId, timeline, tempOutPath, {
+        const info = await frameExporter.exportTimelineToFile(projectId, timeline, masterPath, {
           width: job.width,
           height: job.height,
           fps: job.fps,
-          quality: job.quality,
-          videoBitrate: job.videoBitrate,
+          // o mestre de uma conversão sai no máximo: a qualidade escolhida vale para o arquivo final
+          quality: fmt.transcode ? 'max' : job.quality,
+          videoBitrate: fmt.transcode ? null : job.videoBitrate,
           encoder: job.requestedEncoder || 'auto',
-          includeAudio: job.includeAudio !== false,
+          includeAudio: fmt.kind === 'gif' ? false : job.includeAudio !== false,
           audioNormalize: job.audioNormalize,
           clippingProtection: job.clippingProtection,
           audioBitrate: job.audioBitrate,
@@ -611,7 +664,7 @@ class RenderService {
             storage.saveStateSync();
           },
           onProgress: (fraction, speed, telemetry = {}) => {
-            const pct = Math.min(99, Math.max(3, Math.round(3 + fraction * 96)));
+            const pct = Math.min(99, Math.max(3, Math.round(3 + fraction * 96 * renderShare)));
             const rendered = telemetry.renderedFrames ?? Math.min(job.totalFrames || 1, Math.round(fraction * (job.totalFrames || 1)));
             const totalF = telemetry.totalFrames || job.totalFrames || 1;
             job.progress = pct;
@@ -643,6 +696,33 @@ class RenderService {
         // exportação em trechos paralelos: quantos e onde foi o tempo (partida, trechos, áudio, junção)
         job.workers = info.workers || 1;
         if (info.timings) job.timings = info.timings;
+
+        if (fmt.transcode) {
+          if (signal?.aborted) throw Object.assign(new Error('Render cancelado'), { name: 'AbortError' });
+          const caps = getToolCapabilities();
+          const nvencHevc = job.requestedEncoder === 'h264_nvenc' && Boolean(caps.ffmpeg?.encoders?.hevc_nvenc ?? caps.ffmpeg?.encoders?.h264_nvenc_functional);
+          const encoder = job.format === 'hevc' ? (nvencHevc ? 'hevc_nvenc' : 'libx265') : job.format === 'prores' ? 'prores_ks' : 'gif';
+          job.step = { hevc: 'Convertendo para HEVC', prores: 'Convertendo para ProRes', gif: 'Criando o GIF' }[job.format];
+          job.encoder = encoder;
+          saveJob();
+          const started = Date.now();
+          const args = exportFormats.transcodeArgs(job.format, masterPath, tempOutPath, {
+            quality: job.quality, encoder,
+            gifWidth: Math.min(job.width, job.height >= job.width ? 540 : 720),
+            gifFps: Math.min(15, job.fps)
+          });
+          let last = 0;
+          try {
+            await exportFormats.runTranscode(caps.ffmpeg.path, args, info.duration || job.outputDuration || 0, f => {
+              job.progress = Math.min(99, Math.round(3 + 96 * (renderShare + (1 - renderShare) * f)));
+              if (Date.now() - last > 800) { last = Date.now(); saveJob(); }
+            }, signal);
+          } finally {
+            await fsp.unlink(masterPath).catch(() => {});
+          }
+          job.renderSeconds = Math.round((job.renderSeconds + (Date.now() - started) / 1000) * 10) / 10;
+          job.elapsedSeconds = job.renderSeconds;
+        }
       }
 
       if (signal?.aborted || job.status === 'cancelled') {
@@ -651,7 +731,7 @@ class RenderService {
 
       if (job.isCustomOutputTarget && !job.overwrite && fs.existsSync(outPath)) {
         throw Object.assign(
-          new Error(`Já existe um arquivo de vídeo em "${outPath}". Habilite sobrescrever ou escolha outro nome.`),
+          new Error(`Já existe um arquivo em "${outPath}". Habilite sobrescrever ou escolha outro nome.`),
           { statusCode: 409, code: 'OUTPUT_FILE_EXISTS', path: outPath }
         );
       }
@@ -679,30 +759,37 @@ class RenderService {
         } catch {}
       }
 
+      // o que o arquivo tem de fato: só áudio, só imagem, vídeo sem som (GIF) ou vídeo com som
+      const hasVideo = fmt.kind !== 'audio';
+      const hasAudio = fmt.kind === 'audio' || (fmt.kind === 'video' && job.includeAudio !== false);
+      const fallbackVideoCodec = { mp4: 'h264', hevc: 'hevc', prores: 'prores', gif: 'gif', png: 'png' }[job.format] || null;
+      const fallbackAudioCodec = { mp3: 'mp3', wav: 'pcm_s24le', prores: 'pcm_s24le' }[job.format] || 'aac';
       try {
         const probed = await mediaService.probeFile(outPath);
         job.outputMeta = {
-          width: probed.width || job.width,
-          height: probed.height || job.height,
-          fps: probed.fps || job.fps,
-          duration: probed.duration || job.outputDuration || null,
-          videoCodec: probed.videoCodec || 'h264',
-          audioCodec: job.includeAudio === false ? null : (probed.audioCodec || null),
-          sampleRate: job.includeAudio === false ? null : (probed.sampleRate || job.audioSampleRate || null),
-          channels: job.includeAudio === false ? 0 : (probed.channels || null),
+          format: job.format,
+          width: hasVideo ? (probed.width || job.width) : null,
+          height: hasVideo ? (probed.height || job.height) : null,
+          fps: hasVideo && fmt.kind !== 'still' ? (probed.fps || job.fps) : null,
+          duration: fmt.kind === 'still' ? 0 : (probed.duration || job.outputDuration || null),
+          videoCodec: hasVideo ? (probed.videoCodec || fallbackVideoCodec) : null,
+          audioCodec: hasAudio ? (probed.audioCodec || fallbackAudioCodec) : null,
+          sampleRate: hasAudio ? (probed.sampleRate || job.audioSampleRate || null) : null,
+          channels: hasAudio ? (probed.channels || null) : 0,
           sizeBytes: job.outputBytes || null,
           bitrate: Number(probed.bitRate) || null
         };
       } catch {
         job.outputMeta = {
-          width: job.width,
-          height: job.height,
-          fps: job.fps,
-          duration: job.outputDuration || null,
-          videoCodec: 'h264',
-          audioCodec: job.includeAudio === false ? null : 'aac',
-          sampleRate: job.includeAudio === false ? null : job.audioSampleRate,
-          channels: job.includeAudio === false ? 0 : 2,
+          format: job.format,
+          width: hasVideo ? job.width : null,
+          height: hasVideo ? job.height : null,
+          fps: hasVideo && fmt.kind !== 'still' ? job.fps : null,
+          duration: fmt.kind === 'still' ? 0 : (job.outputDuration || null),
+          videoCodec: hasVideo ? fallbackVideoCodec : null,
+          audioCodec: hasAudio ? fallbackAudioCodec : null,
+          sampleRate: hasAudio ? job.audioSampleRate : null,
+          channels: hasAudio ? 2 : 0,
           sizeBytes: job.outputBytes || null,
           bitrate: null
         };

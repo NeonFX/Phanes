@@ -9,6 +9,7 @@ import { ActivityCenter } from './ActivityCenter';
 import { RecipesDialog } from './RecipesDialog';
 import { Popover } from '../ds/overlays';
 import { AdvancedCreationButton } from './AdvancedCreation';
+import { RecordButton } from './RecordButton';
 
 export interface TopbarProps {
   onBack: () => void;
@@ -17,11 +18,21 @@ export interface TopbarProps {
   onHistory: () => void;
   onPackage: () => void;
   onExport: () => void;
+  onPublish?: () => void;
   onVerticalCuts?: () => void;
 }
 
 const SAVE_LABEL = { saved: 'Salvo', saving: 'Salvando…', error: 'Erro ao salvar' } as const;
 const SAVE_TONE = { saved: 'ok', saving: 'accent', error: 'danger' } as const;
+/** "Salvo às 14:32" hoje; "Salvo em 27/11" em outro dia. */
+function savedLabel(iso: string | undefined) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return SAVE_LABEL.saved;
+  const today = new Date().toDateString() === d.toDateString();
+  return today
+    ? `Salvo às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+    : `Salvo em ${d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`;
+}
 const SYNC_INFO = {
   live: { tone: 'ok', label: 'Ao vivo', tip: 'Conectado ao backend: alterações do agente MCP e de outras janelas aparecem na hora.' },
   connecting: { tone: 'neutral', label: 'Conectando…', tip: 'Abrindo o canal de eventos do projeto.' },
@@ -46,6 +57,7 @@ export function Topbar(props: TopbarProps) {
   const title = useEditorState(['project', 'timeline'], s => s.project?.title || '');
   const projectId = useEditorState(['project'], s => s.projectId);
   const save = useEditorState(['save'], s => s.saveState);
+  const savedAt = useEditorState(['timeline', 'save'], s => s.timeline?.updatedAt);
   const fmt = useEditorState(['timeline'], s => s.timeline ? `${s.timeline.settings.aspectRatio} · ${s.timeline.settings.fps} fps` : '');
   // cortes verticais saem de um vídeo deitado com duração para isso
   const canCut = useEditorState(['timeline'], s => Boolean(s.timeline && s.timeline.settings.width > s.timeline.settings.height && (s.timeline.duration || 0) >= 30));
@@ -60,6 +72,7 @@ export function Topbar(props: TopbarProps) {
   const [recipesOpen, setRecipesOpen] = useState(false);
   // o que se usa de vez em quando fica num menu com nome, não numa fila de ícones sem rótulo
   const more: Array<[string, string, () => void, string?]> = [
+    ...(props.onPublish ? [['send', 'Publicar: textos e capítulos', props.onPublish] as [string, string, () => void]] : []),
     ['history', 'Histórico de versões', props.onHistory],
     ['package', 'Pacote portátil (.zip)', props.onPackage],
     ['checklist', 'Receitas', () => setRecipesOpen(true)],
@@ -85,10 +98,10 @@ export function Topbar(props: TopbarProps) {
         onChange={e => setDraft(e.target.value)} onBlur={e => commitTitle(e.currentTarget.value)}
         onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setDraft(title); (e.target as HTMLInputElement).blur(); } }} />
       {fmt && <span className="cs-topbar__fmt">{fmt}</span>}
-      <Tooltip content={save === 'error' ? 'A última alteração não foi salva; a timeline foi recarregada do servidor.' : 'Toda edição é salva automaticamente como operação versionada.'}>
-        <span className={`cs-topbar__save is-${save}`} role="status" aria-live="polite">
-          <StatusDot tone={SAVE_TONE[save]} pulse={save === 'saving'} />{SAVE_LABEL[save]}
-        </span>
+      <Tooltip content={save === 'error' ? 'A última alteração não foi salva; a timeline foi recarregada do servidor.' : 'Tudo se salva sozinho, e a cada 10 min de edição fica uma versão para voltar. Clique para ver o histórico.'}>
+        <button type="button" className={`cs-topbar__save is-${save}`} aria-live="polite" onClick={props.onHistory}>
+          <StatusDot tone={SAVE_TONE[save]} pulse={save === 'saving'} />{save === 'saved' ? savedLabel(savedAt) : SAVE_LABEL[save]}
+        </button>
       </Tooltip>
       {showSync && <Tooltip content={si.tip}>
         <span className={`cs-topbar__sync is-${syncStatus}`} role="status" aria-live="polite" aria-label={`Sincronização: ${si.label}`}>
@@ -101,9 +114,10 @@ export function Topbar(props: TopbarProps) {
         <IconButton icon="sidebar-right" label={layout.inspector ? 'Mostrar inspetor' : 'Ocultar inspetor'} active={!layout.inspector} onClick={() => window.csLayout?.toggle('inspector')} />
       </div>
       <span className="cs-topbar__divider" />
+      <RecordButton />
       <ActivityCenter />
       <AdvancedCreationButton />
-      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Histórico, pacote, receitas, atalhos e configurações" active={moreOpen} />}>
+      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Publicar, histórico, pacote, receitas, atalhos e configurações" active={moreOpen} />}>
         <div className="cs-menu-list" role="menu">
           {more.map(([ic, label, fn, kbd]) => (
             <button key={label} type="button" role="menuitem" className="cs-menu__item" onClick={() => { setMoreOpen(false); fn(); }}>

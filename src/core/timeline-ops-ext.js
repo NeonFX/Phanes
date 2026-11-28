@@ -474,6 +474,50 @@ function splitClipAt(timeline, clip, at, newId) {
   return second;
 }
 
+/**
+ * Abre lugar para um clipe novo de `len` s em `at` na faixa `trackId`.
+ * - ripple: empurra só os clipes da faixa que começam a partir de `at` (comportamento antigo).
+ * - insert: divide o clipe da faixa que atravessa `at` e empurra tudo depois em todas as faixas
+ *   desbloqueadas (e os marcadores), para a sincronia entre faixas não se perder.
+ * - overwrite: divide nas duas bordas e remove o que fica dentro do trecho (com o áudio destacado).
+ */
+function makeRoom(timeline, trackId, at, len, mode) {
+  const eps = 1e-6;
+  const own = () => timeline.clips.filter(c => c.trackId === trackId && !c.linkedTo);
+  if (mode === 'ripple') {
+    for (const c of timeline.clips) if (c.trackId === trackId && c.start >= at - 0.0005) c.start = round(c.start + len);
+    return;
+  }
+  for (const edge of mode === 'overwrite' ? [at, at + len] : [at]) {
+    for (const c of own()) if (c.start < edge - eps && c.start + c.duration > edge + eps) splitClipAt(timeline, c, edge, uid('clip'));
+  }
+  if (mode === 'overwrite') {
+    const gone = new Set(own().filter(c => c.start >= at - eps && c.start + c.duration <= at + len + eps).map(c => c.id));
+    timeline.clips = timeline.clips.filter(c => !gone.has(c.id) && !(c.linkedTo && gone.has(c.linkedTo)));
+    return;
+  }
+  const free = new Set(timeline.tracks.filter(t => !t.locked || t.id === trackId).map(t => t.id));
+  const moved = new Set();
+  for (const c of timeline.clips) if (free.has(c.trackId) && c.start >= at - 0.0005) { c.start = round(c.start + len); moved.add(c.id); }
+  // áudio destacado acompanha o vídeo mesmo numa faixa bloqueada
+  for (const c of timeline.clips) if (c.linkedTo && moved.has(c.linkedTo) && !moved.has(c.id)) c.start = round(c.start + len);
+  for (const m of timeline.markers || []) if (m.time >= at - 0.0005) m.time = round(m.time + len);
+}
+
+/** Estilo de um preset de texto já na escala do projeto (desenhados para 1080p), com a marca do projeto por cima. */
+function presetStyle(timeline, presetKey, withBrand = true) {
+  const preset = TEXT_PRESETS[presetKey] || TEXT_PRESETS.minimal;
+  const k = Math.min(timeline.settings.width, timeline.settings.height) / 1080;
+  // marca do projeto (fonte, cores, caixa): entra entre o preset e o estilo pedido
+  const brandStyle = withBrand ? require('./brand-kits').brandKits.styleFor(timeline, presetKey) : null;
+  const { kinetic: brandKinetic, ...brandPlain } = brandStyle || {};
+  const out = { ...preset.style, ...brandPlain, ...(brandKinetic ? { kinetic: { ...(preset.style.kinetic || {}), ...brandKinetic } } : {}), preset: presetKey };
+  for (const key of ['fontSize', 'letterSpacing', 'bgPadding', 'bgRadius', 'strokeWidth', 'shadowBlur', 'shadowY']) {
+    if (out[key]) out[key] = Math.round(out[key] * k * 100) / 100;
+  }
+  return out;
+}
+
 function maxDurationFor(clip) {
   if (!clip.mediaName || clip.freeze || clip.audio?.loop || !Number.isFinite(+clip.mediaDuration) || +clip.mediaDuration <= 0) return Infinity;
   if (clip.mediaKind === 'image') return Infinity;
@@ -551,14 +595,7 @@ function executeExtendedOperation(engine, timeline, op) {
       if (track.locked) throw new Error(`A faixa "${track.name}" está bloqueada para edição`);
       const W = timeline.settings.width;
       const H = timeline.settings.height;
-      const k = Math.min(W, H) / 1080; // presets desenhados para 1080p
-      // marca do projeto (fonte, cores, caixa): entra entre o preset e o estilo pedido; brand=false ignora
-      const brandStyle = op.brand === false ? null : require('./brand-kits').brandKits.styleFor(timeline, presetKey);
-      const { kinetic: brandKinetic, ...brandPlain } = brandStyle || {};
-      const baseStyle = { ...preset.style, ...brandPlain, ...(brandKinetic ? { kinetic: { ...(preset.style.kinetic || {}), ...brandKinetic } } : {}), preset: presetKey };
-      for (const key of ['fontSize', 'letterSpacing', 'bgPadding', 'bgRadius', 'strokeWidth', 'shadowBlur', 'shadowY']) {
-        if (baseStyle[key]) baseStyle[key] = Math.round(baseStyle[key] * k * 100) / 100;
-      }
+      const baseStyle = presetStyle(timeline, presetKey, op.brand !== false);
       const text = String(op.text ?? preset.text).slice(0, 2000);
       const clip = {
         id: safeId(op.clipId || op.id) || uid(isCaption ? 'cap' : 'txt'),
@@ -1171,8 +1208,11 @@ function executeExtendedOperation(engine, timeline, op) {
       const m = timeline.markers.find(x => x.id === op.markerId);
       if (!m) throw new Error(`Marcador não encontrado: ${op.markerId}`);
       if (op.time !== undefined) m.time = round(op.time);
-      if (op.label !== undefined) m.label = String(op.label).slice(0, 100);
+      if (op.label !== undefined) m.label = String(op.label).slice(0, 100) || m.label;
       if (op.color !== undefined) m.color = color(op.color, m.color);
+      if (op.note !== undefined) { const note = String(op.note || '').slice(0, 1000); if (note) m.note = note; else delete m.note; }
+      // "chapter" vira capítulo do YouTube; os outros (editorial, beat…) são só anotação
+      if (op.category !== undefined) m.category = String(op.category || 'editorial').slice(0, 30);
       return `Marcador "${m.id}" atualizado`;
     }
 
@@ -1406,10 +1446,15 @@ function executeExtendedOperation(engine, timeline, op) {
 
     case 'styleAllCaptions': {
       const trackId = op.trackId || null;
+      // preset: troca o visual inteiro (o que o estilo anterior tinha e o novo não tem sai); posição fica
+      if (op.preset !== undefined && !compositor.CAPTION_PRESETS.includes(op.preset)) throw new Error(`Estilo de legenda desconhecido: ${op.preset}. Use ${compositor.CAPTION_PRESETS.join(', ')}.`);
+      const fresh = op.preset ? normStyle({ ...presetStyle(timeline, op.preset, op.brand !== false), ...(op.style || {}) }, {}) : null;
+      const presetAnim = op.preset ? TEXT_PRESETS[op.preset].animation : null;
       let n = 0;
       for (const c of timeline.clips) {
         if (c.type !== 'caption' || (trackId && c.trackId !== trackId)) continue;
-        if (op.style) c.style = normStyle(op.style, c.style);
+        if (fresh) { c.style = { ...fresh }; if (!op.animation && presetAnim) c.animation = normAnimation(presetAnim); }
+        else if (op.style) c.style = normStyle(op.style, c.style);
         if (op.transform) applyClipPatch(c, { transform: op.transform });
         if (op.animation) c.animation = normAnimation(op.animation, c.animation);
         n++;
@@ -1539,6 +1584,7 @@ module.exports = {
   freeOverlayTrack,
   applyClipPatch,
   splitClipAt,
+  makeRoom,
   normTransition,
   normStyle,
   normAnimation,

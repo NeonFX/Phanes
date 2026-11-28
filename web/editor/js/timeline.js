@@ -6,6 +6,7 @@ import * as A from './actions.js';
 import { pause } from './player.js';
 import { openVideoInsights } from './publishing-insights.js';
 import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
+import { openMarkerEditorFor, openMarkerList } from './markers.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -19,7 +20,8 @@ function loadHeadWidth() {
   } catch {}
   return HEAD_W_DEFAULT;
 }
-const RULER_H = 24;
+const MARK_H = 16; // faixa dos marcadores, acima dos tempos (como nos editores profissionais)
+const RULER_H = MARK_H + 24;
 const LANE_H = { video: 54, overlay: 46, adjustment: 36, text: 30, caption: 30, audio: 44 };
 const KF_ROW_H = 20;
 const RET_H = 40;
@@ -176,6 +178,8 @@ function drawRuler() {
   const g = rulerCanvas.getContext('2d');
   g.scale(dpr, dpr);
   g.clearRect(0, 0, w, RULER_H);
+  g.fillStyle = '#0000001f'; g.fillRect(0, 0, w, MARK_H); // faixa dos marcadores um tom abaixo, separada dos tempos
+  g.fillStyle = '#ffffff0d'; g.fillRect(0, MARK_H, w, 1);
   const steps = [1 / fps(), 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
   const major = steps.find(s => s * state.zoom >= 70) || 600;
   const minor = major / (major >= 1 ? 5 : 2);
@@ -186,12 +190,12 @@ function drawRuler() {
     const x = Math.round(px(t) - scrollEl.scrollLeft) + 0.5;
     const isMajor = Math.abs(t / major - Math.round(t / major)) < 0.001;
     g.fillStyle = isMajor ? '#6b6a66' : '#3a3a45';
-    g.fillRect(x, isMajor ? 12 : 17, 1, isMajor ? 12 : 7);
+    g.fillRect(x, MARK_H + (isMajor ? 12 : 17), 1, isMajor ? 12 : 7);
     if (isMajor) {
       g.fillStyle = '#9a9892';
       const m = Math.floor(t / 60);
       const s = t - m * 60;
-      g.fillText(major < 1 ? `${m}:${s.toFixed(2).padStart(5, '0')}` : `${m}:${String(Math.round(s)).padStart(2, '0')}`, x + 4, 2);
+      g.fillText(major < 1 ? `${m}:${s.toFixed(2).padStart(5, '0')}` : `${m}:${String(Math.round(s)).padStart(2, '0')}`, x + 4, MARK_H + 2);
     }
   }
   // grade de batidas: um traço âmbar na base da régua por batida; afastado demais do zoom, só uma a cada 2/4/8…
@@ -397,9 +401,18 @@ function render() {
   rulerEl.querySelectorAll('.marker, .prot-range').forEach(m => m.remove());
   // trechos protegidos pelo usuário (Direção): faixa no topo da régua
   for (const r of tl.protectedRanges || []) rulerEl.append(h('div', { class: `prot-range${r.grant && Date.parse(r.grant.until) > Date.now() ? ' granted' : ''}`, title: `Protegido: ${r.note || 'trecho aprovado'} (${r.start.toFixed(2)}–${r.end.toFixed(2)} s)`, style: { left: `${px(r.start)}px`, width: `${Math.max(2, px(r.end) - px(r.start))}px` } }));
-  for (const m of tl.markers || []) {
-    rulerEl.append(h('div', { class: 'marker', title: m.label, dataset: { marker: m.id }, style: { left: `${px(m.time)}px`, background: m.color || '#eeb879' } }));
-  }
+  // nome ao lado da bandeira quando cabe até o próximo marcador; capítulo tem bandeira própria
+  const sortedMarkers = [...(tl.markers || [])].sort((a, b) => a.time - b.time);
+  sortedMarkers.forEach((m, i) => {
+    const next = sortedMarkers[i + 1];
+    const room = (next ? px(next.time) : px(tl.duration) + 400) - px(m.time) - 14;
+    const color = m.color || '#eeb879';
+    const tip = [m.label, m.category === 'chapter' ? 'Capítulo' : null, m.note].filter(Boolean).join(' · ');
+    rulerEl.append(h('div', { class: `marker${m.category === 'chapter' ? ' is-chapter' : ''}`, title: `${tip}\nDuplo clique para editar`, dataset: { marker: m.id }, style: { left: `${px(m.time)}px` } },
+      h('i', { class: 'marker-flag', style: { background: color } }),
+      h('i', { class: 'marker-stem', style: { background: color } }),
+      room > 36 ? h('span', { class: 'marker-label', style: { maxWidth: `${Math.min(180, room)}px`, borderLeftColor: color } }, m.label) : null));
+  });
   let empty = contentEl.querySelector('.tl-empty');
   if (!tl.clips.length) {
     if (!empty) contentEl.append(h('div', { class: 'tl-empty' }, 'Arraste vídeos, imagens, áudios ou textos da biblioteca para cá'));
@@ -763,6 +776,8 @@ function bindPointer() {
   scrollEl.addEventListener('pointercancel', finish);
 
   scrollEl.addEventListener('dblclick', ev => {
+    const mk = ev.target.closest('.ruler .marker');
+    if (mk) { openMarkerEditorFor(mk.dataset.marker); return; }
     const row = ev.target.closest('.kfl');
     if (row && !ev.target.closest('.kfd')) {
       const clip = clipById(row.dataset.kfclip);
@@ -815,7 +830,16 @@ function bindPointer() {
       ]);
     }
     const marker = ev.target.closest('.marker');
-    if (marker) return openMenu(ev.clientX, ev.clientY, [{ label: 'Remover marcador', icon: 'trash', action: () => commit({ type: 'removeMarker', markerId: marker.dataset.marker }, 'Remover marcador') }]);
+    if (marker) {
+      const m = state.timeline.markers.find(x => x.id === marker.dataset.marker);
+      const chapter = m?.category === 'chapter';
+      return openMenu(ev.clientX, ev.clientY, [
+        { label: 'Editar marcador', icon: 'edit', action: () => openMarkerEditorFor(marker.dataset.marker) },
+        { label: chapter ? 'Deixar de ser capítulo' : 'Marcar como capítulo', icon: 'bracket', action: () => commit({ type: 'updateMarker', markerId: marker.dataset.marker, category: chapter ? 'editorial' : 'chapter' }, chapter ? 'Desmarcar capítulo' : 'Marcar como capítulo') },
+        { label: 'Lista de marcadores', icon: 'checklist', action: () => openMarkerList(barEls.markerList) }, '-',
+        { label: 'Remover marcador', icon: 'trash', action: () => commit({ type: 'removeMarker', markerId: marker.dataset.marker }, 'Remover marcador') }
+      ]);
+    }
     const clipEl = ev.target.closest('.clip');
     if (clipEl && clipById(clipEl.dataset.id)) {
       if (!state.selection.has(clipEl.dataset.id)) select(clipEl.dataset.id);
@@ -829,7 +853,7 @@ function bindPointer() {
         { label: 'Excluir e fechar espaço', icon: 'ripple', kbd: 'Shift+Del', action: () => A.deleteSelected(true) }, '-',
         isVideo ? { label: 'Separar áudio', icon: 'detach', action: A.detachAudio } : null,
         isVideo ? { label: 'Congelar quadro (2s)', icon: 'freeze', action: A.freezeFrame } : null,
-        { label: 'Adicionar keyframes aqui', icon: 'keyframe', kbd: 'K', action: A.addKeyframesAtPlayhead }, '-',
+        { label: 'Adicionar keyframes aqui', icon: 'keyframe', kbd: 'Shift+K', action: A.addKeyframesAtPlayhead }, '-',
         { label: 'Copiar propriedades', action: A.copyProps },
         { label: 'Colar propriedades', disabled: !state.propsClipboard, action: A.pasteProps },
         { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected }, '-',
@@ -1018,7 +1042,8 @@ export function mountTimeline(root) {
   barEls.adj = h('button', { class: 'ib-txt', title: 'Inserir Camada de Ajuste não destrutiva no playhead', onclick: () => A.addAdjustmentLayer() }, '+ Ajuste');
   barEls.kf = ib('keyframe', 'Mostrar/ocultar trilhas de keyframes do clipe selecionado', () => { state.showKf = !state.showKf; render(); });
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
-  barEls.marker = ib('marker', 'Adicionar marcador (M)', A.addMarker);
+  barEls.marker = ib('marker', 'Adicionar marcador (M) · M de novo edita', A.addMarker);
+  barEls.markerList = ib('checklist', 'Marcadores e capítulos', () => openMarkerList(barEls.markerList));
   barEls.agent = ib('agent', 'Copiar para o agente (Ctrl+Shift+C): o trecho marcado com I/O, os clipes selecionados ou o ponto do playhead. Cole no chat do Claude, Codex…', () => copyForAgent());
   barEls.ret = ib('insight', 'Retenção do público do vídeo publicado', () => toggleRetention());
   barEls.ret.hidden = true;
@@ -1026,7 +1051,7 @@ export function mountTimeline(root) {
   const bar = h('div', { class: 'tl-bar' },
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
-    barEls.kf, barEls.marker, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
+    barEls.kf, barEls.marker, barEls.markerList, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
     h('span', { class: 'sp' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 

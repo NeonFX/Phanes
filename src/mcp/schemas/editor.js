@@ -89,12 +89,12 @@ const EDITOR_TOOL_DEFINITIONS = [
     style: { type: 'object' }, transform: { type: 'object' }, animation: { type: 'object' }, expectedRevision: REV
   }),
   def('captions_import_srt', 'Importa legendas a partir do conteúdo de um arquivo SRT para a faixa de legendas.', {
-    srt: { type: 'string', description: 'Conteúdo textual do arquivo .srt' }, replaceExisting: { type: 'boolean' }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal'] }
+    srt: { type: 'string', description: 'Conteúdo textual do arquivo .srt' }, replaceExisting: { type: 'boolean' }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal', 'cap-karaoke', 'cap-pop', 'cap-box', 'cap-reveal', 'cap-heat', 'cap-news', 'cap-outline'] }
   }, ['srt']),
   def('captions_export_srt', 'Exporta SRT. source=auto (padrão): legendas visíveis quando existem; sem legendas na tela, a transcrição da fala editada (transcrição não precisa virar legenda visível para gerar SRT). captions | transcript forçam a origem.', { source: { type: 'string', enum: ['auto', 'captions', 'transcript'] } }),
   def('captions_generate', 'Cria legendas VISÍVEIS da fala inteira (Faster-Whisper local). Transcrição não é legenda: só use quando o usuário pediu legendas (editorial_preferences captions=full) ou quando você decidiu que este vídeo pede legenda — nesse caso informe reason. Bloqueado com captions=none/selective.', { reason: { type: 'string', description: 'Justificativa editorial (obrigatória em direção livre)' },
     language: { type: 'string', description: 'auto, pt, en, es…' }, model: { type: 'string', enum: ['base', 'small', 'medium'] },
-    clipIds: { type: 'array', items: { type: 'string' } }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal'] },
+    clipIds: { type: 'array', items: { type: 'string' } }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal', 'cap-karaoke', 'cap-pop', 'cap-box', 'cap-reveal', 'cap-heat', 'cap-news', 'cap-outline'] },
     maxChars: { type: 'number' }, replaceExisting: { type: 'boolean' }
   }),
   def('tracking_attach', 'Motion tracking: rastreia uma região do vídeo (x,y,w,h normalizados 0..1 no quadro da mídia) a partir de "at" e grava keyframes de posição em targetClipId (texto/overlay). Sem targetClipId retorna apenas a trajetória.', {

@@ -353,6 +353,7 @@ function getMimeType(fileName) {
       '.ogg': 'audio/ogg',
       '.flac': 'audio/flac',
       '.png': 'image/png',
+      '.gif': 'image/gif',
       '.jpg': 'image/jpeg',
       '.jpeg': 'image/jpeg',
       '.json': 'application/json; charset=utf-8',
@@ -687,6 +688,8 @@ function buildRenderEnqueueOptions(body = {}, tl = {}, defaultMode = 'export') {
     engine: body.engine,
     quality: body.quality,
     presetId: body.presetId,
+    format: body.format,
+    time: body.time,
     videoBitrate: body.videoBitrate,
     encoder: body.encoder,
     includeAudio: body.includeAudio,
@@ -1733,7 +1736,7 @@ function createHttpServer(options = {}) {
         const fallbackDir = settings.exportsDir || (pid ? storage.projectPaths(pid).exports : path.join(STORAGE_ROOT, 'exports'));
         const resolvedDir = path.resolve(rawOutDir || fallbackDir);
         const projectObj = pid ? storage.getProject(pid) : null;
-        const fileName = normalizeMp4FileName(body.fileName || body.outputFileName, projectObj?.title || pid || 'video-exportado');
+        const fileName = require('./src/core/export-formats').exportFileName(body.fileName || body.outputFileName, projectObj?.title || pid || 'video-exportado', body.format);
         const fullPath = path.join(resolvedDir, fileName);
         const writeCheck = checkDirectoryWritable(resolvedDir);
         const exists = fs.existsSync(fullPath);
@@ -2523,6 +2526,12 @@ function createHttpServer(options = {}) {
           }
         }
 
+        // pacote copiável: textos prontos por rede (nada é enviado)
+        if (sub1 === 'publish' && sub2 === 'copy') {
+          const { copyPackage, saveCopyInput } = require('./src/integrations/publish-adapter');
+          if (req.method === 'GET') return sendJson(res, 200, copyPackage(projectId));
+          if (req.method === 'PUT' || req.method === 'POST') return sendJson(res, 200, saveCopyInput(projectId, await readJsonBody(req)));
+        }
         if (sub1 === 'publish') {
           if (req.method === 'GET') {
             return sendJson(res, 200, publishAdapter.getStatus(projectId));
@@ -2904,7 +2913,7 @@ function createHttpServer(options = {}) {
         const downloadName = job.outputName || path.basename(finalFile);
         if (url.searchParams.get('download') === '1') {
           const proj = storage.getProject(job.projectId);
-          const nice = cleanFileName(`${proj?.title || job.projectId}-${job.resolution}.mp4`);
+          const nice = cleanFileName(`${proj?.title || job.projectId}-${job.resolution}.${require('./src/core/export-formats').formatInfo(job.format).ext}`);
           res.setHeader('content-disposition', `attachment; filename="${nice}"`);
         }
         return await streamFileWithRange(req, res, finalFile, downloadName);
