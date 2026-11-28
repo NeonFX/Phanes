@@ -95,7 +95,13 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .lib-tab:hover { color: var(--text); background: var(--cs-surface-2); }
 .lib-tab.on { color: var(--accent); background: var(--cs-accent-subtle); }
 .lib-tab.on::before { content: ""; position: absolute; left: -5px; top: 6px; bottom: 6px; width: 2px; background: var(--accent); border-radius: 2px; }
-.lib-body { flex: 1; min-width: 0; overflow: auto; padding: 10px; }
+.lib-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.lib-body { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 10px; }
+.lib-sub { display: flex; gap: 2px; padding: 8px 10px 0; overflow-x: auto; scrollbar-width: none; flex: none; }
+.lib-sub[hidden] { display: none; }
+.lib-sub button { border: 0; background: transparent; color: var(--muted); height: 26px; padding: 0 10px; border-radius: var(--cs-radius); font-size: 12px; cursor: pointer; white-space: nowrap; }
+.lib-sub button:hover { color: var(--text); background: var(--cs-surface-2); }
+.lib-sub button.on { color: var(--text); background: var(--cs-surface-2); box-shadow: inset 0 -2px 0 var(--accent); }
 .lib-head { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .lib-head b { font-size: 12.5px; flex: 1; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
@@ -236,6 +242,7 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .tl-heads .inner { will-change: transform; }
 .th { display: flex; align-items: center; gap: 2px; padding: 0 4px 0 8px; border-bottom: 1px solid #1f1f25; }
 .th .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+.th .nm.main { color: var(--text); font-weight: 500; }
 .th .dot { width: 6px; height: 6px; border-radius: 2px; flex: none; margin-right: 4px; }
 .th .ib { width: 20px; height: 20px; } .th .ib svg { width: 13px; height: 13px; }
 .th.kfh { background: #111114; color: var(--faint); font-size: 10px; padding-left: 20px; }
@@ -447,7 +454,7 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .chip { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 20px; padding: 2px 9px; font-size: 10.5px; cursor: pointer; }
 .tagc { font-size: 9.5px; padding: 0 5px; border-radius: 3px; background: var(--panel-3); color: var(--muted); white-space: nowrap; line-height: 15px; }
 .tagc.role { color: var(--accent); } .tagc.warn { color: var(--danger); } .tagc.ok { color: var(--ok); }
-.lib-tab[data-tab="intel"] { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 11px; }
+.lib-tab[data-group="ai"] { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 11px; }
 
 .intel-host, .agent-host { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .intel-panel, .agent-panel { display: flex; flex-direction: column; gap: 9px; min-height: 0; }
@@ -726,7 +733,7 @@ select.field { cursor: pointer; }
   .lib-tabs { padding: 2px 0; gap: 0; }
   .lib-tab { padding: 4px 0; gap: 1px; font-size: 9px; }
   .lib-tab svg { width: 16px; height: 16px; }
-  .lib-tab[data-tab="intel"] { margin-top: 2px; padding-top: 6px; }
+  .lib-tab[data-group="ai"] { margin-top: 2px; padding-top: 6px; }
 }
 /* A altura salva da timeline (de uma janela maior) não pode espremer o preview em telas menores */
 .lower { height: min(var(--tl-h, 300px), 46vh); }
@@ -1760,7 +1767,7 @@ details.pn-help > div { margin-top: 4px; padding-left: 13px; }
 .ob-mark.warn { background: var(--cs-warn-subtle); color: var(--cs-warn); }
 .ob-hero > b { font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
 .ob-hero > span { max-width: 380px; color: var(--cs-text-2); font-size: 12.5px; line-height: 1.5; }
-.ob-journey { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ob-journey { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
 .ob-journey li { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid var(--cs-hairline-strong); border-radius: 4px; min-width: 0; }
 .ob-journey i { font-style: normal; font-size: 11px; color: var(--cs-accent); letter-spacing: .1em; }
 .ob-journey b { font-size: 13px; color: var(--cs-text); }

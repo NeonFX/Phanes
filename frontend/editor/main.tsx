@@ -10,7 +10,6 @@ import { Toaster, pushToast } from './ds/overlays';
 import { Topbar } from './panels/Topbar';
 import { MediaLibrary } from './panels/MediaLibrary';
 import { Inspector } from './panels/inspector/Inspector';
-import { TranscriptEditor } from './panels/TranscriptEditor';
 import { TranscriptPanel } from './panels/transcript/TranscriptPanel';
 import './ds/ds.css';
 
@@ -31,7 +30,6 @@ registerIsland('topbar', island(Topbar));
 registerIsland('media-library', island(MediaLibrary));
 registerIsland('audio-library', island(MediaLibrary));
 registerIsland('inspector', island(Inspector));
-registerIsland('transcript-editor', island(TranscriptEditor));
 registerIsland('transcript', island(TranscriptPanel));
 
 // Toasts: o store legado passa a entregar todas as notificações ao Toaster React.

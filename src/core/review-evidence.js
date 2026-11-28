@@ -55,7 +55,7 @@ function editedWords(timeline) {
       const ts = c.start + compositor.localTimeForSource(c, w.start);
       const te = c.start + compositor.localTimeForSource(c, w.end);
       if (te - ts < 0.02) continue;
-      out.push({ text: String(w.word).trim(), token: fold(w.word).replace(/[^a-z0-9%$]/g, ''), start: r3(ts), end: r3(te), clipId: c.id, mediaName: c.mediaName, srcStart: w.start, p: w.probability });
+      out.push({ text: String(w.word).trim(), token: fold(w.word).replace(/[^a-z0-9%$]/g, ''), start: r3(ts), end: r3(te), clipId: c.id, mediaName: c.mediaName, srcStart: w.start, srcEnd: w.end, p: w.probability });
     }
   }
   return out.sort((a, b) => a.start - b.start);

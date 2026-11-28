@@ -1,0 +1,120 @@
+/* Overdub: substituir um trecho da fala por voz local, ouvindo antes de aplicar. */
+.cs-od {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cs-od__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-warn-subtle);
+  border: 1px solid rgba(239, 182, 83, .38);
+  color: var(--cs-warn);
+  font-size: var(--cs-fs-sm);
+  line-height: 1.45;
+}
+
+.cs-od__context {
+  padding: 9px 11px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-surface-2);
+  border: 1px solid var(--cs-border);
+  font-size: var(--cs-fs-md);
+  line-height: 1.5;
+  color: var(--cs-text-2);
+}
+
+.cs-od__context strong {
+  color: var(--cs-accent);
+  background: var(--cs-accent-subtle);
+  padding: 1px 5px;
+  border-radius: var(--cs-radius-sm);
+  margin: 0 3px;
+}
+
+.cs-od__field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cs-od__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--cs-fs-sm);
+  color: var(--cs-text-2);
+  font-weight: 500;
+}
+
+.cs-od__grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.cs-od__preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--cs-radius);
+  background: var(--cs-surface-2);
+  border: 1px solid var(--cs-border-strong);
+}
+
+.cs-od__audio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cs-tx-audio.native-audio {
+  display: block;
+  width: 100%;
+  height: 34px;
+  border-radius: var(--cs-radius-sm);
+}
+
+.cs-od__tune {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--cs-border);
+}
+
+.cs-od__tune-row {
+  display: grid;
+  grid-template-columns: 104px 1fr 78px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--cs-fs-sm);
+}
+
+.cs-od__tune-row > span {
+  color: var(--cs-text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cs-od__toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cs-od__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--cs-fs-xs);
+  color: var(--cs-text-3);
+  font-variant-numeric: tabular-nums;
+}

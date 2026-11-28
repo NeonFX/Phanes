@@ -77,7 +77,6 @@ async function executeDirectionTool(name, args, context = {}) {
       case 'status': return sem.status(pid, { mediaNames: args.mediaNames });
       case 'pending': return withSheet(await sem.pending(pid, { mediaNames: args.mediaNames, limit: args.limit, temporal: args.temporal, sceneIds: args.sceneIds, offset: args.offset }));
       case 'record': return sem.record(pid, args.annotations, { client: by, provider: 'agent', model: actor.model || actor.clientName || by, temporal: args.temporal });
-      case 'run': return sem.run(pid, { mediaNames: args.mediaNames, maxScenes: Math.min(200, args.maxScenes || 24), perCall: Math.min(8, args.perCall || 4), temporal: args.temporal, client: by });
       case 'get': return withSheet(await sem.get(pid, { mediaName: args.mediaName, start: args.start ?? 0, end: args.end ?? Infinity, sceneIds: args.sceneIds, sheet: args.sheet }));
       case 'search': {
         const r = sem.search(pid, { query: args.query, mediaNames: args.mediaNames, limit: args.limit || 8, content: args.content, excludeIssues: args.excludeIssues, minDuration: args.minDuration, includeUnannotated: args.includeUnannotated, excludeSceneIds: args.excludeSceneIds });

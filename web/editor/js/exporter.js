@@ -790,8 +790,9 @@ export function openExport() {
     );
 
     footer.replaceChildren(
-      h('span', { class: 'exp-footer-note' }, 'Mantenha esta janela aberta até o fim da exportação.'),
+      h('span', { class: 'exp-footer-note' }, 'Continua se você fechar. Acompanhe em Atividade.'),
       h('span', { class: 'exp-footer-sp' }),
+      h('button', { type: 'button', class: 'btn', onclick: modal.close }, 'Continuar editando'),
       h('button', {
         type: 'button',
         class: 'btn danger',

@@ -187,7 +187,8 @@ async function main() {
       start: 1.44, end: 3, count: 1, intent: 'Conferir na interface se a gravação precisa de brilho extra.',
       operations: [{ type: 'setColor', clipId: 'screen', color: { exposure: 6 } }]
     });
-    await page.click('[data-tab="direction"]');
+    await page.click('.lib-tab[data-group="ai"]');
+    await page.click('.lib-sub [data-tab="direction"]');
     await page.waitForFunction(() => [...document.querySelectorAll('.direction-panel details')].some(d => d.textContent.includes('Conferir na interface')));
     await page.evaluate(() => {
       const details = [...document.querySelectorAll('.direction-panel details')].find(d => d.textContent.includes('Conferir na interface'));

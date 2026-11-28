@@ -9,14 +9,13 @@ const def = (name, description, actions, properties) => ({ name, description, in
 const DIRECTION_TOOL_DEFINITIONS = [
   def('media_semantics',
     'Semantic understanding of the footage: WHAT happens (objects, actions, places, events, interfaces, people, what must stay visible, good insert points), not only technical look. Hierarchical: scenes come from the analysis (media_analyze_project) → representative frames → a real vision model reads them → long/changing scenes get dense frames → readings are cached per media hash with provenance, separating observed / hypotheses / uncertain. ' +
-    'status (coverage + configured provider). pending (next scenes without a reading + frame sheet image + technical index + speech in that range; temporal=true returns dense frames for scenes that need temporal reading) → look at the image and record (annotations=[{sceneId, summary, setting, subjects, objects, actions, events[{t,what}], ui, textOnScreen, salient[{label, box[x,y,w,h] 0–1, frame}], keepVisible, insertPoints[{t,why}], needsTemporal, terms (narration language AND English), hypotheses, uncertain}]). ' +
-    'run (only when the user configured a vision provider: anthropic | openai-compatible incl. LOCAL servers; budget maxScenes/perCall; default provider "agent" means YOU are the vision model). ' +
+    'status (coverage). pending (next scenes without a reading + frame sheet image + technical index + speech in that range; temporal=true returns dense frames for scenes that need temporal reading) → look at the image and record (annotations=[{sceneId, summary, setting, subjects, objects, actions, events[{t,what}], ui, textOnScreen, salient[{label, box[x,y,w,h] 0–1, frame}], keepVisible, insertPoints[{t,why}], needsTemporal, terms (narration language AND English), hypotheses, uncertain}]). ' +
     'get (what appears in mediaName start–end or sceneIds; sheet=true attaches frames — use it to answer "what is in this part?"). search (query = what the image must SHOW; ranked scenes with matched terms per field; sheet=true attaches the top hits). ' +
     'match (narration → footage: phrases [{text,start,end}] or the edited timeline speech; per phrase explained candidates + a non-reused suggestion; noFootage = phrases with no matching image → choose another treatment; catalog of annotated scenes for conceptual matching). Use sceneId as segmentId in creative_plan B-roll. ' +
     'track (follow a region through time in a media: mediaName, at (source s), rect [x,y,w,h] 0–1 or salient label from a reading, from/to; returns a motion path; applyTo={clipId} keyframes an overlay clip to follow it; creative_composition sync.tracks gives the same path to compositions via kit trackAt()).',
-    ['status', 'pending', 'record', 'run', 'get', 'search', 'match', 'track'],
+    ['status', 'pending', 'record', 'get', 'search', 'match', 'track'],
     { mediaName: S, mediaNames: SA, limit: N, offset: N, temporal: B, sceneIds: SA, annotations: { type: 'array', maxItems: 60, items: O }, query: S, content: S, excludeIssues: SA, minDuration: N, includeUnannotated: B, excludeSceneIds: SA,
-      phrases: { type: 'array', maxItems: 80 }, start: N, end: N, perPhrase: N, minScore: N, excludeMedia: SA, catalog: B, sheet: B, maxScenes: N, perCall: N,
+      phrases: { type: 'array', maxItems: 80 }, start: N, end: N, perPhrase: N, minScore: N, excludeMedia: SA, catalog: B, sheet: B,
       at: N, rect: { type: 'array', items: N }, label: S, sceneId: S, from: N, to: N, fps: N, applyTo: O, expectedRevision: S }),
   def('editorial_preferences',
     'What the USER wants from the edit, separate from what the agent decides. Transcript ≠ captions ≠ editorial typography: the transcript always exists for understanding/search/cutting and never becomes on-screen text by itself. ' +
@@ -55,6 +54,6 @@ const DIRECTION_EDIT_ACTIONS = {
   creative_direction: ['assess', 'plan-brief', 'beat', 'beat-remove', 'objects', 'need-asset', 'observe', 'request-create', 'request-update', 'take-save', 'take-restore', 'intents-suggest', 'loop-start', 'loop-step', 'loop-close'],
   creative_world: ['save', 'shot', 'shot-remove', 'sync-shots', 'revert'],
   editorial_preferences: ['set'],
-  media_semantics: ['record', 'run', 'track']
+  media_semantics: ['record', 'track']
 };
 module.exports = { DIRECTION_TOOL_DEFINITIONS, DIRECTION_TOOL_SCOPES, DIRECTION_EDIT_ACTIONS };

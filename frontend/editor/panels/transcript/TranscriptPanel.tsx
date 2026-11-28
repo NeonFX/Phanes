@@ -3,11 +3,13 @@
 // faixas (vídeo, voz, trilha, legendas) numa operação só — Ctrl+Z desfaz. O destaque acompanha o playhead
 // por classes no DOM (sem re-render a cada quadro).
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
-import { Button, IconButton, Badge, EmptyState, ProgressBar, Spinner } from '../../ds/components';
-import { state, api, toast, subscribe, setPlayhead, reloadTimeline, flushDebounced, whenIdle } from 'legacy:store';
+import { Button, IconButton, Badge, EmptyState, ProgressBar, Spinner, Input } from '../../ds/components';
+import { Modal } from '../../ds/overlays';
+import { state, api, toast, subscribe, setPlayhead, reloadTimeline, flushDebounced, whenIdle, commit } from 'legacy:store';
 import { play, pause } from 'legacy:player';
+import { OverdubDialog, type OverdubRange } from './OverdubDialog';
 
-type Word = { i: number; text: string; start: number; end: number; clipId: string; mediaName: string; p: number | null };
+type Word = { i: number; text: string; start: number; end: number; clipId: string; mediaName: string; src: number; src1: number; p: number | null };
 type Mark = { id: string; type: string; confidence: string; recommended: boolean; removes: string; note?: string; start: number; end: number; words: number[]; wordLevel: boolean };
 type Media = { mediaName: string; kind: string | null; transcribed: boolean; reason: string | null };
 type Data = {
@@ -19,6 +21,7 @@ type Data = {
 
 const MARK: Record<string, string> = { filler: 'Hesitação', stutter: 'Gaguejo', false_start_word: 'Palavra refeita', discourse_marker: 'Muleta', retake: 'Retomada', false_start: 'Falso início', restart_marker: 'Correção', untranscribed_sound: 'Som' };
 const call = <T,>(args: Record<string, unknown>) => api<T>('/finishing', { json: { tool: 'transcript_edit', projectId: state.projectId, ...args } });
+const speechEdit = <T,>(action: string, args: Record<string, unknown> = {}) => api<T>('/creative/speech_edit', { json: { projectId: state.projectId, action, ...args } });
 const secs = (v: number) => `${(Math.round(v * 10) / 10).toLocaleString('pt-BR')} s`;
 const clock = (t: number) => { const m = Math.floor(t / 60), s = Math.floor(t % 60); return `${m}:${String(s).padStart(2, '0')}`; };
 const fold = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N}\s]/gu, '').trim();
@@ -28,7 +31,9 @@ export function TranscriptPanel() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sel, setSel] = useState<[number, number] | null>(null);
-  const [busy, setBusy] = useState<'' | 'cut' | 'fillers' | 'transcribe'>('');
+  const [busy, setBusy] = useState<'' | 'cut' | 'fillers' | 'pauses' | 'highlight' | 'fix' | 'transcribe'>('');
+  const [fixing, setFixing] = useState<{ text: string; draft: string } | null>(null);
+  const [overdub, setOverdub] = useState<OverdubRange | null>(null);
   const [query, setQuery] = useState('');
   const [hit, setHit] = useState(0);
   const anchor = useRef<number | null>(null);
@@ -175,6 +180,48 @@ export function TranscriptPanel() {
     } catch (e) { toast((e as Error).message, true); }
     finally { setBusy(''); }
   }
+  async function shortenPauses() {
+    if (!data || busy) return;
+    setBusy('pauses');
+    try {
+      flushDebounced(); await whenIdle();
+      const r = await speechEdit<{ applied: boolean; removedSeconds: number; cutCount: number; note?: string }>('remove-pauses', { expectedRevision: data.revision });
+      await reloadTimeline();
+      toast(r.applied ? `${r.cutCount} pausa(s) encurtada(s) · −${secs(r.removedSeconds)} · Ctrl+Z desfaz` : (r.note || 'Nenhuma pausa longa.'));
+    } catch (e) { toast((e as Error).message, true); }
+    finally { setBusy(''); }
+  }
+  const selWords = () => (sel && data ? data.words.slice(sel[0], sel[1] + 1) : []);
+  async function highlight() {
+    const ws = selWords();
+    if (!ws.length || !data || busy) return;
+    setBusy('highlight');
+    try {
+      const text = ws.map(w => w.text).join(' ');
+      await speechEdit('highlight-keyword', { start: ws[0].start, end: ws[ws.length - 1].end, text, expectedRevision: data.revision });
+      await reloadTimeline();
+      toast(`Destaque: “${text.slice(0, 32)}” · Ctrl+Z desfaz`);
+    } catch (e) { toast((e as Error).message, true); }
+    finally { setBusy(''); }
+  }
+  async function fix() {
+    const ws = selWords();
+    const replace = fixing?.draft.trim();
+    if (!ws.length || !replace || !state.projectId) return;
+    if (new Set(ws.map(w => w.mediaName)).size !== 1) { toast('Corrija palavras de uma gravação por vez.', true); return; }
+    setBusy('fix');
+    try {
+      const r = await api<{ ok: boolean; errors?: Array<{ message: string }>; captions?: { updated?: number } }>(`/projects/${encodeURIComponent(state.projectId)}/intelligence/correct-transcript`, {
+        json: { mediaName: ws[0].mediaName, corrections: [{ start: Math.max(0, Math.min(...ws.map(w => w.src)) - 0.01), end: Math.max(...ws.map(w => w.src1)) + 0.01, replace }], expectedRevision: state.timeline?.revision }
+      });
+      if (!r.ok) throw new Error((r.errors || []).map(e => e.message).join('; ') || 'Correção não aplicada');
+      setFixing(null);
+      await reloadTimeline();
+      await load();
+      toast(`Texto corrigido${r.captions?.updated ? ` · ${r.captions.updated} legenda(s) atualizada(s)` : ''}`);
+    } catch (e) { toast((e as Error).message, true); }
+    finally { setBusy(''); }
+  }
   async function transcribe(medias: Media[]) {
     setBusy('transcribe');
     try {
@@ -223,6 +270,14 @@ export function TranscriptPanel() {
   const pct = job?.items?.length ? job.items.reduce((s, i) => s + (Number(i.progress) || 0), 0) / job.items.length : (job?.progress ?? 0);
 
   if (!words.length) {
+    // transcrita, mas fora do texto: o texto lê a faixa principal e as de áudio (vídeo em V2 é B-roll mudo)
+    const tracks = new Map((state.timeline?.tracks || []).map(t => [t.id, t]));
+    const main = (state.timeline?.tracks || []).find(t => t.role === 'main');
+    const offBase = !missing.length ? (state.timeline?.clips || []).filter(c => {
+      const tr = tracks.get(c.trackId);
+      return c.mediaName && data.medias.some(m => m.mediaName === c.mediaName) && tr?.type === 'video' && tr.role !== 'main' && !c.linkedTo && !c.linkedAudioId;
+    }) : [];
+    const toMain = () => main && void commit(offBase.map(c => ({ type: 'moveClip', clipId: c.id, trackId: main.id, start: c.start })), 'Usar gravação como fala principal');
     return (
       <div className="cs-tx">
         <div className="cs-tx__head"><b>Transcrição</b></div>
@@ -230,6 +285,13 @@ export function TranscriptPanel() {
           <div className="cs-tx__state"><Spinner /> <span>Transcrevendo…</span><ProgressBar value={pct} label="Transcrevendo" /></div>
         ) : !data.medias.length ? (
           <EmptyState icon="captions" title="Sem fala na timeline">Coloque uma gravação na timeline.</EmptyState>
+        ) : offBase.length && main ? (
+          <EmptyState icon="captions" title="A fala está numa faixa de B-roll"
+            action={<Button variant="primary" size="sm" onClick={toMain}>Levar para a faixa principal</Button>}>
+            O texto lê a faixa principal e as faixas de áudio.
+          </EmptyState>
+        ) : !missing.length ? (
+          <EmptyState icon="captions" title="A fala está sem som">Ative o som do clipe ou da faixa para editar pelo texto.</EmptyState>
         ) : (
           <EmptyState icon="captions" title="Edite pelo texto"
             action={<Button variant="primary" size="sm" loading={busy === 'transcribe'} onClick={() => void transcribe(missing)}>Transcrever {missing.length > 1 ? `${missing.length} gravações` : 'a gravação'}</Button>}>
@@ -245,7 +307,11 @@ export function TranscriptPanel() {
       <div className="cs-tx__head">
         <b>Transcrição</b>
         <span className="cs-tx__meta">{words.length} palavras</span>
-        <span className="cs-tx__spacer" />
+      </div>
+      <div className="cs-tx__tools">
+        <Button size="sm" variant="subtle" loading={busy === 'pauses'} onClick={() => void shortenPauses()} title="Encurta os silêncios longos, deixando um respiro natural">
+          Encurtar pausas
+        </Button>
         {data.fillers.count > 0 && (
           <Button size="sm" variant="subtle" loading={busy === 'fillers'} onClick={() => void cutFillers()} title={`Corta as hesitações isoladas por silêncio (−${secs(data.fillers.seconds)})`}>
             Tirar hesitações · {data.fillers.count}
@@ -304,11 +370,23 @@ export function TranscriptPanel() {
         <div className="cs-tx__bar" role="toolbar" aria-label="Seleção">
           <span className="cs-tx__barinfo" title={`${selInfo.n} ${selInfo.n === 1 ? 'palavra' : 'palavras'} · ${secs(selInfo.dur)}`}><b>{secs(selInfo.dur)}</b><span> · {selInfo.n} {selInfo.n === 1 ? 'palavra' : 'palavras'}</span></span>
           <IconButton icon={state.playing ? 'pause' : 'play'} size="sm" label="Ouvir a partir da seleção" onClick={() => { if (state.playing) pause(); else { setPlayhead(Math.max(0, words[sel![0]].start - 0.6)); play(); } }} />
+          <IconButton icon="edit" size="sm" label="Corrigir o texto (a grafia, sem mexer no áudio)" onClick={() => { const t = selWords().map(w => w.text).join(' '); setFixing({ text: t, draft: t }); }} />
+          <IconButton icon="sparkle" size="sm" label="Destacar na tela enquanto é dito" onClick={() => void highlight()} />
+          <IconButton icon="mic" size="sm" label="Trocar a fala com uma voz sua" onClick={() => { const ws = selWords(); if (ws.length) setOverdub({ start: ws[0].start, end: ws[ws.length - 1].end, text: ws.map(w => w.text).join(' ') }); }} />
           <IconButton icon="x" size="sm" label="Limpar seleção (Esc)" onClick={() => { setSel(null); anchor.current = null; }} />
           <Button size="sm" variant="danger" icon="split" kbd="Del" loading={busy === 'cut'} onClick={() => void cut()}>Cortar</Button>
         </div>
       )}
       {error && <div className="cs-tx__err"><Badge tone="danger">erro</Badge> {error}</div>}
+
+      <Modal open={Boolean(fixing)} onOpenChange={o => { if (!o) setFixing(null); }} title="Corrigir o texto" description="Muda só a grafia; o áudio e os tempos ficam. As legendas acompanham." width={420}
+        footer={<><Button variant="ghost" onClick={() => setFixing(null)}>Cancelar</Button><Button variant="primary" loading={busy === 'fix'} disabled={!fixing?.draft.trim()} onClick={() => void fix()}>Corrigir</Button></>}>
+        <div className="cs-tx-fix" onKeyDown={e => e.stopPropagation()}>
+          <Input autoFocus aria-label="Texto corrigido" value={fixing?.draft || ''} onChange={e => setFixing(f => f && { ...f, draft: e.target.value })}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void fix(); } }} />
+        </div>
+      </Modal>
+      <OverdubDialog range={overdub} onClose={() => setOverdub(null)} />
     </div>
   );
 }

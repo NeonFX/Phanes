@@ -409,6 +409,8 @@ const WHISPER_TIP = {
   tiny: 'O mais rápido, para rascunhos.', base: 'Rápido, para áudio limpo.', small: 'Bom equilíbrio entre velocidade e precisão.',
   medium: 'Mais preciso em termos técnicos e sotaques.', 'large-v3-turbo': 'A maior precisão, vários idiomas.'
 };
+// o nome que uma pessoa entende; o técnico fica como detalhe
+const WHISPER_PLAIN = { tiny: 'Rascunho', base: 'Rápido', small: 'Equilibrado', medium: 'Preciso', 'large-v3-turbo': 'Máxima precisão' };
 const whisperState = m => {
   const st = String(m.status || '').toLowerCase();
   return ['ready', 'available', 'installed'].includes(st) ? 'ready' : st === 'downloading' ? 'downloading' : ['failed', 'error'].includes(st) ? 'failed' : 'absent';
@@ -504,16 +506,17 @@ function modelsView({ compact = false } = {}) {
     const models = data.models || [];
     const def = data.defaultModel || state.desktop.settings?.whisperDefaultModel || 'small';
     put(body,
-      section('Transcrição', hint('Legendas e busca por fala rodam no seu computador com Faster-Whisper. O modelo padrão é usado em novas transcrições.', 'Transcrição'),
+      section('Transcrição', hint('Transcreve a fala no seu computador, sem internet. O modelo marcado como padrão é usado nas novas transcrições.', 'Transcrição'),
         models.length ? h('div', { class: 'row-list' }, models.map(m => {
           const st = whisperState(m), isDef = Boolean(m.isDefault || m.id === def);
           const pct = Math.max(0, Math.min(100, Number(m.downloadProgress?.percent) || 0));
-          const name = String(m.name || m.id).replace(/\s*\(recomendado\)/i, '');
+          const tech = String(m.name || m.id).replace(/\s*\(recomendado\)/i, '');
+          const name = WHISPER_PLAIN[m.id] || tech;
           return h('div', { class: 'row-item' + (isDef ? ' on' : ''), title: m.description || WHISPER_TIP[m.id] || null },
             h('span', { class: 'stat-dot' + (st === 'ready' ? ' ok' : st === 'failed' ? ' err' : st === 'downloading' ? ' busy' : '') }),
             h('div', { class: 'grow' }, h('b', {}, name, m.id === 'small' && !(isDef && st === 'ready') ? chipEl('Recomendado') : null, isDef && st === 'ready' ? chipEl('Padrão', 'accent') : null),
               st === 'downloading' ? h('div', { class: 'progress' }, h('i', { style: { width: pct + '%' } })) : null,
-              h('span', {}, st === 'downloading' ? 'Baixando · ' + pct.toFixed(0) + '%' : st === 'failed' ? 'O download falhou' : (m.sizeLabel || fmtBytes(m.sizeBytes)))),
+              h('span', {}, st === 'downloading' ? 'Baixando · ' + pct.toFixed(0) + '%' : st === 'failed' ? 'O download falhou' : [WHISPER_PLAIN[m.id] ? tech : null, m.sizeLabel || fmtBytes(m.sizeBytes)].filter(Boolean).join(' · '))),
             st === 'downloading' ? btn('Cancelar', () => call('/whisper/models/' + encodeURIComponent(m.id) + '/cancel', { json: {} }), { cls: 'sm' }) : null,
             st === 'absent' || st === 'failed' ? btn('Baixar', () => call('/whisper/models/' + encodeURIComponent(m.id) + '/download', { json: {} }), { cls: 'sm', ic: 'download' }) : null,
             st === 'ready' && !isDef ? btn('Usar', () => call('/whisper/models/default', { json: { modelId: m.id } }, name + ' é o padrão'), { cls: 'sm' }) : null,
@@ -747,7 +750,7 @@ export function openOnboardingWizard() {
   overlay = modal;
 
   const STEPS = [
-    ['Seu computador', () => {
+    ['Computador', () => {
       const host = h('div', { class: 'stack' });
       const draw = () => {
         const manifest = (state.desktop.dependencies || []).filter(d => !d.optional);
@@ -756,7 +759,7 @@ export function openOnboardingWizard() {
         put(host, 
           h('div', { class: 'ob-hero' }, h('span', { class: `ob-mark${bad.length ? ' warn' : ''}` }, iconEl(bad.length ? 'alert' : 'check', 22)),
             h('b', {}, bad.length ? `${bad.length} item${bad.length > 1 ? 's' : ''} para resolver` : 'Tudo pronto'),
-            h('span', {}, bad.length ? 'O resto já funciona. Você pode reparar agora ou depois, em Sistema.' : 'Edição, exportação, transcrição e conexão com agentes funcionam neste computador.')),
+            h('span', {}, bad.length ? 'O resto já funciona. Você pode reparar agora ou depois, em Sistema.' : 'Edição, transcrição e exportação funcionam neste computador.')),
           bad.length ? h('div', { class: 'row-list dense' }, bad.map(d => h('div', { class: 'row-item', title: d.details || null }, h('span', { class: 'stat-dot warn' }),
             h('div', { class: 'grow' }, h('b', {}, depName(d)), d.details ? h('span', {}, d.details) : null),
             btn('Reparar', async () => { try { const r = await api('/system/dependencies/repair', { json: { componentId: d.id } }); if (r.manifest) state.desktop.dependencies = r.manifest; toast(r.message || 'Reparo concluído'); } catch (err) { fail(err); } draw(); }, { cls: 'sm' })))) : null);
@@ -764,20 +767,33 @@ export function openOnboardingWizard() {
       return { el: host, load: async () => { draw(); try { await refreshDesktopDependencies(); } catch {} if (!closed) draw(); } };
     }],
     ['Transcrição', () => { const v = modelsView({ compact: true }); v.el.classList.add('in-modal'); return v; }],
-    ['Agente', () => { const v = agentView({ compact: true }); v.el.classList.add('in-modal'); return v; }],
-    // o "e agora?" depois de conectar: a jornada do primeiro vídeo e um pedido de exemplo para o agente
-    ['Vídeo', () => {
-      const ask = 'Abra o projeto e transforme estas gravações num vídeo de uns 40 s para quem nunca viu o assunto. Sem efeitos sonoros.';
+    // a jornada de quem edita: do material ao arquivo, tudo à mão
+    ['Primeiro vídeo', () => {
+      let creating = false;
+      const start = async () => {
+        if (creating) return;
+        creating = true;
+        try {
+          const p = (await api('/editor/projects', { json: { title: 'Meu primeiro vídeo', templateId: 'blank-16x9', format: '16:9', resolution: '1080p', fps: 30 } })).project;
+          await finish();
+          location.hash = `#/project/${p.id}`;
+        } catch (err) { creating = false; fail(err); }
+      };
       const el = h('div', { class: 'stack' },
         h('div', { class: 'ob-hero' }, h('span', { class: 'ob-mark' }, iconEl('film', 22)), h('b', {}, 'Seu primeiro vídeo'),
-          h('span', {}, 'Crie um projeto, importe o material e peça ao agente com suas palavras.')),
+          h('span', {}, 'Da gravação ao arquivo, em quatro passos.')),
         h('ol', { class: 'ob-journey' },
-          [['Conceber', 'entende o material e planeja'], ['Produzir', 'monta, revisa o que vê e ouve, entrega'], ['Refinar', '“essa parte está lenta”: antes/depois, aceitar ou desfazer']]
-            .map(([b, t], i) => h('li', {}, h('i', {}, ['I', 'II', 'III'][i]), h('b', {}, b), h('span', {}, t)))),
-        h('div', { class: 'ob-ask' }, h('span', { class: 'grow' }, `“${ask}”`),
-          btn('Copiar', async () => { try { await navigator.clipboard.writeText(ask); toast('Pedido copiado'); } catch (err) { fail(err); } }, { cls: 'sm' })),
-        h('p', { class: 'ob-note' }, 'Acompanhe e refine no projeto, em Agente → Produção.'));
+          [['Importe', 'arraste as gravações para a janela'], ['Corte pelo texto', 'apague palavras na Transcrição'], ['Legendas e som', 'um clique em Legendas e Studio Sound'], ['Exporte', 'YouTube, Shorts ou 4K']]
+            .map(([b, t], i) => h('li', {}, h('i', {}, ['I', 'II', 'III', 'IV'][i]), h('b', {}, b), h('span', {}, t)))),
+        h('div', { class: 'row', style: { justifyContent: 'center' } }, btn('Criar meu primeiro projeto', start, { cls: 'primary', ic: 'plus' })));
       return { el };
+    }],
+    // opcional: a IA da assinatura do próprio usuário controla o Phanes pelo MCP
+    ['IA', () => {
+      const v = agentView({ compact: true });
+      v.el.classList.add('in-modal');
+      const el = h('div', { class: 'stack' }, h('p', { class: 'ob-note' }, 'Use a sua assinatura do Claude, Codex ou outro cliente MCP para editar no Phanes. Dá para conectar depois, em Agente.'), v.el);
+      return { el, load: v.load };
     }]
   ];
   const renderFooter = () => put(footer, 

@@ -6,8 +6,7 @@
  *   1. cenas = segmentos visuais já detectados pela análise (cortes/mudanças + índice técnico:
  *      tela×câmera, pessoas, enquadramento, texto, exposição, nitidez, picos de movimento);
  *   2. quadros representativos por cena (início/meio/fim, do cache de quadros da análise);
- *   3. leitura semântica desses quadros por um MODELO DE VISÃO DE VERDADE — o agente conectado
- *      (padrão, sem custo extra) ou um provedor configurado (vision-providers.js);
+ *   3. leitura semântica desses quadros pelo modelo conectado ao MCP (a assinatura do próprio usuário);
  *   4. cenas longas, com mudança ou marcadas needsTemporal recebem quadros densos numa segunda leitura;
  *   5. a fala e as mudanças medidas daquele trecho acompanham a evidência;
  *   6. registro com proveniência (provedor, modelo, cliente, parâmetros, hash da mídia), separando
@@ -111,7 +110,7 @@ class SceneSemantics {
     const temporal = annotated.filter(sc => (db.entries[sc.seg.id].needsTemporal || this.needsTemporalAuto(sc)) && !db.entries[sc.seg.id].temporal);
     const byMedia = {};
     for (const sc of list) { const m = byMedia[sc.seg.mediaName] ||= { scenes: 0, annotated: 0 }; m.scenes++; if (this.fresh(db.entries[sc.seg.id], sc.record)) m.annotated++; }
-    return { scenes: list.length, annotated: annotated.length, pending: list.length - annotated.length, stale: stale.length, temporalPending: temporal.length, byMedia, provider: require('./vision-providers').visionProviders.status() };
+    return { scenes: list.length, annotated: annotated.length, pending: list.length - annotated.length, stale: stale.length, temporalPending: temporal.length, byMedia };
   }
 
   /** Lote de cenas sem leitura (ou que pedem leitura temporal) com folha de quadros para o modelo. */
@@ -159,7 +158,7 @@ class SceneSemantics {
     };
   }
 
-  /** Registra leituras (do agente conectado ou de um provedor). */
+  /** Registra as leituras do modelo conectado. */
   record(pid, annotations = [], { client = 'mcp-client', provider = 'agent', model = null, temporal = false } = {}) {
     if (!Array.isArray(annotations) || !annotations.length) fail('ANNOTATIONS_REQUIRED', 'annotations: [{ sceneId, summary, ... }]');
     const db = load(pid), byId = new Map(this.scenes(pid).map(sc => [sc.seg.id, sc])), results = [];
@@ -180,33 +179,6 @@ class SceneSemantics {
     }
     save(pid, db);
     return { ok: results.every(r => r.ok), recorded: results.filter(r => r.ok).length, results, status: this.status(pid) };
-  }
-
-  /** Leitura automática com o provedor configurado (orçamento: cenas e chamadas). */
-  async run(pid, { mediaNames = null, maxScenes = 24, perCall = 4, temporal = false, client = 'mcp-client' } = {}) {
-    const vp = require('./vision-providers').visionProviders;
-    const st = vp.status(); if (st.provider === 'agent' || !st.ready) fail('VISION_PROVIDER_NOT_READY', st.note, 409);
-    const out = { provider: st.provider, model: st.model, calls: 0, recorded: 0, failed: [], usage: [], ms: 0 };
-    const started = Date.now();
-    while (out.recorded + out.failed.length < maxScenes) {
-      const batch = await this.pending(pid, { mediaNames, limit: Math.min(perCall, maxScenes - out.recorded - out.failed.length), temporal });
-      if (!batch.scenes.length) break;
-      const prompt = `Você analisa cenas de vídeo para um editor. A imagem anexa tem quadros numerados (#n). Cenas:\n${JSON.stringify(batch.scenes.map(s => ({ sceneId: s.sceneId, frames: s.frames, media: s.media, start: s.start, end: s.end, technical: s.technical, speech: s.speech })))}\n\nResponda SOMENTE com um array JSON, um objeto por cena, com os campos: ${JSON.stringify(ANNOTATION_GUIDE.fields)}\nRegra: ${ANNOTATION_GUIDE.separate}`;
-      let res;
-      try { res = await vp.describe({ system: 'Você descreve material audiovisual com precisão para edição. Nunca invente o que não está visível.', prompt, images: [{ data: batch.sheet.buffer.toString('base64'), mimeType: batch.sheet.mime }] }); }
-      catch (err) { out.failed.push(...batch.scenes.map(s => ({ sceneId: s.sceneId, error: err.message }))); break; }
-      out.calls++; if (res.usage) out.usage.push(res.usage);
-      const arr = vp.parseJson(res.text);
-      const list = Array.isArray(arr) ? arr : arr?.annotations || arr?.scenes || [];
-      const ids = new Set(batch.scenes.map(s => s.sceneId));
-      const valid = list.filter(a => ids.has(a?.sceneId));
-      if (!valid.length) { out.failed.push(...batch.scenes.map(s => ({ sceneId: s.sceneId, error: 'Resposta sem leituras válidas' }))); break; }
-      const r = this.record(pid, valid, { client, provider: res.provider, model: res.model, temporal });
-      out.recorded += r.recorded;
-      for (const s of batch.scenes) if (!valid.some(a => a.sceneId === s.sceneId)) out.failed.push({ sceneId: s.sceneId, error: 'Cena ausente na resposta' });
-    }
-    out.ms = Date.now() - started; out.status = this.status(pid, { mediaNames });
-    return out;
   }
 
   compact(e) {
@@ -282,7 +254,7 @@ class SceneSemantics {
       hits.push({ sceneId: sc.seg.id, media: sc.seg.mediaName, start: r3(sc.seg.start), end: r3(sc.seg.end), duration: r3(sc.seg.end - sc.seg.start), score: s.score, matched: s.matched, summary: e?.observed?.summary, salient: e?.salient?.map(x => x.label), insertPoints: e?.insertPoints, keepVisible: e?.keepVisible, technicalScore: sc.seg.quality?.technicalScore, issues: sc.seg.quality?.issues?.length ? sc.seg.quality.issues : undefined, annotated: Boolean(e) });
     }
     hits.sort((a, b) => b.score - a.score || (b.technicalScore ?? 1) - (a.technicalScore ?? 1));
-    return { query, terms: q, hits: hits.slice(0, Math.min(40, limit)), unannotated, note: unannotated ? `${unannotated} cena(s) sem leitura semântica não entram na busca: media_semantics pending → record (ou run com provedor).` : undefined };
+    return { query, terms: q, hits: hits.slice(0, Math.min(40, limit)), unannotated, note: unannotated ? `${unannotated} cena(s) sem leitura semântica não entram na busca: media_semantics pending → record.` : undefined };
   }
 
   /**

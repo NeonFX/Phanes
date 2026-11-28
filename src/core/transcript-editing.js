@@ -25,7 +25,7 @@ const fail = (code, message, status = 400) => { throw Object.assign(new Error(me
 /** Palavras da timeline, na ordem em que tocam. */
 function words(projectId, timeline = timelineEngine.getTimeline(projectId)) {
   const tl = { ...timeline, projectId };
-  return reviewEvidence.editedWords(tl).map((w, i) => ({ i, text: w.text, start: w.start, end: w.end, clipId: w.clipId, mediaName: w.mediaName, src: r3(w.srcStart), p: w.p == null ? null : Math.round(w.p * 100) / 100 }));
+  return reviewEvidence.editedWords(tl).map((w, i) => ({ i, text: w.text, start: w.start, end: w.end, clipId: w.clipId, mediaName: w.mediaName, src: r3(w.srcStart), src1: r3(w.srcEnd), p: w.p == null ? null : Math.round(w.p * 100) / 100 }));
 }
 
 /** Trecho da mídia de origem → trechos da timeline (um por clipe que toca aquele trecho). */
