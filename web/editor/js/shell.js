@@ -1,4 +1,4 @@
-// Casa do programa: navegação lateral e as telas fora do editor — Projetos, Agente, Modelos, Armazenamento e Sistema —
+// Casa do programa: navegação lateral e as telas fora do editor — Projetos, Agente, Motores, Armazenamento e Sistema —
 // além dos primeiros passos. As mesmas telas abrem em modal quando chamadas de dentro do editor (openDesktopSettings).
 import {
   state, h, put, toast, api, apiUrl, fmtDur, fmtBytes, copyText, cleanUiErrorMessage,
@@ -93,6 +93,18 @@ function projectsPage({ openEditor }) {
     return `${base} ${n}`;
   };
   const create = async json => (await api('/editor/projects', { json })).project;
+  // Gravar: cria um projeto "Gravação dd/mm" e abre o editor já com o gravador aberto (RecordButton atende o pedido)
+  const recordNew = async () => {
+    if (busy) return;
+    setBusy('Preparando a gravação…');
+    try {
+      const day = new Date().toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+      const p = await create({ title: uniqueTitle(`Gravação ${day}`), format: '16:9', resolution: '1080p', fps: 30 });
+      try { sessionStorage.setItem('cs-open-recorder', p.id); } catch {}
+      openEditor(p.id);
+    } catch (err) { fail(err); }
+    setBusy(null);
+  };
   const quickCreate = async t => {
     if (busy) return;
     setBusy('Criando projeto…');
@@ -339,6 +351,8 @@ function projectsPage({ openEditor }) {
         oncontextmenu: e => { e.preventDefault(); openMenu(e.clientX, e.clientY, templateMenu(t, load)); } },
         h('span', { class: 'start-stage' }, aspectShape(t.format, 30), h('span', { class: 'start-tag' }, 'Seu modelo')),
         h('b', {}, t.name), h('span', {}, [t.has?.intro && 'vinheta', t.has?.outro && 'encerramento', t.has?.music && 'trilha'].filter(Boolean).join(' · ') || t.format))),
+      h('button', { type: 'button', class: 'start-card rec', title: 'Grave a tela, a câmera ou a narração num projeto novo', onclick: recordNew },
+        h('span', { class: 'start-stage' }, h('span', { class: 'start-rec-dot', 'aria-hidden': 'true' })), h('b', {}, 'Gravar'), h('span', {}, 'tela, câmera ou voz')),
       h('button', { type: 'button', class: 'start-card', title: 'Escolha um vídeo longo: o Phanes acha os trechos que fecham sozinhos e cria shorts 9:16 com legenda', onclick: () => shortsIn.click() },
         h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes verticais')),
       h('button', { type: 'button', class: 'start-card drop', title: 'Vídeos, áudios, imagens ou um pacote .zip', onclick: () => fileIn.click() },
@@ -919,7 +933,7 @@ export function openOnboardingWizard() {
 
 /* ══════════════ Configurações em modal (chamadas de dentro do editor) ══════════════ */
 
-const SETTINGS_TABS = [['system', 'Sistema', systemView], ['storage', 'Armazenamento', storageView], ['whisper', 'Modelos', modelsView], ['mcp', 'Agente', agentView]];
+const SETTINGS_TABS = [['system', 'Sistema', systemView], ['storage', 'Armazenamento', storageView], ['whisper', 'Motores', modelsView], ['mcp', 'Agente', agentView]];
 
 export function openDesktopSettings(initialTab = 'system') {
   closeOverlay();
@@ -951,7 +965,7 @@ const PAGES = [
   { id: 'publish', label: 'Publicação', svg: () => icon('send', 17) },
   { id: 'brand', label: 'Marca', svg: () => icon('palette', 17) },
   { id: 'agent', label: 'Agente', svg: () => icon('agent', 17), hint: 'Um agente de IA (Claude, Codex ou outro cliente MCP) edita seus projetos pelas mesmas ferramentas do editor. Conecte uma vez; ele passa a enxergar projetos, mídias e timeline.' },
-  { id: 'models', label: 'Modelos', svg: () => desktopIcon('sparkles', 17) },
+  { id: 'models', label: 'Motores', svg: () => desktopIcon('sparkles', 17), hint: 'Os motores locais de IA: transcrição (Faster-Whisper) e vozes. Ficam no seu computador; nada sai dele.' },
   { id: 'storage', label: 'Armazenamento', svg: () => desktopIcon('harddrive', 17) },
   { id: 'system', label: 'Sistema', svg: () => desktopIcon('cpu', 17) }
 ];

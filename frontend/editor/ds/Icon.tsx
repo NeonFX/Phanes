@@ -17,6 +17,8 @@ const EXTRA: Record<string, string> = {
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5h.01"/>',
   chevron: '<path d="M9 6l6 6-6 6"/>',
+  insert: '<path d="M12 3v8M8.5 7.5L12 11l3.5-3.5"/><path d="M3 15h5v5H3M21 15h-5v5h5"/>',
+  overwrite: '<path d="M12 3v6M8.5 5.5L12 9l3.5-3.5"/><rect x="6" y="12" width="12" height="8" rx="1.5"/>',
   upload: '<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 15v4a2 2 0 002 2h12a2 2 0 002-2v-4"/>',
   'sidebar-left': '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>',
   'sidebar-right': '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/>',

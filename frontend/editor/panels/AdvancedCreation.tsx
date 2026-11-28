@@ -1,13 +1,11 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { api, apiUrl, isTauriDesktop, refreshMedias, reloadTimeline, state, tauriInvoke, toast } from 'legacy:store';
+import { api, apiUrl, refreshMedias, reloadTimeline, state, toast } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
 import { Button, IconButton, Input, Select, SegmentedTabs, Spinner } from '../ds/components';
 import { Modal } from '../ds/overlays';
-import type { CaptureState } from './ScreenStudio';
 
 const ContinuousReframe = lazy(() => import('./ContinuousReframe').then(m => ({ default: m.ContinuousReframe })));
 const MultiShorts = lazy(() => import('./MultiShorts').then(m => ({ default: m.MultiShorts })));
-const ScreenStudio = lazy(() => import('./ScreenStudio').then(m => ({ default: m.ScreenStudio })));
 
 type Backend = 'software' | 'auto' | 'hardware';
 type ShaderSpec = { id: string; name: string; sourceHash: string; duration: number; parameters: Record<string, unknown>; proceduralShader?: {
@@ -30,50 +28,27 @@ function advancedCall<T>(tool: string, projectId: string, args: Record<string, u
   return api<T>(`/creative/${tool}`, { json: { projectId, ...args } });
 }
 
+// A gravação de tela saiu daqui: tem o próprio botão "Gravar" na barra (RecordButton).
 export function AdvancedCreationButton() {
   const [open, setOpen] = useState(false);
   const projectId = useEditorState(['project'], s => s.projectId);
-  const [status, setStatus] = useState<CaptureState>({ state: 'idle' });
-  useEffect(() => {
-    if (!isTauriDesktop()) return;
-    let live = true, running = false;
-    const poll = async () => {
-      if (running) return;
-      running = true;
-      try {
-        const data = await tauriInvoke<CaptureState>('screen_session', { action: 'status' });
-        if (live) setStatus(prev => prev.state === data.state && prev.id === data.id && prev.elapsed === data.elapsed ? prev : data);
-      } catch { /* Backend de desktop ainda inicializando. */ }
-      finally { running = false; }
-    };
-    const timer = window.setInterval(() => void poll(), 1000);
-    void poll();
-    return () => { live = false; clearInterval(timer); };
-  }, []);
-  const recording = status.state === 'recording' || status.state === 'paused' || status.state === 'preview';
   return <>
-    {recording ? <Button size="sm" variant="danger" onClick={() => setOpen(true)}>
-      {status.state === 'recording' ? '● Gravando' : status.state === 'paused' ? 'Captura pausada' : 'Prévia ativa'}
-    </Button> : <IconButton icon="sparkles" label="Criação avançada" onClick={() => setOpen(true)} />}
-    {open && projectId && <AdvancedCreation key={projectId} projectId={projectId} close={() => setOpen(false)}
-      recording={recording} status={status} onStatus={setStatus} />}
+    <IconButton icon="sparkles" label="Criação avançada" onClick={() => setOpen(true)} />
+    {open && projectId && <AdvancedCreation key={projectId} projectId={projectId} close={() => setOpen(false)} />}
   </>;
 }
 
-function AdvancedCreation({ projectId, close, status, onStatus, recording }: {
-  projectId: string; close: () => void; status: CaptureState; onStatus: (status: CaptureState) => void; recording: boolean;
-}) {
-  const [tab, setTab] = useState<'shader' | 'reframe' | 'shorts' | 'screen'>(recording ? 'screen' : 'shader');
+function AdvancedCreation({ projectId, close }: { projectId: string; close: () => void }) {
+  const [tab, setTab] = useState<'shader' | 'reframe' | 'shorts'>('shader');
   return <Modal open onOpenChange={o => { if (!o) close(); }} title="Criação avançada" width={800}>
     <div className="cs-advanced">
       <SegmentedTabs label="Criação avançada" value={tab} onChange={setTab} items={[
-        { value: 'shader', label: 'GLSL' }, { value: 'reframe', label: 'Auto-Reframe' }, { value: 'shorts', label: 'Multi-Shorts' }, { value: 'screen', label: 'Screen Studio' }
+        { value: 'shader', label: 'GLSL' }, { value: 'reframe', label: 'Auto-Reframe' }, { value: 'shorts', label: 'Multi-Shorts' }
       ]} />
       <Suspense fallback={<Spinner />}>
         {tab === 'shader' && <ShaderPanel projectId={projectId} />}
         {tab === 'reframe' && <ContinuousReframe projectId={projectId} close={close} />}
         {tab === 'shorts' && <MultiShorts projectId={projectId} close={close} />}
-        {tab === 'screen' && <ScreenStudio projectId={projectId} status={status} onStatus={onStatus} close={close} />}
       </Suspense>
     </div>
   </Modal>;

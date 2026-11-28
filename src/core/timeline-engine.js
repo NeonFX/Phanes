@@ -8,6 +8,19 @@ const compositor = require('./compositor');
 const ext = require('./timeline-ops-ext');
 const { bindCaptions, syncLinks } = require('./timeline-links');
 
+// Versões automáticas: depois de editar, o projeto ganha um ponto de restauração (no máximo um a cada 10 min,
+// decidido pelo serviço de backup). O temporizador não segura o processo e agrupa rajadas de operações.
+const autoVersionTimers = new Map();
+function scheduleAutoVersion(projectId) {
+  if (process.env.CREATIVE_STUDIO_AUTO_VERSIONS === '0' || autoVersionTimers.has(projectId)) return;
+  const timer = setTimeout(() => {
+    autoVersionTimers.delete(projectId);
+    try { require('./backup-recovery-service').backupRecoveryService.autoVersion(projectId); } catch {}
+  }, 2000);
+  timer.unref?.();
+  autoVersionTimers.set(projectId, timer);
+}
+
 const ASPECT_DIMENSIONS = {
   '16:9': { '1080p': [1920, 1080], '720p': [1280, 720], '4k': [3840, 2160] },
   '9:16': { '1080p': [1080, 1920], '720p': [720, 1280], '4k': [2160, 3840] },
@@ -656,12 +669,6 @@ class TimelineEngine {
         if (mediaName && track.type === 'audio' && info && !info.audio) throw new Error(`A mídia "${mediaName}" não possui áudio`);
         if (mediaName && track.type !== 'audio' && info && !info.video && !info.isImage) throw new Error(`A mídia "${mediaName}" é somente áudio; use uma faixa de áudio`);
         if (op.text && track.type === 'audio') throw new Error('Texto não pode ser inserido em faixa de áudio');
-        if (op.ripple || op.insert) {
-          for (const c of timeline.clips) {
-            if (c.trackId === trackId && c.start >= start - 0.0005) c.start = roundTime(c.start + duration);
-          }
-        }
-
         const clip = {
           id: safeId(op.clipId || op.id) || uid('clip'),
           trackId,
@@ -701,6 +708,10 @@ class TimelineEngine {
           if (clip.duration > max) clip.duration = roundTime(max);
         }
 
+        // edit: 'insert' abre espaço (divide no ponto e empurra tudo depois, em todas as faixas livres);
+        // 'overwrite' substitui o trecho na faixa. ripple/insert legados empurram só a faixa de destino.
+        const edit = op.edit === 'insert' || op.edit === 'overwrite' ? op.edit : (op.ripple || op.insert) ? 'ripple' : null;
+        if (edit) ext.makeRoom(timeline, trackId, clip.start, clip.duration, edit);
         timeline.clips.push(clip);
         return `Clipe "${clip.label}" (${clip.id}) inserido na faixa ${trackId} em ${clip.start}s`;
       }
@@ -888,7 +899,7 @@ class TimelineEngine {
           const before = timeline.clips.length;
           ext.executeExtendedOperation(this, timeline, {
             type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration,
-            preset: ['caption', 'highlight', 'minimal'].includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : (timeline.brand?.captionPreset || 'caption'),
+            preset: compositor.CAPTION_PRESETS.includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : (timeline.brand?.captionPreset || 'caption'),
             style: { ...(op.style || {}), ...(item.style || {}), ...(op.fontFamily ? { fontFamily: op.fontFamily } : {}), ...(op.fontSize ? { fontSize: op.fontSize } : {}), ...(op.primaryColor ? { color: op.primaryColor } : {}) },
             transform: item.transform || op.transform,
             words: item.words,
@@ -908,7 +919,8 @@ class TimelineEngine {
           duration: Math.max(0, roundTime(op.duration ?? 0)),
           label: String(op.label || op.name || 'Marcador').slice(0, 100),
           color: String(op.color || '#eeb879').slice(0, 20),
-          category: String(op.category || 'editorial').slice(0, 30)
+          category: String(op.category || 'editorial').slice(0, 30),
+          ...(op.note ? { note: String(op.note).slice(0, 1000) } : {})
         };
         timeline.markers.push(marker);
         return `Marcador "${marker.label}" adicionado em ${marker.time}s`;
@@ -1002,6 +1014,7 @@ class TimelineEngine {
 
     this.saveTimelineToDisk(projectId, working, { saveRevisionSnapshot: true });
     this.pruneRevisions(projectId, working);
+    scheduleAutoVersion(projectId);
 
     storage.recordAudit({
       client: options.client || 'mcp-client',

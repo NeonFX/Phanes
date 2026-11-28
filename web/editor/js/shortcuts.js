@@ -2,13 +2,18 @@
 import { state, h, undo, redo, select, setPlayhead } from './store.js';
 import { openModal, closeMenu } from './ui.js';
 import * as A from './actions.js';
-import { togglePlay, stepFrame } from './player.js';
+import { togglePlay, stepFrame, shuttle, pause } from './player.js';
 import { zoomBy, zoomFit, deleteActiveKeyframe } from './timeline.js';
 import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 
 const ACTIONS = {
   play: ['Reproduzir / pausar', 'Space', togglePlay],
+  shuttleBack: ['Tocar para trás (de novo acelera; com K segurado, um quadro)', 'J', () => (kHeld ? stepFrame(-1) : shuttle(-1))],
+  shuttleStop: ['Pausar (J/K/L)', 'K', pause],
+  shuttleFwd: ['Tocar para frente (de novo acelera; com K segurado, um quadro)', 'L', () => (kHeld ? stepFrame(1) : shuttle(1))],
+  insertMedia: ['Inserir a mídia escolhida no playhead (empurra o resto)', ',', () => A.placeMedia(null, 'insert')],
+  overwriteMedia: ['Sobrescrever com a mídia escolhida no playhead', '.', () => A.placeMedia(null, 'overwrite')],
   split: ['Dividir no playhead', 'Ctrl+B', A.splitAtPlayhead],
   delete: ['Excluir', 'Delete', () => { if (!deleteActiveKeyframe()) A.deleteSelected(false); }],
   ripple: ['Excluir e fechar espaço', 'Shift+Delete', () => A.deleteSelected(true)],
@@ -25,7 +30,7 @@ const ACTIONS = {
   pasteProps: ['Colar propriedades', 'Ctrl+Alt+V', A.pasteProps],
   trimStart: ['Aparar início até o playhead', 'Q', () => A.trimToPlayhead('left')],
   trimEnd: ['Aparar fim até o playhead', 'W', () => A.trimToPlayhead('right')],
-  keyframe: ['Adicionar keyframes no playhead', 'K', A.addKeyframesAtPlayhead],
+  keyframe: ['Adicionar keyframes no playhead', 'Shift+K', A.addKeyframesAtPlayhead],
   marker: ['Adicionar marcador', 'M', A.addMarker],
   markIn: ['Marcar entrada do trecho', 'I', markIn],
   markOut: ['Marcar saída do trecho', 'O', markOut],
@@ -64,8 +69,11 @@ function combo(ev) {
 }
 
 let recording = null;
+let kHeld = false; // K segurado + J/L anda um quadro (como nos editores profissionais)
 
 export function initShortcuts() {
+  window.addEventListener('keyup', ev => { if (ev.key === 'k' || ev.key === 'K') kHeld = false; });
+  window.addEventListener('blur', () => { kHeld = false; });
   window.addEventListener('keydown', ev => {
     if (!state.timeline || recording) return;
     const t = ev.target;
@@ -79,6 +87,7 @@ export function initShortcuts() {
     if (t.closest?.('.cs-popover, [data-radix-popper-content-wrapper]')) return;
     const c = combo(ev);
     if (!c) return;
+    if (c === 'K') { if (ev.repeat) { ev.preventDefault(); return; } kHeld = true; }
     if (ev.repeat && c === 'Space') { ev.preventDefault(); return; }
     const id = Object.keys(ACTIONS).find(k => binding(k) === c);
     if (!id) return;

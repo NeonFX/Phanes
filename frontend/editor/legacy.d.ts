@@ -61,6 +61,7 @@ declare module 'legacy:store' {
     revision: string;
     revisionNumber?: number;
     updatedBy?: string;
+    updatedAt?: string;
     lastSummary?: string;
     duration: number;
     clips: Clip[];
@@ -170,6 +171,8 @@ declare module 'legacy:actions' {
   import type { MediaItem } from 'legacy:store';
   export function addMedia(media: MediaItem, opts?: { trackId?: string | null; start?: number | null }): Promise<unknown>;
   export function detachAudio(): unknown;
+  export function placeMedia(media: MediaItem | null, mode?: 'insert' | 'overwrite'): Promise<unknown>;
+  export function holdMedia(media: MediaItem | null): void;
 }
 
 declare module 'legacy:brand' {

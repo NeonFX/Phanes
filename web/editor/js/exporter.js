@@ -40,10 +40,31 @@ function sanitizeFileStem(raw) {
   return stem || 'video';
 }
 
-function ensureMp4Name(name, fallbackStem = 'video', res = '1080p') {
+// Formatos de saída (espelha src/core/export-formats.js). kind decide o que o diálogo mostra.
+const FORMATS = {
+  mp4: { ext: 'mp4', kind: 'video', label: 'H.264', hint: 'Abre em qualquer lugar' },
+  hevc: { ext: 'mp4', kind: 'video', label: 'HEVC', hint: 'Metade do tamanho, mesma qualidade' },
+  prores: { ext: 'mov', kind: 'video', label: 'ProRes', hint: 'ProRes 422 HQ para continuar editando em outro programa' },
+  mp3: { ext: 'mp3', kind: 'audio', label: 'MP3', hint: 'Podcast e redes' },
+  wav: { ext: 'wav', kind: 'audio', label: 'WAV', hint: 'Sem compressão, 24 bits' },
+  gif: { ext: 'gif', kind: 'gif', label: 'GIF', hint: 'Até 720 px · 15 fps, sem som' },
+  png: { ext: 'png', kind: 'still', label: 'PNG', hint: 'O quadro sob a agulha' }
+};
+const KINDS = [
+  ['video', 'Vídeo', 'mp4'],
+  ['audio', 'Áudio', 'mp3'],
+  ['gif', 'GIF', 'gif'],
+  ['still', 'Quadro', 'png']
+];
+const KIND_NOUN = { video: 'vídeo', audio: 'áudio', gif: 'GIF', still: 'quadro' };
+const fmtOf = id => FORMATS[id] || FORMATS.mp4;
+const OUTPUT_EXT_RE = /\.(mp4|mov|mp3|wav|gif|png)$/i;
+
+function ensureMp4Name(name, fallbackStem = 'video', res = '1080p', format = 'mp4') {
+  const ext = fmtOf(format).ext;
   const cleaned = String(name || '').trim().replace(/[<>:"/\\|?*]+/g, '-');
-  if (!cleaned) return `${fallbackStem}-${res}.mp4`;
-  return cleaned.toLowerCase().endsWith('.mp4') ? cleaned : `${cleaned}.mp4`;
+  if (!cleaned) return `${fallbackStem}-${res}.${ext}`;
+  return `${cleaned.replace(OUTPUT_EXT_RE, '')}.${ext}`;
 }
 
 function splitFullPath(fullPath) {
@@ -107,10 +128,20 @@ function computeEstimate(tl, opts) {
   const fps = Math.max(1, Number(opts.fps) || 30);
   const totalFrames = Math.max(1, Math.round(dur * fps));
   const customMbps = Number(opts.videoBitrateMbps);
-  const videoMbps = (opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0)
+  const kind = fmtOf(opts.format).kind;
+  if (kind === 'audio') {
+    const mbps = opts.format === 'wav' ? (Number(opts.audioSampleRate) || 48000) * 24 * 2 / 1e6 : (parseInt(opts.audioBitrate, 10) || 192) / 1000;
+    return { duration: dur, totalFrames: 0, estimatedMb: Math.max(0.05, (mbps * dur) / 8), videoMbps: 0 };
+  }
+  if (kind === 'still') return { duration: 0, totalFrames: 1, estimatedMb: { '720p': 1, '1080p': 2.5, '4k': 9 }[opts.resolution] || 2.5, videoMbps: 0 };
+  if (kind === 'gif') return { duration: dur, totalFrames: Math.round(dur * 15), estimatedMb: Math.max(0.2, dur * 0.9), videoMbps: 0 };
+  let videoMbps = (opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0)
     ? customMbps
     : (VIDEO_MBPS_EST[opts.resolution]?.[opts.quality] || 10);
-  const audioKbps = opts.includeAudio ? (parseInt(opts.audioBitrate, 10) || 192) : 0;
+  // HEVC ≈ metade do H.264 na mesma qualidade; ProRes 422 HQ ≈ 220 Mbps em 1080p30, escala com pixels e fps
+  if (opts.format === 'hevc') videoMbps = Math.round(videoMbps * 0.55 * 10) / 10;
+  if (opts.format === 'prores') videoMbps = Math.round(220 * ({ '720p': 0.45, '1080p': 1, '4k': 4 }[opts.resolution] || 1) * (fps / 30));
+  const audioKbps = opts.includeAudio ? (opts.format === 'prores' ? 2304 : (parseInt(opts.audioBitrate, 10) || 192)) : 0;
   const totalMbps = videoMbps + (audioKbps / 1000);
   const estimatedMb = Math.max(0.1, (totalMbps * dur) / 8);
   return { duration: dur, totalFrames, estimatedMb, videoMbps };
@@ -142,7 +173,8 @@ async function openExportedVideo(jobItem) {
   }
 }
 
-export function openExport() {
+/** `format` abre já no formato pedido (ex.: 'png' para a miniatura vinda do pacote de publicação). */
+export function openExport({ format } = {}) {
   const tl = state.timeline;
   if (!tl?.clips?.length) return toast('A timeline está vazia — adicione clipes antes de exportar.');
 
@@ -170,9 +202,22 @@ export function openExport() {
     audioSampleRate: 48000,
     rangeMode: 'full',
     rangeStart: 0,
-    rangeEnd: Number(totalDur.toFixed(2))
+    rangeEnd: Number(totalDur.toFixed(2)),
+    format: FORMATS[format] ? format : 'mp4'
   };
   opts.presetId = detectMatchingPreset(opts, projectAspect);
+  // última escolha de formato de vídeo e de áudio (voltar de "Áudio" para "Vídeo" lembra HEVC, por exemplo)
+  const lastFormatOfKind = { video: 'mp4', audio: 'mp3', gif: 'gif', still: 'png' };
+  const kindOf = () => fmtOf(opts.format).kind;
+  // sufixo automático do nome: resolução no vídeo, "audio" no áudio, o tempo no quadro
+  const autoTag = () => {
+    const k = kindOf();
+    if (k === 'audio') return 'audio';
+    if (k === 'still') return `quadro-${fmtDur(state.playhead || 0).replace(/:/g, '-')}`;
+    return opts.resolution;
+  };
+  const autoName = () => `${projectStem}-${autoTag()}.${fmtOf(opts.format).ext}`;
+  const outName = () => ensureMp4Name(opts.fileName, projectStem, autoTag(), opts.format);
 
   let fileNameEditedManually = false;
   let lastAutoFileName = opts.fileName;
@@ -191,7 +236,7 @@ export function openExport() {
   const body = h('div', { class: 'stack' });
   const footer = h('div', { class: 'exp-footer' });
   const modal = openModal({
-    title: 'Exportar vídeo',
+    title: 'Exportar',
     body,
     footer,
     onClose: () => {
@@ -214,15 +259,23 @@ export function openExport() {
     const sizeText = est.estimatedMb >= 1000
       ? `${(est.estimatedMb / 1024).toFixed(1)} GB`
       : `${est.estimatedMb >= 100 ? Math.round(est.estimatedMb) : est.estimatedMb.toFixed(1)} MB`;
-    estimateEl.title = `Saída ${w}×${hh} · ~${est.totalFrames.toLocaleString('pt-BR')} quadros · vídeo a ~${est.videoMbps} Mbps`;
+    const kind = kindOf();
+    const gifW = Math.min(w, hh >= w ? 540 : 720), gifH = Math.round(gifW * hh / w / 2) * 2;
+    estimateEl.title = kind === 'video' ? `Saída ${w}×${hh} · ~${est.totalFrames.toLocaleString('pt-BR')} quadros · vídeo a ~${est.videoMbps} Mbps` : '';
+    const facts = {
+      video: `${w}×${hh} · ${opts.fps} fps · ${fmtDur(est.duration)}`,
+      audio: `${fmtOf(opts.format).label} · ${fmtDur(est.duration)}`,
+      gif: `${gifW}×${gifH} · 15 fps · ${fmtDur(est.duration)}`,
+      still: `${w}×${hh} · PNG`
+    }[kind];
     estimateEl.replaceChildren(
-      h('span', {}, `${w}×${hh} · ${opts.fps} fps · ${fmtDur(est.duration)}`),
+      h('span', {}, facts),
       h('strong', {}, `≈ ${sizeText}`)
     );
   }
 
   function updateTargetDom() {
-    const cleanName = ensureMp4Name(opts.fileName, projectStem, opts.resolution);
+    const cleanName = outName();
     const fullPreview = targetCheck?.fullPath || joinDirFile(opts.outputDir, cleanName) || cleanName;
     if (pathPreviewEl) {
       const problem = targetCheck?.error
@@ -258,13 +311,14 @@ export function openExport() {
 
   async function runTargetCheckNow() {
     if (closed || job) return;
-    const cleanName = ensureMp4Name(opts.fileName, projectStem, opts.resolution);
+    const cleanName = outName();
     try {
       const res = await api('/desktop/check-export-target', {
         json: {
           projectId: state.projectId,
           outputDir: opts.outputDir || undefined,
-          fileName: cleanName
+          fileName: cleanName,
+          format: opts.format
         }
       });
       if (closed || job) return;
@@ -283,12 +337,22 @@ export function openExport() {
     targetTimer = setTimeout(runTargetCheckNow, 220);
   }
 
-  function maybeAutoUpdateFileName(prevRes) {
-    if (!fileNameEditedManually || opts.fileName === lastAutoFileName || opts.fileName === `${projectStem}-${prevRes}.mp4`) {
-      opts.fileName = `${projectStem}-${opts.resolution}.mp4`;
+  function maybeAutoUpdateFileName() {
+    if (!fileNameEditedManually || opts.fileName === lastAutoFileName) {
+      opts.fileName = autoName();
       lastAutoFileName = opts.fileName;
       fileNameEditedManually = false;
+    } else {
+      // nome escolhido pela pessoa: mantém, só troca a extensão para a do formato
+      opts.fileName = outName();
     }
+  }
+
+  function setFormat(format) {
+    opts.format = FORMATS[format] ? format : 'mp4';
+    lastFormatOfKind[kindOf()] = opts.format;
+    maybeAutoUpdateFileName();
+    renderConfig();
   }
 
   function renderRecentSection(targetParent) {
@@ -308,20 +372,21 @@ export function openExport() {
         ),
         h('div', { class: 'exp-recent-list' }, recentJobs.map(j => {
           const displayName = j.outputName || splitFullPath(j.outputPath).fileName || 'video.mp4';
+          const jk = fmtOf(j.format).kind;
           const infoParts = [
-            j.resolution,
-            j.fps ? `${j.fps} fps` : null,
+            jk === 'audio' ? fmtOf(j.format).label : j.resolution,
+            j.fps && (jk === 'video' || jk === 'gif') ? `${j.fps} fps` : null,
             j.outputBytes ? fmtBytes(j.outputBytes) : null,
             j.completedAt ? new Date(j.completedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : null
           ].filter(Boolean).join(' · ');
           return h('div', { class: 'exp-item' },
-            h('span', { class: 'exp-item-ic', html: icon('film', 15) }),
+            h('span', { class: 'exp-item-ic', html: icon({ audio: 'audio', still: 'image', gif: 'image' }[jk] || 'film', 15) }),
             h('div', { class: 'grow' },
               h('div', { class: 'exp-item-name', title: j.outputPath || displayName }, displayName),
               h('div', { class: 'exp-item-info' }, infoParts)
             ),
-            h('button', { type: 'button', class: 'ib', title: 'Abrir vídeo', onclick: () => openExportedVideo(j), html: icon('play', 14) }),
-            h('button', { type: 'button', class: 'ib', title: 'Publicar', onclick: () => openPublishDialog({ jobId: j.id, projectId: state.projectId }), html: icon('send', 14) }),
+            h('button', { type: 'button', class: 'ib', title: 'Abrir', onclick: () => openExportedVideo(j), html: icon('play', 14) }),
+            jk === 'video' ? h('button', { type: 'button', class: 'ib', title: 'Publicar', onclick: () => openPublishDialog({ jobId: j.id, projectId: state.projectId }), html: icon('send', 14) }) : null,
             h('button', { type: 'button', class: 'ib', title: 'Mostrar na pasta', onclick: () => revealExport(j), html: desktopIcon('folder', 14) })
           );
         }))
@@ -402,13 +467,13 @@ export function openExport() {
 
   async function pickSaveAsDestination() {
     try {
-      const defaultName = ensureMp4Name(opts.fileName, projectStem, opts.resolution);
+      const defaultName = outName();
       const chosen = await desktopPickPath({
         mode: 'save',
-        title: 'Salvar vídeo exportado como',
+        title: `Salvar ${KIND_NOUN[kindOf()]} exportado como`,
         initialDir: opts.outputDir || undefined,
         defaultName,
-        filters: [['Vídeo MP4', ['mp4']]]
+        filters: [[fmtOf(opts.format).label, [fmtOf(opts.format).ext]]]
       });
       if (!chosen) return;
       const parts = splitFullPath(chosen);
@@ -421,7 +486,7 @@ export function openExport() {
         opts.outputDir = check?.path || parts.dir;
       }
       if (parts.fileName) {
-        opts.fileName = ensureMp4Name(parts.fileName, projectStem, opts.resolution);
+        opts.fileName = ensureMp4Name(parts.fileName, projectStem, autoTag(), opts.format);
         fileNameEditedManually = true;
       }
       renderConfig();
@@ -559,38 +624,81 @@ export function openExport() {
       overwriteBoxEl
     );
 
-    const formatBlock = h('div', { class: 'exp-block exp-format' },
-      field('Proporção', seg(opts.aspectRatio, [
-        ['16:9', '16:9', 'Horizontal'],
-        ['9:16', '9:16', 'Vertical'],
-        ['1:1', '1:1', 'Quadrado']
-      ], v => onVideoSettingChange('aspectRatio', v))),
-      field('Resolução', seg(opts.resolution, [
-        ['720p', '720p', `${dims720[0]}×${dims720[1]}`],
-        ['1080p', '1080p', `Full HD · ${dims1080[0]}×${dims1080[1]}`],
-        ['4k', '4K', `UHD · ${dims4k[0]}×${dims4k[1]}`]
-      ], v => onVideoSettingChange('resolution', v))),
-      field('Quadros por segundo', h('select', { class: 'field', onchange: e => onVideoSettingChange('fps', window.CSTimebase.value(e.target.value)) }, window.CSTimebase.PRESETS.map(r => h('option', { value: r, selected: Math.abs(window.CSTimebase.value(r) - opts.fps) < 0.0001 }, window.CSTimebase.value(r).toFixed(r.endsWith('/1001') ? 3 : 0))))),
-      field('Qualidade', seg(opts.quality, [
-        ['draft', 'Rascunho', 'Arquivo menor'],
-        ['standard', 'Padrão'],
-        ['high', 'Alta', 'Recomendada'],
-        ['max', 'Máxima']
-      ], v => onVideoSettingChange('quality', v)))
-    );
+    const kind = kindOf();
+    const kindBar = h('div', { class: 'exp-block exp-kind' },
+      seg(kind, KINDS.map(([k, label]) => [k, label, FORMATS[lastFormatOfKind[k]]?.hint]), k => setFormat(lastFormatOfKind[k])));
+
+    const aspectField = field('Proporção', seg(opts.aspectRatio, [
+      ['16:9', '16:9', 'Horizontal'],
+      ['9:16', '9:16', 'Vertical'],
+      ['1:1', '1:1', 'Quadrado']
+    ], v => onVideoSettingChange('aspectRatio', v)));
+    const resolutionField = field('Resolução', seg(opts.resolution, [
+      ['720p', '720p', `${dims720[0]}×${dims720[1]}`],
+      ['1080p', '1080p', `Full HD · ${dims1080[0]}×${dims1080[1]}`],
+      ['4k', '4K', `UHD · ${dims4k[0]}×${dims4k[1]}`]
+    ], v => onVideoSettingChange('resolution', v)));
+    const loudnessLabel = `Normalizar sonoridade (${state.timeline?.settings?.loudnessTarget ?? -16} LUFS)`;
+    const sampleRateField = disabled => field('Amostragem', selectEl(opts.audioSampleRate, [
+      [48000, '48 kHz'],
+      [44100, '44,1 kHz']
+    ], v => { opts.audioSampleRate = Number(v); updateEstimateDom(); }, disabled));
+    const audioBitrateField = disabled => field('Bitrate', selectEl(opts.audioBitrate, [
+      ['128k', '128 kbps'],
+      ['192k', '192 kbps (recomendado)'],
+      ['256k', '256 kbps'],
+      ['320k', '320 kbps']
+    ], v => { opts.audioBitrate = v; renderConfig(); }, disabled));
+
+    const formatBlock = kind === 'audio'
+      ? h('div', { class: 'exp-block exp-format' },
+          field('Formato', seg(opts.format, [
+            ['mp3', 'MP3', FORMATS.mp3.hint],
+            ['wav', 'WAV', FORMATS.wav.hint]
+          ], setFormat)),
+          h('div', { class: 'exp-two' },
+            opts.format === 'mp3' ? audioBitrateField(false) : null,
+            sampleRateField(false)),
+          switchRow(loudnessLabel, 'audioNormalize'),
+          switchRow('Proteção contra clipping', 'clippingProtection'))
+      : kind === 'still'
+        ? h('div', { class: 'exp-block exp-format' },
+            aspectField,
+            resolutionField,
+            field('Quadro', h('div', { class: 'exp-path-row' },
+              h('span', { class: 'exp-still-at' }, `No playhead · ${fmtDur(state.playhead || 0)}`))))
+        : kind === 'gif'
+          ? h('div', { class: 'exp-block exp-format' }, aspectField)
+          : h('div', { class: 'exp-block exp-format' },
+              aspectField,
+              resolutionField,
+              field('Quadros por segundo', h('select', { class: 'field', onchange: e => onVideoSettingChange('fps', window.CSTimebase.value(e.target.value)) }, window.CSTimebase.PRESETS.map(r => h('option', { value: r, selected: Math.abs(window.CSTimebase.value(r) - opts.fps) < 0.0001 }, window.CSTimebase.value(r).toFixed(r.endsWith('/1001') ? 3 : 0))))),
+              field('Qualidade', seg(opts.quality, [
+                ['draft', 'Rascunho', 'Arquivo menor'],
+                ['standard', 'Padrão'],
+                ['high', 'Alta', 'Recomendada'],
+                ['max', 'Máxima']
+              ], v => onVideoSettingChange('quality', v))),
+              field('Codec', seg(opts.format, [
+                ['mp4', 'H.264', FORMATS.mp4.hint],
+                ['hevc', 'HEVC', FORMATS.hevc.hint],
+                ['prores', 'ProRes', FORMATS.prores.hint]
+              ], setFormat))
+            );
 
     const encoderSummary = opts.encoder === 'auto' ? 'Encoder automático' : (opts.encoder === 'h264_nvenc' ? 'GPU NVENC' : 'CPU x264');
-    const audioSummary = opts.includeAudio ? `Áudio ${parseInt(opts.audioBitrate, 10) || 192} kbps` : 'Sem áudio';
+    const audioSummary = opts.includeAudio ? `Áudio ${opts.format === 'prores' ? 'PCM' : `${parseInt(opts.audioBitrate, 10) || 192} kbps`}` : 'Sem áudio';
     const rangeSummary = opts.rangeMode === 'custom' ? 'Intervalo personalizado' : 'Projeto inteiro';
+    const advSummary = kind === 'video' ? `${encoderSummary} · ${audioSummary} · ${rangeSummary}` : rangeSummary;
 
     const advanced = h('details', { class: 'exp-fold', open: advOpen, ontoggle: e => { advOpen = e.target.open; } },
       h('summary', {},
         h('span', { html: CHEVRON_SVG }),
-        h('span', { class: 'exp-fold-title' }, 'Configurações avançadas'),
-        h('span', { class: 'exp-fold-sum' }, `${encoderSummary} · ${audioSummary} · ${rangeSummary}`)
+        h('span', { class: 'exp-fold-title' }, kind === 'video' ? 'Configurações avançadas' : 'Trecho'),
+        h('span', { class: 'exp-fold-sum' }, advSummary)
       ),
       h('div', { class: 'exp-adv' },
-        h('div', { class: 'exp-adv-group' },
+        kind !== 'video' ? null : h('div', { class: 'exp-adv-group' },
           h('div', { class: 'exp-label' }, 'Vídeo'),
           field('Codificador', selectEl(opts.encoder, [
             ['auto', `Automático (${hasNvenc ? 'GPU NVENC' : 'CPU / GPU'})`],
@@ -611,22 +719,15 @@ export function openExport() {
             }
           }))
         ),
-        h('div', { class: 'exp-adv-group' },
+        kind !== 'video' ? null : h('div', { class: 'exp-adv-group' },
           h('div', { class: 'exp-label' }, 'Áudio'),
           switchRow('Incluir áudio', 'includeAudio', { rerender: true }),
-          switchRow(`Normalizar sonoridade (${state.timeline?.settings?.loudnessTarget ?? -16} LUFS)`, 'audioNormalize', { disabled: !opts.includeAudio }),
+          switchRow(loudnessLabel, 'audioNormalize', { disabled: !opts.includeAudio }),
           switchRow('Proteção contra clipping', 'clippingProtection', { disabled: !opts.includeAudio }),
           h('div', { class: 'exp-two' },
-            field('Bitrate', selectEl(opts.audioBitrate, [
-              ['128k', '128 kbps'],
-              ['192k', '192 kbps (recomendado)'],
-              ['256k', '256 kbps'],
-              ['320k', '320 kbps']
-            ], v => { opts.audioBitrate = v; renderConfig(); }, !opts.includeAudio)),
-            field('Amostragem', selectEl(opts.audioSampleRate, [
-              [48000, '48 kHz'],
-              [44100, '44,1 kHz']
-            ], v => { opts.audioSampleRate = Number(v); }, !opts.includeAudio))
+            // ProRes leva o áudio sem compressão: bitrate não se aplica
+            audioBitrateField(!opts.includeAudio || opts.format === 'prores'),
+            sampleRateField(!opts.includeAudio)
           )
         ),
         h('div', { class: 'exp-adv-group exp-adv-wide' },
@@ -670,7 +771,7 @@ export function openExport() {
 
     const scroller = body.parentElement;
     const keepScroll = scroller ? scroller.scrollTop : 0;
-    body.replaceChildren(presetsBar, destBlock, formatBlock, advanced, recentWrapEl);
+    body.replaceChildren(...[kindBar, kind === 'video' ? presetsBar : null, destBlock, formatBlock, kind === 'still' ? null : advanced, recentWrapEl].filter(Boolean));
     if (scroller) scroller.scrollTop = keepScroll;
 
     footer.replaceChildren(
@@ -681,7 +782,7 @@ export function openExport() {
         type: 'button',
         class: 'btn primary exp-cta',
         onclick: () => startExport(),
-        html: `${icon('export', 15)} Exportar vídeo`
+        html: `${icon('export', 15)} Exportar ${KIND_NOUN[kind]}`
       })
     );
 
@@ -693,7 +794,7 @@ export function openExport() {
 
   async function startExport(forceOverwrite = false) {
     flushDebounced();
-    const cleanName = ensureMp4Name(opts.fileName, projectStem, opts.resolution);
+    const cleanName = outName();
     opts.fileName = cleanName;
     if (opts.rangeMode === 'custom' && opts.rangeEnd <= opts.rangeStart) {
       toast('O tempo final do intervalo deve ser maior que o inicial.', true);
@@ -708,6 +809,8 @@ export function openExport() {
     const payload = {
       projectId: state.projectId,
       mode: 'export',
+      format: opts.format,
+      time: kindOf() === 'still' ? Number(state.playhead || 0) : undefined,
       presetId: opts.presetId,
       outputDir: opts.outputDir || undefined,
       outputFileName: cleanName,
@@ -773,19 +876,21 @@ export function openExport() {
       h('div', { class: 'exp-progress' },
         h('div', { class: 'exp-progress-head' },
           h('div', { class: 'exp-progress-titles' },
-            h('strong', {}, canceling ? 'Cancelando exportação…' : (queued ? 'Na fila de exportação…' : 'Exportando vídeo')),
+            h('strong', {}, canceling ? 'Cancelando exportação…' : (queued ? 'Na fila de exportação…' : `Exportando ${KIND_NOUN[fmtOf(job.format).kind]}`)),
             h('span', {}, job.step || 'Processando quadros e áudio…')
           ),
           h('div', { class: 'exp-progress-pct' }, String(st.pct), h('small', {}, '%'))
         ),
         h('div', { class: `progress exp-progress-bar${queued ? ' is-wait' : ''}` }, h('i', { style: { width: `${st.pct}%` } })),
-        h('div', { class: 'exp-stats-row' },
-          h('div', { class: 'exp-stat' }, h('span', {}, 'Tempo restante'), h('strong', {}, st.eta)),
-          h('div', { class: 'exp-stat' }, h('span', {}, 'Decorrido'), h('strong', {}, st.elapsed)),
-          h('div', { class: 'exp-stat' }, h('span', {}, 'Quadros'), h('strong', {}, st.framesText)),
-          h('div', { class: 'exp-stat' }, h('span', {}, 'Velocidade'), h('strong', {}, st.rFps))
-        ),
-        h('div', { class: 'exp-progress-foot' }, `${ensureMp4Name(opts.fileName, projectStem, opts.resolution)} · encoder ${encLabel}`)
+        // quadros e velocidade só fazem sentido enquanto o vídeo é composto
+        fmtOf(job.format).kind === 'video' || fmtOf(job.format).kind === 'gif'
+          ? h('div', { class: 'exp-stats-row' },
+              h('div', { class: 'exp-stat' }, h('span', {}, 'Tempo restante'), h('strong', {}, st.eta)),
+              h('div', { class: 'exp-stat' }, h('span', {}, 'Decorrido'), h('strong', {}, st.elapsed)),
+              h('div', { class: 'exp-stat' }, h('span', {}, 'Quadros'), h('strong', {}, st.framesText)),
+              h('div', { class: 'exp-stat' }, h('span', {}, 'Velocidade'), h('strong', {}, st.rFps)))
+          : null,
+        h('div', { class: 'exp-progress-foot' }, `${outName()} · encoder ${encLabel}`)
       )
     );
 
@@ -815,16 +920,17 @@ export function openExport() {
   async function saveCopyAs(overwrite = false, explicitDestPath = null) {
     if (!job) return;
     try {
-      const currentName = job.outputName || splitFullPath(job.outputPath).fileName || `${projectStem}-${opts.resolution}.mp4`;
+      const jf = fmtOf(job.format);
+      const currentName = job.outputName || splitFullPath(job.outputPath).fileName || `${projectStem}-${opts.resolution}.${jf.ext}`;
       const initialDir = splitFullPath(job.outputPath).dir || opts.outputDir || undefined;
       let destPath = explicitDestPath;
       if (!destPath) {
         destPath = await desktopPickPath({
           mode: 'save',
-          title: 'Salvar cópia do vídeo exportado',
+          title: `Salvar cópia do ${KIND_NOUN[jf.kind]} exportado`,
           initialDir,
           defaultName: currentName,
-          filters: [['Vídeo MP4', ['mp4']]]
+          filters: [[jf.label, [jf.ext]]]
         });
       }
       if (!destPath) return;
@@ -884,7 +990,11 @@ export function openExport() {
     const fpsVal = meta.fps || job.fps || opts.fps;
     const durVal = meta.duration != null ? fmtDur(meta.duration) : fmtDur(computeEstimate(tl, opts).duration);
     const bytesVal = meta.sizeBytes || job.outputBytes || 0;
-    const codecText = `${(meta.videoCodec || 'H.264').toUpperCase()} / ${opts.includeAudio || meta.audioCodec ? (meta.audioCodec || 'AAC').toUpperCase() : 'Sem áudio'}`;
+    const jf = fmtOf(job.format);
+    const codecName = c => ({ h264: 'H.264', hevc: 'HEVC', prores: 'ProRes 422 HQ', aac: 'AAC', mp3: 'MP3', pcm_s24le: 'PCM 24 bits', gif: 'GIF', png: 'PNG' }[String(c || '').toLowerCase()] || String(c || '').toUpperCase());
+    const codecText = jf.kind === 'audio' ? codecName(meta.audioCodec || job.format)
+      : jf.kind !== 'video' ? codecName(meta.videoCodec || job.format)
+        : `${codecName(meta.videoCodec || 'h264')} / ${meta.audioCodec ? codecName(meta.audioCodec) : 'Sem áudio'}`;
     const encoderUsed = job.encoder || opts.encoder || 'libx264';
     const renderTime = job.renderSeconds != null
       ? `${Number(job.renderSeconds).toFixed(1)}s`
@@ -892,25 +1002,31 @@ export function openExport() {
 
     const recentSection = h('div', { class: 'exp-recent', hidden: true });
     const startNew = () => { job = null; pendingCopyOverwrite = null; renderConfig(); };
+    const fileSrc = apiUrl(`/outputs/file?job=${encodeURIComponent(job.id)}`);
+    // prévia do que saiu: player de vídeo, de áudio ou a imagem (GIF anima sozinho)
+    const preview = jf.kind === 'audio'
+      ? h('div', { class: 'exp-video-wrap is-audio' }, h('span', { class: 'exp-audio-ic', html: icon('audio', 28) }), h('audio', { src: fileSrc, controls: true }))
+      : jf.kind === 'video'
+        ? h('div', { class: `exp-video-wrap${hh > w ? ' is-tall' : ''}` }, h('video', { src: fileSrc, controls: true }))
+        : h('div', { class: `exp-video-wrap${hh > w ? ' is-tall' : ''}` }, h('img', { src: fileSrc, alt: displayName }));
+    const facts = jf.kind === 'audio' ? [jf.label, durVal, bytesVal ? fmtBytes(bytesVal) : null]
+      : jf.kind === 'still' ? [`${w}×${hh}`, 'PNG', bytesVal ? fmtBytes(bytesVal) : null]
+        : [`${w}×${hh}`, `${fpsVal} fps`, durVal, bytesVal ? fmtBytes(bytesVal) : null];
+    const doneTitle = { video: 'Seu vídeo veio à luz', audio: 'Áudio pronto', gif: 'GIF pronto', still: 'Quadro salvo' }[jf.kind];
 
     body.replaceChildren(
       h('div', { class: 'exp-done' },
-        h('div', { class: `exp-video-wrap${hh > w ? ' is-tall' : ''}` },
-          h('video', {
-            src: apiUrl(`/outputs/file?job=${encodeURIComponent(job.id)}`),
-            controls: true
-          })
-        ),
+        preview,
         h('div', { class: 'exp-done-info' },
           h('div', { class: 'exp-done-head' },
             h('span', { class: 'exp-done-check', html: CHECK_SVG }),
             h('div', {},
-              h('strong', { title: 'Exportação concluída' }, 'Seu vídeo veio à luz'),
+              h('strong', { title: 'Exportação concluída' }, doneTitle),
               h('span', { title: displayName }, displayName)
             )
           ),
           h('div', { class: 'exp-done-facts' },
-            [`${w}×${hh}`, `${fpsVal} fps`, durVal, bytesVal ? fmtBytes(bytesVal) : null].filter(Boolean).map(t => h('span', {}, t))
+            facts.filter(Boolean).map(t => h('span', {}, t))
           ),
           h('code', { class: 'exp-done-path', title: fullPath }, fullPath),
           h('div', { class: 'exp-actions' },
@@ -918,7 +1034,7 @@ export function openExport() {
               type: 'button',
               class: 'btn primary',
               onclick: () => openExportedVideo(job),
-              html: `${icon('play', 14)} Abrir vídeo`
+              html: `${icon('play', 14)} Abrir`
             }),
             h('button', {
               type: 'button',
@@ -926,12 +1042,19 @@ export function openExport() {
               onclick: () => revealExport(job),
               html: `${desktopIcon('folder', 14)} Mostrar na pasta`
             }),
-            h('button', {
+            jf.kind === 'video' ? h('button', {
               type: 'button',
               class: 'btn',
               onclick: () => openPublishDialog({ jobId: job.id, projectId: state.projectId }),
               html: `${icon('send', 14)} Publicar`
-            }),
+            }) : null,
+            jf.kind === 'video' ? h('button', {
+              type: 'button',
+              class: 'btn',
+              title: 'Título, descrição com capítulos, tags e legendas para Instagram e TikTok, prontos para colar',
+              onclick: () => import('./publish-copy.js').then(m => m.openPublishCopy()),
+              html: `${desktopIcon('copy', 14)} Textos`
+            }) : null,
             h('button', {
               type: 'button',
               class: 'btn ghost',
@@ -953,8 +1076,8 @@ export function openExport() {
               h('span', {}, 'Codecs'), h('span', {}, codecText),
               h('span', {}, 'Codificador usado'), h('span', {}, encoderUsed),
               h('span', {}, 'Tempo de render'), h('span', {}, renderTime),
-              h('span', {}, 'Resolução'), h('span', {}, `${w}×${hh}`),
-              h('span', {}, 'Taxa de quadros'), h('span', {}, `${fpsVal} fps`),
+              ...(jf.kind === 'audio' ? [] : [h('span', {}, 'Resolução'), h('span', {}, `${w}×${hh}`)]),
+              ...(jf.kind === 'video' || jf.kind === 'gif' ? [h('span', {}, 'Taxa de quadros'), h('span', {}, `${fpsVal} fps`)] : []),
               h('span', {}, 'Tamanho'), h('span', {}, bytesVal ? fmtBytes(bytesVal) : '—')
             )
           )

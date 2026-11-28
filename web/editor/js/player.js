@@ -23,6 +23,7 @@ let buses = null; // { voice, music, other, duck, duckEq, analyser, buf } — me
 let monitorVolume = 1;
 let monitorMuted = false;
 let clock = { wall: 0, at: 0 };
+let shuttleRate = 1; // J/K/L: 1 = normal; 2/4/8 acelera; negativo toca para trás
 let pickMode = null; // { type: 'color'|'region', cb, hint }
 let panX = 0, panY = 0;
 let colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
@@ -416,6 +417,9 @@ function syncMedia(t) {
 
   const clampRate = (v, a, b) => Math.max(a, Math.min(b, v));
   const bypass = audioBypassed();
+  // J/K/L: para trás a mídia é buscada quadro a quadro (sem som); para frente acelera junto (som até 2×)
+  const rolling = state.playing && shuttleRate > 0;
+  const shuttleGain = rolling && shuttleRate <= 2;
   for (const [id, n] of needed) {
     // vídeo estabilizado pronto: a imagem (e o som, se não houver áudio limpo) vem do derivado, que começa em `offset`
     const stab = n.clean ? null : stabSource(n.clip);
@@ -432,7 +436,7 @@ function syncMedia(t) {
       ?? (n.clip.speedRamp
         ? C.speedAt(n.clip, n.clip.duration ? n.lt / n.clip.duration : 0)
         : (n.clip.freeze && !n.clip.audio?.playDuringFreeze ? 0 : (Number(n.clip.speed) || 1)));
-    const rate = clampRate(spd || 1, 0.25, 4);
+    const rate = clampRate((spd || 1) * (rolling ? shuttleRate : 1), 0.25, 16);
     const allowAudio = (!n.clip.freeze || n.clip.audio?.playDuringFreeze)
       && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
       && spd >= 0.25 && spd <= 4;
@@ -447,7 +451,7 @@ function syncMedia(t) {
     );
     if (entry.srcGain) entry.srcGain.gain.value = denoisedReady ? 0 : 1;
     if (entry.denoisedGain) entry.denoisedGain.gain.value = denoisedReady ? 1 : 0;
-    setGain(entry, state.playing && allowAudio ? n.gain : 0, n.clip.audio?.pan);
+    setGain(entry, shuttleGain && allowAudio ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
       if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
@@ -455,7 +459,7 @@ function syncMedia(t) {
         fc.getContext('2d').drawImage(el, 0, 0, el.videoWidth, el.videoHeight);
         entry.freezeSnap = { inPoint: n.clip.inPoint, canvas: fc, width: el.videoWidth, height: el.videoHeight };
       }
-      if (!state.playing || n.preroll || !entry.freezeSnap) {
+      if (!rolling || n.preroll || !entry.freezeSnap) {
         if (!el.paused) el.pause();
         seek(entry, Math.max(0, Math.min(n.clip.inPoint, maxT) - off));
         syncAudioElement(entry.denoisedEl, false, Math.max(0, Math.min(n.clip.inPoint, maxT)), rate, n.clip.audio?.loop);
@@ -474,7 +478,7 @@ function syncMedia(t) {
           syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, audioDesired) + off, rate, n.clip.audio?.loop);
         }
       }
-    } else if (!state.playing || n.preroll || n.clip.freeze) {
+    } else if (!rolling || n.preroll || n.clip.freeze) {
       if (!el.paused) el.pause();
       seek(entry, desired);
       syncAudioElement(entry.denoisedEl, false, desired + off, rate, n.clip.audio?.loop);
@@ -521,10 +525,11 @@ function tick() {
   const tl = state.timeline;
   if (!tl || !canvas) return;
   if (state.playing) {
-    const t = clock.at + (performance.now() - clock.wall) / 1000;
-    if (t >= tl.duration) {
+    const t = clock.at + shuttleRate * (performance.now() - clock.wall) / 1000;
+    if (t >= tl.duration || t <= 0) {
       state.playing = false;
-      setPlayhead(tl.duration, { fromPlayer: true });
+      shuttleRate = 1;
+      setPlayhead(t <= 0 ? 0 : tl.duration, { fromPlayer: true });
       emit('playstate');
     } else {
       state.playhead = t;
@@ -575,19 +580,35 @@ export function setMonitorMute(muted) {
   }
   requestRender();
 }
-export function play() {
+export function play(rate = 1) {
   const tl = state.timeline;
   if (!tl || !tl.duration) return;
   ensureAudio();
   audioCtx?.resume?.();
-  if (state.playhead >= tl.duration - 0.02) state.playhead = 0;
+  rate = Number(rate) || 1;
+  if (rate > 0 && state.playhead >= tl.duration - 0.02) state.playhead = 0;
+  if (rate < 0 && state.playhead <= 0.02) return;
+  shuttleRate = rate;
   clock = { wall: performance.now(), at: state.playhead };
   state.playing = true;
   emit('playstate');
   requestRender();
 }
+/** Velocidade atual da reprodução (J/K/L): negativa toca para trás. */
+export const playRate = () => (state.playing ? shuttleRate : 0);
+/**
+ * J/L: toca para trás/frente; repetir na mesma direção dobra a velocidade (1×, 2×, 4×, 8×);
+ * a direção oposta volta a 1×. K pausa.
+ */
+export function shuttle(dir) {
+  const cur = playRate();
+  const next = Math.sign(cur) === dir ? dir * Math.min(8, Math.abs(cur) * 2) : dir;
+  if (state.playing) { clock = { wall: performance.now(), at: state.playhead }; shuttleRate = next; emit('playstate'); requestRender(); }
+  else play(next);
+}
 export function pause() {
   if (!state.playing) return;
+  shuttleRate = 1;
   state.playing = false;
   setPlayhead(snapFrame(state.playhead), { fromPlayer: true });
   emit('playstate');
@@ -1233,7 +1254,8 @@ export function mountPlayer(root) {
   emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { class: 'stage-empty-mark', html: icon('phanes', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
   stageEl = h('div', { class: 'stage' }, frameEl, emptyEl);
 
-  playBtn = h('button', { class: 'play-btn', title: 'Reproduzir / pausar (Espaço)', onclick: togglePlay, html: icon('play') });
+  playBtn = h('button', { class: 'play-btn', title: 'Reproduzir / pausar (Espaço) · J, K e L tocam para trás, pausam e aceleram', onclick: togglePlay, html: icon('play') });
+  const rateEl = h('span', { class: 'shuttle-rate', hidden: true, title: 'Velocidade (J/K/L)' });
   tcEl = h('div', { class: 'tc' });
   qualityStatus = h('span', { class: 'muted', title: 'Qualidade da prévia durante a edição e a reprodução' });
   const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
@@ -1257,7 +1279,7 @@ export function mountPlayer(root) {
   const transport = h('div', { class: 'transport' },
     tcEl, qualityStatus, h('div', { class: 'sp' }),
     h('button', { class: 'ib', title: 'Quadro anterior (←)', onclick: () => stepFrame(-1), html: icon('prev') }),
-    playBtn,
+    playBtn, rateEl,
     h('button', { class: 'ib', title: 'Próximo quadro (→)', onclick: () => stepFrame(1), html: icon('next') }),
     h('div', { class: 'sp' }),
     h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, zoomSel, quality,
@@ -1273,6 +1295,9 @@ export function mountPlayer(root) {
   on('playhead', d => { if (!d?.playing) { if (state.playing && !d?.fromPlayer) clock = { wall: performance.now(), at: state.playhead }; requestRender(); } });
   on('playstate', () => {
     playBtn.innerHTML = icon(state.playing ? 'pause' : 'play');
+    const r = playRate();
+    rateEl.hidden = !r || r === 1;
+    rateEl.textContent = r < 0 ? `◀ ${-r}×` : `${r}×`;
     playbackScale = 1;
     frameCost = 0;
     playbackSamples = 0;

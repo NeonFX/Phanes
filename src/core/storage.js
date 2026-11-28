@@ -1645,6 +1645,14 @@ class StorageManager {
     if (patch.editing && typeof patch.editing === 'object') project.editing = { ...project.editing, ...patch.editing };
     if (patch.metrics && typeof patch.metrics === 'object') project.metrics = { ...project.metrics, ...patch.metrics };
     if (Array.isArray(patch.clipIds)) project.clipIds = patch.clipIds;
+    if (patch.publishText && typeof patch.publishText === 'object') {
+      const t = patch.publishText;
+      project.publishText = {
+        ...(t.title !== undefined ? { title: String(t.title).slice(0, 100) } : {}),
+        ...(t.intro !== undefined ? { intro: String(t.intro).slice(0, 3000) } : {}),
+        ...(Array.isArray(t.tags) ? { tags: t.tags.map(x => String(x).trim()).filter(Boolean).slice(0, 30) } : {})
+      };
+    }
 
     project.demo = false;
     if (!patch._preserveUpdatedAt) {

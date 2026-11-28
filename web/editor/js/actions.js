@@ -105,8 +105,14 @@ export function ungroupSelected() {
   return commit({ type: 'ungroupClips', clipIds: ids }, 'Desagrupar');
 }
 
-export function addMarker() {
-  return commit({ type: 'addMarker', time: snapFrame(state.playhead), label: `Marcador ${state.timeline.markers.length + 1}` }, 'Marcador');
+/** M: marca a agulha; com um marcador já ali, abre o editor dele (M de novo = renomear, colorir, virar capítulo). */
+export async function addMarker() {
+  const markers = await import('./markers.js');
+  const here = markers.markerAtPlayhead();
+  if (here) return markers.openMarkerEditorFor(here.id);
+  // próximo número livre (apagar o 2 e marcar de novo não repete "Marcador 3")
+  const n = 1 + Math.max(0, ...state.timeline.markers.map(m => Number(/^Marcador (\d+)$/i.exec(m.label || '')?.[1]) || 0));
+  return commit({ type: 'addMarker', time: snapFrame(state.playhead), label: `Marcador ${n}` }, 'Marcador');
 }
 
 export function selectAll() { select(state.timeline.clips.map(c => c.id)); }
@@ -173,6 +179,7 @@ function pickTrack(media, start, dur) {
 
 /** Adiciona uma mídia à timeline. Sem trackId usa a faixa padrão do tipo, no playhead. */
 export async function addMedia(media, { trackId = null, start = null } = {}) {
+  holdMedia(media);
   const dur = defaultDuration(media);
   let at = start ?? snapFrame(state.playhead);
   let track = trackId ? trackById(trackId) : null;
@@ -198,6 +205,39 @@ export async function addMedia(media, { trackId = null, start = null } = {}) {
   const tl = await commit(ops, `Adicionar ${media.displayName || media.name}`);
   const added = tl?.clips.find(c => !before.has(c.id));
   if (added) select(added.id);
+  return added;
+}
+
+/** Mídia "na mão": a última escolhida na biblioteca; `,` insere e `.` sobrescreve com ela. */
+let mediaInHand = null;
+export const holdMedia = media => { mediaInHand = media?.name || null; };
+export const heldMedia = () => (mediaInHand ? mediaByName(mediaInHand) : null);
+
+/**
+ * Edição de três pontos simples: com trecho marcado (I/O) a mídia entra nele (e dura no máximo o trecho);
+ * sem trecho, entra no playhead. `insert` abre espaço e empurra o resto; `overwrite` substitui o que estiver ali.
+ */
+export async function placeMedia(media, mode = 'insert') {
+  media = media || heldMedia();
+  if (!media) return toast('Escolha uma mídia na biblioteca primeiro');
+  if (media.missingMedia || media.missing || media.status === 'missing') return toast('Arquivo ausente: relinke a mídia antes', true);
+  holdMedia(media);
+  const { currentRange } = await import('./agent-focus.js');
+  const range = currentRange();
+  const marks = range?.source === 'marks' ? range : null;
+  const at = snapFrame(marks ? marks.start : state.playhead);
+  let dur = defaultDuration(media);
+  if (marks) dur = media.kind === 'image' ? marks.end - marks.start : Math.min(dur, marks.end - marks.start);
+  const tracks = sortedTracks().filter(t => compatibleTrack(media, t));
+  const track = media.kind === 'audio'
+    ? tracks.find(t => t.role === 'music') || tracks[0]
+    : tracks.find(t => t.role === 'main') || tracks.find(t => t.type === 'video');
+  if (!track) return toast('Nenhuma faixa desbloqueada para essa mídia', true);
+  const before = new Set(state.timeline.clips.map(c => c.id));
+  const name = media.displayName || media.name;
+  const tl = await commit({ type: 'addClip', trackId: track.id, mediaName: media.name, label: name, start: at, duration: dur, edit: mode }, `${mode === 'overwrite' ? 'Sobrescrever' : 'Inserir'} ${name}`);
+  const added = tl?.clips.find(c => !before.has(c.id));
+  if (added) { select(added.id); setPlayhead(added.start + added.duration); }
   return added;
 }
 

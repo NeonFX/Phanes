@@ -65,8 +65,54 @@
       style: { fontFamily: 'Segoe UI', fontSize: 50, bold: true, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 5, shadowColor: '#000000', shadowBlur: 6, shadowOpacity: 0.5, maxWidth: 0.86 },
       pos: { x: 0, y: 0.36 },
       animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
+    },
+    // Estilos só de legenda (caption: true): ficam no gerador e no "Aplicar a todas", não na aba Texto.
+    // Os cinéticos acendem palavra a palavra quando a legenda tem tempos por palavra (legendas da fala têm).
+    'cap-karaoke': {
+      label: 'Karaokê', caption: true, text: 'Cada palavra acende',
+      style: { fontFamily: 'Segoe UI', fontSize: 54, bold: true, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 5, shadowColor: '#000000', shadowBlur: 8, shadowOpacity: 0.5, maxWidth: 0.84, kinetic: { mode: 'karaoke', activeColor: '#ffd23f', inactiveOpacity: 0.6 } },
+      pos: { x: 0, y: 0.34 },
+      animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
+    },
+    'cap-pop': {
+      label: 'Pop', caption: true, text: 'Palavra por palavra',
+      style: { fontFamily: 'Segoe UI', fontSize: 64, bold: true, uppercase: true, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 7, shadowColor: '#000000', shadowBlur: 10, shadowOpacity: 0.55, shadowY: 3, maxWidth: 0.8, lineHeight: 1.08, kinetic: { mode: 'pop', activeColor: '#7dff6b' } },
+      pos: { x: 0, y: 0.2 },
+      animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
+    },
+    'cap-box': {
+      label: 'Caixa clara', caption: true, text: 'Legenda em caixa',
+      style: { fontFamily: 'Segoe UI', fontSize: 48, bold: true, color: '#111114', align: 'center', bgColor: '#ffffff', bgOpacity: 0.96, bgPadding: 18, bgRadius: 10, strokeWidth: 0, maxWidth: 0.8, kinetic: { mode: 'highlight', activeColor: '#d6336c', activeScale: 0.03 } },
+      pos: { x: 0, y: 0.34 },
+      animation: { in: { type: 'fade', duration: 0.12 }, out: { type: 'fade', duration: 0.12 } }
+    },
+    'cap-reveal': {
+      label: 'Revelação', caption: true, text: 'Entra com calma',
+      style: { fontFamily: 'Georgia', fontSize: 50, bold: false, italic: true, color: '#f6f1e7', align: 'center', strokeWidth: 0, shadowColor: '#000000', shadowBlur: 18, shadowOpacity: 0.75, shadowY: 2, maxWidth: 0.82, kinetic: { mode: 'reveal' } },
+      pos: { x: 0, y: 0.35 },
+      animation: { in: { type: 'none', duration: 0 }, out: { type: 'fade', duration: 0.25 } }
+    },
+    'cap-heat': {
+      label: 'Calor', caption: true, text: 'A palavra dita brilha',
+      style: { fontFamily: 'Segoe UI', fontSize: 56, bold: true, color: '#ffffff', align: 'center', strokeColor: '#140a06', strokeWidth: 5, shadowColor: '#000000', shadowBlur: 8, shadowOpacity: 0.5, maxWidth: 0.84, kinetic: { mode: 'heat', activeColor: '#ff7a3d', cool: 0.5 } },
+      pos: { x: 0, y: 0.34 },
+      animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
+    },
+    'cap-news': {
+      label: 'Noticiário', caption: true, text: 'Faixa de notícia',
+      style: { fontFamily: 'Segoe UI', fontSize: 42, bold: true, uppercase: true, letterSpacing: 1, color: '#ffffff', align: 'left', bgColor: '#0e1116', bgOpacity: 0.9, bgPadding: 16, bgRadius: 2, accentBar: true, accentColor: '#ffcc00', strokeWidth: 0, maxWidth: 0.86 },
+      pos: { x: 0, y: 0.36 },
+      animation: { in: { type: 'slide-right', duration: 0.25 }, out: { type: 'fade', duration: 0.15 } }
+    },
+    'cap-outline': {
+      label: 'Contorno grosso', caption: true, text: 'Impacto total',
+      style: { fontFamily: 'Impact', fontSize: 72, bold: false, uppercase: true, letterSpacing: 1, color: '#ffe14d', align: 'center', strokeColor: '#000000', strokeWidth: 9, shadowColor: '#000000', shadowBlur: 0, shadowOpacity: 0.8, shadowY: 5, maxWidth: 0.8, lineHeight: 1.04 },
+      pos: { x: 0, y: 0.22 },
+      animation: { in: { type: 'scale', duration: 0.18 }, out: { type: 'none', duration: 0 } }
     }
   };
+  /** Estilos que servem para legenda: os três clássicos e os só de legenda. */
+  const CAPTION_PRESETS = ['caption', 'highlight', 'minimal', ...Object.keys(TEXT_PRESETS).filter(k => TEXT_PRESETS[k].caption)];
 
   // Componentes gráficos nativos (src/core/graphics.js): require no Node, global CSGraphics no navegador.
   let graphicsLib = null;
@@ -1788,7 +1834,7 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS,
+    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,

@@ -113,6 +113,14 @@ function openHistory() {
     }
   });
 }
+/** Pacote de publicação copiável; a miniatura abre a exportação já em PNG e os capítulos, a lista de marcadores. */
+async function openPublish() {
+  const { openPublishCopy } = await import('./publish-copy.js');
+  return openPublishCopy({
+    onThumbnail: () => openExport({ format: 'png' }),
+    onMarkers: () => import('./markers.js').then(mk => mk.openMarkerList(document.querySelector('.ib[title="Marcadores e capítulos"]')))
+  });
+}
 function openPackage() {
   return openExportPackageModal({ ...(state.project || {}), id: state.projectId, title: els.title?.value?.trim() || state.project?.title || state.projectId });
 }
@@ -121,7 +129,7 @@ function openPackage() {
 function reactTopbar() {
   const host = islandHost('topbar', {
     onBack: backToProjects, onRename: renameProject,
-    onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport,
+    onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport, onPublish: openPublish,
     onVerticalCuts: () => openVerticalCutsDialog({ projectId: state.projectId })
   });
   host.style.display = 'block';

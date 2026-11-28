@@ -13,6 +13,7 @@ const {
 const { timelineEngine } = require('./timeline-engine');
 
 const SNAPSHOT_MIRROR_DIR = path.join(BACKUPS_DIR, 'snapshots');
+const AUTO_VERSION_GAP_MS = 10 * 60 * 1000;
 
 function readJsonSafe(filePath, fallback = null) {
   try {
@@ -27,6 +28,28 @@ class BackupRecoveryService {
   constructor(deps = {}) {
     this.storage = deps.storage || storage;
     this.timelineEngine = deps.timelineEngine || timelineEngine;
+    this._lastAuto = new Map();
+  }
+
+  /**
+   * Versão automática depois de editar: no máximo uma a cada `gapMs` por projeto e só se a timeline mudou
+   * desde a última. A poda já guarda as 30 automáticas mais novas sem tocar nas manuais.
+   */
+  autoVersion(projectId, { gapMs = AUTO_VERSION_GAP_MS, now = Date.now() } = {}) {
+    const id = safeId(projectId);
+    if (!id || !this.storage.getProject(id)) return null;
+    let last = this._lastAuto.get(id);
+    if (!last) {
+      const head = this._readAllSnapshotHeaders(id).find(s => s.kind === 'auto');
+      last = { at: head ? Date.parse(head.createdAt) || 0 : 0, revision: head?.stats?.revision || null };
+      this._lastAuto.set(id, last);
+    }
+    if (now - last.at < gapMs) return null;
+    const timeline = this.timelineEngine.getTimeline(id);
+    if (!timeline?.clips?.length || timeline.revision === last.revision) return null;
+    const res = this.createSnapshot(id, { kind: 'auto', label: 'Versão automática', createdBy: 'Phanes' });
+    this._lastAuto.set(id, { at: now, revision: res.stats.revision });
+    return res;
   }
 
   _mirrorPath(projectId, snapshotId) {
@@ -544,5 +567,6 @@ const backupRecoveryService = new BackupRecoveryService();
 module.exports = {
   backupRecoveryService,
   BackupRecoveryService,
+  AUTO_VERSION_GAP_MS,
   SNAPSHOT_MIRROR_DIR
 };
