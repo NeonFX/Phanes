@@ -32,6 +32,11 @@ async function executeAutonomyTool(name, args, context = {}) {
     case 'user-decision': return ap.userDecision(pid, args, actor);
     case 'metrics': return ap.metrics(pid, args);
     case 'report': return ap.report(pid, args);
+    case 'contract': return ap.contract(pid, args, actor);
+    case 'fidelity': return ap.fidelity(pid, args);
+    case 'refine': return ap.refine(pid, args, actor);
+    case 'refinements': return ap.refinements(pid, args);
+    case 'blind-pair': return ap.blindPair(pid, args, actor);
   }
   fail('INVALID_ACTION', 'Operação desconhecida');
 }

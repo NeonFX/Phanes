@@ -928,7 +928,7 @@ async function main() {
     const mcpClient = new Client({ name: 'desktop-qa-verifier', version: '1.0.0' }, { capabilities: {} });
     await mcpClient.connect(mcpTransport);
     const toolsRes = await mcpClient.listTools();
-    { const expected = require('../src/mcp/schemas').TOOL_DEFINITIONS.length; record(`MCP stdio tools/list returns all ${expected} tools`, toolsRes.tools.length === expected, `count=${toolsRes.tools.length}`); }
+    { const expected = require('../src/mcp/surface').PUBLIC_TOOL_DEFINITIONS.length; record(`MCP stdio tools/list returns all ${expected} public tools`, toolsRes.tools.length === expected, `count=${toolsRes.tools.length}`); }
 
     const mcpCreateRes = await mcpClient.callTool({
       name: 'project_create',

@@ -98,6 +98,24 @@
         "server.js"
       ],
       "port": 4197
+    },
+    {
+      "name": "phanes-excellence-tutorial-capture",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/excellence/material/tutorial/server/qa.env",
+        "server.js"
+      ],
+      "port": 4211
+    },
+    {
+      "name": "phanes-motion-studio-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/motion-studio/ui/qa.env",
+        "server.js"
+      ],
+      "port": 4212
     }
   ]
 }

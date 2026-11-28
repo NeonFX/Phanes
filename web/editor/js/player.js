@@ -7,6 +7,7 @@ import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDucki
 import { cleanSource, audioBypassed } from './clean-audio.js';
 import { lutFrame, setLutReadyHandler } from './lut-gl.js';
 import { stabSource } from './stabilize.js';
+import * as MS from './motion-studio.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 const pool = new Map(); // clipId -> { el, mediaName, node, srcGain, fxInput, denoisedEl, denoisedNode, denoisedGain, gain, pan, lastUsed, freezeSnap }
@@ -671,6 +672,8 @@ function hitTest(pt) {
     if (b.isAdjustment && !state.selection.has(b.clipId)) continue;
     const track = trackById(b.trackId);
     if (track?.locked) continue;
+    const mclip = b.isGraphic ? clipById(b.clipId) : null;
+    if (mclip && MS.isMotion(mclip)) { const id = MS.pickNode(mclip, b, pt); if (id) return { ...b, motionNode: id }; continue; }
     const a = (-b.rotation * Math.PI) / 180;
     const dx = pt.x - b.cx;
     const dy = pt.y - b.cy;
@@ -686,6 +689,7 @@ let guideV = null;
 let guideH = null;
 let polySvg = null;
 let trackSvg = null;
+let motionSvg = null;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function svgEl(tag, attrs = {}, children = []) {
@@ -865,7 +869,8 @@ function drawOverlay() {
   const inv = 1 / Math.max(0.05, s);
   drawTrackingOverlay(clip, W, H, inv);
   drawPolygonOverlay(clip, box, W, H, inv);
-  if (!box || state.playing || pickMode) { selBox.style.display = 'none'; return; }
+  const nodeShown = box && !pickMode && MS.isMotion(clip) ? MS.drawNodeOverlay(motionSvg, clip, box, s) : MS.drawNodeOverlay(motionSvg, null, null, s);
+  if (!box || state.playing || pickMode || nodeShown || MS.isMotion(clip)) { selBox.style.display = 'none'; return; }
   selBox.style.display = 'block';
   selBox.style.width = `${box.w * s}px`;
   selBox.style.height = `${box.h * s}px`;
@@ -997,6 +1002,12 @@ function bindOverlay() {
         return;
       }
     }
+    // alças do nó selecionado da cena motion (escala/giro em volta do pivô do nó)
+    const nodeHandle = ev.target.closest('.mn-hd, .mn-rot');
+    if (nodeHandle && clip && box && MS.activeNode(clip) && !trackById(clip.trackId)?.locked) {
+      const d = MS.beginNodeDrag(clip, box, MS.activeNode(clip), pt, nodeHandle.classList.contains('mn-rot') ? 'rotate' : 'scale');
+      if (d) { overlay.setPointerCapture(ev.pointerId); state.busy = true; drag = d; return; }
+    }
     const handle = ev.target.closest('.hd, .rot');
     let mode = 'move';
     if (handle && box) mode = handle.classList.contains('rot') ? 'rotate' : 'scale';
@@ -1006,6 +1017,13 @@ function bindOverlay() {
       if (!state.selection.has(hit.clipId) || state.selection.size > 1) select(hit.clipId);
       clip = clipById(hit.clipId);
       box = hit;
+      if (hit.motionNode) {
+        MS.selectNode(clip.id, hit.motionNode);
+        if (trackById(clip.trackId)?.locked) return;
+        const d = MS.beginNodeDrag(clip, box, hit.motionNode, pt, 'move');
+        if (d) { overlay.setPointerCapture(ev.pointerId); state.busy = true; drag = d; }
+        return;
+      }
     }
     if (!clip || trackById(clip.trackId)?.locked) return;
     overlay.setPointerCapture(ev.pointerId);
@@ -1031,6 +1049,7 @@ function bindOverlay() {
       return;
     }
     if (!drag) return;
+    if (drag.kind === 'node') { MS.moveNodeDrag(drag, pt, ev); return; }
     const { clip } = drag;
     const dx = pt.x - drag.start.x;
     const dy = pt.y - drag.start.y;
@@ -1085,6 +1104,7 @@ function bindOverlay() {
     state.busy = false;
     const d = drag;
     drag = null;
+    if (d.kind === 'node') { MS.endNodeDrag(d); requestRender(); return; }
     if (d.mode === 'poly-pt') {
       if (d.moved || d.added) {
         sendRaw([{ type: 'setMask', clipId: d.clip.id, mask: d.clip.mask }], 'Editar vértice de máscara');
@@ -1114,6 +1134,14 @@ function bindOverlay() {
       }
     }
     const hit = hitTest(toProject(ev));
+    if (hit && hit.motionNode) {
+      // clique duplo desce na hierarquia (grupo → filho); num texto, abre o campo de texto do nó
+      const mclip = clipById(hit.clipId);
+      const id = MS.pickNode(mclip, hit, toProject(ev), { deeper: true }) || hit.motionNode;
+      MS.selectNode(mclip.id, id);
+      if (MS.nodeById(mclip, id)?.type === 'text') setTimeout(() => { const ta = document.getElementById('mn-text'); if (ta) { ta.focus(); ta.select(); } }, 60);
+      return;
+    }
     if (hit && hit.isText) emit('focus-text', { clipId: hit.clipId });
   });
 }
@@ -1197,7 +1225,8 @@ export function mountPlayer(root) {
   guideH = h('div', { class: 'guide h', style: { display: 'none' } });
   trackSvg = svgEl('svg', { class: 'track-overlay', preserveAspectRatio: 'none' });
   polySvg = svgEl('svg', { class: 'poly-overlay', preserveAspectRatio: 'none' });
-  overlay = h('div', { class: 'overlay' }, guideV, guideH, trackSvg, selBox, polySvg);
+  motionSvg = svgEl('svg', { class: 'motion-overlay' });
+  overlay = h('div', { class: 'overlay' }, guideV, guideH, trackSvg, selBox, polySvg, motionSvg);
   frameEl = h('div', { class: 'frame' }, canvas, overlay);
   emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { class: 'stage-empty-mark', html: icon('phanes', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
   stageEl = h('div', { class: 'stage' }, frameEl, emptyEl);

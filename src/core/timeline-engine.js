@@ -959,8 +959,10 @@ class TimelineEngine {
     const appliedSummaries = [];
     bindCaptions(working);
     // Base para a verificação de trechos protegidos (depois do vínculo de legendas, para comparar igual com igual)
-    const protectionBaseline = (working.protectedRanges || []).length ? JSON.parse(JSON.stringify(working)) : null;
     const actor = require('./agent-context').current();
+    // (também o escopo de um pedido de ajuste local aberto, que trava o agente fora do trecho)
+    if (!working.projectId) working.projectId = projectId;
+    const protectionBaseline = require('./range-protection').needsEnforcement(working, actor) ? JSON.parse(JSON.stringify(working)) : null;
 
     for (let i = 0; i < operations.length; i++) {
       try {
@@ -1211,8 +1213,8 @@ class TimelineEngine {
    */
   _guardRestore(current, restored) {
     const protection = require('./range-protection'), actor = require('./agent-context').current();
-    if (!actor?.agent || !(current.protectedRanges || []).length) return;
-    restored.protectedRanges = JSON.parse(JSON.stringify(current.protectedRanges));
+    if (!actor?.agent || !protection.needsEnforcement(current, actor)) return;
+    restored.protectedRanges = JSON.parse(JSON.stringify(current.protectedRanges || []));
     protection.enforce(current, restored, actor);
   }
 

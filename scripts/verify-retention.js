@@ -263,8 +263,8 @@ ok('MCP: tool retention exposta, ações de edição protegidas, guia e catálog
   await assert.rejects(() => executeDepthTool('retention', { action: 'audit' }), /projectId/);
   await assert.rejects(() => executeDepthTool('retention', { action: 'script-check' }), /text/);
   const guide = req('src/mcp/guide.js');
-  assert.match(guide.SERVER_INSTRUCTIONS, /retention action=audit/);
-  assert.match(guide.SERVER_INSTRUCTIONS, /autoria livre/i);
+  assert.match(guide.SERVER_INSTRUCTIONS, /retention audit/);
+  assert.match(guide.TIER_S_GUIDE, /Cenas prontas são o piso/);
   assert.match(guide.TIER_S_GUIDE, /roadmap/);
   assert.match(guide.TIER_S_GUIDE, /captionLine/);
   assert.ok(guide.SERVER_INSTRUCTIONS.length < 6000, 'instruções continuam curtas');
@@ -321,8 +321,8 @@ ok('look: ação exposta no MCP e guia orienta a iterar olhando', () => {
   for (const p of ['times', 'at', 'span', 'count']) assert.ok(comp.inputSchema.properties[p], p);
   assert.ok(/visual-asset/.test(CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_catalog').description));
   const g = req('src/mcp/guide.js');
-  assert.ok(g.SERVER_INSTRUCTIONS.includes('action=look') && g.SERVER_INSTRUCTIONS.includes('visual-asset') && g.SERVER_INSTRUCTIONS.length < 4500);
-  assert.ok(g.TIER_S_GUIDE.includes('loadModel') && g.TIER_S_GUIDE.includes('action=look'));
+  assert.ok(g.SERVER_INSTRUCTIONS.includes('action=look') && g.SERVER_INSTRUCTIONS.length < 4500);
+  assert.ok(g.TIER_S_GUIDE.includes('loadModel') && g.TIER_S_GUIDE.includes('action=look') && g.TIER_S_GUIDE.includes('visual-asset'));
   assert.equal(typeof req('src/core/creative-engine.js').creativeEngine.look, 'function');
 });
 
@@ -387,7 +387,7 @@ ok('kit 4: néon, traço à mão, ramos, roda, painel em perspectiva e foco — 
   for (const t of found) { assert.ok(t.example && t.what && t.when && t.limits, t.id); for (const c of t.combines) assert.ok(all.has(c), `${t.id} combina com técnica inexistente: ${c}`); }
   assert.ok(techniques({ query: 'néon' }).techniques.some(t => t.id === 'look.neon'));
   const g = req('src/mcp/guide.js');
-  assert.ok(g.TIER_S_GUIDE.includes('plane3d') && g.TIER_S_GUIDE.includes('effect=keyword') && g.SERVER_INSTRUCTIONS.includes('Kit 4'));
+  assert.ok(g.TIER_S_GUIDE.includes('plane3d') && g.TIER_S_GUIDE.includes('effect=keyword'));
   const html = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/kit4-showcase.html'), 'utf8');
   for (const f of ['plane3d', 'tiltQuad', 'focusBand', 'scribble', 'branchPoints', 'wheel', 'neon', 'typed']) assert.ok(html.includes(f), f);
 });

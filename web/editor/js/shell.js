@@ -741,7 +741,7 @@ export function openOnboardingWizard() {
   };
   const banner = h('div', { class: 'ob-banner' }, h('span', { class: 'ob-banner-mark', html: icon('phanes', 24) }),
     h('div', {}, h('span', { lang: 'grc' }, 'ΦΑΝΗΣ · Protogonos'), h('b', {}, 'Bem-vindo ao Phanes'), h('i', {}, 'O que traz à luz.')));
-  const modal = openModal({ title: 'Primeiros passos', width: 'min(560px, 94vw)', body: h('div', { class: 'stack' }, banner, dots, content), footer,
+  const modal = openModal({ title: 'Primeiros passos', width: 'min(600px, 94vw)', body: h('div', { class: 'stack' }, banner, dots, content), footer,
     onClose: () => { closed = true; if (overlay === modal) overlay = null; if (!finishing) saveDesktopSettings({ onboardingCompleted: true }).catch(() => {}); } });
   modal.modal.classList.add('ob-modal');
   overlay = modal;
@@ -764,7 +764,21 @@ export function openOnboardingWizard() {
       return { el: host, load: async () => { draw(); try { await refreshDesktopDependencies(); } catch {} if (!closed) draw(); } };
     }],
     ['Transcrição', () => { const v = modelsView({ compact: true }); v.el.classList.add('in-modal'); return v; }],
-    ['Agente', () => { const v = agentView({ compact: true }); v.el.classList.add('in-modal'); return v; }]
+    ['Agente', () => { const v = agentView({ compact: true }); v.el.classList.add('in-modal'); return v; }],
+    // o "e agora?" depois de conectar: a jornada do primeiro vídeo e um pedido de exemplo para o agente
+    ['Vídeo', () => {
+      const ask = 'Abra o projeto e transforme estas gravações num vídeo de uns 40 s para quem nunca viu o assunto. Sem efeitos sonoros.';
+      const el = h('div', { class: 'stack' },
+        h('div', { class: 'ob-hero' }, h('span', { class: 'ob-mark' }, iconEl('film', 22)), h('b', {}, 'Seu primeiro vídeo'),
+          h('span', {}, 'Crie um projeto, importe o material e peça ao agente com suas palavras.')),
+        h('ol', { class: 'ob-journey' },
+          [['Conceber', 'entende o material e planeja'], ['Produzir', 'monta, revisa o que vê e ouve, entrega'], ['Refinar', '“essa parte está lenta”: antes/depois, aceitar ou desfazer']]
+            .map(([b, t], i) => h('li', {}, h('i', {}, ['I', 'II', 'III'][i]), h('b', {}, b), h('span', {}, t)))),
+        h('div', { class: 'ob-ask' }, h('span', { class: 'grow' }, `“${ask}”`),
+          btn('Copiar', async () => { try { await navigator.clipboard.writeText(ask); toast('Pedido copiado'); } catch (err) { fail(err); } }, { cls: 'sm' })),
+        h('p', { class: 'ob-note' }, 'Acompanhe e refine no projeto, em Agente → Produção.'));
+      return { el };
+    }]
   ];
   const renderFooter = () => put(footer, 
     btn('Pular', finish, { cls: 'ghost', disabled: finishing }), h('span', { class: 'sp' }),

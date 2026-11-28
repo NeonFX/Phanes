@@ -48,7 +48,17 @@ async function main() {
     console.log('PREPARED', dst);
     return;
   }
-  if (command !== 'run' || !file) throw new Error('uso: prepare | run <steps/arquivo.json>');
+  if (command === 'tools') {
+    // o que qualquer cliente MCP vê: instruções do servidor e a lista de ferramentas (filtro opcional por nome)
+    client = new Client({ name: 'autodirector-proof', version: '1' });
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'src/mcp/stdio.js')], cwd: ROOT, env, stderr: 'pipe' }));
+    const { tools } = await client.listTools();
+    if (!file) console.log(client.getInstructions?.() || '', '\n\n' + tools.map(t => `${t.name} — ${String(t.description || '').split('\n')[0].slice(0, 140)}`).join('\n'));
+    else for (const t of tools.filter(t => t.name === file || t.name.startsWith(file))) console.log(JSON.stringify(t, null, 1));
+    await client.close();
+    return;
+  }
+  if (command !== 'run' || !file) throw new Error('uso: prepare | tools [nome] | run <steps/arquivo.json>');
   const stepFile = path.resolve(OUT, file), step = JSON.parse(fs.readFileSync(stepFile, 'utf8'));
   const prefix = path.basename(stepFile, '.json');
   client = new Client({ name: 'autodirector-proof', version: '1' });

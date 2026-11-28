@@ -898,7 +898,7 @@ function bindDrop() {
     // Itens do catálogo (sons, componentes) declaram as faixas que aceitam e se inserem pela mesma operação dos botões.
     const ok = tr && (dragItem.kind === 'media' ? A.compatibleTrack(dragItem.media, tr) : dragItem.accepts ? dragItem.accepts(tr) && !tr.locked : tr.type !== 'audio' && !tr.locked);
     if (!ok) { ghost?.remove(); ghost = null; return; }
-    if (!ghost) ghost = h('div', { class: 'ghost' });
+    if (!ghost) ghost = h('div', { class: 'tl-ghost' });
     if (ghost.parentElement !== lane) lane.append(ghost);
     ghost.style.left = `${px(start)}px`;
     ghost.style.width = `${px(dur)}px`;

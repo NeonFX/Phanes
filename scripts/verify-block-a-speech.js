@@ -173,8 +173,9 @@ async function runPhase1Mcp({ a1VideoMp4 }) {
   try {
     const listed = await client.listTools();
     const toolNames = new Set((listed.tools || []).map(t => t.name));
-    check('MCP listTools anuncia speech_edit, audio_balance, audio_configure_ducking',
-      toolNames.has('speech_edit') && toolNames.has('audio_balance') && toolNames.has('audio_configure_ducking'));
+    const audioActions = (listed.tools || []).find(t => t.name === 'audio')?.inputSchema?.properties?.action?.enum || [];
+    check('MCP listTools anuncia speech_edit e audio (balance, ducking)',
+      toolNames.has('speech_edit') && audioActions.includes('balance') && audioActions.includes('ducking'));
 
     const created = await call('project_create', { title: 'QA Block A1 MCP', resolution: '720p', format: '16:9', fps: 30 });
     const pid = created.data.project?.id || created.data.id || created.data.projectId;

@@ -231,7 +231,7 @@ const framingDiffers = (a, b, W, H) => Math.abs(a.scale - b.scale) / Math.max(0.
 function mainTrackId(timeline) { return (timeline.tracks || []).find(t => t.type === 'video' && t.role === 'main')?.id || 'v1'; }
 function baseClipsOf(timeline) {
   const main = mainTrackId(timeline);
-  return (timeline.clips || []).filter(c => c.trackId === main && !c.disabled && c.type !== 'graphic' && c.type !== 'composition' && !c.compositionId && c.duration > 0).sort((a, b) => a.start - b.start);
+  return (timeline.clips || []).filter(c => c.trackId === main && !c.disabled && c.type !== 'graphic' && c.type !== 'motion' && c.type !== 'composition' && !c.compositionId && c.duration > 0).sort((a, b) => a.start - b.start);
 }
 function unionWindows(list) {
   const out = [];
@@ -246,7 +246,7 @@ function insertWindowsOf(timeline) {
     const tr = tracks.get(c.trackId);
     if (tr && (tr.type === 'audio' || tr.type === 'caption' || tr.hidden)) return false;
     if (c.type === 'audio' || c.type === 'caption') return false;
-    if (c.compositionId || c.type === 'composition' || c.type === 'graphic' || c.fx) return true;
+    if (c.compositionId || c.type === 'composition' || (c.type === 'graphic' || c.type === 'motion') || c.fx) return true;
     return tr?.type === 'video' && c.trackId !== main && Boolean(c.mediaName); // B-roll
   }).map(c => [c.start, c.start + c.duration]);
   return unionWindows(w);
@@ -454,7 +454,7 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
     const S = T.scenes;
     const bounds = new Set([0, total]);
     const tracks = new Map((timeline.tracks || []).map(t => [t.id, t]));
-    for (const c of timeline.clips || []) { if (c.disabled || !(c.compositionId || c.type === 'composition' || c.type === 'graphic')) continue; if (tracks.get(c.trackId)?.type === 'audio') continue; bounds.add(r2(c.start)); bounds.add(r2(Math.min(total, c.start + c.duration))); }
+    for (const c of timeline.clips || []) { if (c.disabled || !(c.compositionId || c.type === 'composition' || (c.type === 'graphic' || c.type === 'motion'))) continue; if (tracks.get(c.trackId)?.type === 'audio') continue; bounds.add(r2(c.start)); bounds.add(r2(Math.min(total, c.start + c.duration))); }
     for (const e of model.raw) if (e.type === 'beat' && e.kind === 'swap') bounds.add(r2(e.t));
     const pts = [...bounds].filter(t => t >= 0 && t <= total).sort((a, b) => a - b);
     const durs = []; for (let i = 1; i < pts.length; i++) if (pts[i] - pts[i - 1] > 0.3) durs.push(r2(pts[i] - pts[i - 1]));

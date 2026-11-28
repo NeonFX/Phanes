@@ -53,7 +53,9 @@ const { trackingService } = require('./src/core/tracking-service');
 const { getStudioCapabilities } = require('./src/mcp/capabilities');
 const { handleMcpHttpRequest, httpTransports } = require('./src/mcp/http');
 const { listActiveMcpSessions, validateHttpOriginAndHost } = require('./src/mcp/security');
-const { TOOL_DEFINITIONS, executeMcpTool } = require('./src/mcp/tools');
+const { executeMcpTool } = require('./src/mcp/tools');
+// o que os agentes enxergam (painel MCP, autoteste): a superfície pública organizada por área
+const { PUBLIC_TOOL_DEFINITIONS: TOOL_DEFINITIONS } = require('./src/mcp/surface');
 const { RESOURCE_TEMPLATES, listConcreteResources } = require('./src/mcp/resources');
 const { PROMPT_DEFINITIONS } = require('./src/mcp/prompts');
 
@@ -524,7 +526,7 @@ function serveProjectEvents(req, res, projectId) {
   const write = (event, data, id) => { try { res.write(`${id ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch {} };
   res.write('retry: 2000\n\n');
   write('hello', { bootId: changeFeed.bootId, seq: changeFeed.currentSeq(), projectId, ...timelineRevisionOf(projectId) });
-  const unsubscribe = changeFeed.subscribe(projectId, evt => write(evt.kind, evt, evt.seq));
+  const unsubscribe = changeFeed.subscribe(projectId, evt => write(evt.channel || evt.kind, evt, evt.seq));
   ensureJobsWatch();
   const beat = setInterval(() => write('heartbeat', { bootId: changeFeed.bootId, seq: changeFeed.currentSeq(), ...timelineRevisionOf(projectId) }), 15000);
   const close = () => { clearInterval(beat); unsubscribe(); };
@@ -1301,7 +1303,7 @@ function createHttpServer(options = {}) {
       if (pathname === '/core/compositor.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
       }
-      if (pathname === '/core/motion.js' || pathname === '/core/color-lut.js') {
+      if (pathname === '/core/motion.js' || pathname === '/core/color-lut.js' || pathname === '/core/motion-graph.js' || pathname === '/core/motion-render.js' || pathname === '/core/motion-components.js') {
         const base = path.basename(pathname);
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', base), base);
       }
@@ -2792,7 +2794,10 @@ function createHttpServer(options = {}) {
         if (!/^[\w-]+$/.test(projectId) || !storage.getProject(projectId)) return sendError(res, 404, 'Projeto não encontrado');
         const { autonomousProduction } = require('./src/core/autonomous-production');
         let file = null;
-        try { file = autonomousProduction.sampleFile(projectId, url.searchParams.get('run') || undefined, url.searchParams.get('sample') || ''); } catch { file = null; }
+        // ?obs=<id>: render real de um trecho observado (antes/depois de um pedido de ajuste), dentro do projeto
+        const obsId = url.searchParams.get('obs');
+        if (obsId) { try { file = require('./src/core/perceptual-review').perceptualReview.get(projectId, obsId).video; if (file && !fs.existsSync(file)) file = null; } catch { file = null; } }
+        else try { file = autonomousProduction.sampleFile(projectId, url.searchParams.get('run') || undefined, url.searchParams.get('sample') || ''); } catch { file = null; }
         if (!file) return sendError(res, 404, 'Amostra não encontrada');
         return await streamFileWithRange(req, res, file, path.basename(file));
       }
