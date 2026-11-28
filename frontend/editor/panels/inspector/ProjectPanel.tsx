@@ -7,6 +7,7 @@ import { requestRender } from 'legacy:player';
 import { NumRow, Row, Seg, SelectRow, ToggleRow, Note } from './controls';
 import { send } from './edit';
 import { LegacySlot } from './LegacySlot';
+import { BrandSection } from './BrandSection';
 import '../studio-sound.css';
 
 declare global { interface Window { CSTimebase: { PRESETS: string[]; value(v: string): number; ffmpeg(v: unknown): string } } }
@@ -53,6 +54,7 @@ export function ProjectPanel({ revision }: { revision: string }) {
         {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, TB.value(v).toFixed(v.endsWith('/1001') ? 3 : 0)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
         <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes · {tl.revision.replace('revision-', 'rev. ')}</div>
       </Section>
+      <BrandSection revision={revision} />
       <LegacySlot name="direction" clip={null} version={revision} />
       <Section id="insp-mix" title="Mixagem das faixas">
         {audioTracks.map(t => (

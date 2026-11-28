@@ -1,12 +1,13 @@
 // Barra superior do editor (React). As ações que abrem fluxos legados (histórico, pacote, exportação,
 // atalhos) chegam como props a partir de main.js — contrato explícito, sem acessar DOM legado.
 import { useEffect, useState } from 'react';
-import { state, sync, subscribe, undo, redo, canUndo, canRedo, openDesktopSettings } from 'legacy:store';
+import { state, sync, subscribe, openDesktopSettings } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
 import { Button, IconButton, StatusDot, Tooltip } from '../ds/components';
 import { Icon } from '../ds/Icon';
 import { ActivityCenter } from './ActivityCenter';
-import { RecipesButton } from './RecipesDialog';
+import { RecipesDialog } from './RecipesDialog';
+import { Popover } from '../ds/overlays';
 import { AdvancedCreationButton } from './AdvancedCreation';
 
 export interface TopbarProps {
@@ -45,14 +46,26 @@ export function Topbar(props: TopbarProps) {
   const title = useEditorState(['project', 'timeline'], s => s.project?.title || '');
   const projectId = useEditorState(['project'], s => s.projectId);
   const save = useEditorState(['save'], s => s.saveState);
-  const hist = useEditorState(['timeline'], () => ({ undo: canUndo(), redo: canRedo() }));
   const fmt = useEditorState(['timeline'], s => s.timeline ? `${s.timeline.settings.aspectRatio} · ${s.timeline.settings.fps} fps` : '');
   // cortes verticais saem de um vídeo deitado com duração para isso
   const canCut = useEditorState(['timeline'], s => Boolean(s.timeline && s.timeline.settings.width > s.timeline.settings.height && (s.timeline.duration || 0) >= 30));
   const [draft, setDraft] = useState(title);
   const syncStatus = useSyncStatus();
   const layout = useLayout();
-  const si = SYNC_INFO[syncStatus] || SYNC_INFO.offline;
+  // enquanto o projeto da rota carrega, o canal ainda não abriu: "Conectando…", não "Offline"
+  const si = syncStatus === 'offline' && location.hash.startsWith('#/project/') ? SYNC_INFO.connecting : SYNC_INFO[syncStatus] || SYNC_INFO.offline;
+  // "Ao vivo" é o normal: o canal só aparece quando pede atenção (conectando, reconectando)
+  const showSync = syncStatus !== 'live';
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  // o que se usa de vez em quando fica num menu com nome, não numa fila de ícones sem rótulo
+  const more: Array<[string, string, () => void, string?]> = [
+    ['history', 'Histórico de versões', props.onHistory],
+    ['package', 'Pacote portátil (.zip)', props.onPackage],
+    ['checklist', 'Receitas', () => setRecipesOpen(true)],
+    ['keyboard', 'Atalhos de teclado', props.onShortcuts],
+    ['settings', 'Configurações', () => openDesktopSettings('system')]
+  ];
   useEffect(() => setDraft(title), [title, projectId]);
 
   const commitTitle = async (raw: string) => {
@@ -77,29 +90,29 @@ export function Topbar(props: TopbarProps) {
           <StatusDot tone={SAVE_TONE[save]} pulse={save === 'saving'} />{SAVE_LABEL[save]}
         </span>
       </Tooltip>
-      <Tooltip content={si.tip}>
+      {showSync && <Tooltip content={si.tip}>
         <span className={`cs-topbar__sync is-${syncStatus}`} role="status" aria-live="polite" aria-label={`Sincronização: ${si.label}`}>
           <StatusDot tone={si.tone} pulse={syncStatus === 'degraded'} />{si.label}
         </span>
-      </Tooltip>
+      </Tooltip>}
       <span className="cs-topbar__spacer" />
       <div className="cs-topbar__group" role="group" aria-label="Painéis">
         <IconButton icon="sidebar-left" label={layout.library ? 'Mostrar biblioteca' : 'Ocultar biblioteca'} active={!layout.library} onClick={() => window.csLayout?.toggle('library')} />
         <IconButton icon="sidebar-right" label={layout.inspector ? 'Mostrar inspetor' : 'Ocultar inspetor'} active={!layout.inspector} onClick={() => window.csLayout?.toggle('inspector')} />
       </div>
       <span className="cs-topbar__divider" />
-      <div className="cs-topbar__group" role="group" aria-label="Histórico">
-        <IconButton icon="undo" label="Desfazer" tooltip="Desfazer (Ctrl+Z)" disabled={!hist.undo} onClick={() => undo()} />
-        <IconButton icon="redo" label="Refazer" tooltip="Refazer (Ctrl+Shift+Z)" disabled={!hist.redo} onClick={() => redo()} />
-      </div>
-      <span className="cs-topbar__divider" />
       <ActivityCenter />
-      <RecipesButton />
       <AdvancedCreationButton />
-      <IconButton icon="keyboard" label="Atalhos de teclado" onClick={props.onShortcuts} />
-      <IconButton icon="settings" label="Configurações do Sistema, Whisper e MCP" onClick={() => openDesktopSettings('system')} />
-      <Button size="sm" icon="history" onClick={props.onHistory} title="Histórico de revisões e snapshots do projeto">Histórico</Button>
-      <Button size="sm" icon="package" onClick={props.onPackage} title="Exportar pacote portátil (.zip)">Pacote</Button>
+      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Histórico, pacote, receitas, atalhos e configurações" active={moreOpen} />}>
+        <div className="cs-menu-list" role="menu">
+          {more.map(([ic, label, fn, kbd]) => (
+            <button key={label} type="button" role="menuitem" className="cs-menu__item" onClick={() => { setMoreOpen(false); fn(); }}>
+              <span className="cs-menu__icon"><Icon name={ic} size={14} /></span><span>{label}</span>{kbd && <kbd className="cs-kbd">{kbd}</kbd>}
+            </button>
+          ))}
+        </div>
+      </Popover>
+      {recipesOpen && <RecipesDialog open={recipesOpen} onOpenChange={setRecipesOpen} />}
       {canCut && props.onVerticalCuts && <Button size="sm" icon="vertical" onClick={props.onVerticalCuts} title="Cortes verticais 9:16 a partir deste vídeo">Cortes</Button>}
       <Button variant="primary" icon="export" onClick={props.onExport} title="Exportar vídeo (MP4)">Exportar</Button>
     </div>

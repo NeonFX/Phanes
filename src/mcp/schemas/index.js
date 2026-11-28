@@ -107,11 +107,55 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'project_get_editor_context',
-    description: 'Consulta o contexto ativo do editor web (projeto selecionado, intervalo temporal selecionado na timeline, playhead, clipes envolvidos, faixas, transformações, marcadores e histórico recente).',
+    description: 'O que o usuário aponta no Phanes. now: o que ele tem aberto agora (trecho marcado com I/O, texto selecionado na transcrição, clipes selecionados ou o playhead), com a fala, os clipes, marcadores e trechos protegidos. ref: referências [Phanes · … · phanes:…] que ele colou no chat, resolvidas no estado atual da timeline (seguem a fala se houve cortes antes). Também traz a revisão e as últimas mudanças.',
     inputSchema: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', description: 'ID do projeto (se omitido, usa o projeto ativo na interface)' }
+        projectId: { type: 'string', description: 'ID do projeto (se omitido: o da referência, senão o aberto no editor)' },
+        ref: { type: 'string', description: 'Texto com uma ou mais referências phanes:… coladas pelo usuário' }
+      }
+    }
+  },
+  {
+    name: 'brand_kits',
+    description: 'Kits de marca do usuário (logo, cores, fontes, estilo de legenda e de títulos). list; get; save cria ou atualiza (sem id cria; isDefault=true vira o padrão de projetos novos); logo grava o logo a partir de um arquivo local (logoPath); apply aplica um kit ao projeto (kitId vazio tira a marca): reestiliza títulos e legendas, põe o logo no canto e faz textos novos já saírem na marca, numa transação desfazível.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'save', 'logo', 'apply'] },
+        kitId: { type: 'string' },
+        projectId: { type: 'string' },
+        name: { type: 'string' },
+        colors: { type: 'object', description: 'primary, secondary, text, background (#rrggbb)' },
+        fonts: { type: 'object', description: 'heading e body (família)' },
+        captions: { type: 'object', description: 'preset (caption | highlight), color, activeColor (palavra falada), uppercase, position (bottom | middle | top), fontFamily' },
+        titles: { type: 'object', description: 'color, fontFamily' },
+        logoPlacement: { type: 'object', description: 'corner (top-right | top-left | bottom-right | bottom-left), size (fração da largura), opacity, margin' },
+        logoOnVideos: { type: 'boolean' },
+        isDefault: { type: 'boolean' },
+        logoPath: { type: 'string', description: 'arquivo local do logo (PNG, JPG, WebP, SVG)' },
+        restyle: { type: 'boolean', description: 'apply: reestilizar títulos e legendas existentes (padrão true)' },
+        logo: { type: 'boolean', description: 'apply: pôr o logo (padrão true)' },
+        expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_templates',
+    description: 'Modelos do usuário (a estrutura de uma série: vinheta, encerramento, trilha, lower-thirds, logo e estilo de legenda). list; inspect mostra as mídias da faixa principal e qual é a gravação; save salva o projeto como modelo (contentMedia = a gravação, que sai do modelo e vira o espaço); create cria um projeto do modelo; fill põe a gravação (mediaNames já importadas) no espaço: o encerramento anda, a trilha estica; delete. Salve só a pedido do usuário.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'inspect', 'save', 'create', 'fill', 'delete'] },
+        templateId: { type: 'string' },
+        projectId: { type: 'string' },
+        name: { type: 'string' },
+        title: { type: 'string', description: 'create: título do projeto novo' },
+        contentMedia: { type: 'array', items: { type: 'string' } },
+        mediaNames: { type: 'array', items: { type: 'string' } },
+        expectedRevision: { type: 'string' }
       }
     }
   },

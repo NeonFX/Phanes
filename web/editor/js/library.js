@@ -383,6 +383,8 @@ const CAP_MODELS = [['small', 'Equilibrado'], ['tiny', 'Mais rápido'], ['base',
 const CAP_STYLES = [['caption', 'Padrão'], ['highlight', 'Destacada'], ['minimal', 'Minimalista']];
 // escolhas do gerador: ficam entre um desenho e outro do painel (antes voltavam ao padrão a cada atualização)
 const capOpts = { language: 'auto', model: 'small', stylePreset: 'caption', onlySelected: false };
+/** com legendas já na timeline, o gerador fica recolhido atrás de "Refazer da fala" */
+let capRedo = false;
 
 function captionsTab() {
   const caps = state.timeline.clips.filter(c => c.type === 'caption').sort((a, b) => a.start - b.start);
@@ -407,17 +409,25 @@ function captionsTab() {
       h('b', { class: 'job-step' }, `${capJob.step} — ${capJob.progress}%`),
       h('div', { class: 'pn-progress progress' }, h('i', { style: { width: `${capJob.progress}%` } })),
       h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', onclick: () => api(`/projects/${state.projectId}/captions/jobs/${capJob.id}`, { method: 'DELETE' }).catch(() => {}) }, 'Cancelar')))));
+  } else if (caps.length && !capRedo) {
+    out.push(h('div', { class: 'pn-row' }, h('button', { class: 'btn sm ghost', title: 'Gera de novo a partir da fala, substituindo as legendas atuais', onclick: () => { capRedo = true; render(); } }, h('span', { html: icon('refresh', 13) }), 'Refazer da fala')));
   } else {
     const ready = Boolean(whisper?.available);
-    out.push(h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Gerar da fala'),
+    // fala da timeline já transcrita (a importação transcreve sozinha): não pergunta modelo nem idioma de novo
+    const speech = [...new Set(state.timeline.clips.filter(c => c.mediaName && ['video', 'audio'].includes(clipKind(c))).map(c => c.mediaName))].map(n => state.medias.find(m => m.name === n)).filter(m => m && !/^lib-/.test(m.name));
+    const transcribed = speech.length > 0 && speech.every(m => m.hasTranscript);
+    out.push(h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, caps.length ? 'Refazer da fala' : 'Gerar da fala',
+        caps.length ? h('button', { class: 'btn sm icon', title: 'Fechar', 'aria-label': 'Fechar', html: icon('x', 12), onclick: () => { capRedo = false; render(); } }) : null),
       h('div', { class: 'pn-card' },
-        h('div', { class: 'pn-grid2' }, field('Idioma', sel('language', CAP_LANGS)), field('Transcrição', sel('model', CAP_MODELS))),
+        transcribed
+          ? chip('Fala já transcrita', 'ok', { plain: true, title: 'As legendas usam a transcrição que já existe; nada é transcrito de novo' })
+          : h('div', { class: 'pn-grid2' }, field('Idioma', sel('language', CAP_LANGS)), field('Transcrição', sel('model', CAP_MODELS))),
         field('Estilo', sel('stylePreset', CAP_STYLES)),
         h('label', { class: 'pn-check' }, h('input', { type: 'checkbox', checked: capOpts.onlySelected, onchange: e => { capOpts.onlySelected = e.target.checked; } }), 'Só os clipes selecionados'),
         whisper && !ready ? h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, h('b', {}, 'Transcrição ainda não instalada'),
           h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', onclick: () => openDesktopSettings('whisper') }, 'Abrir configurações')))) : null,
         h('div', { class: 'pn-row' },
-          h('button', { class: 'btn primary grow', disabled: !ready, onclick: () => generateCaptions(capOpts) }, 'Gerar legendas'),
+          h('button', { class: 'btn primary grow', disabled: !ready, onclick: () => { capRedo = false; generateCaptions(transcribed ? { ...capOpts, model: undefined } : capOpts); } }, caps.length ? 'Gerar de novo' : 'Gerar legendas'),
           h('button', { class: 'btn icon', title: 'Modelos de transcrição', 'aria-label': 'Modelos de transcrição', onclick: () => openDesktopSettings('whisper'), html: icon('gear', 14) })))));
   }
 
@@ -639,6 +649,11 @@ export function mountLibrary(root) {
   bodyEl.addEventListener('drop', ev => { ev.preventDefault(); bodyEl.classList.remove('over'); doImport(ev.dataTransfer.files); });
 
   mountIntelligence();
+  on('open-tab', id => { if (TAB_LABEL[id]) openTab(id); });
+  // o agente mexeu na timeline: um ponto no Revisar até você abrir
+  const news = show => tabsEl.querySelector('[data-group="review"]')?.classList.toggle('has-news', show);
+  on('timeline-external', d => { if (d?.agent && state.libraryTab !== 'review') news(true); });
+  on('library-tab', id => { if (id === 'review') news(false); });
   onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
   on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction', 'transcript', 'review'].includes(state.libraryTab)) render(); });

@@ -8,7 +8,8 @@ declare module 'legacy:store' {
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
     | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
-    | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node';
+    | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node'
+    | 'open-tab' | 'range';
 
   export interface MediaItem {
     id?: string;
@@ -66,6 +67,8 @@ declare module 'legacy:store' {
     tracks: Track[];
     settings: { aspectRatio: string; fps: number; width: number; height: number; resolution?: string; fpsRate?: string; audioDucking?: Record<string, any>; audioNormalize?: boolean; loudnessTarget?: number; clippingProtection?: boolean; [k: string]: unknown };
     history?: { undo?: unknown[]; redo?: unknown[] };
+    brand?: { kitId?: string | null; name?: string; at?: string; logo?: unknown } | null;
+    template?: { id: string; name: string; filled?: boolean } | null;
   }
   export interface Project { id: string; title: string; [k: string]: unknown }
 
@@ -167,6 +170,18 @@ declare module 'legacy:actions' {
   import type { MediaItem } from 'legacy:store';
   export function addMedia(media: MediaItem, opts?: { trackId?: string | null; start?: number | null }): Promise<unknown>;
   export function detachAudio(): unknown;
+}
+
+declare module 'legacy:brand' {
+  export function openSaveTemplateDialog(opts: { projectId: string; title?: string; onSaved?: (card: unknown) => void }): unknown;
+  export function loadBrandFonts(force?: boolean): Promise<Array<{ file: string; family: string }>>;
+}
+
+declare module 'legacy:agent-focus' {
+  export type FocusRange = { start: number; end: number; source: 'marks' | 'transcript' };
+  export function setRange(range: { start: number; end: number } | null, source?: 'marks' | 'transcript'): void;
+  export function currentRange(): FocusRange | null;
+  export function copyForAgent(spec?: { start?: number; end?: number; time?: number; clipIds?: string[] }): Promise<void>;
 }
 
 declare module 'legacy:timeline' {

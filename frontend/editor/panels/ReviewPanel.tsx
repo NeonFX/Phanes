@@ -8,6 +8,7 @@ import { useEditorState } from '../bridge/store';
 import { AsyncButton, Badge, EmptyState, IconButton, Select, Spinner, StatusDot } from '../ds/components';
 import { confirmDialog } from '../ds/overlays';
 import { Icon } from '../ds/Icon';
+import { AgentReview } from './AgentReview';
 import './review.css';
 
 type Status = 'pass' | 'warn' | 'info' | 'na';
@@ -207,6 +208,8 @@ export function ReviewPanel() {
           <span>{audit ? `${ok.length} ok · régua ${current ? nameOf.get(current) || current : audit.formatLabel?.split(' (')[0] || 'automática'}` : ''}{loading && audit ? ' · atualizando' : ''}</span>
         </div>
       </section>
+      <AgentReview />
+
       {auditErr && <div className="cs-review__err"><Badge tone="danger">erro</Badge> {auditErr}</div>}
 
       {GROUPS.map(([gid, label]) => {

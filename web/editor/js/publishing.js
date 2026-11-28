@@ -15,6 +15,16 @@ const fail = err => toast(cleanUiErrorMessage(err), true);
 const btn = (label, onclick, { cls = '', ic = null, title = null, disabled = false } = {}) =>
   h('button', { type: 'button', class: `btn${cls ? ` ${cls}` : ''}`, title, disabled, onclick }, ic ? iconEl(ic, 14) : null, label ? h('span', {}, label) : null);
 const isAgent = by => Boolean(by) && by !== 'web-ui';
+/** Projetos com exportação recente (a mesma fonte do "Precisa de você" da tela inicial), mais nova primeiro. */
+async function readyToPublish() {
+  try {
+    const [att, list] = await Promise.all([api('/hub/attention'), api('/editor/projects')]);
+    const titles = new Map((list.projects || list || []).map(p => [p.id, p.title || 'Sem título']));
+    return Object.entries(att.projects || {}).filter(([id, st]) => st?.exported && titles.has(id))
+      .map(([id, st]) => ({ id, title: titles.get(id), file: st.exported.file, at: st.exported.at }))
+      .sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 5);
+  } catch { return []; }
+}
 
 const EDITABLE = ['draft', 'awaiting_approval', 'ready', 'failed', 'canceled'];
 const TONE = { draft: '', awaiting_approval: 'warn', ready: 'info', uploading: 'info', scheduled: 'info', published: 'ok', failed: 'danger', canceled: '' };
@@ -1062,8 +1072,21 @@ export function publishingPage({ go, onAttention } = {}) {
     put(pillsHost, pillsHost.hidden ? null : pillBar(pills, filter, fid => { filter = fid; lsSet('cs.publish.filter', fid); render(); }));
     const test = FILTERS.find(f => f[0] === filter)[2], shown = all.filter(test);
     if (!all.length) {
-      return put(listHost, h('div', { class: 'pg-hero' }, h('span', { class: 'pg-hero-mark' }, iconEl('send', 26)), h('b', {}, 'Nada publicado ainda'),
-        h('span', {}, 'Exporte um vídeo e publique daqui, na hora ou com data marcada.')));
+      // vídeos exportados há pouco já aparecem prontos para publicar (antes a página dizia "Exporte um vídeo"
+      // logo depois de uma exportação, e o caminho até aqui era abrir o diálogo e procurar o arquivo)
+      const ready = h('div', { class: 'row-list', hidden: true });
+      const hero = h('div', { class: 'pg-hero' }, h('span', { class: 'pg-hero-mark' }, iconEl('send', 26)), h('b', {}, 'Nada publicado ainda'),
+        h('span', {}, 'Exporte um vídeo e publique daqui, na hora ou com data marcada.'));
+      put(listHost, ready, hero);
+      readyToPublish().then(list => {
+        if (!list.length || !ready.isConnected) return;
+        ready.hidden = false;
+        hero.hidden = true;
+        put(ready, h('div', { class: 'pn-title' }, 'Pronto para publicar'), ...list.map(r => h('div', { class: 'row-item pb-row' }, netBadge('ready'),
+          h('div', { class: 'grow' }, h('b', {}, h('span', { class: 'pb-title' }, r.title)), h('span', {}, [r.file, ago(r.at)].filter(Boolean).join(' · '))),
+          btn('Publicar', () => openPublishDialog({ projectId: r.id, onChange: load }), { cls: 'primary sm', ic: 'send' }))));
+      });
+      return;
     }
     put(listHost, h('div', { class: 'row-list' }, shown.map(row)));
   }

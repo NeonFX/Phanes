@@ -11,6 +11,7 @@ import { currentTheme, cycleTheme, themeOf } from './theme.js';
 import { boardPage, scriptsPage } from './organizer.js';
 import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
 import { openVerticalCutsDialog } from './vertical-cuts.js';
+import { brandPage, openSaveTemplateDialog, openNewEpisode, templateMenu } from './brand.js';
 import { openModal, openMenu, hint, pillBar, searchBox, iconEl, ago } from './ui.js';
 import {
   openProjectHistoryModal, openRelinkModal, openExportPackageModal, openImportPackageModal,
@@ -34,7 +35,8 @@ const emptyLine = (text, action) => h('div', { class: 'pg-empty' }, h('span', {}
 const SORTS = [['updatedAt', 'Última edição'], ['created', 'Criação'], ['title', 'Nome'], ['sizeBytes', 'Tamanho'], ['duration', 'Duração']];
 const MEDIA_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
 const VIDEO_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i, IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
-export const PLACE_KEY = 'cs.place-on-open'; // mídias soltas na tela inicial: o editor as coloca na timeline ao abrir
+export const PLACE_KEY = 'cs.place-on-open';
+export const OPEN_AT_KEY = 'cs.open-at'; // "Precisa de você": abre o projeto já no painel certo (Revisar, Direção) // mídias soltas na tela inicial: o editor as coloca na timeline ao abrir
 
 /** Proporção do projeto a partir do primeiro vídeo/imagem solto (lida no próprio navegador, antes de criar o projeto). */
 async function formatFromFile(file) {
@@ -66,11 +68,12 @@ function aspectShape(format, size = 30) {
 }
 
 function projectsPage({ openEditor }) {
-  let projects = [], templates = [], recovery = null, loaded = false, loadError = null;
+  let projects = [], templates = [], userTemplates = [], recovery = null, loaded = false, loadError = null, attention = null, needsAll = false;
   let query = '', filter = 'all', sort = lsGet('cs-home-sort', 'updatedAt');
   let busy = null, recoveryHidden = false, loadSeq = 0;
 
   const notices = h('div', { class: 'pg-notices' });
+  const needsHost = h('section', { class: 'needs', hidden: true, 'aria-label': 'Precisa de você' });
   const startHost = h('div', { class: 'start-row' });
   const pillsHost = h('div', { class: 'pg-filter' }), listHead = h('div', { class: 'pg-list-head', hidden: true }, pillsHost);
   const gridHost = h('div', {});
@@ -81,6 +84,7 @@ function projectsPage({ openEditor }) {
   } });
   const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: 'video/*,audio/*,image/*,.mkv,.zip', onchange: e => { const files = [...e.target.files]; e.target.value = ''; startFromFiles(files); } });
 
+  const shortsIn = h('input', { type: 'file', hidden: true, accept: 'video/*,.mkv', onchange: e => { const files = [...e.target.files]; e.target.value = ''; startFromFiles(files, { shorts: true }); } });
   const setBusy = text => { busy = text; busyEl.hidden = !text; put(busyEl, text ? h('i', { class: 'spin' }) : null, text || ''); };
   const uniqueTitle = base => {
     const names = new Set(projects.map(p => p.title));
@@ -110,7 +114,8 @@ function projectsPage({ openEditor }) {
     } catch (err) { setBusy(null); fail(err); }
   }
 
-  async function startFromFiles(files) {
+  importer = { alive: () => fileIn.isConnected, files: files => startFromFiles(files) };
+  async function startFromFiles(files, { shorts = false } = {}) {
     if (busy || !files.length) return;
     const zips = files.filter(f => /\.zip$/i.test(f.name));
     const media = files.filter(f => MEDIA_RE.test(f.name));
@@ -133,6 +138,8 @@ function projectsPage({ openEditor }) {
         } catch (err) { toast(`${media[i].name}: ${cleanUiErrorMessage(err)}`, true); }
       }
       try { sessionStorage.setItem(PLACE_KEY, JSON.stringify({ projectId: project.id, names })); } catch {}
+      // shorts: o editor abre direto nos cortes verticais, que transcrevem e acham os trechos sozinhos
+      if (shorts) try { sessionStorage.setItem(OPEN_AT_KEY, JSON.stringify({ projectId: project.id, shorts: true })); } catch {}
       setBusy(null);
       openEditor(project.id);
     } catch (err) { setBusy(null); fail(err); }
@@ -190,6 +197,10 @@ function projectsPage({ openEditor }) {
     render();
   }
 
+  const openAt = (projectId, tab, extra = {}) => {
+    try { sessionStorage.setItem(OPEN_AT_KEY, JSON.stringify({ projectId, tab, ...extra })); } catch {}
+    openEditor(projectId);
+  };
   const act = async (fn, okMsg) => { try { await fn(); if (okMsg) toast(okMsg); load(); } catch (err) { fail(err); } };
   const togglePin = p => act(() => api(`/projects/${encodeURIComponent(p.id)}/pin`, { method: 'POST', json: { pinned: !p.pinned } }));
   const rename = p => openTextInputModal({ title: 'Renomear projeto', label: 'Nome', value: p.title, confirmLabel: 'Renomear', onSubmit: async next => {
@@ -209,6 +220,7 @@ function projectsPage({ openEditor }) {
     '-',
     { label: 'Renomear…', icon: 'edit', kbd: 'F2', action: () => rename(p) },
     { label: 'Duplicar…', icon: 'copy', action: () => duplicate(p) },
+    { label: 'Salvar como modelo…', icon: 'layers', action: () => openSaveTemplateDialog({ projectId: p.id, title: p.title, onSaved: load }) },
     { label: 'Histórico…', icon: 'reset', action: () => openProjectHistoryModal(p.id, p.title, { onRestored: load }) },
     { label: 'Exportar pacote…', icon: 'download', action: () => openExportPackageModal(p) },
     { label: 'Publicar…', icon: 'send', action: () => openPublishDialog({ projectId: p.id }) },
@@ -236,6 +248,7 @@ function projectsPage({ openEditor }) {
     if (p.missingMediaCount > 0) issues.push(h('button', { type: 'button', class: 'pcard-issue', onclick: e => { e.stopPropagation(); openRelinkModal(p.id, p.title, { onRelinked: load }); } }, iconEl('alert', 12), `${p.missingMediaCount} mídia${p.missingMediaCount > 1 ? 's' : ''} ausente${p.missingMediaCount > 1 ? 's' : ''}`, h('b', {}, 'Reconectar')));
     if (p.corrupted) issues.push(h('button', { type: 'button', class: 'pcard-issue err', onclick: e => { e.stopPropagation(); openProjectHistoryModal(p.id, p.title, { onRestored: load }); } }, iconEl('alert', 12), 'Timeline com falha', h('b', {}, 'Recuperar')));
     const meta = [p.format || '16:9', String(p.resolution || '1080p').replace(/^4k$/i, '4K'), formatDateShort(p.updatedAt).replace(' · ', ' ')].join(' · ');
+    const chips = statusChips(p);
     return h('article', {
       class: `pcard${p.pinned ? ' pinned' : ''}${issues.length ? ' issue' : ''}`, tabindex: 0, role: 'link', 'aria-label': `Abrir ${p.title}`, dataset: { project: p.id },
       title: `${p.clipCount || 0} clipe${p.clipCount === 1 ? '' : 's'} · ${p.mediaCount || 0} mídia${p.mediaCount === 1 ? '' : 's'} · ${fmtBytes(p.sizeBytes || 0)}`,
@@ -248,7 +261,43 @@ function projectsPage({ openEditor }) {
         else if (e.key === 'Delete') { e.preventDefault(); remove(p); }
         else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left + 24, r.top + 24); }
       }
-    }, poster, h('div', { class: 'pcard-meta' }, h('b', {}, p.title), h('span', {}, meta), issues));
+    }, poster, h('div', { class: 'pcard-meta' }, h('b', {}, p.title), h('span', {}, meta), chips, issues));
+  }
+
+  /** Estado do projeto em chips: o que o agente mudou desde que você abriu, o que já saiu. */
+  function statusChips(p) {
+    const st = attention?.projects?.[p.id] || {};
+    const out = [];
+    if (p.templateWaiting) out.push(h('button', { type: 'button', class: 'pchip warn', title: 'Solte a gravação no editor: ela entra no espaço do modelo', onclick: e => { e.stopPropagation(); openEditor(p.id); } }, 'Falta a gravação'));
+    if (st.agent) out.push(h('button', { type: 'button', class: 'pchip accent', title: st.agent.summary || 'Ver o que mudou', onclick: e => { e.stopPropagation(); openAt(p.id, 'review'); } }, `${st.agent.name} editou`));
+    if (st.exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
+    return out.length ? h('div', { class: 'pcard-chips' }, out.slice(0, 2)) : null;
+  }
+
+  const NEED_ICON = { agent: 'sparkle', export: 'download', 'export-failed': 'alert', 'publish-approve': 'send', 'publish-failed': 'alert' };
+  function needAction(it) {
+    if (it.action === 'review') return ['Revisar', () => openAt(it.projectId, 'review')];
+    if (it.action === 'publish') return ['Abrir', () => { location.hash = it.publicationId ? `#/publish/${it.publicationId}` : '#/publish'; }];
+    if (it.action === 'reveal' && it.outputPath) return ['Mostrar', () => desktopOpenPath({ targetPath: it.outputPath, reveal: true }).catch(() => openEditor(it.projectId))];
+    return ['Abrir', () => openEditor(it.projectId)];
+  }
+  /** "Precisa de você": o que mudou ou espera decisão em todos os projetos, com o botão de agir. */
+  function renderNeeds() {
+    const items = attention?.items || [];
+    needsHost.hidden = !items.length;
+    if (!items.length) return put(needsHost);
+    const shown = needsAll ? items : items.slice(0, 4);
+    put(needsHost,
+      h('div', { class: 'needs-head' }, h('h2', {}, 'Precisa de você'), h('span', { class: 'needs-count' }, String(items.length)),
+        items.length > 4 ? h('button', { type: 'button', class: 'btn ghost sm', onclick: () => { needsAll = !needsAll; renderNeeds(); } }, needsAll ? 'Menos' : 'Ver todos') : null),
+      h('div', { class: 'needs-list' }, shown.map(it => {
+        const [label, run] = needAction(it);
+        return h('div', { class: `need need-${it.kind}` },
+          h('span', { class: 'need-ic' }, iconEl(NEED_ICON[it.kind] || 'dot', 14)),
+          h('div', { class: 'need-text' }, h('b', {}, it.title), h('span', {}, [it.projectTitle, it.detail].filter(Boolean).join(' · '))),
+          h('span', { class: 'need-at' }, it.at ? ago(it.at) : ''),
+          btn(label, run, { cls: 'sm' }));
+      })));
   }
 
   const deletedCard = bk => h('article', { class: 'pcard deleted' },
@@ -285,6 +334,13 @@ function projectsPage({ openEditor }) {
       ...templates.map(t => h('button', { type: 'button', class: 'start-card', title: t.description || null, onclick: () => quickCreate(t) },
         h('span', { class: 'start-stage' }, aspectShape(t.format, 30), t.id?.startsWith('blank') ? null : h('span', { class: 'start-tag' }, 'Modelo')),
         h('b', {}, t.name.replace(/^Em branco · /, '')), h('span', {}, t.format))),
+      ...userTemplates.map(t => h('button', { type: 'button', class: 'start-card mine', title: [t.name, t.description].filter(Boolean).join(' · '),
+        onclick: () => openNewEpisode(t, { openEditor }),
+        oncontextmenu: e => { e.preventDefault(); openMenu(e.clientX, e.clientY, templateMenu(t, load)); } },
+        h('span', { class: 'start-stage' }, aspectShape(t.format, 30), h('span', { class: 'start-tag' }, 'Seu modelo')),
+        h('b', {}, t.name), h('span', {}, [t.has?.intro && 'vinheta', t.has?.outro && 'encerramento', t.has?.music && 'trilha'].filter(Boolean).join(' · ') || t.format))),
+      h('button', { type: 'button', class: 'start-card', title: 'Escolha um vídeo longo: o Phanes acha os trechos que fecham sozinhos e cria shorts 9:16 com legenda', onclick: () => shortsIn.click() },
+        h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes verticais')),
       h('button', { type: 'button', class: 'start-card drop', title: 'Vídeos, áudios, imagens ou um pacote .zip', onclick: () => fileIn.click() },
         h('span', { class: 'start-stage' }, dIcon('upload', 20)), h('b', {}, 'Solte arquivos'), h('span', {}, 'ou clique para escolher')));
   }
@@ -331,14 +387,14 @@ function projectsPage({ openEditor }) {
   async function load() {
     const seq = ++loadSeq;
     try {
-      const [data, rec] = await Promise.all([api('/editor/projects'), api('/system/recovery').catch(() => null)]);
+      const [data, rec, att] = await Promise.all([api('/editor/projects'), api('/system/recovery').catch(() => null), api('/hub/attention').catch(() => null)]);
       if (seq !== loadSeq) return;
-      projects = data.projects || []; templates = Array.isArray(data.templates) ? data.templates : []; recovery = rec; loaded = true; loadError = null;
+      projects = data.projects || []; templates = Array.isArray(data.templates) ? data.templates : []; userTemplates = Array.isArray(data.userTemplates) ? data.userTemplates : []; recovery = rec; attention = att; loaded = true; loadError = null;
     } catch (err) {
       if (seq !== loadSeq) return;
       loadError = `Não foi possível carregar os projetos: ${cleanUiErrorMessage(err)}`;
     }
-    renderNotices(); renderStart(); renderList();
+    renderNotices(); renderNeeds(); renderStart(); renderList();
   }
 
   const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar projeto', oninput: e => { query = e.target.value.trim().toLowerCase(); renderList(); } });
@@ -348,9 +404,9 @@ function projectsPage({ openEditor }) {
       h('div', { class: 'pg-tools' }, search, sortBtn,
         btn('Importar', () => openImportPackageModal({ onImported: load, openEditor }), { cls: 'ghost', dic: 'package', title: 'Importar um pacote de projeto (.zip)' }),
         btn('Novo projeto', openNewProject, { cls: 'primary', ic: 'plus' }))),
-    notices, startHost,
+    notices, needsHost, startHost,
     listHead,
-    gridHost, busyEl, dropVeil, fileIn);
+    gridHost, busyEl, dropVeil, fileIn, shortsIn);
 
   // Soltar arquivos em qualquer ponto da tela: mídia cria um projeto, .zip abre a importação.
   let depth = 0;
@@ -373,10 +429,23 @@ const CLIENTS = [
   ['genericStdio', 'Outro (stdio)', 'Para qualquer cliente MCP que inicia o servidor por comando.'],
   ['genericHttp', 'HTTP', 'Para clientes que conectam por URL (Streamable HTTP), com o Phanes aberto.']
 ];
+// O que pedir: frases para colar no agente. Cada uma corresponde a ferramentas que existem no MCP do Phanes.
+const ASKS = [
+  ['Isso que marquei', 'Melhore o trecho que eu marquei no Phanes e me diga o que mudou.'],
+  ['Primeiro corte', 'No projeto aberto no Phanes, faça o primeiro corte (retomadas e pausas) e me diga o que tirou.'],
+  ['Revisar como editor', 'Revise o vídeo aberto no Phanes como um editor: rode o check-up, corrija o que for objetivo e me liste o resto.'],
+  ['Shorts do vídeo', 'Do vídeo aberto no Phanes, proponha 3 shorts verticais com legenda e crie os que fizerem sentido.'],
+  ['Som profissional', 'No vídeo aberto no Phanes, trate a voz, coloque trilha e efeitos nos momentos certos e deixe a voz sempre na frente.'],
+  ['Preparar publicação', 'Prepare a publicação do vídeo exportado no Phanes (título, descrição e capítulos) para eu aprovar.']
+];
+const OP_AREA = [[/^(timeline|clip|track)/, 'Timeline'], [/^(captions|subtitle)/, 'Legendas'], [/^(audio|sound|voice|music)/, 'Som'], [/^(render|export|vertical)/, 'Exportação'], [/^(publish)/, 'Publicação'],
+  [/^(creative|motion|graphics|color|visual)/, 'Visual'], [/^(speech|transcript|text_edit)/, 'Fala'], [/^(retention|montage|editorial|speakers|edit_brief|plan)/, 'Edição'], [/^(media|project)/, 'Projeto']];
+const opArea = tool => (OP_AREA.find(([re]) => re.test(String(tool || ''))) || [null, 'Ação'])[1];
+const humanOp = s => String(s || '').replace(/\s*\((?:[a-z]+-)+[a-z0-9]{6,}\)/gi, '').replace(/\s+/g, ' ').trim();
 const snippetOf = raw => raw == null ? '' : typeof raw === 'string' ? raw : typeof raw.toml === 'string' && raw.toml.trim() ? raw.toml : JSON.stringify(raw, null, 2);
 
 function agentView({ compact = false } = {}) {
-  let client = lsGet('cs-agent-client', 'claudeDesktop'), test = null, testing = false, loaded = false;
+  let client = lsGet('cs-agent-client', 'claudeDesktop'), test = null, testing = false, loaded = false, titles = new Map();
   const body = h('div', { class: 'pg-body' });
 
   const render = () => {
@@ -384,7 +453,7 @@ function agentView({ compact = false } = {}) {
     const info = state.desktop.mcp || {};
     const clients = info.clients || {};
     const sessions = info.activeSessions || [];
-    const ops = (info.recentOperations || []).filter(op => op.client !== 'web-ui' && op.transport !== 'rest-api' && op.transport !== 'web').slice(0, 12);
+    const ops = (info.recentOperations || []).filter(op => op.agent === true || (op.agent == null && (op.transport === 'stdio' || op.transport === 'streamable-http'))).slice(0, 12);
     const url = info.httpUrl || `${location.origin}/mcp`;
     const available = CLIENTS.filter(([key]) => clients[key]);
     if (!available.some(([key]) => key === client)) client = available[0]?.[0] || 'claudeDesktop';
@@ -409,11 +478,32 @@ function agentView({ compact = false } = {}) {
           btn('Copiar', () => copyText(code, `${clientLabel}: copiado`), { cls: compact ? 'sm' : 'primary sm', dic: 'copy' })),
         compact ? null : h('div', { class: 'kv-row' }, h('span', {}, 'Endereço'), h('code', { class: 'mono' }, url), h('button', { type: 'button', class: 'ib', title: 'Copiar endereço', 'aria-label': 'Copiar endereço', onclick: () => copyText(url, 'Endereço copiado') }, dIcon('copy', 13)))),
       compact ? null : section('Atividade', ops.length ? btn(null, load, { cls: 'ghost icon sm', dic: 'refresh', title: 'Atualizar' }) : null,
-        ops.length ? h('div', { class: 'op-list' }, ops.map(op => h('div', { class: 'op-row', title: op.summary || null },
-          h('b', { class: 'mono' }, op.tool || op.name || 'mcp'), h('span', {}, op.summary || op.message || ''), h('time', {}, op.timestamp ? ago(op.timestamp) : ''))))
-          : emptyLine('Nada ainda. O que o agente fizer aparece aqui.')));
+        ops.length ? activity(ops) : emptyLine('Nada ainda. O que o agente fizer aparece aqui.')));
+    if (!compact) body.insertBefore(asks(), body.children[1] || null);
   };
-  async function load() { try { await refreshMcpInfo(); } catch (err) { fail(err); } loaded = true; render(); }
+  /** Frases prontas para colar no agente conectado. */
+  const asks = () => section('O que pedir', null,
+    h('div', { class: 'ask-grid' }, ASKS.map(([title, text]) => h('button', { type: 'button', class: 'ask-card', title: 'Copiar e colar no seu agente', onclick: () => copyText(text, 'Copiado: cole no seu agente') },
+      h('b', {}, title), h('span', {}, text), h('i', { class: 'ask-copy' }, dIcon('copy', 12))))),
+    h('p', { class: 'ask-hint' }, h('kbd', {}, 'I'), h('kbd', {}, 'O'), ' marcam um trecho · selecionar texto na transcrição também · ', h('kbd', {}, 'Ctrl+Shift+C'), ' copia uma referência para colar no chat'));
+  /** Atividade por projeto, em linguagem de gente: área, o que mudou, quando. */
+  function activity(ops) {
+    const groups = [];
+    for (const op of ops) {
+      const g = groups[groups.length - 1];
+      if (g && g.projectId === (op.projectId || null)) g.ops.push(op); else groups.push({ projectId: op.projectId || null, ops: [op] });
+    }
+    return h('div', { class: 'act-list' }, groups.map(g => h('div', { class: 'act-group' },
+      h('div', { class: 'act-head' }, h('b', {}, g.projectId ? titles.get(g.projectId) || 'Projeto' : 'Geral'), h('span', {}, `${g.ops.length} ${g.ops.length === 1 ? 'ação' : 'ações'} · ${ago(g.ops[0].timestamp)}`),
+        g.projectId && titles.has(g.projectId) ? btn('Abrir', () => { location.hash = `#/project/${g.projectId}`; }, { cls: 'ghost sm' }) : null),
+      g.ops.slice(0, 4).map(op => h('div', { class: 'act-row', title: op.tool || '' }, h('span', { class: 'act-area' }, opArea(op.tool)), h('span', { class: 'act-text' }, humanOp(op.summary || op.message) || 'Consulta'))),
+      g.ops.length > 4 ? h('div', { class: 'act-more' }, `+ ${g.ops.length - 4}`) : null)));
+  }
+  async function load() {
+    try { await refreshMcpInfo(); } catch (err) { fail(err); }
+    try { const r = await api('/projects'); titles = new Map((r.projects || r || []).map(p => [p.id, p.title || 'Sem título'])); } catch {}
+    loaded = true; render();
+  }
   render();
   return { el: body, load };
 }
@@ -746,84 +836,85 @@ function systemView({ onOnboarding } = {}) {
 let overlay = null;
 const closeOverlay = () => { const o = overlay; overlay = null; o?.close(); };
 
+/** A tela de projetos registra aqui como importar: as boas-vindas usam o mesmo caminho do "Solte arquivos". */
+let importer = null;
+
+/**
+ * Boas-vindas (antes um assistente de 4 passos, com a configuração MCP crua no último). Uma tela só: a ação
+ * principal é trazer a gravação (vira projeto e abre no editor, com a fala sendo transcrita sozinha); abaixo, o
+ * que falta neste computador, com o download da transcrição ali mesmo; a IA é uma linha que leva ao Agente.
+ */
 export function openOnboardingWizard() {
   closeOverlay();
-  let step = 0, closed = false, finishing = false;
-  const views = [null, null, null];
-  const content = h('div', { class: 'ob-body' }), dots = h('div', { class: 'ob-dots' }), footer = h('div', { class: 'row', style: { width: '100%' } });
-  const finish = async () => {
-    if (finishing) return;
-    finishing = true; renderFooter();
-    try { await saveDesktopSettings({ onboardingCompleted: true }); } catch {}
-    modal.close();
+  let closed = false, finishing = false, timer = null;
+  const done = () => { if (!finishing) { finishing = true; saveDesktopSettings({ onboardingCompleted: true }).catch(() => {}); } };
+  const close = () => { done(); modal.close(); };
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: 'video/*,audio/*,image/*,.mkv,.zip', onchange: e => { const files = [...e.target.files]; e.target.value = ''; useFiles(files); } });
+  const useFiles = files => {
+    if (!files.length) return;
+    close();
+    if (importer?.alive()) return importer.files(files);
+    location.hash = '#/';
+    toast('Solte a gravação na tela de projetos para começar.');
   };
+  const drop = h('button', { type: 'button', class: 'ob-drop', onclick: () => fileIn.click(),
+    ondragover: e => { e.preventDefault(); e.stopPropagation(); drop.classList.add('over'); },
+    ondragleave: () => drop.classList.remove('over'),
+    ondrop: e => { e.preventDefault(); e.stopPropagation(); drop.classList.remove('over'); useFiles([...(e.dataTransfer?.files || [])]); } },
+    h('span', { class: 'ob-drop-mark' }, iconEl('upload', 22)),
+    h('b', {}, 'Traga sua gravação'),
+    h('span', {}, 'Solte um vídeo aqui ou clique para escolher. A fala é transcrita sozinha.'));
+  const blank = btn('Começar em branco', async () => {
+    try {
+      const p = (await api('/editor/projects', { json: { title: 'Sem título', templateId: 'blank-16x9', format: '16:9', resolution: '1080p', fps: 30 } })).project;
+      close();
+      location.hash = `#/project/${p.id}`;
+    } catch (err) { fail(err); }
+  }, { cls: 'ghost' });
+
+  const ready = h('div', { class: 'row-list dense ob-ready' });
+  const drawReady = () => {
+    const deps = (state.desktop.dependencies || []).filter(d => !d.optional);
+    const bad = deps.filter(d => !DEP_OK.has(d.status));
+    const models = state.desktop.whisper?.models || [];
+    const def = models.find(m => m.isDefault) || models.find(m => m.recommended) || null;
+    const installed = models.find(m => m.installed);
+    const dl = models.find(m => m.status === 'downloading');
+    const pct = dl?.downloadProgress?.totalBytes ? Math.round(100 * (dl.downloadProgress.bytesDownloaded || 0) / dl.downloadProgress.totalBytes) : null;
+    put(ready,
+      h('div', { class: 'row-item' }, h('span', { class: `stat-dot${!deps.length ? ' busy' : bad.length ? ' warn' : ' ok'}` }),
+        h('div', { class: 'grow' }, h('b', {}, 'Este computador'),
+          h('span', {}, !deps.length ? 'Verificando…' : bad.length ? `${bad.length} item${bad.length > 1 ? 's' : ''} para resolver; o resto já funciona` : 'Pronto para editar e exportar')),
+        bad.length ? btn('Ver', () => { close(); openDesktopSettings('system'); }, { cls: 'sm' }) : null),
+      h('div', { class: 'row-item' }, h('span', { class: `stat-dot${installed ? ' ok' : dl ? ' busy' : ' warn'}` }),
+        h('div', { class: 'grow' }, h('b', {}, 'Transcrição'),
+          h('span', {}, installed ? `${installed.name.replace(/ \(.*\)$/, '')} instalado · legendas e corte pelo texto prontos`
+            : dl ? `Baixando ${dl.name.replace(/ \(.*\)$/, '')}${pct != null ? ` · ${pct}%` : '…'}`
+            : `Para legendas e corte pelo texto${def?.sizeLabel ? ` · ${def.sizeLabel}` : ''}`),
+          dl ? h('div', { class: `progress${pct == null ? ' is-wait' : ''}` }, h('i', { style: { width: `${pct || 100}%` } })) : null),
+        !installed && !dl && def ? btn('Baixar', async () => {
+          try { await api(`/whisper/models/${encodeURIComponent(def.id)}/download`, { method: 'POST', json: {} }); await refreshWhisperModels(); } catch (err) { fail(err); }
+          drawReady(); poll();
+        }, { cls: 'sm primary', ic: 'download' }) : null));
+  };
+  const poll = () => {
+    clearTimeout(timer);
+    if (closed || !(state.desktop.whisper?.models || []).some(m => m.status === 'downloading')) return;
+    timer = setTimeout(async () => { try { await refreshWhisperModels(); } catch {} if (!closed) { drawReady(); poll(); } }, 1000);
+  };
+
   const banner = h('div', { class: 'ob-banner' }, h('span', { class: 'ob-banner-mark', html: icon('phanes', 24) }),
     h('div', {}, h('span', { lang: 'grc' }, 'ΦΑΝΗΣ · Protogonos'), h('b', {}, 'Bem-vindo ao Phanes'), h('i', {}, 'O que traz à luz.')));
-  const modal = openModal({ title: 'Primeiros passos', width: 'min(600px, 94vw)', body: h('div', { class: 'stack' }, banner, dots, content), footer,
-    onClose: () => { closed = true; if (overlay === modal) overlay = null; if (!finishing) saveDesktopSettings({ onboardingCompleted: true }).catch(() => {}); } });
+  const ai = h('div', { class: 'ob-ai' }, iconEl('agent', 14),
+    h('span', { class: 'grow' }, 'Usa Claude, Codex ou outro cliente MCP? Ele edita aqui com as mesmas ferramentas.'),
+    btn('Conectar depois', () => { close(); location.hash = '#/agent'; }, { cls: 'sm ghost' }));
+  const footer = h('div', { class: 'row', style: { width: '100%' } }, h('span', { class: 'sp' }), btn('Fechar', close, { cls: 'ghost' }));
+  const modal = openModal({ title: 'Primeiros passos', width: 'min(560px, 94vw)', body: h('div', { class: 'stack ob-welcome' }, banner, drop, h('div', { class: 'row', style: { justifyContent: 'center' } }, blank), ready, ai, fileIn), footer,
+    onClose: () => { closed = true; clearTimeout(timer); if (overlay === modal) overlay = null; done(); } });
   modal.modal.classList.add('ob-modal');
   overlay = modal;
-
-  const STEPS = [
-    ['Computador', () => {
-      const host = h('div', { class: 'stack' });
-      const draw = () => {
-        const manifest = (state.desktop.dependencies || []).filter(d => !d.optional);
-        const bad = manifest.filter(d => !DEP_OK.has(d.status));
-        if (!manifest.length) return put(host, skeleton(2));
-        put(host, 
-          h('div', { class: 'ob-hero' }, h('span', { class: `ob-mark${bad.length ? ' warn' : ''}` }, iconEl(bad.length ? 'alert' : 'check', 22)),
-            h('b', {}, bad.length ? `${bad.length} item${bad.length > 1 ? 's' : ''} para resolver` : 'Tudo pronto'),
-            h('span', {}, bad.length ? 'O resto já funciona. Você pode reparar agora ou depois, em Sistema.' : 'Edição, transcrição e exportação funcionam neste computador.')),
-          bad.length ? h('div', { class: 'row-list dense' }, bad.map(d => h('div', { class: 'row-item', title: d.details || null }, h('span', { class: 'stat-dot warn' }),
-            h('div', { class: 'grow' }, h('b', {}, depName(d)), d.details ? h('span', {}, d.details) : null),
-            btn('Reparar', async () => { try { const r = await api('/system/dependencies/repair', { json: { componentId: d.id } }); if (r.manifest) state.desktop.dependencies = r.manifest; toast(r.message || 'Reparo concluído'); } catch (err) { fail(err); } draw(); }, { cls: 'sm' })))) : null);
-      };
-      return { el: host, load: async () => { draw(); try { await refreshDesktopDependencies(); } catch {} if (!closed) draw(); } };
-    }],
-    ['Transcrição', () => { const v = modelsView({ compact: true }); v.el.classList.add('in-modal'); return v; }],
-    // a jornada de quem edita: do material ao arquivo, tudo à mão
-    ['Primeiro vídeo', () => {
-      let creating = false;
-      const start = async () => {
-        if (creating) return;
-        creating = true;
-        try {
-          const p = (await api('/editor/projects', { json: { title: 'Meu primeiro vídeo', templateId: 'blank-16x9', format: '16:9', resolution: '1080p', fps: 30 } })).project;
-          await finish();
-          location.hash = `#/project/${p.id}`;
-        } catch (err) { creating = false; fail(err); }
-      };
-      const el = h('div', { class: 'stack' },
-        h('div', { class: 'ob-hero' }, h('span', { class: 'ob-mark' }, iconEl('film', 22)), h('b', {}, 'Seu primeiro vídeo'),
-          h('span', {}, 'Da gravação ao arquivo, em quatro passos.')),
-        h('ol', { class: 'ob-journey' },
-          [['Importe', 'arraste as gravações para a janela'], ['Corte pelo texto', 'apague palavras na Transcrição'], ['Legendas e som', 'um clique em Legendas e Studio Sound'], ['Exporte', 'YouTube, Shorts ou 4K']]
-            .map(([b, t], i) => h('li', {}, h('i', {}, ['I', 'II', 'III', 'IV'][i]), h('b', {}, b), h('span', {}, t)))),
-        h('div', { class: 'row', style: { justifyContent: 'center' } }, btn('Criar meu primeiro projeto', start, { cls: 'primary', ic: 'plus' })));
-      return { el };
-    }],
-    // opcional: a IA da assinatura do próprio usuário controla o Phanes pelo MCP
-    ['IA', () => {
-      const v = agentView({ compact: true });
-      v.el.classList.add('in-modal');
-      const el = h('div', { class: 'stack' }, h('p', { class: 'ob-note' }, 'Use a sua assinatura do Claude, Codex ou outro cliente MCP para editar no Phanes. Dá para conectar depois, em Agente.'), v.el);
-      return { el, load: v.load };
-    }]
-  ];
-  const renderFooter = () => put(footer, 
-    btn('Pular', finish, { cls: 'ghost', disabled: finishing }), h('span', { class: 'sp' }),
-    step > 0 ? btn('Voltar', () => go(step - 1)) : null,
-    step < STEPS.length - 1 ? btn('Continuar', () => go(step + 1), { cls: 'primary' }) : btn(finishing ? 'Concluindo…' : 'Concluir', finish, { cls: 'primary', disabled: finishing }));
-  const go = n => {
-    step = n;
-    if (!views[n]) views[n] = STEPS[n][1]();
-    put(dots, ...STEPS.map(([label], i) => h('button', { type: 'button', class: `ob-dot${i === n ? ' on' : i < n ? ' done' : ''}`, 'aria-current': i === n ? 'step' : null, onclick: () => go(i) }, h('i', {}, i < n ? iconEl('check', 10) : ['I', 'II', 'III', 'IV', 'V'][i] || String(i + 1)), label)));
-    put(content, views[n].el);
-    views[n].load?.();
-    renderFooter();
-  };
-  go(0);
+  drawReady();
+  Promise.allSettled([refreshDesktopDependencies(), refreshWhisperModels()]).then(() => { if (!closed) { drawReady(); poll(); } });
 }
 
 /* ══════════════ Configurações em modal (chamadas de dentro do editor) ══════════════ */
@@ -858,6 +949,7 @@ const PAGES = [
   { id: 'board', label: 'Quadro', svg: () => icon('board', 17) },
   { id: 'scripts', label: 'Roteiros', svg: () => icon('doc', 17) },
   { id: 'publish', label: 'Publicação', svg: () => icon('send', 17) },
+  { id: 'brand', label: 'Marca', svg: () => icon('palette', 17) },
   { id: 'agent', label: 'Agente', svg: () => icon('agent', 17), hint: 'Um agente de IA (Claude, Codex ou outro cliente MCP) edita seus projetos pelas mesmas ferramentas do editor. Conecte uma vez; ele passa a enxergar projetos, mídias e timeline.' },
   { id: 'models', label: 'Modelos', svg: () => desktopIcon('sparkles', 17) },
   { id: 'storage', label: 'Armazenamento', svg: () => desktopIcon('harddrive', 17) },
@@ -922,6 +1014,7 @@ function buildShell(openEditor) {
     board: () => boardPage({ go }),
     scripts: () => scriptsPage({ go, openEditor }),
     publish: () => publishingPage({ go, onAttention: publishDot }),
+    brand: () => brandPage({ openEditor }),
     agent: () => framed(pageOf('agent'), agentView()),
     models: () => framed(pageOf('models'), modelsView()),
     storage: () => framed(pageOf('storage'), storageView()),

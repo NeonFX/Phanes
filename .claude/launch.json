@@ -125,6 +125,15 @@
         "server.js"
       ],
       "port": 4213
+    },
+    {
+      "name": "phanes-audit",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/audit/qa.env",
+        "server.js"
+      ],
+      "port": 4214
     }
   ]
 }

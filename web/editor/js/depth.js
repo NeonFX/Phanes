@@ -141,7 +141,7 @@ export function directionSection(section, rerender) {
   if (sbFor !== state.projectId) {
     // storyboard salvo do projeto (gerado antes pela UI ou pelo agente via MCP)
     sbFor = state.projectId; lastStoryboard = null; lastReview = null;
-    call('direction_storyboard', { action: 'get' }).then(r => { if (sbFor === state.projectId) { lastStoryboard = r; if (r.mode) dir.mode = r.mode; if (r.look) dir.look = r.look; rerender(); } }).catch(() => {});
+    call('direction_storyboard', { action: 'get' }).then(r => { if (sbFor === state.projectId && r?.storyboard !== null) { lastStoryboard = r; if (r.mode) dir.mode = r.mode; if (r.look) dir.look = r.look; rerender(); } }).catch(() => {});
   }
   const sb = lastStoryboard;
   const children = [

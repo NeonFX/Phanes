@@ -289,18 +289,20 @@ function syncDenoisedSource(entry, wantSrc) {
 function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
   let entry = pool.get(key);
   const want = src || vsrc || null; // src = áudio limpo (vira <audio>); vsrc = vídeo estabilizado
-  if (entry && (entry.mediaName !== clip.mediaName || (entry.srcOverride || null) !== want)) { disposeEntry(key); entry = null; }
+  const isAudio = clip.type === 'audio' || Boolean(src);
+  const url = src || vsrc || mediaUrl(clip.mediaName, !isAudio);
+  // a URL muda quando o proxy fica pronto: o elemento é refeito para tocar o arquivo leve
+  if (entry && (entry.mediaName !== clip.mediaName || (entry.srcOverride || null) !== want || entry.url !== url)) { disposeEntry(key); entry = null; }
   if (!entry) {
-    const isAudio = clip.type === 'audio' || Boolean(src);
     const el = document.createElement(isAudio ? 'audio' : 'video');
     el.preload = 'auto';
     el.playsInline = true;
-    el.src = src || vsrc || mediaUrl(clip.mediaName, !isAudio);
+    el.src = url;
     el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
     el.addEventListener('loadeddata', requestRender);
     el.addEventListener('canplay', requestRender);
     entry = {
-      el, mediaName: clip.mediaName, srcOverride: want, node: null, srcGain: null, fxInput: null,
+      el, mediaName: clip.mediaName, srcOverride: want, url, node: null, srcGain: null, fxInput: null,
       denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
       gain: null, pan: null, lastUsed: 0, seeking: false, denoisedSeeking: false, pendingSeek: null, freezeSnap: null
     };
@@ -1267,6 +1269,7 @@ export function mountPlayer(root) {
   new ResizeObserver(layoutStage).observe(stageEl);
   on('timeline', () => { aspect.value = state.timeline.settings.aspectRatio; layoutStage(); });
   on('selection', requestRender);
+  on('medias', requestRender); // proxy pronto: a URL de preview muda e o quadro é refeito
   on('playhead', d => { if (!d?.playing) { if (state.playing && !d?.fromPlayer) clock = { wall: performance.now(), at: state.playhead }; requestRender(); } });
   on('playstate', () => {
     playBtn.innerHTML = icon(state.playing ? 'pause' : 'play');

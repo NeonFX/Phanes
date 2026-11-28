@@ -65,6 +65,8 @@ function createMcpServerInstance(sessionMeta = {}) {
       const result = await executePublicTool(toolName, toolArgs, {
         sessionId: sessionMeta.sessionId || null,
         clientName: sessionMeta.clientName || 'mcp-client',
+        // nome que o próprio cliente declarou na inicialização (ex.: claude-ai, claude-code)
+        clientApp: server.getClientVersion?.()?.name || null,
         transport: sessionMeta.transport || 'stdio',
         scopes: sessionMeta.scopes || DEFAULT_SCOPES
       });

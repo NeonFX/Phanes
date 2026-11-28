@@ -5,6 +5,7 @@ import { openMenu } from './ui.js';
 import * as A from './actions.js';
 import { pause } from './player.js';
 import { openVideoInsights } from './publishing-insights.js';
+import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -27,7 +28,7 @@ const KF_LABELS = { x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotatio
 Object.assign(KF_LABELS, { 'camera.panX': 'Pan X', 'camera.panY': 'Pan Y', 'camera.zoom': 'Zoom da câmera', 'camera.roll': 'Rotação da câmera', 'camera.blur': 'Foco da câmera' });
 const TR_LETTER = { dissolve: 'D', fade: 'F', slideleft: 'S', slideright: 'S', slideup: 'S', slidedown: 'S', wipeleft: 'W', wiperight: 'W', wipeup: 'W', wipedown: 'W', zoom: 'Z', flash: 'L' };
 
-let scrollEl, contentEl, headsInner, rulerCanvas, rulerEl, lanesEl, playheadEl, snapEl, barEls = {};
+let scrollEl, contentEl, headsInner, rulerCanvas, rulerEl, lanesEl, playheadEl, snapEl, rangeEl, rangeVeil, barEls = {};
 const waveCache = new Map();
 const stripCache = new Map();
 let activeKf = null; // { clipId, prop, index }
@@ -405,10 +406,23 @@ function render() {
   } else empty?.remove();
 
   drawRuler();
+  drawRange();
   updatePlayhead();
   applyStrips();
   scheduleDrawWaves();
   updateBar();
+}
+
+/** Trecho marcado (I/O ou texto selecionado na transcrição): faixa na régua e véu sobre as faixas. */
+function drawRange() {
+  if (!rangeEl) return;
+  const r = currentRange();
+  rangeEl.hidden = rangeVeil.hidden = !r;
+  if (!r) return;
+  const left = px(r.start), width = Math.max(2, px(r.end) - px(r.start));
+  for (const el of [rangeEl, rangeVeil]) Object.assign(el.style, { left: `${left}px`, width: `${width}px` });
+  rangeEl.classList.toggle('from-text', r.source === 'transcript');
+  rangeEl.title = `${r.source === 'transcript' ? 'Texto selecionado' : 'Trecho marcado'}: ${fmtTime(r.start)}–${fmtTime(r.end)} (${(r.end - r.start).toFixed(1)} s) · Ctrl+Shift+C copia para o agente`;
 }
 
 function updatePlayhead(follow = false) {
@@ -818,14 +832,22 @@ function bindPointer() {
         { label: 'Adicionar keyframes aqui', icon: 'keyframe', kbd: 'K', action: A.addKeyframesAtPlayhead }, '-',
         { label: 'Copiar propriedades', action: A.copyProps },
         { label: 'Colar propriedades', disabled: !state.propsClipboard, action: A.pasteProps },
-        { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected }
+        { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected }, '-',
+        { label: 'Copiar para o agente', icon: 'agent', kbd: 'Ctrl+Shift+C', action: () => copyForAgent({ clipIds: [...state.selection] }) }
       ]);
     }
     const lane = ev.target.closest('.lane');
-    setPlayhead(snapFrame(timeAt(ev.clientX)));
+    const t = snapFrame(timeAt(ev.clientX));
+    const r = currentRange();
+    const inRange = r && t >= r.start && t <= r.end;
+    setPlayhead(t);
     openMenu(ev.clientX, ev.clientY, [
       { label: 'Colar', kbd: 'Ctrl+V', disabled: !state.clipboard, action: A.paste },
-      { label: 'Adicionar marcador', icon: 'marker', kbd: 'M', action: A.addMarker },
+      { label: 'Adicionar marcador', icon: 'marker', kbd: 'M', action: A.addMarker }, '-',
+      { label: 'Marcar entrada aqui', kbd: 'I', action: markIn },
+      { label: 'Marcar saída aqui', kbd: 'O', action: markOut },
+      r ? { label: 'Limpar trecho marcado', kbd: 'Ctrl+Shift+X', action: clearMarks } : null,
+      { label: inRange ? 'Copiar o trecho para o agente' : 'Copiar este ponto para o agente', icon: 'agent', kbd: inRange ? 'Ctrl+Shift+C' : null, action: () => copyForAgent(inRange ? { start: r.start, end: r.end } : { time: t }) }, '-',
       lane?.dataset.track ? { label: 'Fechar espaços desta faixa', action: () => commit({ type: 'packTrack', trackId: lane.dataset.track }, 'Fechar espaços') } : null
     ]);
   });
@@ -997,13 +1019,14 @@ export function mountTimeline(root) {
   barEls.kf = ib('keyframe', 'Mostrar/ocultar trilhas de keyframes do clipe selecionado', () => { state.showKf = !state.showKf; render(); });
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
   barEls.marker = ib('marker', 'Adicionar marcador (M)', A.addMarker);
+  barEls.agent = ib('agent', 'Copiar para o agente (Ctrl+Shift+C): o trecho marcado com I/O, os clipes selecionados ou o ponto do playhead. Cole no chat do Claude, Codex…', () => copyForAgent());
   barEls.ret = ib('insight', 'Retenção do público do vídeo publicado', () => toggleRetention());
   barEls.ret.hidden = true;
   barEls.zoom = h('input', { type: 'range', class: 'zoom', min: Math.log(4), max: Math.log(600), step: 0.01, title: 'Zoom da timeline (Ctrl+roda do mouse)', oninput: e => setZoom(Math.exp(+e.target.value)) });
   const bar = h('div', { class: 'tl-bar' },
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
-    barEls.kf, barEls.marker, barEls.snap, barEls.ret,
+    barEls.kf, barEls.marker, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
     h('span', { class: 'sp' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
@@ -1054,11 +1077,14 @@ export function mountTimeline(root) {
     window.addEventListener('pointercancel', onUp);
   });
   rulerCanvas = h('canvas', { style: { position: 'absolute', top: 0 } });
-  rulerEl = h('div', { class: 'ruler' }, rulerCanvas);
+  rangeEl = h('div', { class: 'io-range', hidden: true, onpointerdown: e => e.stopPropagation(), onclick: e => { e.stopPropagation(); const r = currentRange(); if (r) setPlayhead(r.start); },
+    oncontextmenu: e => { e.preventDefault(); e.stopPropagation(); openMenu(e.clientX, e.clientY, [{ label: 'Copiar o trecho para o agente', icon: 'agent', kbd: 'Ctrl+Shift+C', action: () => copyForAgent() }, { label: 'Limpar trecho marcado', kbd: 'Ctrl+Shift+X', action: clearMarks }]); } });
+  rangeVeil = h('div', { class: 'io-veil', hidden: true });
+  rulerEl = h('div', { class: 'ruler' }, rulerCanvas, rangeEl);
   lanesEl = h('div', { class: 'lanes' });
   playheadEl = h('div', { class: 'playhead' });
   snapEl = h('div', { class: 'snapline', style: { display: 'none' } });
-  contentEl = h('div', { class: 'tl-content' }, rulerEl, lanesEl, playheadEl, snapEl);
+  contentEl = h('div', { class: 'tl-content' }, rulerEl, lanesEl, rangeVeil, playheadEl, snapEl);
   scrollEl = h('div', { class: 'tl-scroll' }, contentEl);
   root.append(bar, h('div', { class: 'tl-main' }, heads, scrollEl));
 
@@ -1067,6 +1093,7 @@ export function mountTimeline(root) {
   new ResizeObserver(() => { if (state.timeline) { contentEl.style.width = `${totalWidth()}px`; drawRuler(); } }).observe(scrollEl);
 
   on('timeline', render);
+  on('range', drawRange);
   on('medias', render);
   on('selection', () => {
     const c = primaryClip();
