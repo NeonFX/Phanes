@@ -949,7 +949,7 @@ const TOOL_DEFINITIONS = [
       required: ['projectId'],
       properties: {
         projectId: { type: 'string' },
-        format: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'gif', 'mp3', 'wav', 'png'], description: 'Arquivo de saída (padrão mp4)' },
+        format: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'alpha', 'gif', 'mp3', 'wav', 'png', 'pngalpha'], description: 'Arquivo de saída (padrão mp4)' },
         time: { type: 'number', description: 'Só com format=png: segundo da timeline do quadro' },
         aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },

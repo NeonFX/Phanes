@@ -1067,6 +1067,7 @@ class StorageManager {
         metrics: meta?.metrics || { views: 0, ctr: 0, retention: 0, avgView: '', likes: 0 },
         clipIds: Array.isArray(meta?.clipIds) ? meta.clipIds : [],
         pinned: Boolean(meta?.pinned),
+        ...(meta?.folder ? { folder: String(meta.folder).slice(0, 48) } : {}),
         tags: Array.isArray(meta?.tags) ? meta.tags : [],
         created: meta?.created || mtimeIso.slice(0, 10),
         updatedAt: meta?.updatedAt || mtimeIso,
@@ -1635,6 +1636,11 @@ class StorageManager {
       project.fps = timebase.value(project.fpsRate);
     }
     if (patch.pinned !== undefined) project.pinned = Boolean(patch.pinned);
+    // pasta na página de projetos (uma só, sem aninhar); vazio tira da pasta
+    if (patch.folder !== undefined) {
+      const f = String(patch.folder ?? '').replace(/[\\/\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
+      if (f) project.folder = f; else delete project.folder;
+    }
     if (patch.archived !== undefined) project.archived = Boolean(patch.archived);
     if (patch.lastOpenedAt !== undefined) project.lastOpenedAt = String(patch.lastOpenedAt);
     if (patch.notes !== undefined && patch.editingNotes === undefined) project.editingNotes = String(patch.notes);

@@ -1,8 +1,10 @@
 // Inspetor: propriedades contextuais do clipe selecionado (com keyframes) ou do projeto.
-import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, selectedClips, clipKind, mediaByName, trackById, sortedTracks, reloadTimeline, localTime, hasKeyframes, keyframeAt, valueNow, setLocal, animatableOps, toggleKeyframe, fmtTime, fps, select, setPlayhead } from './store.js';
+import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, selectedClips, clipKind, mediaByName, trackById, sortedTracks, reloadTimeline, refreshMedias, localTime, hasKeyframes, keyframeAt, valueNow, setLocal, animatableOps, toggleKeyframe, fmtTime, fps, select, setPlayhead } from './store.js';
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
+import { reverseClip } from './actions.js';
+import { VOICE_FX, cleanState, derivedSpec } from './clean-audio.js';
 import { graphicSections } from './director.js';
 import { compositionSection } from './creative.js';
 import { depthSourceSection, depthLayerSection, directionSection } from './depth.js';
@@ -11,6 +13,15 @@ const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: '
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)', motion: 'var(--c-graphic)' };
 const TRANSITIONS = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
 const ANIMS = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
+// só em texto: animam o bloco por partes (compositor.TEXT_UNIT_ANIMS)
+const TEXT_ANIMS = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];
+/** Duração inicial que deixa cada parte com tempo de ser lida. */
+function unitAnimDuration(type, text) {
+  const t = String(text || '').trim();
+  const words = t.split(/\s+/).filter(Boolean).length, chars = t.replace(/\s+/g, '').length;
+  const v = type === 'words' ? words * 0.18 : type === 'letters' ? chars * 0.035 : chars * 0.055;
+  return Math.round(Math.max(0.5, Math.min(type === 'typewriter' ? 6 : 3, v)) * 20) / 20;
+}
 const BLEND_LABEL = { normal: 'Normal', multiply: 'Multiplicar', screen: 'Tela', overlay: 'Sobrepor', darken: 'Escurecer', lighten: 'Clarear', 'color-dodge': 'Subexposição', 'color-burn': 'Superexposição', 'hard-light': 'Luz direta', 'soft-light': 'Luz suave', difference: 'Diferença', exclusion: 'Exclusão', hue: 'Matiz', saturation: 'Saturação', color: 'Cor', luminosity: 'Luminosidade', lighter: 'Adicionar' };
 const FX_LABEL = { blur: 'Desfoque', grayscale: 'P&B', sepia: 'Sépia', invert: 'Inverter', hue: 'Matiz', vignette: 'Vinheta' };
 const RAMPS = {
@@ -18,7 +29,10 @@ const RAMPS = {
   'Desacelerar': [{ t: 0, speed: 2.5 }, { t: 1, speed: 0.5 }],
   'Bullet time': [{ t: 0, speed: 2 }, { t: 0.4, speed: 2 }, { t: 0.5, speed: 0.25 }, { t: 0.6, speed: 2 }, { t: 1, speed: 2 }],
   'Herói': [{ t: 0, speed: 1 }, { t: 0.4, speed: 1 }, { t: 0.5, speed: 0.3 }, { t: 0.75, speed: 0.3 }, { t: 0.85, speed: 1 }, { t: 1, speed: 1 }],
-  'Flash in/out': [{ t: 0, speed: 3 }, { t: 0.25, speed: 1 }, { t: 0.75, speed: 1 }, { t: 1, speed: 3 }]
+  'Flash in/out': [{ t: 0, speed: 3 }, { t: 0.25, speed: 1 }, { t: 0.75, speed: 1 }, { t: 1, speed: 3 }],
+  'Montagem': [{ t: 0, speed: 1 }, { t: 0.3, speed: 3 }, { t: 0.5, speed: 0.4 }, { t: 0.7, speed: 3 }, { t: 1, speed: 1 }],
+  'Salto': [{ t: 0, speed: 1 }, { t: 0.42, speed: 1 }, { t: 0.5, speed: 5 }, { t: 0.6, speed: 5 }, { t: 0.68, speed: 1 }, { t: 1, speed: 1 }],
+  'Pulso': [{ t: 0, speed: 1 }, { t: 0.25, speed: 2.5 }, { t: 0.5, speed: 1 }, { t: 0.75, speed: 2.5 }, { t: 1, speed: 1 }]
 };
 const POLYGONS = {
   'Triângulo': [[0, -0.5], [0.5, 0.5], [-0.5, 0.5]],
@@ -195,11 +209,9 @@ function speedSection(clip, kind, section = sectionDetails) {
     }));
     children.push(h('div', { class: 'row', style: { flexWrap: 'wrap' } }, [0.25, 0.5, 1, 1.5, 2, 4].map(s => h('button', { class: 'btn sm', onclick: () => commit({ type: 'setSpeed', clipId: clip.id, speed: s }, `Velocidade ${s}x`) }, `${s}x`))));
   }
+  if (clip.mediaName && !clip.freeze && (kind === 'video' || kind === 'audio')) children.push(reverseButton(clip));
   if (isVideo && !clip.freeze) {
-    children.push(row2('Rampa', selectEl([['', ramp ? (ramp.preset || 'Personalizada') : 'Sem rampa'], ...Object.keys(RAMPS).map(k => [k, k]), ...(ramp ? [['__off', 'Remover rampa']] : [])], '', v => {
-      if (v === '__off') return commit({ type: 'setSpeedRamp', clipId: clip.id, speedRamp: null }, 'Remover rampa');
-      if (v) commit({ type: 'setSpeedRamp', clipId: clip.id, points: RAMPS[v], preset: v }, `Rampa ${v}`);
-    })));
+    children.push(rampPresets(clip, ramp));
     if (ramp) {
       const pts = ramp.points;
       const send = () => commitSoon(`${clip.id}:ramp`, { type: 'setSpeedRamp', clipId: clip.id, points: pts, preset: 'Personalizada' }, 'Editar rampa', 500);
@@ -252,7 +264,45 @@ function speedSection(clip, kind, section = sectionDetails) {
       ));
     }
   }
-  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+}
+
+/** Curvas prontas em miniatura: a forma da curva diz mais que o nome. */
+function rampPresets(clip, ramp) {
+  const W = 58, H = 26;
+  const y = s => 3 + (1 - Math.log2(Math.max(0.1, Math.min(8, s)) / 0.1) / Math.log2(80)) * (H - 6);
+  const mini = pts => {
+    const d = pts.map((p, i) => `${i ? 'L' : 'M'}${(2 + p.t * (W - 4)).toFixed(1)} ${y(p.speed).toFixed(1)}`).join(' ');
+    return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"><line x1="2" x2="${W - 2}" y1="${y(1).toFixed(1)}" y2="${y(1).toFixed(1)}" class="rp-unity"/><path d="${d}" class="rp-line"/></svg>`;
+  };
+  const current = ramp ? (ramp.preset || 'Personalizada') : '';
+  const card = (key, pts, label) => h('button', {
+    class: 'rp-card' + (current === key ? ' on' : ''), title: label,
+    onclick: () => key
+      ? commit({ type: 'setSpeedRamp', clipId: clip.id, points: pts, preset: key }, `Rampa ${label}`)
+      : ramp && commit({ type: 'setSpeedRamp', clipId: clip.id, speedRamp: null }, 'Remover rampa')
+  }, h('span', { class: 'rp-svg', html: mini(pts) }), h('span', { class: 'rp-name' }, label));
+  return h('div', { class: 'rp-grid' },
+    card('', [{ t: 0, speed: 1 }, { t: 1, speed: 1 }], 'Nenhuma'),
+    ...Object.entries(RAMPS).map(([k, pts]) => card(k, pts, k)),
+    ...(current === 'Personalizada' ? [card('Personalizada', ramp.points, 'Sua curva')] : []));
+}
+
+/** Tocar ao contrário: gera a mídia invertida do trecho no servidor e troca no clipe. */
+function reverseButton(clip) {
+  const on = Boolean(clip.reversedFrom);
+  const btn = h('button', { class: 'btn sm rev-btn' + (on ? ' on' : ''), html: `${icon('undo', 13)}<span>${on ? 'Tocando ao contrário' : 'Tocar ao contrário'}</span>` });
+  btn.onclick = async () => {
+    btn.disabled = true;
+    btn.classList.add('busy');
+    btn.querySelector('span').textContent = on ? 'Voltando…' : 'Invertendo…';
+    if (!(await reverseClip(clip))) {
+      btn.disabled = false;
+      btn.classList.remove('busy');
+      btn.querySelector('span').textContent = on ? 'Tocando ao contrário' : 'Tocar ao contrário';
+    }
+  };
+  return btn;
 }
 
 function rampCurve(clip, pts, onPointLive) {
@@ -361,10 +411,30 @@ function audioSection(clip, kind) {
     plain(clip, 'Fade in (s)', 'audio', 'fadeIn', { min: 0, max: Math.min(10, clip.duration), step: 0.05, digits: 2, reset: 0 }),
     plain(clip, 'Fade out (s)', 'audio', 'fadeOut', { min: 0, max: Math.min(10, clip.duration), step: 0.05, digits: 2, reset: 0 }),
     plain(clip, 'Balanço', 'audio', 'pan', { min: -1, max: 1, step: 0.05, digits: 2, reset: 0 }),
+    clip.mediaName && !clip.freeze ? voiceFxRow(clip) : null,
     h('div', { class: 'row' },
       h('button', { class: `btn sm${muted ? ' primary' : ''}`, onclick: () => setClip(clip, { audio: { muted: !muted } }, muted ? 'Ativar som' : 'Silenciar clipe'), html: `${icon(muted ? 'mute' : 'vol', 13)} ${muted ? 'Silenciado' : 'Silenciar'}` }))
   ]);
 }
+
+/** Efeitos de voz em chips; o arquivo com o efeito é gerado no servidor e o preview troca quando fica pronto. */
+function voiceFxRow(clip) {
+  const cur = clip.audio?.fx || '';
+  const chips = [['', 'Nenhum'], ...VOICE_FX].map(([id, label]) => h('button', {
+    type: 'button', class: 'vfx-chip' + (cur === id ? ' on' : ''), 'aria-pressed': String(cur === id),
+    onclick: () => cur !== id && commit({ type: 'setAudio', clipId: clip.id, fx: id || null }, id ? `Voz: ${label}` : 'Sem efeito de voz')
+  }, label));
+  const st = cur ? h('span', { class: 'vfx-state', 'data-media': clip.mediaName, 'data-spec': JSON.stringify(derivedSpec(clip.audio)) }) : null;
+  if (st) paintFxState(st);
+  return h('div', { class: 'vfx' }, h('div', { class: 'vfx-head' }, h('span', {}, 'Efeito de voz'), st), h('div', { class: 'vfx-chips' }, chips));
+}
+function paintFxState(el) {
+  const e = cleanState(el.dataset.media, JSON.parse(el.dataset.spec || 'null'));
+  el.dataset.status = e.status;
+  el.textContent = e.status === 'ready' ? '' : e.status === 'failed' ? 'falhou' : `preparando${e.progress ? ` ${Math.round(e.progress * 100)}%` : '…'}`;
+  el.title = e.status === 'failed' ? (e.error || '') : '';
+}
+on('clean-audio', () => document.querySelectorAll('.vfx-state').forEach(paintFxState));
 
 function colorSection(clip) {
   const c = (label, key) => plain(clip, label, 'color', key, { min: -100, max: 100, step: 1, reset: 0 });
@@ -396,9 +466,11 @@ function animationSection(clip) {
   const side = (key, label) => {
     const a = clip.animation?.[key] || { type: 'none', duration: 0.5 };
     const send = patch => setClip(clip, { animation: { ...(clip.animation || {}), [key]: { ...a, ...patch } } }, 'Animação');
+    const isText = clip.type === 'text';
+    const unitOpt = TEXT_ANIMS.some(([id]) => id === a.type);
     return [
-      row2(label, selectEl(ANIMS, a.type || 'none', v => send({ type: v }))),
-      a.type && a.type !== 'none' ? ctl('Duração (s)', { min: 0.1, max: 3, step: 0.05, digits: 2, get: () => clip.animation?.[key]?.duration || 0.5, set: v => { clip.animation = { ...(clip.animation || {}), [key]: { ...a, duration: v } }; live(clip); commitSoon(`${clip.id}:anim.${key}`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação'); } }) : null
+      row2(label, selectEl(isText ? [...ANIMS, ...TEXT_ANIMS] : ANIMS, a.type || 'none', v => send(TEXT_ANIMS.some(([id]) => id === v) ? { type: v, duration: unitAnimDuration(v, clip.text) } : { type: v }))),
+      a.type && a.type !== 'none' ? ctl('Duração (s)', { min: 0.1, max: unitOpt ? 6 : 3, step: 0.05, digits: 2, get: () => clip.animation?.[key]?.duration || 0.5, set: v => { clip.animation = { ...(clip.animation || {}), [key]: { ...a, duration: v } }; live(clip); commitSoon(`${clip.id}:anim.${key}`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação'); } }) : null
     ];
   };
   const has = ['in', 'out'].some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');

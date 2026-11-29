@@ -59,6 +59,11 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       return timelineEngine.undo(args.projectId, meta);
     case 'timeline_redo':
       return timelineEngine.redo(args.projectId, meta);
+    case 'timeline_reverse_clip': {
+      const r = await require('../../core/reverse-clip').toggleReverse(args.projectId, args.clipId, { client: clientName });
+      const clip = timelineEngine.getTimeline(args.projectId).clips.find(c => c.id === args.clipId);
+      return { ...r, clip: clip ? { id: clip.id, mediaName: clip.mediaName, inPoint: clip.inPoint, duration: clip.duration, reversedFrom: clip.reversedFrom || null } : null };
+    }
 
     case 'captions_import_srt': {
       const { timeline, ...rest } = captionService.importSrt(args.projectId, args.srt || '', { ...args, ...meta });

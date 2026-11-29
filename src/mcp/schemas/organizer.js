@@ -7,7 +7,7 @@ const def = (name, description, actions, props) => ({ name, description, inputSc
 const ORGANIZER_TOOL_DEFINITIONS = [
   def('kanban_board',
     'Quadro kanban do usuário (organização dos vídeos e tarefas; aparece na tela "Quadro" e muda ao vivo). ' +
-    'get devolve as colunas em ordem (done=true marca a etapa final: cartões nela contam como concluídos), cada uma com seus cartões em ordem (id, title, notes, labels, due, checklist, projectId, scriptId) — leia antes de alterar. ' +
+    'get devolve as colunas em ordem (done=true marca a etapa final: cartões nela contam como concluídos), cada uma com seus cartões em ordem (id, title, notes, labels, due, checklist, projectId, scriptId; com vídeo ligado, projectStage = etapa real do projeto: idea, recorded, editing, exported, scheduled, published) — leia antes de alterar. ' +
     'agenda responde "o que tenho para esta semana / para publicar até sexta": cartões com prazo entre from e to (padrão hoje + 6 dias), dia a dia, mais overdue (atrasados fora da etapa final), unscheduled (quantos estão sem data) e publications (vídeos agendados ou planejados para publicar no período; ferramenta publishing). Para marcar ou mudar a data use update-card com due (aparece no Calendário do quadro). ' +
     'add-card cria (title obrigatório; column = id ou nome da coluna, padrão a primeira). update-card altera campos do cartão; checklist substitui a lista inteira. ' +
     'move-card muda de coluna e/ou de posição (column e/ou position) — é o que usar quando o usuário pede para "mover", "passar para" ou "marcar como" uma etapa. ' +

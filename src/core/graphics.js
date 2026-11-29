@@ -1318,6 +1318,148 @@
     return { x: clamp(num(o.x, def.x), -0.5, 1.5), y: clamp(num(o.y, def.y), -0.5, 1.5) };
   }
 
+  /* Visualizador de áudio -------------------------------------------- */
+
+  /**
+   * Espectros por mídia (análise feita uma vez no servidor: src/core/audio-spectrum.js). Chave "projeto|mídia".
+   * get() devolve null enquanto a análise não chegou; o loader do ambiente busca (no Node lê do disco na hora,
+   * no navegador pede ao servidor e redesenha quando chega). Valores 0..1 em escala de dB (−60..0).
+   */
+  const spectra = {
+    store: new Map(),
+    loader: null,
+    set(key, data) { this.store.set(key, data); },
+    get(key) {
+      if (this.store.has(key)) return this.store.get(key);
+      if (!this.loader) return null;
+      const r = this.loader(key);
+      if (r && r.frames) { this.store.set(key, r); return r; }
+      return null;
+    },
+    frameAt(key, time) {
+      const s = this.get(key);
+      if (!s || !s.frames || !s.bands) return null;
+      const n = Math.floor(s.frames.length / s.bands);
+      if (!n) return null;
+      const i = Math.max(0, Math.min(n - 1, Math.round(time * s.fps)));
+      const out = new Array(s.bands);
+      for (let b = 0; b < s.bands; b++) out[b] = s.frames[i * s.bands + b] / 255;
+      return out;
+    }
+  };
+  if (typeof module === 'object' && module.exports && typeof require === 'function') {
+    try { const loadSync = require('./audio-spectrum').loadSync; spectra.loader = key => loadSync(key); } catch { /* sem disco: sem análise */ }
+  }
+
+  /** Mistura os espectros do que toca agora (o maior valor por banda, já com o ganho de cada clipe). */
+  function liveBands(sources, n, sensitivity) {
+    const vals = new Array(n).fill(0);
+    for (const src of sources || []) {
+      const f = spectra.frameAt(src.key, src.time);
+      if (!f) continue;
+      const g = src.gain > 0 ? (20 * Math.log10(src.gain)) / 60 : -1;
+      const B = f.length;
+      for (let i = 0; i < n; i++) {
+        let raw, pos;
+        if (n <= B) {
+          // menos barras que bandas: cada barra mostra a banda mais forte que ela cobre (um tom puro não some)
+          const a = Math.floor((i * B) / n), b = Math.max(a + 1, Math.floor(((i + 1) * B) / n));
+          raw = 0; for (let j = a; j < b; j++) raw = Math.max(raw, f[j]);
+          pos = (a + b - 1) / 2;
+        } else {
+          pos = (i / Math.max(1, n - 1)) * (B - 1);
+          const a = Math.floor(pos), b = Math.min(B - 1, a + 1);
+          raw = f[a] + (f[b] - f[a]) * (pos - a);
+        }
+        // música perde energia nos agudos: +12 dB de inclinação até a última banda para as barras ficarem equilibradas
+        // (só onde há som: banda em silêncio continua no chão)
+        const v = raw > 0 ? clamp((raw + g + 0.2 * (pos / (B - 1)) * Math.min(1, raw * 3)) * sensitivity) : 0;
+        if (v > vals[i]) vals[i] = v;
+      }
+    }
+    return vals;
+  }
+
+  define('audio-visualizer', {
+    category: 'audio',
+    label: 'Visualizador de áudio',
+    description: 'Barras, onda ou círculo que reagem ao som que está tocando (voz, música, tudo). Para podcast, música e vídeos só com áudio.',
+    defaultDuration: 10,
+    params: {
+      style: P.enumOf('bars', 'Estilo', ['bars', 'mirror', 'wave', 'circle']),
+      bars: P.num(36, 'Barras', 8, 96, 1),
+      color: P.color('', 'Cor'),
+      y: P.num(0.78, 'Posição vertical', 0.1, 0.9, 0.01),
+      size: P.num(0.2, 'Altura', 0.05, 0.6, 0.01),
+      width: P.num(0.62, 'Largura', 0.15, 1, 0.01),
+      sensitivity: P.num(1, 'Sensibilidade', 0.5, 2, 0.05),
+      track: P.str('', 'Faixa (vazio = tudo que toca)', 40)
+    },
+    draw(ctx, p, t, d, W, H, th, k, extra) {
+      const env = envelope(t, d, 0.35, 0.35);
+      const n = Math.round(p.bars);
+      const vals = liveBands(extra && extra.audio ? extra.audio(p.track) : [], n, p.sensitivity);
+      const color = p.color || th.accent;
+      const c2 = p.color ? p.color : th.accent2;
+      const cx = W / 2, cy = H * p.y;
+      const totalW = W * p.width, maxH = H * p.size;
+      const grow = E.outCubic(env.live);
+      ctx.save();
+      ctx.globalAlpha *= env.live;
+      if (p.style === 'circle') {
+        const r = Math.min(W, H) * p.size * 0.9;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(2, (2 * Math.PI * r / n) * 0.5);
+        for (let i = 0; i < n; i++) {
+          const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
+          const len = (0.06 + vals[i] * 0.94) * r * 0.75 * grow;
+          ctx.strokeStyle = i % 2 ? c2 : color;
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+          ctx.lineTo(cx + Math.cos(a) * (r + len), cy + Math.sin(a) * (r + len));
+          ctx.stroke();
+        }
+        ctx.strokeStyle = rgba(color, 0.35);
+        ctx.lineWidth = Math.max(1.5, 2 * k);
+        ctx.beginPath(); ctx.arc(cx, cy, r * 0.94, 0, Math.PI * 2); ctx.stroke();
+      } else if (p.style === 'wave') {
+        const pts = vals.map((v, i) => [cx - totalW / 2 + (i / (n - 1)) * totalW, (0.04 + v * 0.96) * maxH * 0.5 * grow]);
+        const path = sign => {
+          ctx.moveTo(pts[0][0], cy - sign * pts[0][1]);
+          for (let i = 1; i < pts.length; i++) {
+            const x0 = pts[i - 1][0], y0 = pts[i - 1][1], x1 = pts[i][0], y1 = pts[i][1];
+            ctx.quadraticCurveTo(x0, cy - sign * y0, (x0 + x1) / 2, cy - sign * (y0 + y1) / 2);
+          }
+          ctx.lineTo(pts[pts.length - 1][0], cy - sign * pts[pts.length - 1][1]);
+        };
+        const g = ctx.createLinearGradient(cx - totalW / 2, 0, cx + totalW / 2, 0);
+        g.addColorStop(0, rgba(color, 0)); g.addColorStop(0.15, rgba(color, 0.9)); g.addColorStop(0.85, rgba(c2, 0.9)); g.addColorStop(1, rgba(c2, 0));
+        ctx.save();
+        ctx.fillStyle = g; ctx.globalAlpha *= 0.35;
+        ctx.beginPath(); path(1);
+        for (let i = pts.length - 1; i >= 0; i--) ctx.lineTo(pts[i][0], cy + pts[i][1]);
+        ctx.closePath(); ctx.fill();
+        ctx.restore();
+        ctx.strokeStyle = g; ctx.lineWidth = Math.max(2, 3 * k); ctx.lineJoin = 'round';
+        ctx.beginPath(); path(1); ctx.stroke();
+        ctx.beginPath(); path(-1); ctx.stroke();
+      } else {
+        const mirror = p.style === 'mirror';
+        const slot = totalW / n, bw = Math.max(2, slot * 0.58);
+        const g = ctx.createLinearGradient(0, cy - maxH, 0, cy + (mirror ? maxH : 0));
+        g.addColorStop(0, c2); g.addColorStop(mirror ? 0.5 : 1, color); if (mirror) g.addColorStop(1, c2);
+        ctx.fillStyle = g;
+        for (let i = 0; i < n; i++) {
+          const hgt = Math.max(bw, (0.03 + vals[i] * 0.97) * maxH * grow);
+          const x = cx - totalW / 2 + i * slot + (slot - bw) / 2;
+          roundRect(ctx, x, mirror ? cy - hgt / 2 : cy - hgt, bw, hgt, bw / 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+  });
+
   function normParam(spec, v) {
     const def = spec.default;
     switch (spec.type) {
@@ -1376,7 +1518,7 @@
   }
 
   /** Desenha o componente no instante local t (segundos desde o início do clipe), em coordenadas de projeto W×H. */
-  function draw(ctx, clip, t, W, H) {
+  function draw(ctx, clip, t, W, H, extra = null) {
     const comp = COMPONENTS[clip.component];
     if (!comp) return false;
     const params = normalizeParams(clip.component, clip.params || {});
@@ -1384,7 +1526,7 @@
     const k = Math.min(W, H) / 1080;
     const d = Math.max(0.1, num(clip.duration, comp.defaultDuration));
     ctx.save();
-    try { comp.draw(ctx, params, clamp(t, 0, d), d, W, H, theme, k); } finally {
+    try { comp.draw(ctx, params, clamp(t, 0, d), d, W, H, theme, k, extra); } finally {
       setSpacing(ctx, 0);
       ctx.restore();
     }
@@ -1399,5 +1541,5 @@
     }));
   }
 
-  return { COMPONENTS, DEFAULT_THEME, E, mulberry32, catalog, normalizeParams, unknownParams, resolveTheme, draw };
+  return { COMPONENTS, DEFAULT_THEME, E, mulberry32, catalog, normalizeParams, unknownParams, resolveTheme, draw, spectra };
 });

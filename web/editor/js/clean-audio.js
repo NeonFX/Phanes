@@ -7,7 +7,18 @@ const cache = new Map(); // "mídia|limpeza" → { status, key, progress, error,
 let timer = null, busy = false;
 let bypass = false;
 
-export const cleanupActive = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01));
+// efeitos de voz: os mesmos ids de VOICE_FX em src/core/audio-cleanup.js (o verificador confere)
+export const VOICE_FX = [['radio', 'Rádio'], ['telefone', 'Telefone'], ['megafone', 'Megafone'], ['robo', 'Robô'], ['eco', 'Eco'], ['caverna', 'Caverna'], ['grave', 'Grave'], ['agudo', 'Agudo']];
+const FX_IDS = new Set(VOICE_FX.map(([id]) => id));
+export const cleanupActive = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01 || FX_IDS.has(spec.fx)));
+/** Especificação do derivado do clipe: limpeza + efeito de voz (espelho de specFor no servidor). */
+export function derivedSpec(audio) {
+  if (!audio) return null;
+  const c = audio.cleanup && audio.cleanup.enabled !== false ? audio.cleanup : null;
+  const fx = FX_IDS.has(audio.fx) ? audio.fx : null;
+  if (!fx) return c;
+  return { ...(c || { enabled: true, denoise: 0, noiseFloorDb: -50, hum: 0, declick: false, declip: false, gate: 0 }), fx };
+}
 const specKey = (mediaName, spec) => `${mediaName}|${JSON.stringify(spec)}`;
 
 /** Ouvir o original (comparar antes/depois): desliga limpeza e voz só no preview. */
@@ -26,7 +37,7 @@ export function cleanState(mediaName, spec) {
 /** URL do áudio limpo para o clipe, ou null (sem limpeza, comparando com o original, ou ainda gerando). */
 export function cleanSource(clip) {
   if (bypass || !clip?.mediaName || clip.freeze) return null;
-  const spec = clip.audio?.cleanup;
+  const spec = derivedSpec(clip.audio);
   if (!cleanupActive(spec)) return null;
   const e = cleanState(clip.mediaName, spec);
   return e.status === 'ready' ? e.url : null;

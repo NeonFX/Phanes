@@ -9,7 +9,8 @@ const CREATIVE_TOOL_DEFINITIONS = [
   def('creative_preferences', 'Persistent editorial feedback by workspace/profile. Feedback starts as a proposal, activation is explicit and history can be undone. Read active preferences before planning. No silent rewriting of existing projects.', ['get', 'propose', 'activate', 'reject', 'retire', 'undo'], { feedback: S, category: S, profileId: S, rules: O, preferenceId: S, historyId: S, expectedRevision: N }),
   def('creative_review', 'Evidence-based correction loop over at most 30 seconds of the canonical timeline: inspect frames and clips; begin persists a revision-bound issue and reserves one configured production review cycle; correct applies an explicit batch with expectedRevision (manual locks preserved); render re-renders only that interval; close records actual observations linked to the completed preview and current revision.', ['list', 'inspect', 'begin', 'correct', 'render', 'close'], { reviewId: S, start: N, end: N, times: { type: 'array', items: N }, width: N, imageLimit: N, issue: S, reviewer: S, observations: S, operations: A, expectedRevision: S, jobId: S, resolved: B, wait: B })
 ];
-CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_assets').inputSchema.properties.action.enum.push('ledger');
+CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_assets').inputSchema.properties.action.enum.push('ledger', 'import');
+CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_assets').inputSchema.properties.stockId = { type: 'string', description: 'import: id of a pexels/openverse search result (downloads it into the project with license, creator and source recorded)' };
 {
   const rv = CREATIVE_TOOL_DEFINITIONS.find(t => t.name === 'creative_review');
   rv.inputSchema.properties.action.enum.push('observe', 'observation', 'observations', 'compare');

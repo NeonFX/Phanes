@@ -22,7 +22,7 @@ async function preview(file, max = 720) {
 function creativeActionScope(name, action) {
   if (!toolNames.has(name)) return null;
   if (['render', 'cancel'].includes(action) && ['creative_composition', 'creative_review'].includes(name)) return 'render';
-  return { creative_catalog: ['qualify'], creative_composition: ['create', 'update', 'review', 'attach', 'refresh', 'revert', 'resync'], creative_assets: ['register', 'select', 'generation-request'], creative_preferences: ['propose', 'activate', 'reject', 'retire', 'undo'], creative_reference: ['analyze', 'save', 'blueprint-measure', 'blueprint-save', 'blueprint-update', 'blueprint-delete', 'adapt', 'detach'], creative_review: ['begin', 'correct', 'close'], creative_interchange: ['export'] }[name]?.includes(action) ? 'edit' : 'read';
+  return { creative_catalog: ['qualify'], creative_composition: ['create', 'update', 'review', 'attach', 'refresh', 'revert', 'resync'], creative_assets: ['register', 'select', 'generation-request', 'import'], creative_preferences: ['propose', 'activate', 'reject', 'retire', 'undo'], creative_reference: ['analyze', 'save', 'blueprint-measure', 'blueprint-save', 'blueprint-update', 'blueprint-delete', 'adapt', 'detach'], creative_review: ['begin', 'correct', 'close'], creative_interchange: ['export'] }[name]?.includes(action) ? 'edit' : 'read';
 }
 async function executeCreativeTool(name, args, context) {
   if (!toolNames.has(name)) return undefined;
@@ -93,6 +93,12 @@ async function executeCreativeTool(name, args, context) {
   }
   if (name === 'creative_assets') {
     if (action === 'providers') return assets.providers();
+    // banco online: mesma busca do painel Mídia (licenças filtradas, ids importáveis); local continua no registro
+    if (action === 'search' && (args.provider === 'pexels' || args.provider === 'openverse')) {
+      if (args.allowOnline !== true) return assets.search(pid, args); // devolve o erro ONLINE_NOT_AUTHORIZED
+      const tl = require('../../core/timeline-engine').timelineEngine.getTimeline(pid);
+      return require('../../core/stock-media').stockMedia.search({ provider: args.provider, kind: args.kind === 'image' || args.kind === 'audio' ? args.kind : 'video', query: args.query, page: 1 + Math.floor((Number(args.offset) || 0) / 20), aspect: tl.settings.width / tl.settings.height });
+    }
     if (action === 'search') return assets.search(pid, args);
     if (action === 'history') return assets.load(pid);
     if (action === 'ledger') return assets.ledger(pid);
@@ -100,6 +106,7 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'register') return assets.register(pid, args);
     if (action === 'select') return assets.decision(pid, args);
     if (action === 'generation-request') return assets.generation(pid, args);
+    if (action === 'import') return require('../../core/stock-media').stockMedia.importItem(pid, args.stockId);
   }
   if (name === 'creative_preferences') { if (action === 'get') return { ...prefs.get(pid), applicable: prefs.applicable(pid, { profileId: args.profileId, materialType: args.materialType }) }; edit(); return prefs.apply(pid, args); }
   if (name === 'creative_interchange') { const otio = require('../../integrations/otio-adapter'); if (action === 'status') return otio.status(); edit(); return otio.exportTimeline(pid); }

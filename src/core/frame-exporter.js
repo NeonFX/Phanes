@@ -4,6 +4,11 @@ const BT709_VIDEO_ARGS = [
   '-vf', 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p',
   '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'
 ];
+// fundo transparente (ProRes 4444): mesma conversão de cor, mantendo o canal alfa
+const BT709_ALPHA_ARGS = [
+  '-vf', 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuva444p10le',
+  '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'
+];
 
 /**
  * Exportação por quadros: decodifica as mídias com FFmpeg, compõe cada quadro com o
@@ -457,6 +462,7 @@ function makeEnv(source, width, height, extra = {}) {
     getFrame: (clip, sourceTime, layer) => source.getFrame(clip, sourceTime, layer),
     getLut: extra.getLut || null,
     getTrack: extra.getTrack || null,
+    transparent: extra.transparent === true,
     createCanvas: (w, h) => createCanvas(w, h),
     scratch: (name, w = width, h = height) => {
       const key = w === width && h === height ? name : `${name}:${w}x${h}`;
@@ -771,6 +777,7 @@ function removeFileWithRetries(filePath) {
 
 /** Argumentos do codificador de vídeo pela qualidade e pelo bitrate pedidos. */
 function videoEncoderArgs(opts, caps, width, height) {
+  if (opts.alpha) return { encoder: 'prores_ks', args: ['-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0', '-alpha_bits', '16'], alpha: true };
   const quality = normalizeQuality(opts.quality);
   const vBitrate = parseVideoBitrate(opts.videoBitrate);
   const encoder = resolveVideoEncoder(opts.encoder, caps, width, height);
@@ -853,12 +860,12 @@ function runFfmpeg(ffmpegPath, args, procs) {
  * trecho renderizado à parte dá exatamente os quadros que a exportação inteira daria. Devolve o tempo por etapa
  * (espera de quadros de origem, composição, leitura de pixels e espera do codificador).
  */
-async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, to, enc, signal, prefetch, media, stabilized = null, onFrame }) {
+async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, to, enc, signal, prefetch, media, stabilized = null, alpha = false, onFrame }) {
   const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch, media, region: true, stabilized });
   const { createCanvas } = loadCanvas();
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
-  const env = makeEnv(source, width, height, { getLut: lutService.preloadForTimeline(projectId, timeline) });
+  const env = makeEnv(source, width, height, { getLut: lutService.preloadForTimeline(projectId, timeline), transparent: alpha });
   const abort = () => { source.close(); killProcessTree(enc.proc); };
   if (signal) signal.addEventListener('abort', abort, { once: true });
   const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 };
@@ -875,7 +882,7 @@ async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, t
       if (signal?.aborted) throw new Error('Exportação cancelada');
       compositor.renderFrame(ctx, timeline, t, env);
       lap('compose');
-      const buf = readPixels(canvas, ctx, width, height);
+      const buf = readPixels(canvas, ctx, width, height, alpha);
       lap('readback');
       if (!enc.proc.stdin.write(buf)) await Promise.race([new Promise(res => enc.proc.stdin.once('drain', res)), enc.done.catch(() => {})]);
       lap('encodeWait');
@@ -906,8 +913,9 @@ function canReadFast() {
   } catch {}
   return fastReadback;
 }
-function readPixels(canvas, ctx, width, height) {
-  if (canReadFast()) return canvas.data();
+function readPixels(canvas, ctx, width, height, alpha = false) {
+  // com alfa, data() viria pré-multiplicado; getImageData devolve RGBA comum, que é o que o codificador espera
+  if (!alpha && canReadFast()) return canvas.data();
   const data = ctx.getImageData(0, 0, width, height).data;
   return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 }
@@ -974,9 +982,13 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   const video = videoEncoderArgs(opts, caps, width, height);
   // vídeo estabilizado: o mesmo derivado que o preview toca (gera agora o que faltar; o que falhar sai sem estabilizar)
   const stab = await require('./stabilize').prepareTimeline(projectId, timeline, { signal: opts.signal, onProgress: f => opts.onStage?.('stabilize', f) });
+  // visualizador de áudio: a análise de cada mídia com som precisa existir antes dos quadros (os workers leem do disco)
+  if (!timeline.projectId) timeline.projectId = projectId;
+  await require('./audio-spectrum').ensureForTimeline(projectId, timeline);
   if (stab.failed.length) opts.log?.(`Estabilização indisponível em ${stab.failed.length} clipe(s); saem sem estabilizar: ${stab.failed.map(f => `${f.mediaName} (${f.error})`).join('; ').slice(0, 400)}`);
   const job = { opts, caps, width, height, fpsRate, fps, fpsArg, t0, t1, total, totalFrames, video, includeAudio: opts.includeAudio !== false, stabilized: stab.map };
-  const workers = exportWorkers({ ...opts, width, height }, totalFrames);
+  // com alfa sai em sequência (os trechos em paralelo são MP4 H.264, sem canal alfa)
+  const workers = opts.alpha ? 1 : exportWorkers({ ...opts, width, height }, totalFrames);
   if (workers > 1) {
     try { return await exportParallel(projectId, timeline, outPath, { ...job, workers }); }
     catch (err) {
@@ -995,19 +1007,19 @@ async function exportSequential(projectId, timeline, outPath, job) {
   if (job.includeAudio) {
     const a = await audioPlan(projectId, timeline, t0, t1, opts, 1);
     audioLabel = a.label;
-    args.push(...a.inputs, '-filter_complex', a.filter, '-map', '0:v', '-map', '[aout]', ...BT709_VIDEO_ARGS, ...video.args, '-r', fpsArg,
-      ...a.codec, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath);
+    args.push(...a.inputs, '-filter_complex', a.filter, '-map', '0:v', '-map', '[aout]', ...(video.alpha ? BT709_ALPHA_ARGS : BT709_VIDEO_ARGS), ...video.args, '-r', fpsArg,
+      ...(video.alpha ? ['-c:a', 'pcm_s24le'] : a.codec), '-movflags', '+faststart', '-t', total.toFixed(3), '-f', video.alpha ? 'mov' : 'mp4', outPath);
   } else {
-    args.push('-map', '0:v', '-an', ...BT709_VIDEO_ARGS, ...video.args, '-r', fpsArg, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath);
+    args.push('-map', '0:v', '-an', ...(video.alpha ? BT709_ALPHA_ARGS : BT709_VIDEO_ARGS), ...video.args, '-r', fpsArg, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', video.alpha ? 'mov' : 'mp4', outPath);
   }
-  opts.log?.(`Codificador: ${video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
+  opts.log?.(`Codificador: ${video.alpha ? 'prores_ks 4444 com alfa (CPU)' : video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
   opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: 1 });
   if (signal?.aborted) throw new Error('Exportação cancelada');
   const enc = openEncoder(caps.ffmpeg.path, args);
   const started = Date.now();
   let res;
   try {
-    res = await pumpFrames({ projectId, timeline, width, height, fps, t0, from: 0, to: totalFrames, enc, signal, prefetch: opts.prefetch, stabilized, onFrame: progressReporter(opts, totalFrames, started, video.encoder) });
+    res = await pumpFrames({ projectId, timeline, width, height, fps, t0, from: 0, to: totalFrames, enc, signal, prefetch: opts.prefetch, stabilized, alpha: Boolean(video.alpha), onFrame: progressReporter(opts, totalFrames, started, video.encoder) });
     if (signal?.aborted) throw new Error('Exportação cancelada');
     enc.proc.stdin.end();
     await enc.done;
@@ -1197,6 +1209,8 @@ async function exportAudioToFile(projectId, timeline, outPath, opts = {}) {
 async function renderStill(projectId, timeline, time, opts = {}) {
   const { createCanvas } = loadCanvas();
   await mediaService.ensureGeometry(projectId, mediaNamesOf(timeline));
+  if (!timeline.projectId) timeline.projectId = projectId;
+  await require('./audio-spectrum').ensureForTimeline(projectId, timeline);
   const maxW = Math.max(160, Math.min(3840, Number(opts.width) || 960));
   const k = Math.min(1, maxW / timeline.settings.width);
   const width = even(timeline.settings.width * k);
@@ -1210,6 +1224,8 @@ async function renderStill(projectId, timeline, time, opts = {}) {
     const canvas = createCanvas(width, height);
     const env = makeEnv(source, width, height, { getLut });
     if (opts.bypassAllVisual) env.bypassAllVisual = true;
+    // fundo transparente só faz sentido em PNG (JPEG não tem alfa)
+    if (opts.transparent && opts.format === 'png') env.transparent = true;
     compositor.renderFrame(canvas.getContext('2d'), timeline, t, env);
     const format = opts.format === 'png' ? 'image/png' : 'image/jpeg';
     const buffer = format === 'image/png' ? canvas.toBuffer('image/png') : canvas.toBuffer('image/jpeg', 86);

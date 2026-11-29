@@ -807,6 +807,17 @@ function agenda({ from, to } = {}) {
     .sort((a, b) => String(a.when).localeCompare(String(b.when)))
     .map(v => ({ id: v.id, day: v.day, when: v.when, provider: v.provider, providerLabel: v.providerLabel, state: v.state, stateLabel: v.stateLabel, title: v.metadata.title, mode: v.mode, cardId: v.cardId, projectId: v.projectId, ...(v.remote?.url ? { url: v.remote.url } : {}) }));
 }
+/** Por projeto: se alguma publicação ligada está no ar ou agendada (a etapa do vídeo no Quadro e em Projetos). */
+function projectProgress() {
+  const out = {};
+  for (const pub of readState().publications) {
+    if (!pub.projectId || pub.state === 'canceled') continue;
+    const st = effectiveState(pub), when = whenOf(pub), cur = out[pub.projectId] || (out[pub.projectId] = {});
+    if (st === 'published') { cur.published = true; if (when && (!cur.publishedAt || when > cur.publishedAt)) cur.publishedAt = when; }
+    else if (st === 'scheduled' || st === 'uploading' || (st === 'ready' && pub.metadata?.publishAt)) { cur.scheduled = true; if (when && (!cur.scheduledFor || when < cur.scheduledFor)) cur.scheduledFor = when; }
+  }
+  return out;
+}
 const revision = () => readState().revision;
 
 /* ══════════════ Preparar e alterar ══════════════ */
@@ -1386,7 +1397,7 @@ const variants = require('./publishing-variants')({ readState, mutate, findPub, 
 
 module.exports = {
   HUMAN, STATES, STATE_LABEL, ROOT_DIR, PROVIDERS, PublishError,
-  overview, listAccounts, listSources, listPublications, getPublication, agenda, revision,
+  overview, listAccounts, listSources, listPublications, getPublication, agenda, revision, projectProgress,
   saveClient, removeClient, startConnect, connectStatus, cancelConnect, disconnect,
   setAccountDefaults, listPlaylists, setSettings,
   defaultsFor, prepare, update, approve, reject, cancel, reschedule, refresh, markPublished, remove, checkQuality,

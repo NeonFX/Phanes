@@ -45,11 +45,15 @@ const FORMATS = {
   mp4: { ext: 'mp4', kind: 'video', label: 'H.264', hint: 'Abre em qualquer lugar' },
   hevc: { ext: 'mp4', kind: 'video', label: 'HEVC', hint: 'Metade do tamanho, mesma qualidade' },
   prores: { ext: 'mov', kind: 'video', label: 'ProRes', hint: 'ProRes 422 HQ para continuar editando em outro programa' },
+  alpha: { ext: 'mov', kind: 'video', label: 'Sem fundo', hint: 'ProRes 4444 com fundo transparente, para sobrepor em outro vídeo', alpha: true },
   mp3: { ext: 'mp3', kind: 'audio', label: 'MP3', hint: 'Podcast e redes' },
   wav: { ext: 'wav', kind: 'audio', label: 'WAV', hint: 'Sem compressão, 24 bits' },
   gif: { ext: 'gif', kind: 'gif', label: 'GIF', hint: 'Até 720 px · 15 fps, sem som' },
-  png: { ext: 'png', kind: 'still', label: 'PNG', hint: 'O quadro sob a agulha' }
+  png: { ext: 'png', kind: 'still', label: 'PNG', hint: 'O quadro sob a agulha' },
+  pngalpha: { ext: 'png', kind: 'still', label: 'PNG sem fundo', hint: 'Fundo transparente, para sobrepor', alpha: true }
 };
+// ProRes (422 ou 4444 com alfa) leva o áudio em PCM: bitrate não se aplica
+const isPcmVideo = f => f === 'prores' || f === 'alpha';
 const KINDS = [
   ['video', 'Vídeo', 'mp4'],
   ['audio', 'Áudio', 'mp3'],
@@ -140,8 +144,8 @@ function computeEstimate(tl, opts) {
     : (VIDEO_MBPS_EST[opts.resolution]?.[opts.quality] || 10);
   // HEVC ≈ metade do H.264 na mesma qualidade; ProRes 422 HQ ≈ 220 Mbps em 1080p30, escala com pixels e fps
   if (opts.format === 'hevc') videoMbps = Math.round(videoMbps * 0.55 * 10) / 10;
-  if (opts.format === 'prores') videoMbps = Math.round(220 * ({ '720p': 0.45, '1080p': 1, '4k': 4 }[opts.resolution] || 1) * (fps / 30));
-  const audioKbps = opts.includeAudio ? (opts.format === 'prores' ? 2304 : (parseInt(opts.audioBitrate, 10) || 192)) : 0;
+  if (opts.format === 'prores' || opts.format === 'alpha') videoMbps = Math.round((opts.format === 'alpha' ? 330 : 220) * ({ '720p': 0.45, '1080p': 1, '4k': 4 }[opts.resolution] || 1) * (fps / 30));
+  const audioKbps = opts.includeAudio ? (isPcmVideo(opts.format) ? 2304 : (parseInt(opts.audioBitrate, 10) || 192)) : 0;
   const totalMbps = videoMbps + (audioKbps / 1000);
   const estimatedMb = Math.max(0.1, (totalMbps * dur) / 8);
   return { duration: dur, totalFrames, estimatedMb, videoMbps };
@@ -666,7 +670,11 @@ export function openExport({ format } = {}) {
             aspectField,
             resolutionField,
             field('Quadro', h('div', { class: 'exp-path-row' },
-              h('span', { class: 'exp-still-at' }, `No playhead · ${fmtDur(state.playhead || 0)}`))))
+              h('span', { class: 'exp-still-at' }, `No playhead · ${fmtDur(state.playhead || 0)}`))),
+            field('Fundo', seg(opts.format, [
+              ['png', 'Do projeto', FORMATS.png.hint],
+              ['pngalpha', 'Sem fundo', FORMATS.pngalpha.hint]
+            ], setFormat)))
         : kind === 'gif'
           ? h('div', { class: 'exp-block exp-format' }, aspectField)
           : h('div', { class: 'exp-block exp-format' },
@@ -682,12 +690,13 @@ export function openExport({ format } = {}) {
               field('Codec', seg(opts.format, [
                 ['mp4', 'H.264', FORMATS.mp4.hint],
                 ['hevc', 'HEVC', FORMATS.hevc.hint],
-                ['prores', 'ProRes', FORMATS.prores.hint]
+                ['prores', 'ProRes', FORMATS.prores.hint],
+                ['alpha', 'Sem fundo', FORMATS.alpha.hint]
               ], setFormat))
             );
 
     const encoderSummary = opts.encoder === 'auto' ? 'Encoder automático' : (opts.encoder === 'h264_nvenc' ? 'GPU NVENC' : 'CPU x264');
-    const audioSummary = opts.includeAudio ? `Áudio ${opts.format === 'prores' ? 'PCM' : `${parseInt(opts.audioBitrate, 10) || 192} kbps`}` : 'Sem áudio';
+    const audioSummary = opts.includeAudio ? `Áudio ${isPcmVideo(opts.format) ? 'PCM' : `${parseInt(opts.audioBitrate, 10) || 192} kbps`}` : 'Sem áudio';
     const rangeSummary = opts.rangeMode === 'custom' ? 'Intervalo personalizado' : 'Projeto inteiro';
     const advSummary = kind === 'video' ? `${encoderSummary} · ${audioSummary} · ${rangeSummary}` : rangeSummary;
 
@@ -726,7 +735,7 @@ export function openExport({ format } = {}) {
           switchRow('Proteção contra clipping', 'clippingProtection', { disabled: !opts.includeAudio }),
           h('div', { class: 'exp-two' },
             // ProRes leva o áudio sem compressão: bitrate não se aplica
-            audioBitrateField(!opts.includeAudio || opts.format === 'prores'),
+            audioBitrateField(!opts.includeAudio || isPcmVideo(opts.format)),
             sampleRateField(!opts.includeAudio)
           )
         ),
@@ -993,6 +1002,7 @@ export function openExport({ format } = {}) {
     const jf = fmtOf(job.format);
     const codecName = c => ({ h264: 'H.264', hevc: 'HEVC', prores: 'ProRes 422 HQ', aac: 'AAC', mp3: 'MP3', pcm_s24le: 'PCM 24 bits', gif: 'GIF', png: 'PNG' }[String(c || '').toLowerCase()] || String(c || '').toUpperCase());
     const codecText = jf.kind === 'audio' ? codecName(meta.audioCodec || job.format)
+      : job.format === 'alpha' ? `ProRes 4444 · alfa / ${meta.audioCodec ? codecName(meta.audioCodec) : 'Sem áudio'}`
       : jf.kind !== 'video' ? codecName(meta.videoCodec || job.format)
         : `${codecName(meta.videoCodec || 'h264')} / ${meta.audioCodec ? codecName(meta.audioCodec) : 'Sem áudio'}`;
     const encoderUsed = job.encoder || opts.encoder || 'libx264';
@@ -1010,7 +1020,7 @@ export function openExport({ format } = {}) {
         ? h('div', { class: `exp-video-wrap${hh > w ? ' is-tall' : ''}` }, h('video', { src: fileSrc, controls: true }))
         : h('div', { class: `exp-video-wrap${hh > w ? ' is-tall' : ''}` }, h('img', { src: fileSrc, alt: displayName }));
     const facts = jf.kind === 'audio' ? [jf.label, durVal, bytesVal ? fmtBytes(bytesVal) : null]
-      : jf.kind === 'still' ? [`${w}×${hh}`, 'PNG', bytesVal ? fmtBytes(bytesVal) : null]
+      : jf.kind === 'still' ? [`${w}×${hh}`, jf.alpha ? 'PNG · alfa' : 'PNG', bytesVal ? fmtBytes(bytesVal) : null]
         : [`${w}×${hh}`, `${fpsVal} fps`, durVal, bytesVal ? fmtBytes(bytesVal) : null];
     const doneTitle = { video: 'Seu vídeo veio à luz', audio: 'Áudio pronto', gif: 'GIF pronto', still: 'Quadro salvo' }[jf.kind];
 

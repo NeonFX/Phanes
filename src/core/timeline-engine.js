@@ -76,7 +76,8 @@ function defaultAudioProps(overrides = {}) {
     muteOnSpeedRamp: Boolean(overrides.muteOnSpeedRamp),
     preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo),
     ...(overrides.voice ? { voice: require('./voice-processing').normalize(overrides.voice) } : {}),
-    ...(overrides.cleanup ? { cleanup: require('./audio-cleanup').normalize(overrides.cleanup) } : {})
+    ...(overrides.cleanup ? { cleanup: require('./audio-cleanup').normalize(overrides.cleanup) } : {}),
+    ...(require('./audio-cleanup').VOICE_FX[overrides.fx] ? { fx: overrides.fx } : {})
   };
 }
 
@@ -842,6 +843,11 @@ class TimelineEngine {
         if (!clip) throw new Error(`Clipe não encontrado para ajuste de áudio: ${op.clipId}`);
         const track = timeline.tracks.find(t => t.id === clip.trackId);
         if (track?.locked) throw new Error('Faixa de áudio bloqueada para edição');
+        // efeito de voz: null/'' tira; id desconhecido é erro (antes apagava o efeito em silêncio)
+        const fxIn = (op.audio || op).fx;
+        if (fxIn !== undefined && fxIn !== null && fxIn !== '' && !require('./audio-cleanup').VOICE_FX[fxIn]) {
+          throw new Error(`Efeito de voz desconhecido: ${fxIn}. Use ${Object.keys(require('./audio-cleanup').VOICE_FX).join(', ')} ou null`);
+        }
         clip.audio = defaultAudioProps({
           ...clip.audio,
           ...(op.audio || op)

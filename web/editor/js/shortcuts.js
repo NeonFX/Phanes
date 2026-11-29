@@ -4,6 +4,7 @@ import { openModal, closeMenu } from './ui.js';
 import * as A from './actions.js';
 import { togglePlay, stepFrame, shuttle, pause } from './player.js';
 import { zoomBy, zoomFit, deleteActiveKeyframe } from './timeline.js';
+import { toggleMixer } from './mixer.js';
 import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 
@@ -32,6 +33,7 @@ const ACTIONS = {
   trimEnd: ['Aparar fim até o playhead', 'W', () => A.trimToPlayhead('right')],
   keyframe: ['Adicionar keyframes no playhead', 'Shift+K', A.addKeyframesAtPlayhead],
   marker: ['Adicionar marcador', 'M', A.addMarker],
+  mixer: ['Abrir ou fechar o mixer', 'Shift+M', () => toggleMixer()],
   markIn: ['Marcar entrada do trecho', 'I', markIn],
   markOut: ['Marcar saída do trecho', 'O', markOut],
   clearMarks: ['Limpar trecho marcado', 'Ctrl+Shift+X', clearMarks],

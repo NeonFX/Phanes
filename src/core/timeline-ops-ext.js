@@ -331,6 +331,7 @@ function applyClipPatch(clip, p = {}) {
     for (const k of ['preservePitch', 'loop', 'fitToVideo', 'levelLocked']) if (a[k] !== undefined) clip.audio[k] = Boolean(a[k]);
     if (a.voice !== undefined) { const v = require('./voice-processing').normalize(a.voice); if (v) clip.audio.voice = v; }
     if (a.cleanup !== undefined) { const v = require('./audio-cleanup').normalize(a.cleanup); if (v) clip.audio.cleanup = v; }
+    if (a.fx && require('./audio-cleanup').VOICE_FX[a.fx]) clip.audio.fx = a.fx;
     mark('audio');
   }
   if (p.video) {
@@ -803,6 +804,21 @@ function executeExtendedOperation(engine, timeline, op) {
       applyClipPatch(copy, { transform: copy.transform || {}, audio: copy.audio || {}, video: copy.video || {}, color: copy.color || {}, style: copy.style || {}, animation: copy.animation || {}, blendMode: copy.blendMode || 'normal', effects: copy.effects || [], mask: copy.mask || null, chromaKey: copy.chromaKey || null, speedRamp: copy.speedRamp || null });
       timeline.clips.push(copy);
       return `Clipe colado em ${copy.start}s na faixa ${track.id} ("${copy.id}")`;
+    }
+
+    case 'replaceClipSource': {
+      // troca a mídia por trás do clipe mantendo posição, duração e tratamento (tocar ao contrário, reverse-clip.js)
+      const clip = findClip(timeline, op.clipId, 'troca de mídia');
+      assertUnlocked(timeline, clip);
+      const name = String(op.mediaName || '').replace(/[\\/]/g, '').slice(0, 200);
+      if (!name) throw new Error('Informe mediaName');
+      clip.mediaName = name;
+      clip.inPoint = round(op.inPoint);
+      if (op.reversedFrom) {
+        const rf = op.reversedFrom;
+        clip.reversedFrom = { mediaName: String(rf.mediaName).replace(/[\\/]/g, '').slice(0, 200), inPoint: round(rf.inPoint), span: round(rf.span) };
+      } else delete clip.reversedFrom;
+      return clip.reversedFrom ? `"${clip.id}" toca ao contrário` : `"${clip.id}" toca normal`;
     }
 
     case 'deleteClips': {

@@ -93,7 +93,7 @@ const PROJECT_TEMPLATES = [
   }
 ];
 
-function editorProjectSummary(project) {
+function editorProjectSummary(project, stageCtx = null) {
   let tl = null;
   let tlCorrupted = false;
   try {
@@ -162,7 +162,9 @@ function editorProjectSummary(project) {
     thumbnailUrl,
     lastOpenedAt: project.lastOpenedAt || null,
     updatedAt: tl?.updatedAt || project.updatedAt,
-    created: project.created
+    created: project.created,
+    // etapa da produção (gravado, editando, exportado, publicado…): o Quadro e a tela de Projetos mostram a mesma
+    stage: (() => { try { const ps = require('./src/core/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null }, stageCtx || ps.context()); } catch { return null; } })()
   };
 }
 
@@ -1356,7 +1358,8 @@ function createHttpServer(options = {}) {
       }
       if (pathname === '/api/editor/projects' && req.method === 'GET') {
         const { projectTemplates } = require('./src/core/project-templates');
-        return sendJson(res, 200, { projects: storage.listProjects().map(editorProjectSummary), templates: PROJECT_TEMPLATES.map(({ operations, ...t }) => t), userTemplates: projectTemplates.list().templates });
+        const stageCtx = require('./src/core/production-stage').context();
+        return sendJson(res, 200, { projects: storage.listProjects().map(p => editorProjectSummary(p, stageCtx)), templates: PROJECT_TEMPLATES.map(({ operations, ...t }) => t), userTemplates: projectTemplates.list().templates });
       }
       if (pathname === '/api/editor/projects' && req.method === 'POST') {
         const body = await readJsonBody(req);
@@ -2526,6 +2529,13 @@ function createHttpServer(options = {}) {
           }
         }
 
+        // tocar ao contrário: gera a mídia invertida do trecho e troca no clipe (ou volta ao normal)
+        if (sub1 === 'clips' && sub2 === 'reverse' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/reverse-clip').toggleReverse(projectId, String(body.clipId || ''), { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
+        }
+
         // pacote copiável: textos prontos por rede (nada é enviado)
         if (sub1 === 'publish' && sub2 === 'copy') {
           const { copyPackage, saveCopyInput } = require('./src/integrations/publish-adapter');
@@ -2677,6 +2687,13 @@ function createHttpServer(options = {}) {
         const key = String(url.searchParams.get('key') || '');
         if (!pid || !name || !/^[a-f0-9]{16}$/.test(key)) return sendError(res, 400, 'Parâmetros inválidos');
         return await streamFileWithRange(req, res, require('./src/core/stabilize').fileFor(pid, path.basename(name), key), 'stabilized.mp4');
+      }
+      // espectro de uma mídia para o visualizador de áudio (analisa uma vez e guarda em cache)
+      if (pathname === '/api/audio/spectrum' && req.method === 'GET') {
+        const pid = safeId(url.searchParams.get('project'));
+        const name = url.searchParams.get('name');
+        if (!pid || !name) return sendError(res, 400, 'Parâmetros inválidos');
+        return sendJson(res, 200, await require('./src/core/audio-spectrum').ensure(pid, path.basename(name)));
       }
       if (pathname === '/api/audio/clean-file' && req.method === 'GET') {
         const pid = safeId(url.searchParams.get('project'));
@@ -2844,6 +2861,50 @@ function createHttpServer(options = {}) {
         await mediaService.deleteMedia(pid, name);
         mediaIntelligenceService.forget(pid, name);
         return sendJson(res, 200, { ok: true });
+      }
+
+      // biblioteca: pastas e favoritos (guardados no índice de mídia do projeto)
+      if (pathname === '/api/media/organize' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pid = safeId(body.projectId);
+        const names = Array.isArray(body.names) ? body.names.slice(0, 500) : body.name ? [body.name] : [];
+        if (!pid || !names.length) return sendError(res, 400, 'Parâmetros inválidos');
+        const patch = {};
+        if (body.folder !== undefined) patch.folder = body.folder;
+        if (body.starred !== undefined) patch.starred = Boolean(body.starred);
+        return sendJson(res, 200, mediaService.organizeMedia(pid, names, patch));
+      }
+      if (pathname === '/api/media/folder' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pid = safeId(body.projectId);
+        if (!pid || !body.from) return sendError(res, 400, 'Parâmetros inválidos');
+        return sendJson(res, 200, mediaService.renameMediaFolder(pid, body.from, body.to || ''));
+      }
+
+      // banco de mídia (Pexels / Openverse): só a busca sai da máquina; a importação baixa o que o provedor indicou
+      if (pathname === '/api/stock/providers' && req.method === 'GET') {
+        return sendJson(res, 200, await require('./src/core/stock-media').stockMedia.providers());
+      }
+      if (pathname === '/api/stock/search' && req.method === 'GET') {
+        const q = k => url.searchParams.get(k);
+        try {
+          return sendJson(res, 200, await require('./src/core/stock-media').stockMedia.search({ kind: q('kind'), query: q('q'), page: q('page'), aspect: q('aspect'), provider: q('provider') || undefined }));
+        } catch (err) { return sendError(res, err.status || 500, err.message, { code: err.code }); }
+      }
+      if (pathname === '/api/stock/key' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        try { return sendJson(res, 200, await require('./src/core/stock-media').stockMedia.setKey(body.provider, body.key)); }
+        catch (err) { return sendError(res, err.status || 500, err.message, { code: err.code }); }
+      }
+      if (pathname === '/api/stock/import' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const pid = safeId(body.projectId);
+        if (!pid || !body.id) return sendError(res, 400, 'Parâmetros inválidos');
+        try { return sendJson(res, 200, await require('./src/core/stock-media').stockMedia.importItem(pid, body.id)); }
+        catch (err) { return sendError(res, err.status || 500, err.message, { code: err.code }); }
+      }
+      if (pathname === '/api/stock/downloads' && req.method === 'GET') {
+        return sendJson(res, 200, require('./src/core/stock-media').stockMedia.downloadsState());
       }
 
       if (pathname === '/api/jobs' && req.method === 'GET') {

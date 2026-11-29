@@ -196,7 +196,7 @@ const PRODUCTION_TOOL_DEFINITIONS = [
     waitForCompletion: { type: 'boolean', description: 'Aguardar até terminar (pode exceder o tempo limite do cliente em vídeos longos; prefira waitSeconds)' }
   }),
   def('render_export', 'Exporta o vídeo final (MP4/H.264, NVENC quando disponível) como job. A produção só está concluída quando este job termina e o arquivo é válido (confira com qa_analyze_export).', {
-    format: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'gif', 'mp3', 'wav', 'png'], description: 'Arquivo de saída (padrão mp4). hevc/prores: vídeo; gif: até 720 px, 15 fps, sem som; mp3/wav: só a mixagem; png: o quadro em `time`' },
+    format: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'alpha', 'gif', 'mp3', 'wav', 'png', 'pngalpha'], description: 'Arquivo de saída (padrão mp4). hevc/prores: vídeo; alpha: ProRes 4444 com fundo transparente; pngalpha: quadro PNG transparente; gif: até 720 px, 15 fps, sem som; mp3/wav: só a mixagem; png: o quadro em `time`' },
     time: { type: 'number', description: 'Só com format=png: segundo da timeline do quadro' },
     aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
     resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },

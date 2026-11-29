@@ -39,6 +39,19 @@ function chaptersOf(timeline, { markersOnly = false } = {}) {
 }
 
 /**
+ * Créditos das mídias do banco (Pexels/Openverse) usadas na timeline. full: todas, com a licença e o link (descrição do
+ * YouTube); curto: só as que a licença obriga a creditar (CC BY), para legendas de redes.
+ */
+function creditsBlock(projectId, timeline, { short = false } = {}) {
+  let list = [];
+  try { list = require('../core/stock-media').stockMedia.credits(projectId, timeline); } catch {}
+  if (short) list = list.filter(c => c.credit);
+  if (!list.length) return '';
+  const lines = list.map(c => short ? `${c.title} — ${c.creator || 'autor'} (${c.licenseLabel})` : c.line);
+  return `Créditos:\n${lines.join('\n')}`;
+}
+
+/**
  * Monta o pacote de publicação de um projeto, sem gravar nada: título, descrição (com capítulos quando eles valem
  * no YouTube), tags e as exportações disponíveis. Tudo vem do projeto e da timeline; o que veio em `input` passa por cima.
  */
@@ -55,7 +68,7 @@ function buildPackage(projectId, input = {}) {
   const chapterText = valid ? chapters.map(c => `${c.time} ${c.title}`).join('\n') : '';
   const description = typeof input.description === 'string' && input.description.trim()
     ? input.description
-    : [intro, chapterText].filter(Boolean).join('\n\n');
+    : [intro, chapterText, creditsBlock(id, timeline)].filter(Boolean).join('\n\n');
   const tags = Array.isArray(input.tags)
     ? input.tags.map(t => String(t).trim()).filter(Boolean)
     : String(project.topic || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -105,16 +118,18 @@ function copyPackage(projectId) {
   const chapterText = ch.valid ? ch.chapters.map(c => `${c.time} ${c.title}`).join('\n') : '';
   const hashtags = [...new Set(tags.map(hashtag).filter(Boolean))];
   // YouTube mostra até 3 hashtags acima do título; tags vão no campo próprio (até 500 caracteres somados)
-  const ytDescription = [intro, chapterText, hashtags.slice(0, 3).join(' ')].filter(Boolean).join('\n\n').slice(0, LIMITS.description);
+  const credits = creditsBlock(id, timeline), shortCredits = creditsBlock(id, timeline, { short: true });
+  const ytDescription = [intro, chapterText, credits, hashtags.slice(0, 3).join(' ')].filter(Boolean).join('\n\n').slice(0, LIMITS.description);
   let tagsText = '';
   for (const t of tags) { const next = tagsText ? `${tagsText}, ${t}` : t; if (next.length > LIMITS.tags) break; tagsText = next; }
-  const social = (lead, n) => [lead, hashtags.slice(0, n).join(' ')].filter(Boolean).join('\n\n');
+  const social = (lead, n) => [lead, shortCredits, hashtags.slice(0, n).join(' ')].filter(Boolean).join('\n\n');
   return {
     projectId: id,
     input: { title, intro, tags },
     youtube: { title, description: ytDescription, tags: tagsText },
     instagram: { caption: social(intro || title, 5).slice(0, LIMITS.instagram) },
     tiktok: { caption: social(intro ? `${title ? `${title} · ` : ''}${intro}` : title, 5).slice(0, LIMITS.tiktok) },
+    credits: (() => { try { return require('../core/stock-media').stockMedia.credits(id, timeline).map(c => ({ mediaName: c.mediaName, line: c.line, required: Boolean(c.credit) })); } catch { return []; } })(),
     chapters: ch.chapters,
     chaptersValid: ch.valid,
     chaptersProblem: ch.valid ? null : !ch.chapters.length ? 'Sem capítulos: marque na régua (M) e ligue "Capítulo"' : ch.chapters.length < 3 ? `${ch.chapters.length} de 3 capítulos que o YouTube pede` : 'O primeiro capítulo precisa começar em 0:00',

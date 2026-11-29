@@ -13,6 +13,7 @@ import { showHome, HOME_PAGES, PLACE_KEY, OPEN_AT_KEY } from './shell.js';
 import { initAgentFocus, notifyView } from './agent-focus.js';
 import { loadBrandFonts } from './brand.js';
 import { requestRender } from './player.js';
+import './spectrum.js';
 import * as A from './actions.js';
 import { ensureFonts } from './director.js';
 import { hasIsland, islandHost } from './islands.js';

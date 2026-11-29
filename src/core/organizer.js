@@ -176,21 +176,38 @@ function cardView(card, lookup) {
     id: card.id, title: card.title, notes: card.notes, labels: card.labels, due: card.due,
     checklist: card.checklist, checklistDone: done, checklistTotal: card.checklist.length,
     projectId: card.projectId, projectTitle: card.projectId ? lookup.project(card.projectId) : null,
+    ...(card.projectId && lookup.stage ? { projectStage: lookup.stage(card.projectId) } : {}),
     scriptId: card.scriptId, scriptTitle: card.scriptId ? lookup.script(card.scriptId) : null,
+    ...(card.scriptId && lookup.scriptInfo ? lookup.scriptInfo(card.scriptId) : {}),
     columnId: card.columnId, position: card.position,
     createdAt: card.createdAt, updatedAt: card.updatedAt, archivedAt: card.archivedAt
   };
 }
 function makeLookup() {
-  let projects = null, scripts = null;
+  let projects = null, scripts = null, stageCtx = null;
+  const stages = new Map();
+  const scriptMap = () => { if (!scripts) { scripts = new Map(); for (const s of listScripts()) scripts.set(s.id, s); } return scripts; };
   return {
+    /** etapa do vídeo ligado (gravado, editando, exportado, publicado…), deduzida do projeto: ver production-stage.js */
+    stage: id => {
+      if (!stages.has(id)) {
+        const ps = require('./production-stage');
+        if (!stageCtx) stageCtx = ps.context();
+        const st = ps.stageForProject(id, stageCtx);
+        stages.set(id, st ? { id: st.id, label: st.label, rank: st.rank, ...(st.exportStale ? { exportStale: true } : {}) } : null);
+      }
+      return stages.get(id);
+    },
+    scriptInfo: id => {
+      const s = scriptMap().get(id);
+      return s ? { scriptKind: s.kind, scriptSeconds: s.estimatedSeconds || 0, scriptWords: s.words || 0 } : {};
+    },
     project: id => {
       if (!projects) { projects = new Map(); try { for (const p of require('./storage').storage.listProjects()) projects.set(p.id, p.title || p.id); } catch {} }
       return projects.get(id) || null;
     },
     script: id => {
-      if (!scripts) { scripts = new Map(); for (const s of listScripts()) scripts.set(s.id, s.title); }
-      return scripts.get(id) || null;
+      return scriptMap().get(id)?.title || null;
     }
   };
 }
@@ -203,6 +220,8 @@ function getBoard({ includeArchived = false, query } = {}) {
     revision: board.revision, updatedAt: board.updatedAt, lastChange: board.lastChange || null,
     columns: board.columns.map(column => ({ id: column.id, name: column.name, done: column.done === true, cards: activeCards(board, column.id).filter(match).map(c => cardView(c, lookup)) })),
     cardCount: board.cards.length - archived.length, archivedCount: archived.length,
+    // vídeos com cartão arquivado: a tela não os oferece de novo como "fora do quadro"
+    archivedProjectIds: [...new Set(archived.map(c => c.projectId).filter(Boolean))],
     ...(includeArchived ? { archived: archived.filter(match).sort((a, b) => String(b.archivedAt).localeCompare(String(a.archivedAt))).map(c => cardView(c, lookup)) } : {})
   };
 }

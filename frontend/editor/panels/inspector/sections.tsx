@@ -11,10 +11,21 @@ import { AnimRow, PlainRow, NumRow, Row, SelectRow, Seg, ToggleRow, ColorRow, Ac
 import { liveRender, send, setClip, num } from './edit';
 import '../studio-sound.css';
 import { EasingButton } from './ProSections';
+import { VOICE_FX, derivedSpec, cleanState } from 'legacy:clean-audio';
 
 export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Cena motion', adjustment: 'Camada de Ajuste' };
 const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
 const ANIMS: Array<[string, string]> = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
+// só em títulos: o texto entra (ou sai) por partes — o compositor desenha cada palavra ou letra com o próprio tempo
+const TEXT_ANIMS: Array<[string, string]> = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];
+const isUnitAnim = (t?: string) => TEXT_ANIMS.some(([id]) => id === t);
+/** Duração inicial que deixa cada parte com tempo de ser lida. */
+function unitAnimDuration(type: string, text?: string) {
+  const t = String(text || '').trim();
+  const words = t.split(/\s+/).filter(Boolean).length, chars = t.replace(/\s+/g, '').length;
+  const v = type === 'words' ? words * 0.18 : type === 'letters' ? chars * 0.035 : chars * 0.055;
+  return Math.round(Math.max(0.5, Math.min(type === 'typewriter' ? 6 : 3, v)) * 20) / 20;
+}
 const BLEND_LABEL: Record<string, string> = { normal: 'Normal', multiply: 'Multiplicar', screen: 'Tela', overlay: 'Sobrepor', darken: 'Escurecer', lighten: 'Clarear', 'color-dodge': 'Subexposição', 'color-burn': 'Superexposição', 'hard-light': 'Luz direta', 'soft-light': 'Luz suave', difference: 'Diferença', exclusion: 'Exclusão', hue: 'Matiz', saturation: 'Saturação', color: 'Cor', luminosity: 'Luminosidade', lighter: 'Adicionar' };
 const FX_LABEL: Record<string, string> = { blur: 'Desfoque', grayscale: 'P&B', sepia: 'Sépia', invert: 'Inverter', hue: 'Matiz', vignette: 'Vinheta' };
 const LAYOUTS: Array<[string, string]> = [['', 'Aplicar enquadramento…'], ['full', 'Tela cheia'], ['pip-bottom-right', 'PiP inferior direito'], ['pip-bottom-left', 'PiP inferior esquerdo'], ['pip-top-right', 'PiP superior direito'], ['pip-top-left', 'PiP superior esquerdo'], ['split-left', 'Metade esquerda'], ['split-right', 'Metade direita'], ['split-top', 'Metade superior'], ['split-bottom', 'Metade inferior']];
@@ -261,6 +272,26 @@ function StudioSoundSub({ clip, locked }: { clip: Clip; locked: boolean }) {
   );
 }
 
+/** Efeitos de voz em chips; o arquivo com o efeito é gerado no servidor e o preview troca quando fica pronto. */
+function VoiceFxRow({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const [, setTick] = useState(0);
+  useEffect(() => subscribe('clean-audio', () => setTick(t => t + 1)), []);
+  const cur = String(clip.audio?.fx || '');
+  const st = cur && clip.mediaName ? cleanState(clip.mediaName, derivedSpec(clip.audio)) : null;
+  const stText = !st || st.status === 'ready' ? '' : st.status === 'failed' ? 'falhou' : `preparando${st.progress ? ` ${Math.round(st.progress * 100)}%` : '…'}`;
+  return (
+    <div className="vfx">
+      <div className="vfx-head"><span>Efeito de voz</span>{st && <span className="vfx-state" data-status={st.status} title={st.status === 'failed' ? st.error || '' : ''}>{stText}</span>}</div>
+      <div className="vfx-chips">
+        {([['', 'Nenhum'], ...VOICE_FX] as Array<[string, string]>).map(([id, label]) => (
+          <button key={id || 'none'} type="button" className={'vfx-chip' + (cur === id ? ' on' : '')} aria-pressed={cur === id} disabled={locked}
+            onClick={() => { if (cur !== id) void commit({ type: 'setAudio', clipId: clip.id, fx: id || null }, id ? `Voz: ${label}` : 'Sem efeito de voz'); }}>{label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
   const muted = Boolean(clip.audio?.muted);
   const maxFade = Math.min(10, clip.duration);
@@ -284,6 +315,7 @@ export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string;
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, fitToVideo: v, loop: v }, 'Trilha até o fim')} />}
       {clip.freeze && <ToggleRow label="Manter áudio durante quadro congelado" checked={Boolean(clip.audio?.playDuringFreeze)}
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: v }, 'Áudio no quadro congelado')} />}
+      {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <VoiceFxRow clip={clip} locked={locked} />}
       {(kind === 'audio' || kind === 'video') && <StudioSoundSub clip={clip} locked={locked} />}
     </Section>
   );
@@ -330,14 +362,16 @@ export function TransitionSection({ clip, locked }: { clip: Clip; locked: boolea
 }
 
 export function AnimationSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const isText = clip.type === 'text';
   const side = (key: 'in' | 'out', label: string) => {
     const a = clip.animation?.[key] || { type: 'none', duration: 0.5 };
     const sendSide = (patch: Record<string, unknown>) => setClip(clip, { animation: { ...(clip.animation || {}), [key]: { ...a, ...patch } } }, 'Animação');
     return (
       <div key={key}>
-        <SelectRow label={label} value={a.type || 'none'} options={ANIMS} onChange={v => void sendSide({ type: v })} />
+        <SelectRow label={label} value={a.type || 'none'} options={isText ? [...ANIMS, ...TEXT_ANIMS] : ANIMS}
+          onChange={v => void sendSide(isUnitAnim(v) ? { type: v, duration: unitAnimDuration(v, clip.text) } : { type: v })} />
         {a.type && a.type !== 'none' && <NumRow label="Duração" value={a.duration || 0.5} disabled={locked}
-          spec={{ min: 0.1, max: 3, step: 0.05, digits: 2, unit: 's', hardMin: 0.04, hardMax: clip.duration }}
+          spec={{ min: 0.1, max: isUnitAnim(a.type) ? 6 : 3, step: 0.05, digits: 2, unit: 's', hardMin: 0.04, hardMax: clip.duration }}
           onLive={v => { clip.animation = { ...(clip.animation || {}), [key]: { ...a, duration: v } }; liveRender(clip); }}
           onSend={(_v, final) => send(`${clip.id}:anim.${key}`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação', final)} />}
       </div>
