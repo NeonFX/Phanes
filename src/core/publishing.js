@@ -30,7 +30,8 @@ const crypto = require('node:crypto');
 const { STORAGE_ROOT, storage, atomicWriteJsonSync, atomicWriteFileSync, uid, safeId, isSubPath, getDesktopSettings } = require('./storage');
 const vault = require('./publishing-vault');
 const youtube = require('./publishing-youtube');
-const assisted = require('./publishing-assisted');
+const instagram = require('./publishing-instagram');
+const tiktok = require('./publishing-tiktok');
 
 const { PublishError, redact } = youtube;
 
@@ -40,8 +41,8 @@ const AVATAR_DIR = path.join(ROOT_DIR, 'avatars');
 /** Retrato das legendas de cada publicação: o texto exato que o usuário aprovou é o que vai para a rede. */
 const CAPTION_DIR = path.join(ROOT_DIR, 'captions');
 
-/** Redes conhecidas, na ordem em que aparecem. */
-const PROVIDERS = new Map([youtube, ...assisted.providers].map(p => [p.id, p]));
+/** Redes conhecidas, na ordem em que aparecem. Todas com API (app do próprio usuário); sem conta, o envio é manual. */
+const PROVIDERS = new Map([youtube, instagram, tiktok].map(p => [p.id, p]));
 
 const STATES = ['draft', 'awaiting_approval', 'ready', 'uploading', 'scheduled', 'published', 'failed', 'canceled'];
 const STATE_LABEL = { draft: 'Rascunho', awaiting_approval: 'Aguardando aprovação', ready: 'Pronta para postar', uploading: 'Enviando', scheduled: 'Agendada', published: 'Publicada', failed: 'Falhou', canceled: 'Cancelada' };
@@ -213,7 +214,7 @@ async function completeConnect(entry, code) {
     });
     return saved.account;
   } catch (err) {
-    await p.oauth.revoke(tokens.refreshToken); // não deu para usar: não deixa uma autorização solta no Google
+    await p.oauth.revoke(tokens.refreshToken, { ...tokens, clientId: entry.clientId, clientSecret: entry.clientSecret }); // não deu para usar: não deixa uma autorização solta na rede
     throw err;
   }
 }
@@ -225,15 +226,24 @@ async function startConnect(providerId, { manage = true, analytics: metrics = tr
   const client = readState().clients[p.id];
   if (!client?.clientId) fail('CLIENT_MISSING', `Informe antes o Client ID do seu projeto no ${p.label === 'YouTube' ? 'Google Cloud' : p.label}.`, 409);
   const clientSecret = (await vault.get(`client-${p.id}`))?.clientSecret || '';
+  if (p.oauth.requiresSecret && !clientSecret) fail('CLIENT_INVALID', `Informe também ${p.setup?.secretLabel ? `o ${p.setup.secretLabel}` : 'a chave do cliente'}: o ${p.label} exige.`, 400, { field: 'clientSecret' });
   for (const other of connects.values()) if (other.provider === p && other.status === 'waiting') finishConnect(other, 'canceled');
+  // porta fixa (TikTok, Instagram): a tentativa anterior ainda pode estar segurando a porta; fecha antes de abrir de novo
+  if (p.oauth.redirect?.port) {
+    await Promise.all([...connects.values()].filter(o => o.provider === p && o.server?.listening).map(o => new Promise(resolve => {
+      o.server.close(() => resolve()); try { o.server.closeAllConnections?.(); } catch {} setTimeout(resolve, 1000).unref?.();
+    })));
+  }
 
   const entry = { id: uid('con'), provider: p, actor, clientId: client.clientId, clientSecret, status: 'waiting', state: b64url(crypto.randomBytes(24)), verifier: b64url(crypto.randomBytes(48)) };
-  const challenge = b64url(crypto.createHash('sha256').update(entry.verifier).digest());
+  const challenge = p.oauth.challenge ? p.oauth.challenge(entry.verifier) : b64url(crypto.createHash('sha256').update(entry.verifier).digest());
+  // Google aceita qualquer porta em 127.0.0.1; TikTok e Meta só o endereço cadastrado no app (porta e caminho fixos)
+  const fixed = p.oauth.redirect || null, callbackPath = fixed?.path || '/';
   entry.server = http.createServer((req, res) => {
     const reply = (status, ok, title, text) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }); res.end(callbackPage(ok, title, text)); };
     let url;
     try { url = new URL(req.url, entry.redirectUri); } catch { return reply(400, false, 'Pedido inválido', 'Volte ao Phanes e tente de novo.'); }
-    if (req.method !== 'GET' || url.pathname !== '/') { res.writeHead(404); return res.end(); }
+    if (req.method !== 'GET' || url.pathname !== callbackPath) { res.writeHead(404); return res.end(); }
     if (entry.status !== 'waiting') return reply(409, false, 'Esta autorização já foi usada', 'Volte ao Phanes.');
     // comparação em tempo constante: o `state` prova que a volta é a resposta do pedido que este programa abriu
     const got = Buffer.from(String(url.searchParams.get('state') || '')), want = Buffer.from(entry.state);
@@ -256,9 +266,9 @@ async function startConnect(providerId, { manage = true, analytics: metrics = tr
       }
     );
   });
-  await new Promise((resolve, reject) => { entry.server.once('error', reject); entry.server.listen(0, '127.0.0.1', resolve); })
-    .catch(() => fail('CONNECT_FAILED', 'Não foi possível abrir a porta local de retorno da autorização.', 500));
-  entry.redirectUri = `http://127.0.0.1:${entry.server.address().port}`;
+  await new Promise((resolve, reject) => { entry.server.once('error', reject); entry.server.listen(fixed?.port || 0, '127.0.0.1', resolve); })
+    .catch(() => fail('CONNECT_FAILED', fixed ? `A porta ${fixed.port} deste computador está ocupada por outro programa; feche-o e conecte de novo.` : 'Não foi possível abrir a porta local de retorno da autorização.', 500));
+  entry.redirectUri = `http://127.0.0.1:${entry.server.address().port}${fixed ? callbackPath : ''}`;
   entry.expiresAt = new Date(Date.now() + CONNECT_TIMEOUT_MS).toISOString();
   entry.timer = setTimeout(() => finishConnect(entry, 'expired', { error: { code: 'CONNECT_TIMEOUT', message: 'A autorização não foi concluída a tempo. Conecte de novo.' } }), CONNECT_TIMEOUT_MS);
   entry.timer.unref?.();
@@ -287,7 +297,7 @@ async function disconnect(accountId, actor) {
   const p = provider(account.provider);
   for (const [id, job] of uploads) if (job.accountId === account.id) { job.reason = 'ACCOUNT_REMOVED'; job.controller.abort(); uploads.delete(id); }
   const secret = await vault.get(`account-${account.id}`);
-  const revoked = secret?.refreshToken && p.oauth ? await p.oauth.revoke(secret.refreshToken) : false;
+  const revoked = secret?.refreshToken && p.oauth ? await p.oauth.revoke(secret.refreshToken, secret) : false;
   vault.remove(`account-${account.id}`);
   if (account.avatarFile) { try { fs.rmSync(path.join(AVATAR_DIR, path.basename(account.avatarFile)), { force: true }); } catch {} }
   analytics.forgetAccount(account.id);
@@ -299,7 +309,7 @@ async function disconnect(accountId, actor) {
     }
     return { summary: `Conta ${p.label} desconectada: ${account.title}` };
   });
-  return { ...result, revoked, ...(revoked ? {} : { warning: `Os tokens foram apagados deste computador, mas ${p.label === 'YouTube' ? 'o Google' : p.label} não confirmou a revogação. Remova o acesso em myaccount.google.com/permissions.` }) };
+  return { ...result, revoked, ...(revoked ? {} : { warning: p.revokeHint ? `Os tokens foram apagados deste computador. ${p.revokeHint}` : `Os tokens foram apagados deste computador, mas ${p.label === 'YouTube' ? 'o Google' : p.label} não confirmou a revogação. Remova o acesso em myaccount.google.com/permissions.` }) };
 }
 
 /* ── token de acesso (renova quando preciso; uma renovação por conta de cada vez) ── */
@@ -323,7 +333,8 @@ async function tokenFor(accountId, { force = false } = {}) {
     markExpired(accountId, 'As credenciais desta conta não estão mais neste computador. Conecte de novo.');
     throw expired();
   }
-  if (!force && secret.accessToken && secret.expiresAt - Date.now() > 60000) return secret.accessToken;
+  const margin = PROVIDERS.get(findAccount(readState(), accountId)?.provider)?.oauth?.refreshMarginMs || 60000;
+  if (!force && secret.accessToken && secret.expiresAt - Date.now() > margin) return secret.accessToken;
   if (!refreshing.has(accountId)) {
     refreshing.set(accountId, (async () => {
       const account = findAccount(readState(), accountId);
@@ -767,6 +778,7 @@ function networkView(state, p, { full = false } = {}) {
   const accounts = state.accounts.filter(a => a.provider === p.id);
   return {
     id: p.id, label: p.label, mode: p.mode, nativeScheduling: p.nativeScheduling === true, limits: p.limits, privacyOptions: p.privacyOptions,
+    shortForm: p.shortForm === true, thumbnails: p.thumbnails !== false, options: p.options || ['notifySubscribers', 'madeForKids', 'syntheticMedia'], ...(p.defaultPrivacy ? { defaultPrivacy: p.defaultPrivacy } : {}),
     connected: accounts.some(a => a.status !== 'expired'), accounts: accounts.length,
     ...(p.mode === 'api' ? { client: full ? clientView(state, p) : { configured: Boolean(state.clients[p.id]?.clientId) } } : {}),
     ...(full ? { links: p.links, categories: p.categories || [], ...(p.captionLanguages ? { captionLanguages: p.captionLanguages } : {}), ...(p.setup ? { setup: p.setup } : {}), ...(p.note ? { note: p.note } : {}) } : {}),
@@ -906,7 +918,7 @@ async function prepare(input = {}, actor) {
   const canManage = Boolean(account && p.capabilitiesOf?.(account.scopes).manage);
   const lists = knownPlaylists(account);
   const metadata = applyMetadata({ title: base.title, description: base.description, tags: base.tags, categoryId: d?.categoryId || null,
-    privacy: d?.privacy && p.privacyOptions.includes(d.privacy) ? d.privacy : p.privacyOptions.includes('private') ? 'private' : p.privacyOptions[0],
+    privacy: d?.privacy && p.privacyOptions.includes(d.privacy) ? d.privacy : p.defaultPrivacy || (p.privacyOptions.includes('private') ? 'private' : p.privacyOptions[0]),
     publishAt: null, madeForKids: false, syntheticMedia: false, notifySubscribers: d ? d.notifySubscribers : true, thumbnail: null,
     playlistIds: d && canManage ? d.playlistIds.filter(id => !lists.size || lists.has(id)) : [], captions: null },
     input, p, projectId, actor, account);
@@ -1004,22 +1016,24 @@ async function runUpload(id, job) {
     signal: job.controller.signal,
     captions,
     token: opts => tokenFor(pub.accountId, opts),
+    account: findAccount(readState(), pub.accountId),
     session: { get: () => vault.get(`upload-${id}`), set: value => vault.put(`upload-${id}`, value), clear: async () => vault.remove(`upload-${id}`) },
     onProgress: (sent, total) => { progress.sent = sent; progress.total = total; const now = Date.now(); if (sent >= total || now - lastWrite > 1500) { lastWrite = now; persistProgress(id, sent, total); } }
   };
   try {
-    const { remote, warnings } = await p.send(pub, ctx);
+    const { remote, warnings, state: landed } = await p.send(pub, ctx);
     if (captionsLost) warnings.push({ code: 'CAPTIONS_FAILED', field: 'captions', message: 'O vídeo foi enviado, mas as legendas não: o arquivo guardado não está mais neste computador.' });
     let sent = null;
     const done = mutate('sistema', state => {
       const cur = findPub(state, id);
       cur.remote = remote; cur.warnings = warnings; cur.error = null; cur.cancelRequested = false;
       cur.upload = { ...(cur.upload || {}), bytesSent: cur.source.bytes, bytesTotal: cur.source.bytes, finishedAt: iso() };
-      cur.state = remote.publishAt && remote.privacy === 'private' && Date.parse(remote.publishAt) > Date.now() ? 'scheduled' : 'published';
+      // 'ready': foi como rascunho para o app da rede (TikTok); falta a pessoa postar por lá
+      cur.state = landed === 'ready' ? 'ready' : remote.publishAt && remote.privacy === 'private' && Date.parse(remote.publishAt) > Date.now() ? 'scheduled' : 'published';
       if (cur.state === 'published') cur.publishedAt = iso();
       note(cur, { name: 'sistema' }, cur.state, cur.state === 'scheduled' ? remote.publishAt : remote.url);
       sent = cur;
-      return { summary: cur.state === 'scheduled' ? `Vídeo agendado no ${p.label}: “${cur.metadata.title}”` : `Vídeo enviado ao ${p.label}: “${cur.metadata.title}”`, state: cur.state, projectId: cur.projectId, url: remote.url, when: whenOf(cur) };
+      return { summary: cur.state === 'scheduled' ? `Vídeo agendado no ${p.label}: “${cur.metadata.title}”` : cur.state === 'ready' ? `Rascunho no ${p.label}: “${cur.metadata.title}” (termine pelo app)` : `Vídeo enviado ao ${p.label}: “${cur.metadata.title}”`, state: cur.state, projectId: cur.projectId, url: remote.url, when: whenOf(cur) };
     });
     followCard(sent);
     if (done.projectId) { try { storage.updateProject(done.projectId, { publishUrl: done.url, publishDate: done.when ? dayKey(new Date(done.when)) : dayKey(new Date()) }); } catch {} }
@@ -1153,7 +1167,7 @@ function remoteContext(pub, state) {
   const p = provider(pub.provider);
   if (pub.mode !== 'api' || !pub.remote?.id) fail('INVALID_STATE', 'Esta publicação não tem vídeo enviado pela API.', 409);
   const account = findAccount(state, pub.accountId) || fail('ACCOUNT_REQUIRED', 'A conta desta publicação foi desconectada; consulte e altere pelo site da rede.', 409);
-  return { p, account, ctx: { token: opts => tokenFor(account.id, opts) } };
+  return { p, account, ctx: { token: opts => tokenFor(account.id, opts), account } };
 }
 /** Atualiza o estado local a partir do que a rede diz. */
 function absorbRemote(pub, remote, actor) {
@@ -1162,6 +1176,9 @@ function absorbRemote(pub, remote, actor) {
     pub.state = 'failed'; pub.error = { code: 'REMOTE_NOT_FOUND', message: 'O vídeo não está mais na rede (foi apagado por lá).', retryable: false, at: iso() };
   } else if (remote.problem) {
     pub.state = 'failed'; pub.error = { code: remote.problemCode || 'REMOTE_REJECTED', message: remote.problem, retryable: false, at: iso() };
+  } else if (pub.state === 'ready' && remote.inbox && remote.posted) {
+    // o rascunho mandado ao app foi postado por lá
+    pub.state = 'published'; pub.publishedAt = pub.publishedAt || iso(); note(pub, actor, 'published', 'postado pelo app');
   } else if (remote.privacy === 'private' && remote.publishAt && Date.parse(remote.publishAt) > Date.now()) {
     pub.state = 'scheduled';
   } else if (pub.state === 'scheduled') {
@@ -1176,7 +1193,7 @@ function absorbRemote(pub, remote, actor) {
 /** Consulta a rede. Sem `id`, confere as que precisam (agendadas com a data vencida, vídeos ainda em processamento). */
 async function refresh({ id, force = false } = {}, actor) {
   const state = readState();
-  const due = pub => pub.mode === 'api' && pub.remote?.id && findAccount(state, pub.accountId)?.status === 'connected' && ['scheduled', 'published'].includes(pub.state) && !pub.remote.missing
+  const due = pub => pub.mode === 'api' && pub.remote?.id && findAccount(state, pub.accountId)?.status === 'connected' && (['scheduled', 'published'].includes(pub.state) || (pub.state === 'ready' && pub.remote.inbox)) && !pub.remote.missing
     && (force || !pub.remote.checkedAt || Date.now() - Date.parse(pub.remote.checkedAt) > 5 * 60 * 1000)
     && (force || effectiveState(pub) !== pub.state || (pub.remote.processing && pub.remote.processing !== 'succeeded' && pub.remote.processing !== 'terminated') || (!pub.remote.processing && pub.remote.uploadStatus === 'uploaded'));
   const targets = id ? [findPub(state, id)] : state.publications.filter(due).slice(0, 8);
@@ -1274,8 +1291,10 @@ function markPublished(id, { url } = {}, actor) {
   if (url) { try { const u = new URL(String(url).trim()); if (!/^https?:$/.test(u.protocol)) throw new Error(); link = u.toString().slice(0, 500); } catch { fail('INVALID_ARGUMENTS', 'O link precisa começar com http:// ou https://.', 400, { field: 'url' }); } }
   const result = mutate(actorName(actor), state => {
     const pub = findPub(state, id);
-    if (pub.remote?.id || pub.state === 'uploading') fail('INVALID_STATE', 'Esta publicação é enviada pelo programa.', 409);
-    pub.state = 'published'; pub.publishedAt = iso(); pub.remote = { url: link, manual: true, checkedAt: iso() }; pub.error = null;
+    // rascunho mandado ao app da rede (TikTok): quem posta é a pessoa, então ela também pode marcar daqui
+    const draft = pub.state === 'ready' && pub.remote?.inbox;
+    if ((pub.remote?.id && !draft) || pub.state === 'uploading') fail('INVALID_STATE', 'Esta publicação é enviada pelo programa.', 409);
+    pub.state = 'published'; pub.publishedAt = iso(); pub.remote = draft ? { ...pub.remote, url: link || pub.remote.url || null, posted: true, checkedAt: iso() } : { url: link, manual: true, checkedAt: iso() }; pub.error = null;
     note(pub, actor, 'published', 'postado manualmente');
     posted = pub;
     return { summary: `Marcada como publicada: “${pub.metadata.title}”`, publication: pubView(pub, state, lookups(), { full: true }), projectId: pub.projectId };

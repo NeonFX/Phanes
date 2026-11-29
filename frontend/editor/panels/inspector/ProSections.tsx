@@ -1,7 +1,7 @@
 // Acabamento profissional no Inspetor: curva de interpolação (editor com alças), desfoque de movimento e trajetória,
 // look por LUT (.cube) e igualar cor, estabilização. Todos usam as mesmas operações e ferramentas do MCP
 // (setClip, moveKeyframe, color_grade, stabilize): o que se ajusta aqui é o que o agente lê e a exportação aplica.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Section, Button, IconButton, Badge, ProgressBar, Spinner } from '../../ds/components';
 import { Popover } from '../../ds/overlays';
 import { state, api, toast, type Clip } from 'legacy:store';
@@ -162,7 +162,7 @@ export function MotionSection({ clip, locked }: { clip: Clip; locked: boolean })
   );
 }
 
-/* ══════════════ Look: LUT e igualar cor ══════════════ */
+/* ══════════════ Look: LUT da biblioteca (igualar cor fica no painel de cor, ColorMatch.tsx) ══════════════ */
 
 type LutItem = { name: string; title?: string | null; size?: number; inLibrary?: boolean; inProject?: boolean; usedBy?: Array<{ clipId: string }> };
 const grade = <T,>(args: Record<string, unknown>) => api<T>('/finishing', { json: { tool: 'color_grade', projectId: state.projectId, ...args } });
@@ -171,15 +171,13 @@ let lutCache: { projectId: string; luts: LutItem[]; at: number } | null = null;
 export function LookSection({ clip, locked }: { clip: Clip; locked: boolean }) {
   const lut = clip.color?.lut?.id ? undefined : clip.color?.lut as { name: string; intensity: number } | undefined;
   const [luts, setLuts] = useState<LutItem[]>(() => (lutCache?.projectId === state.projectId ? lutCache.luts : []));
-  const [busy, setBusy] = useState<'' | 'import' | 'match'>('');
-  const [ref, setRef] = useState('');
+  const [busy, setBusy] = useState<'' | 'import'>('');
   const file = useRef<HTMLInputElement>(null);
   const load = async (force = false) => {
     if (!force && lutCache?.projectId === state.projectId && Date.now() - lutCache.at < 15000) { setLuts(lutCache.luts); return; }
     try { const r = await grade<{ luts: LutItem[] }>({ action: 'luts' }); lutCache = { projectId: state.projectId!, luts: r.luts || [], at: Date.now() }; setLuts(lutCache.luts); } catch {}
   };
   useEffect(() => { void load(); }, [clip.id]);
-  const others = useMemo(() => (state.timeline?.clips || []).filter(c => c.id !== clip.id && (c.type === 'video' || c.type === 'image') && c.mediaName), [clip.id, state.timeline?.revision]);
   const apply = async (name: string) => {
     if (!name) { await grade({ action: 'remove', clipIds: [clip.id] }); toast('LUT removida'); return; }
     await grade({ action: 'apply', clipIds: [clip.id], name, intensity: lut?.intensity ?? 1 }); toast(`LUT ${name}`);
@@ -191,21 +189,10 @@ export function LookSection({ clip, locked }: { clip: Clip; locked: boolean }) {
     catch (err: any) { toast(err?.message || 'Não consegui ler esse .cube', true); }
     finally { setBusy(''); if (file.current) file.current.value = ''; }
   };
-  const match = async () => {
-    if (!ref) return;
-    setBusy('match');
-    try {
-      const r = await grade<{ results: Array<{ before: number; after: number }> }>({ action: 'match', clipIds: [clip.id], reference: { clipId: ref } });
-      const d = r.results?.[0];
-      toast(d && Number.isFinite(d.before) && Number.isFinite(d.after) ? `Cor igualada · ${d.before.toFixed(1)} → ${d.after.toFixed(1)}` : 'Cor igualada');
-      await load(true);
-    } catch (err: any) { toast(err?.message || 'Não consegui igualar', true); }
-    finally { setBusy(''); }
-  };
   const options: Array<[string, string]> = [['', 'Sem LUT'], ...luts.map(l => [l.name, l.name.replace(/\.cube$/i, '')] as [string, string])];
   if (lut && !luts.some(l => l.name === lut.name)) options.push([lut.name, lut.name.replace(/\.cube$/i, '')]);
   return (
-    <Section id="insp-look" title="Igualar cor e LUT da biblioteca" defaultOpen={Boolean(lut)} badge={lut ? <Badge tone="accent">LUT</Badge> : undefined}
+    <Section id="insp-look" title="LUT da biblioteca" defaultOpen={Boolean(lut)} badge={lut ? <Badge tone="accent">LUT</Badge> : undefined}
       actions={<IconButton icon="plus" size="sm" label="Importar LUT .cube" disabled={locked || busy !== ''} onClick={() => file.current?.click()} />}>
       <input ref={file} type="file" accept=".cube" hidden onChange={e => void onFile(e.target.files?.[0])} />
       <SelectRow label="LUT" value={lut?.name || ''} options={options} onChange={v => void apply(v)} />
@@ -213,16 +200,6 @@ export function LookSection({ clip, locked }: { clip: Clip; locked: boolean }) {
         onLive={v => { (clip.color as any).lut = { ...lut, intensity: v }; liveRender(clip); }}
         onSend={(v, final) => send(`${clip.id}:lut`, { type: 'setClip', clipId: clip.id, color: { ...(clip.color || {}), lut: { name: lut.name, intensity: v } } }, 'Intensidade da LUT', final)} />}
       {busy === 'import' && <ProgressBar indeterminate label="Importando LUT" />}
-      {others.length > 0 && <>
-        <div className="cs-group-label">Igualar a</div>
-        <Row label="Referência">
-          <select className="cs-select" aria-label="Clipe de referência" value={ref} onChange={e => setRef(e.target.value)}>
-            <option value="">Escolher plano…</option>
-            {others.map(o => <option key={o.id} value={o.id}>{(o as any).label || state.medias.find(m => m.name === o.mediaName)?.displayName || o.mediaName} · {o.start.toFixed(1)}s</option>)}
-          </select>
-        </Row>
-        <Actions><Button size="sm" icon={busy === 'match' ? undefined : 'sparkle'} disabled={locked || !ref || busy !== ''} onClick={() => void match()}>{busy === 'match' ? <><Spinner /> Igualando</> : 'Igualar cor'}</Button></Actions>
-      </>}
     </Section>
   );
 }

@@ -262,7 +262,7 @@ function mediaTab() {
 
 function audioTab() {
   if (hasIsland('audio-library')) return libraryIsland('audio');
-  const items = state.medias.filter(m => m.kind === 'audio' && !/-invertido-[a-f0-9]{8}\.m4a$/i.test(m.name));
+  const items = state.medias.filter(m => m.kind === 'audio' && !/-invertido-[a-f0-9]{8}\.m4a$|^composto_[\w-]+\.wav$/i.test(m.name));
   const tabMissing = items.filter(isMissingMedia).length;
   const withAudio = selectedClips().filter(c => clipKind(c) === 'video');
   return [

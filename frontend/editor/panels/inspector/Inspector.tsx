@@ -2,6 +2,9 @@
 // Lê o clipe selecionado do store compartilhado (sem cópia da timeline) e edita pelos comandos canônicos.
 // Re-renderização: seleção/timeline/mídia; `livechange` (arrastes no canvas e gestos locais); playhead SÓ com
 // a reprodução parada e SÓ se o clipe tem keyframes (valores interpolados) — nunca a cada quadro de playback.
+import { PinSection } from './PinSection';
+import { FaceSection } from './FaceSection';
+import { CompoundSection } from './CompoundSection';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
 import { state, subscribe, primaryClip, clipKind, select, type Clip } from 'legacy:store';
@@ -19,7 +22,7 @@ import { MotionSceneSection } from './MotionSceneSection';
 import { MotionSection, LookSection, StabilizeSection } from './ProSections';
 import {
   KIND_LABEL, TransformSection, CropSection, AudioSection, FadeSection, TransitionSection,
-  AnimationSection, MaskSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
+  AnimationSection, MaskSection, CutoutSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
 } from './sections';
 
 const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)', motion: 'var(--cs-clip-graphic, #ef8f5b)', adjustment: '#a78bfa' };
@@ -74,7 +77,7 @@ export function Inspector() {
         {clip ? <>
           <span className="cs-inspector__swatch" style={{ background: KIND_TONE[kind!] || 'var(--cs-gray-8)' }} aria-hidden="true" />
           <b title={String(clip.label || clip.mediaName || '')}>{view.count > 1 ? `${view.count} clipes selecionados` : String(clip.label || clip.mediaName || 'Clipe')}</b>
-          <Badge tone={clip.compositionId ? 'accent' : 'neutral'}>{clip.compositionId ? 'Composição' : (KIND_LABEL[kind!] || kind)}</Badge>
+          <Badge tone={clip.compositionId || clip.compound ? 'accent' : 'neutral'}>{clip.compositionId ? 'Composição' : clip.compound ? 'Composto' : (KIND_LABEL[kind!] || kind)}</Badge>
           {locked && <Badge tone="warn" title="A faixa deste clipe está bloqueada">bloqueado</Badge>}
           <IconButton icon="x" size="sm" label="Limpar seleção (mostrar projeto)" onClick={() => select(null)} />
         </> : <>
@@ -93,7 +96,7 @@ export function Inspector() {
 function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string; locked: boolean; revision: string }) {
   const v = `${clip.id}:${revision}`;
   const depthLayer = clip.fx?.group ? <LegacySlot name="depth-layer" clip={clip} version={v} /> : null;
-  const tracking = <LegacySlot name="tracking" clip={clip} version={v} />;
+  const tracking = <PinSection key={`pin-${clip.id}`} clip={clip} locked={locked} />;
   const common = { clip, locked };
   if (kind === 'adjustment') return <>
     <AdjustmentSection {...common} />
@@ -148,16 +151,21 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <OriginSection clip={clip} kind={kind} />
   </>;
   const media = clip.mediaName ? state.medias.find(m => m.name === clip.mediaName) : null;
+  // composto: a mídia é a mixagem de som; o que depende do arquivo de vídeo (estabilizar, velocidade, recorte,
+  // rostos, profundidade) fica para os clipes de dentro
+  const cmp = Boolean(clip.compound);
+  const src = kind === 'video' && !cmp;
   return <>
     {depthLayer}
+    {cmp && <CompoundSection key={`cmp-${clip.id}`} {...common} />}
     {clip.compositionId && <CompositionSection clip={clip} />}
     <TransformSection {...common} kind={kind} />
     <CameraSection key={clip.id} {...common} />
     <MotionSection {...common} />
     <CropSection {...common} />
-    {kind === 'video' && clip.mediaName && <StabilizeSection {...common} />}
-    {kind === 'video' && <LegacySlot name="speed" clip={clip} version={v} />}
-    {kind === 'video' && <LegacySlot name="depth-source" clip={clip} version={v} />}
+    {src && clip.mediaName && <StabilizeSection {...common} />}
+    {src && <LegacySlot name="speed" clip={clip} version={v} />}
+    {src && <LegacySlot name="depth-source" clip={clip} version={v} />}
     {kind === 'video' && media?.audio !== false && <AudioSection {...common} kind={kind} />}
     <ColorPanel {...common} />
     {kind === 'video' && media?.audio !== false && clip.mediaName && <TreatmentSection {...common} />}
@@ -166,6 +174,8 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <TransitionSection {...common} />
     <AnimationSection {...common} />
     <OpticalFxSection {...common} />
+    {(src || kind === 'image') && clip.mediaName && !clip.compositionId && <CutoutSection {...common} />}
+    {(src || kind === 'image') && clip.mediaName && !clip.compositionId && <FaceSection key={`faces-${clip.id}`} {...common} />}
     <MaskSection {...common} />
     <ChromaSection {...common} />
     <KeyframesSection {...common} />

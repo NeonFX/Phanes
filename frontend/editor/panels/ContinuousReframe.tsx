@@ -80,7 +80,7 @@ export function ContinuousReframe({ projectId, close }: { projectId: string; clo
   return <div className="cs-advanced">
     <strong>{clip.label || clip.mediaName}</strong>
     <div className="cs-advanced__fields">
-      <label>Proporção<Select options={['9:16', '16:9', '1:1'].map(value => ({ value, label: value }))} value={format} disabled={busy} onChange={e => setFormat(e.target.value)} /></label>
+      <label>Proporção<Select options={['9:16', '16:9', '1:1', '4:5'].map(value => ({ value, label: value }))} value={format} disabled={busy} onChange={e => setFormat(e.target.value)} /></label>
       <label>Conteúdo<Select options={[
         { value: 'auto', label: 'Automático' }, { value: 'talking', label: 'Apresentador' }, { value: 'interview', label: 'Entrevista' },
         { value: 'screen', label: 'Tutorial de software' }, { value: 'gameplay', label: 'Gameplay' }, { value: 'documentary', label: 'Documentário' }

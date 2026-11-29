@@ -1638,6 +1638,20 @@ function createHttpServer(options = {}) {
         return sendJson(res, 200, whisperModelManager.listModels());
       }
 
+      // recursos opcionais (modelos grandes instalados e removidos pela pessoa)
+      if (pathname === '/api/addons' && req.method === 'GET') {
+        return sendJson(res, 200, require('./src/core/addons').addonStatus());
+      }
+      const addonMatch = /^\/api\/addons\/([a-z]+)(?:\/(install|cancel))?$/.exec(pathname);
+      if (addonMatch) {
+        const addons = require('./src/core/addons');
+        const [, id, action] = addonMatch;
+        if (action === 'install' && req.method === 'POST') { await readJsonBody(req); return sendJson(res, 202, addons.installAddon(id, { confirm: true })); }
+        if (action === 'cancel' && req.method === 'POST') return sendJson(res, 200, { ok: true, addon: addons.cancelAddon(id) });
+        if (!action && req.method === 'DELETE') return sendJson(res, 200, addons.removeAddon(id, { confirm: true }));
+        if (!action && req.method === 'GET') return sendJson(res, 200, addons.addonStatus(id));
+      }
+
       if (pathname === '/api/whisper/models/default' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const modelId = body.modelId || body.id || body.model;
@@ -2318,6 +2332,15 @@ function createHttpServer(options = {}) {
           }, { client: 'desktop-user' });
           return sendJson(res, 200, result);
         }
+        // fixar num objeto: o clipe segue a região (posição e tamanho); soltar e refazer usam o vínculo salvo no clipe
+        if (sub1 === 'tracking' && ['pin', 'unpin', 'repin'].includes(sub2) && req.method === 'POST') {
+          const { motionTrack } = require('./src/core/motion-track');
+          const body = await readJsonBody(req);
+          const clipId = String(body.clipId || '');
+          if (sub2 === 'unpin') return sendJson(res, 200, motionTrack.unpin(projectId, clipId, { client: 'web-ui' }));
+          if (sub2 === 'repin') return sendJson(res, 200, await motionTrack.repin(projectId, clipId, { followScale: body.followScale, client: 'web-ui' }));
+          return sendJson(res, 200, await motionTrack.pin(projectId, { clipId, hostClipId: body.hostClipId, rect: body.rect, time: body.time, followScale: body.followScale !== false }, { client: 'web-ui' }));
+        }
         if (sub1 === 'tracking' && req.method === 'POST') {
           const body = await readJsonBody(req);
           const result = await trackingService.trackAndAttach(projectId, { ...body, client: 'web-ui', transport: 'rest-api' });
@@ -2534,6 +2557,71 @@ function createHttpServer(options = {}) {
           const body = await readJsonBody(req);
           const r = await require('./src/core/reverse-clip').toggleReverse(projectId, String(body.clipId || ''), { client: 'web-ui' });
           return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
+        }
+
+        // versões em outros formatos (9:16, 1:1, 4:5…), cada uma reenquadrada
+        if (sub1 === 'formats' && !sub2) {
+          const { formatVersions } = require('./src/core/format-versions');
+          if (req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, formatVersions.start(projectId, body.formats)); }
+          if (req.method === 'GET') return sendJson(res, 200, formatVersions.status(projectId));
+        }
+
+        // ajustar a música ao vídeo: corta ou repete compassos para o final cair no fim do vídeo
+        if (sub1 === 'music' && sub2 === 'fit' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/music-fit').fitMusic(projectId, String(body.clipId || ''), { end: body.end, dryRun: Boolean(body.dryRun), client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: body.dryRun ? undefined : timelineEngine.getTimeline(projectId) });
+        }
+
+        // separar voz e música (recurso opcional): job por mídia, depois aplica no clipe
+        if (sub1 === 'stems') {
+          const { stemsService } = require('./src/core/stems-service');
+          if (!sub2 && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, stemsService.start(projectId, String(body.mediaName || ''))); }
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, stemsService.status(projectId, String(url.searchParams.get('mediaName') || '')));
+          if (sub2 === 'apply' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            const r = await stemsService.applyStems(projectId, String(body.clipId || ''), { keep: String(body.keep || 'voice'), client: 'web-ui' });
+            return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
+          }
+        }
+
+        // remover o fundo de um clipe (recurso opcional "cutout"); de novo devolve o fundo original
+        // igualar a cor de clipes a uma referência (ajusta os controles editáveis de cada um)
+        if (sub1 === 'color-match' && !sub2 && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/color-match').matchColor(projectId, {
+            referenceClipId: String(body.referenceClipId || ''), clipIds: Array.isArray(body.clipIds) ? body.clipIds : [], all: body.all === true,
+            strength: body.strength, keepLook: body.keepLook === true, dryRun: body.dryRun === true, expectedRevision: body.expectedRevision
+          }, { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
+        }
+
+        // clipe composto: juntar a seleção num clipe só (grava a mixagem de som) ou desfazer
+        if (sub1 === 'compound' && req.method === 'POST' && (!sub2 || sub2 === 'break')) {
+          const body = await readJsonBody(req);
+          const cs = require('./src/core/compound-service');
+          const r = sub2 === 'break'
+            ? cs.breakCompound(projectId, { clipId: String(body.clipId || ''), expectedRevision: body.expectedRevision }, { client: 'web-ui' })
+            : await cs.createCompound(projectId, { clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], name: body.name ? String(body.name) : undefined, expectedRevision: body.expectedRevision }, { client: 'web-ui' });
+          return sendJson(res, 200, r);
+        }
+
+        // desfocar rostos: análise em segundo plano (recurso opcional "faces"), miniaturas de cada rosto
+        if (sub1 === 'faces') {
+          const { faceBlur } = require('./src/core/face-blur');
+          if (!sub2 && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, faceBlur.start(projectId, String(body.clipId || ''), { client: 'web-ui' })); }
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, faceBlur.status(projectId, String(url.searchParams.get('clipId') || '')));
+          if (sub2 === 'thumb' && req.method === 'GET') {
+            const file = faceBlur.thumbPath(projectId, String(url.searchParams.get('name') || ''));
+            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
+            return fs.createReadStream(file).pipe(res);
+          }
+        }
+
+        if (sub1 === 'cutout' && !sub2) {
+          const { cutoutService } = require('./src/core/cutout-service');
+          if (req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, cutoutService.start(projectId, String(body.clipId || ''), { client: 'web-ui' })); }
+          if (req.method === 'GET') return sendJson(res, 200, cutoutService.status(projectId, String(url.searchParams.get('clipId') || '')));
         }
 
         // pacote copiável: textos prontos por rede (nada é enviado)

@@ -416,7 +416,7 @@ if (MAIN) (async () => {
     await checkAsync('cliente OAuth: só o usuário informa; a chave vai para o cofre, não para o arquivo de estado', async () => {
       await rejectsCode(publishing.saveClient('youtube', { clientId: CLIENT_ID }, AGENT), 'HUMAN_APPROVAL_REQUIRED');
       await rejectsCode(publishing.saveClient('youtube', { clientId: 'qualquer-coisa' }, HUMAN), 'CLIENT_INVALID');
-      await rejectsCode(publishing.saveClient('instagram', { clientId: CLIENT_ID }, HUMAN), 'PROVIDER_ASSISTED');
+      await rejectsCode(publishing.saveClient('instagram', { clientId: CLIENT_ID }, HUMAN), 'CLIENT_INVALID'); // o ID do app do Instagram é numérico
       await rejectsCode(publishing.startConnect('youtube', {}, HUMAN), 'CLIENT_MISSING');
       const saved = await publishing.saveClient('youtube', { clientId: CLIENT_ID, clientSecret: CLIENT_SECRET }, HUMAN);
       assert.deepStrictEqual(saved.client, { configured: true, clientId: CLIENT_ID, hasSecret: true });
@@ -485,7 +485,7 @@ if (MAIN) (async () => {
       assert.ok(TOOL_DEFINITIONS.some(t => t.name === 'publishing'));
       const accounts = await call({ action: 'accounts' });
       assert.strictEqual(accounts.accounts[0].title, 'Canal de Teste');
-      assert.deepStrictEqual(accounts.networks.map(n => [n.id, n.mode, n.connected]), [['youtube', 'api', true], ['instagram', 'assisted', false], ['tiktok', 'assisted', false]]);
+      assert.deepStrictEqual(accounts.networks.map(n => [n.id, n.mode, n.connected]), [['youtube', 'api', true], ['instagram', 'api', false], ['tiktok', 'api', false]]);
       assert.ok(!JSON.stringify(accounts).includes(CLIENT_ID), 'nem o Client ID vai para o agente');
       const sources = await call({ action: 'sources', projectId: project.id });
       assert.deepStrictEqual(sources.sources.map(s => s.jobId), ['job1'], 'só exportação final; prévia não entra');

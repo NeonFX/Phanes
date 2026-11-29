@@ -239,7 +239,7 @@ class CreativePlanService {
     set('notes', str(input.notes, 3000));
     if (input.format && typeof input.format === 'object') {
       const f = { ...(prev.format || {}) };
-      if (['16:9', '9:16', '1:1'].includes(input.format.aspectRatio)) f.aspectRatio = input.format.aspectRatio;
+      if (['16:9', '9:16', '1:1', '4:5'].includes(input.format.aspectRatio)) f.aspectRatio = input.format.aspectRatio;
       if (['720p', '1080p', '4k'].includes(input.format.resolution)) f.resolution = input.format.resolution;
       if (input.format.fps !== undefined || input.format.fpsRate !== undefined) { f.fpsRate = timebase.rate(input.format.fpsRate ?? input.format.fps); f.fps = timebase.value(f.fpsRate); }
       const td = input.format.targetDuration ?? input.format.targetDurationSeconds;

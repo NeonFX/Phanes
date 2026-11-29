@@ -7,6 +7,7 @@ import { zoomBy, zoomFit, deleteActiveKeyframe } from './timeline.js';
 import { toggleMixer } from './mixer.js';
 import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
+import { snapToBeat } from './beats.js';
 
 const ACTIONS = {
   play: ['Reproduzir / pausar', 'Space', togglePlay],
@@ -27,6 +28,7 @@ const ACTIONS = {
   selectAll: ['Selecionar tudo', 'Ctrl+A', A.selectAll],
   group: ['Agrupar', 'Ctrl+G', A.groupSelected],
   ungroup: ['Desagrupar', 'Ctrl+Shift+G', A.ungroupSelected],
+  compound: ['Criar clipe composto (ou desfazer, com um composto selecionado)', 'Ctrl+Alt+G', A.toggleCompound],
   copyProps: ['Copiar propriedades', 'Ctrl+Alt+C', A.copyProps],
   pasteProps: ['Colar propriedades', 'Ctrl+Alt+V', A.pasteProps],
   trimStart: ['Aparar início até o playhead', 'Q', () => A.trimToPlayhead('left')],
@@ -38,6 +40,7 @@ const ACTIONS = {
   markOut: ['Marcar saída do trecho', 'O', markOut],
   clearMarks: ['Limpar trecho marcado', 'Ctrl+Shift+X', clearMarks],
   copyForAgent: ['Copiar para o agente (trecho, clipes ou ponto)', 'Ctrl+Shift+C', () => copyForAgent()],
+  beatSnap: ['Encaixar seleção na batida', 'Shift+B', () => snapToBeat(true)],
   snap: ['Alternar snapping', 'N', () => { state.snap = !state.snap; emit('timeline'); }],
   frameBack: ['Quadro anterior', 'ArrowLeft', () => stepFrame(-1)],
   frameFwd: ['Próximo quadro', 'ArrowRight', () => stepFrame(1)],

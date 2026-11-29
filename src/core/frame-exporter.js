@@ -39,7 +39,9 @@ function loadCanvas() {
 
 const IMAGE_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 // composições do motor criativo e mattes: VP9 com alfa (decodificados pelo libvpx para manter a transparência)
-const ALPHA_FILE_RE = /^(creative|matte)_.*\.webm$/i;
+// matte, composição e fundo removido: o mesmo padrão de media-service.ALPHA_MEDIA_RE (aqui literal: o require
+// circular durante a carga do núcleo ainda não teria a exportação)
+const ALPHA_FILE_RE = /^(creative|matte)_.*\.webm$|-sem-fundo-[a-f0-9]{8}\.webm$/i;
 // codecs sem canal alfa (ProRes 4444, PNG, QuickTime RLE etc. podem ter): só estes entram na janela recortada em RGB
 const OPAQUE_CODECS = /^(h264|hevc|av1|mpeg4|mpeg[12]video|vp8|vp9|mjpeg|vc1|wmv[123]|h263|theora|dvvideo|msmpeg4v\d)$/;
 const even = n => Math.max(2, Math.round(n / 2) * 2);
@@ -191,7 +193,7 @@ class FrameSource {
     for (const clip of this.timeline.clips || []) {
       const ahead = clip.start - t;
       if (ahead <= 0 || ahead > lookahead) continue;
-      if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption' || clip.type === 'audio' || clip.disabled) continue;
+      if (!clip.mediaName || clip.compound || clip.type === 'text' || clip.type === 'caption' || clip.type === 'audio' || clip.disabled) continue;
       if (!this.visualTracks.has(clip.trackId) || IMAGE_RE.test(clip.mediaName) || this.decoders.has(clip.id)) continue;
       const file = this.resolve(clip.mediaName);
       if (!file) continue;
@@ -371,7 +373,8 @@ class FrameSource {
     const needed = new Set();
     for (const layer of layers) {
       const clip = layer.clip;
-      if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption') continue;
+      // composto: só a mixagem de som (a imagem é desenhada a partir dos clipes de dentro, que vêm como camadas próprias)
+      if (!clip.mediaName || clip.compound || clip.type === 'text' || clip.type === 'caption') continue;
       const file = this.resolve(clip.mediaName);
       if (!file) throw new Error(`Mídia não encontrada no clipe ${clip.id}: ${clip.mediaName}`);
       if (IMAGE_RE.test(clip.mediaName)) {
@@ -1036,7 +1039,7 @@ async function exportSequential(projectId, timeline, outPath, job) {
 
 // inclui a mídia dos nós de imagem/vídeo das cenas motion (clip.graph)
 const clipMediaNames = c => [c.mediaName, ...(c.type === 'motion' && Array.isArray(c.graph?.nodes) ? c.graph.nodes.map(n => (n.type === 'image' || n.type === 'video') && n.mediaName) : [])].filter(Boolean);
-const mediaNamesOf = timeline => [...new Set((timeline.clips || []).flatMap(clipMediaNames))];
+const mediaNamesOf = timeline => [...new Set(compositor.allClips(timeline).flatMap(clipMediaNames))];
 
 /** Caminhos e tamanhos das mídias da timeline, resolvidos aqui: o processo de cada trecho não abre o banco. */
 function mediaTable(projectId, timeline) {

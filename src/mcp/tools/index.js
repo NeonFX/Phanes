@@ -336,6 +336,16 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       return { ok: true, project: copy };
     }
 
+    case 'project_formats': {
+      const { formatVersions } = require('../../core/format-versions');
+      if (args.action === 'create') {
+        const started = formatVersions.start(args.projectId, args.formats);
+        storage.recordAudit({ client: clientName, transport, tool: toolName, projectId: args.projectId, summary: `Versões em ${started.queue.join(', ')}` });
+        return args.wait === true ? formatVersions.wait(args.projectId) : started;
+      }
+      return formatVersions.status(args.projectId);
+    }
+
     case 'project_delete': {
       if (args.confirm !== true) {
         throw Object.assign(new Error('Operação destrutiva bloqueada: informe confirm: true explicitamente para excluir o projeto.'), {
@@ -554,6 +564,17 @@ async function runMcpTool(toolName, args = {}, context = {}) {
 
     case 'storage_get_usage':
       return await dependencyManager.getStorageUsage();
+
+    case 'studio_addons': {
+      const addons = require('../../core/addons');
+      const id = args.addon;
+      if (args.action === 'status' || !args.action) return id ? addons.addonStatus(id) : addons.addonStatus();
+      if (!id) throw Object.assign(new Error('Informe addon (stems | cutout | faces).'), { code: 'INVALID_ARGUMENT' });
+      if (args.action === 'install') return addons.installAddon(id, { confirm: args.confirm === true });
+      if (args.action === 'cancel') return addons.cancelAddon(id);
+      if (args.action === 'remove') return addons.removeAddon(id, { confirm: args.confirm === true });
+      throw Object.assign(new Error(`Ação desconhecida: ${args.action}`), { code: 'INVALID_ARGUMENT' });
+    }
 
     case 'storage_cleanup': {
       const activeIds = new Set();

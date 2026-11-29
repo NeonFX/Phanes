@@ -9,7 +9,7 @@ const APPROVAL = 'Nada foi enviado. O usuário confere e aprova na página Publi
 const NEXT = {
   awaiting_approval: 'Avise o usuário que a proposta está na página Publicação esperando a aprovação dele.',
   draft: 'É um rascunho do usuário. Ele envia pela página Publicação.',
-  ready: 'Modo assistido: o usuário posta pela página da rede e marca como publicado.',
+  ready: 'Esperando o usuário postar (pela página da rede, ou no app do TikTok para o rascunho enviado) e marcar como publicado.',
   uploading: 'Envio em andamento. Consulte de novo com status.',
   scheduled: 'Agendada na rede: publica sozinha na data, mesmo com o programa fechado.',
   failed: 'Leia error.message. O usuário retoma ou corrige pela página Publicação.'

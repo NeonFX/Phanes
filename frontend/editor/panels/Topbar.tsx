@@ -20,6 +20,7 @@ export interface TopbarProps {
   onExport: () => void;
   onPublish?: () => void;
   onVerticalCuts?: () => void;
+  onFormats?: () => void;
 }
 
 const SAVE_LABEL = { saved: 'Salvo', saving: 'Salvando…', error: 'Erro ao salvar' } as const;
@@ -73,6 +74,7 @@ export function Topbar(props: TopbarProps) {
   // o que se usa de vez em quando fica num menu com nome, não numa fila de ícones sem rótulo
   const more: Array<[string, string, () => void, string?]> = [
     ...(props.onPublish ? [['send', 'Publicar: textos e capítulos', props.onPublish] as [string, string, () => void]] : []),
+    ...(props.onFormats ? [['layers', 'Outros formatos', props.onFormats] as [string, string, () => void]] : []),
     ['history', 'Histórico de versões', props.onHistory],
     ['package', 'Pacote portátil (.zip)', props.onPackage],
     ['checklist', 'Receitas', () => setRecipesOpen(true)],
@@ -117,7 +119,7 @@ export function Topbar(props: TopbarProps) {
       <RecordButton />
       <ActivityCenter />
       <AdvancedCreationButton />
-      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Publicar, histórico, pacote, receitas, atalhos e configurações" active={moreOpen} />}>
+      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Publicar, outros formatos, histórico, pacote, receitas, atalhos e configurações" active={moreOpen} />}>
         <div className="cs-menu-list" role="menu">
           {more.map(([ic, label, fn, kbd]) => (
             <button key={label} type="button" role="menuitem" className="cs-menu__item" onClick={() => { setMoreOpen(false); fn(); }}>

@@ -28,7 +28,7 @@ async function readyToPublish() {
 
 const EDITABLE = ['draft', 'awaiting_approval', 'ready', 'failed', 'canceled'];
 const TONE = { draft: '', awaiting_approval: 'warn', ready: 'info', uploading: 'info', scheduled: 'info', published: 'ok', failed: 'danger', canceled: '' };
-const PRIVACY = { public: 'Público', unlisted: 'Não listado', private: 'Privado' };
+const PRIVACY = { public: 'Público', unlisted: 'Não listado', private: 'Privado', draft: 'Rascunho no app', friends: 'Amigos', followers: 'Seguidores' };
 const NET_ICON = { youtube: 'media', instagram: 'lens', tiktok: 'audio' };
 const VIDEO_EXT = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
 
@@ -183,16 +183,20 @@ export function openConnectDialog(network, { onDone, onChange } = {}) {
       put(footer, h('span', { class: 'sp' }), btn('Cancelar', back));
       return;
     }
+    const setup = network.setup || {};
     put(body,
-      h('label', { class: 'pn-field' }, h('span', { class: 'pb-label' }, 'Client ID', network.setup ? hint(setupHelp(network), 'Onde consigo isso') : null), idInput),
-      h('label', { class: 'pn-field' }, h('span', {}, 'Chave do cliente'), secretInput),
-      h('div', { class: 'pb-checks' },
+      h('label', { class: 'pn-field' }, h('span', { class: 'pb-label' }, setup.clientLabel || 'Client ID', network.setup ? hint(setupHelp(network), 'Onde consigo isso') : null), idInput),
+      h('label', { class: 'pn-field' }, h('span', {}, setup.secretLabel || 'Chave do cliente'), secretInput),
+      // TikTok e Meta só devolvem a autorização para o endereço cadastrado no app
+      setup.redirectUri ? h('div', { class: 'pn-field' }, h('span', { class: 'pb-label' }, 'Endereço de retorno', hint('Cadastre este endereço no app da rede, exatamente assim.', 'Endereço de retorno')),
+        h('div', { class: 'row' }, h('code', { class: 'pb-code grow' }, setup.redirectUri), btn('', () => copyText(setup.redirectUri, 'Endereço copiado'), { cls: 'icon ghost', ic: 'copy', title: 'Copiar' }))) : null,
+      setup.permissions === false ? null : h('div', { class: 'pb-checks' },
         h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: manage, onchange: e => { manage = e.target.checked; } }), h('span', {}, 'Gerenciar os vídeos por aqui'),
           hint('Com esta permissão o programa também envia as legendas, coloca o vídeo nas playlists e tira ou muda a data de um vídeo que ele agendou. Sem ela, só envia o vídeo; o resto fica no site da rede.', 'Permissão de gerenciar')),
         h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: metrics, onchange: e => { metrics = e.target.checked; } }), h('span', {}, 'Ver o desempenho do canal'),
           hint('Leitura das visualizações, do tempo assistido e da retenção dos seus vídeos, para a aba Desempenho e para a curva de retenção na timeline. Só leitura; os números ficam neste computador.', 'Permissão de métricas'))),
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error)) : null);
-    put(footer, network.setup?.console ? btn('Google Cloud', () => desktopOpenExternal(network.setup.console), { cls: 'ghost', ic: 'external' }) : null,
+    put(footer, network.setup?.console ? btn(setup.consoleLabel || 'Google Cloud', () => desktopOpenExternal(network.setup.console), { cls: 'ghost', ic: 'external' }) : null,
       network.client?.configured && !network.connected ? btn('Esquecer', forget, { cls: 'ghost', ic: 'trash', disabled: busy }) : null, h('span', { class: 'sp' }),
       btn('Cancelar', () => dlg.close()), btn(busy ? 'Abrindo…' : 'Conectar', start, { cls: 'primary', disabled: busy }));
   }
@@ -719,7 +723,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
     const toggleStudio = () => { ts.open = !ts.open; paintStudio(); if (ts.open && !ts.data) void loadStudio(false); };
     paintStudio();
     // sem conta (envio manual) a miniatura criada também serve: vai junto no pacote para subir no YouTube Studio
-    const thumb = direct || (canStudio && form.provider === 'youtube') ? h('div', { class: `pn-field${error?.field === 'thumbnail' ? ' bad' : ''}` }, h('span', {}, 'Miniatura'),
+    const thumb = net.thumbnails !== false && (direct || (canStudio && form.provider === 'youtube')) ? h('div', { class: `pn-field${error?.field === 'thumbnail' ? ' bad' : ''}` }, h('span', {}, 'Miniatura'),
       h('div', { class: 'pb-thumb' },
         h('button', { type: 'button', class: `pb-thumb-box${thumbSrc ? ' has' : ''}`, title: 'Escolher a miniatura', onclick: pickThumb }, thumbSrc ? h('img', { src: thumbSrc, alt: '' }) : iconEl('image', 18)),
         h('div', { class: 'grow' }, h('b', {}, thumbName ? (/^th-[a-f0-9]{10}\.jpg$/.test(thumbName) ? 'Criada no Studio' : thumbName) : 'Automática'), h('span', {}, thumbName ? (/^th-[a-f0-9]{10}\.jpg$/.test(thumbName) ? '1280 × 720 · quadro do vídeo' : 'JPG ou PNG') : 'O YouTube escolhe um quadro')),
@@ -799,15 +803,16 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
 
     // mais opções (só o que a rede usa)
     const toggle = (key, label, help) => h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: form[key], onchange: e => { form[key] = e.target.checked; paintFooter(); } }), h('span', {}, label), help ? hint(help, label) : null);
-    const more = direct ? h('details', { class: 'pg-more pb-more', open: lsGet('cs.publish.more', '0') === '1', ontoggle: e => lsSet('cs.publish.more', e.target.open ? '1' : '0') },
+    const opts = net.options || ['notifySubscribers', 'madeForKids', 'syntheticMedia'];
+    const more = direct && (opts.length || net.categories?.length) ? h('details', { class: 'pg-more pb-more', open: lsGet('cs.publish.more', '0') === '1', ontoggle: e => lsSet('cs.publish.more', e.target.open ? '1' : '0') },
       h('summary', {}, 'Mais opções'),
       h('div', { class: 'pb-more-body' },
         net.categories?.length ? h('label', { class: 'pn-field' }, h('span', {}, 'Categoria'),
           h('select', { class: 'field', onchange: e => { form.categoryId = e.target.value; paintFooter(); } }, h('option', { value: '', selected: !form.categoryId }, 'Padrão do canal'), net.categories.map(([cid, name]) => h('option', { value: cid, selected: cid === form.categoryId }, name)))) : null,
         h('div', { class: 'pb-checks' },
-          toggle('notifySubscribers', 'Notificar inscritos'),
-          toggle('madeForKids', 'Feito para crianças', 'A rede exige esta declaração. Marque só se o vídeo for dirigido a crianças: comentários e outros recursos ficam desligados.'),
-          toggle('syntheticMedia', 'Conteúdo alterado ou sintético', 'Declare quando o vídeo mostra, de forma realista, algo que não aconteceu (voz ou imagem geradas ou alteradas).')))) : null;
+          opts.includes('notifySubscribers') ? toggle('notifySubscribers', 'Notificar inscritos') : null,
+          opts.includes('madeForKids') ? toggle('madeForKids', 'Feito para crianças', 'A rede exige esta declaração. Marque só se o vídeo for dirigido a crianças: comentários e outros recursos ficam desligados.') : null,
+          opts.includes('syntheticMedia') ? toggle('syntheticMedia', net.id === 'tiktok' ? 'Feito com IA' : 'Conteúdo alterado ou sintético', 'Declare quando o vídeo mostra, de forma realista, algo que não aconteceu (voz ou imagem geradas ou alteradas).') : null))) : null;
 
     // o que a checagem achou já está na linha dela
     const issues = [...(error ? [{ tone: 'danger', message: error.message }] : check.errors.map(e => ({ tone: 'danger', message: e.message }))), ...check.warnings.filter(w => w.code !== 'QUALITY_ERRORS').map(w => ({ tone: 'warn', message: w.message }))];
@@ -818,8 +823,8 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       sourceStrip(),
       h('div', { class: 'pb-where' }, netPick, who),
       labeled('Título', title, { count: titleCount, field: 'title' }),
-      labeled(net.mode === 'api' ? 'Descrição' : 'Legenda', description, { count: descCount, field: 'description' }),
-      labeled(net.mode === 'api' ? 'Tags' : 'Hashtags', tagInput, { count: tagCount, field: 'tags' }),
+      labeled(net.shortForm || net.mode !== 'api' ? 'Legenda' : 'Descrição', description, { count: descCount, field: 'description' }),
+      labeled(net.shortForm || net.mode !== 'api' ? 'Hashtags' : 'Tags', tagInput, { count: tagCount, field: 'tags' }),
       thumb,
       form.provider === 'youtube' ? abBlock() : null,
       extras,
@@ -898,6 +903,11 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       main = h('div', { class: 'pb-status' }, h('b', {}, 'Agendamento cancelado'), h('span', {}, `O vídeo continua privado no ${pub.providerLabel}.`));
     } else if (pub.state === 'failed') {
       main = h('div', { class: 'pb-status' }, h('b', {}, 'Com problema'), h('span', {}, pub.error?.message || ''));
+    } else if (pub.state === 'ready' && remote.inbox) {
+      // rascunho na caixa de entrada do app (TikTok): a pessoa termina e posta pelo celular
+      const urlInput = h('input', { type: 'url', class: 'field', placeholder: 'Link do post (opcional)', 'aria-label': 'Link do post' });
+      main = h('div', { class: 'pb-status' }, h('b', {}, `Rascunho no ${pub.providerLabel}`), h('span', {}, 'Abra o app no celular para terminar e postar.'),
+        h('div', { class: 'pb-done' }, urlInput, btn('Já postei', () => act('mark', () => call('mark-published', { id: pub.id, url: urlInput.value.trim() || undefined }), 'Marcada como publicada'), { ic: 'check', disabled: Boolean(busy) })));
     } else {
       main = h('div', { class: 'pb-status' }, h('b', {}, remote.manual ? 'Publicada por você' : `Publicada${pub.when ? ` em ${fmtWhen(pub.when, { weekday: true })}` : ''}`),
         pub.unconfirmed ? h('span', {}, 'A data passou; a rede ainda não foi consultada.') : remote.processing && remote.processing !== 'succeeded' ? h('span', {}, 'A rede ainda está processando o vídeo.') : remote.privacy && PRIVACY[remote.privacy] ? h('span', {}, PRIVACY[remote.privacy]) : null);
@@ -908,7 +918,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       facts.length ? h('div', { class: 'pb-facts' }, facts.map(f => chip(f, '', { plain: true }))) : null,
       links,
       pub.provider === 'youtube' && pub.state !== 'uploading' ? abBlock({ status: true }) : null,
-      (pub.warnings || []).map(w => h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, w.message))),
+      (pub.warnings || []).filter(w => !(w.code === 'TIKTOK_DRAFT' && pub.state === 'ready')).map(w => h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, w.message))),
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error.message)) : null);
     const cancelIt = pub.state === 'uploading'
       ? btn('Cancelar envio', () => act('cancel', () => call('cancel', { id: pub.id }), 'Envio cancelado'), { cls: 'ghost', ic: 'x', disabled: Boolean(busy) })

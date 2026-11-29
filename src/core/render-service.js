@@ -279,7 +279,7 @@ class RenderService {
     }
 
     const mode = options.mode === 'preview' ? 'preview' : 'export';
-    const aspectRatio = ['16:9', '9:16', '1:1'].includes(options.aspectRatio)
+    const aspectRatio = ['16:9', '9:16', '1:1', '4:5'].includes(options.aspectRatio)
       ? options.aspectRatio
       : (timeline.settings.aspectRatio || '16:9');
     const reqRes = String(options.resolution || '').toLowerCase().replace('2160p', '4k');

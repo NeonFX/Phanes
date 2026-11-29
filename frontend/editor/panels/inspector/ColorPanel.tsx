@@ -5,6 +5,7 @@ import { setColorCompare } from 'legacy:player';
 import { Actions, AnimRow, NumRow, Row, Seg, SelectRow, ToggleRow } from './controls';
 import { liveRender, send } from './edit';
 import { ScopesWidget } from './ScopesWidget';
+import { ColorMatchRow } from './ColorMatch';
 
 interface LutMeta {
   id: string;
@@ -154,6 +155,8 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
           onLive={v => updateCompare('split', v / 100)}
           onSend={v => updateCompare('split', v / 100)} />
       )}
+
+      <ColorMatchRow clip={clip} locked={locked} />
 
       <SelectRow label="Look" value={col.lookId || ''} options={lookOptions}
         hint="Ponto de partida editável — personalize qualquer controle depois"

@@ -131,7 +131,8 @@ function reactTopbar() {
   const host = islandHost('topbar', {
     onBack: backToProjects, onRename: renameProject,
     onShortcuts: openShortcuts, onHistory: openHistory, onPackage: openPackage, onExport: openExport, onPublish: openPublish,
-    onVerticalCuts: () => openVerticalCutsDialog({ projectId: state.projectId })
+    onVerticalCuts: () => openVerticalCutsDialog({ projectId: state.projectId }),
+    onFormats: () => import('./formats.js').then(m => m.openFormatsDialog({ projectId: state.projectId }))
   });
   host.style.display = 'block';
   host.style.flex = 'none';

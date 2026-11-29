@@ -153,7 +153,7 @@ async function executeDepthTool(name, args, context = {}) {
     if (action === 'grid') return montage.grid(pid, { ...base, music: args.music });
     if (action === 'scout') return montage.scout(pid, { sources: args.sources, window: args.window });
     if (action === 'build') return montage.build(pid, { ...base, select: args.select, music: args.music, sources: args.sources, pattern: args.pattern, duration: args.duration, start: Number(args.start) || 0, mute: args.mute !== false, push: args.push !== false, replace: args.replace === true });
-    if (action === 'snap') return montage.snap(pid, { ...base, maxShift: args.maxShift });
+    if (action === 'snap') return montage.snap(pid, { ...base, maxShift: args.maxShift, clipIds: args.clipIds });
   }
   if (name === 'editorial_director') {
     const { editorialDirector: ed } = require('../../core/editorial-director');

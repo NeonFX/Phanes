@@ -49,7 +49,7 @@ export function ProjectPanel({ revision }: { revision: string }) {
   return (
     <>
       <Section id="insp-project" title="Projeto">
-        <Row label="Proporção"><Seg label="Proporção" value={st.aspectRatio} options={[['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1']]} onPick={v => void commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`)} /></Row>
+        <Row label="Proporção"><Seg label="Proporção" value={st.aspectRatio} options={[['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5']]} onPick={v => void commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`)} /></Row>
         <SelectRow label="Resolução" value={st.resolution || '1080p'} options={[['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']]} onChange={v => void commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`)} />
         {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, TB.value(v).toFixed(v.endsWith('/1001') ? 3 : 0)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
         <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes · {tl.revision.replace('revision-', 'rev. ')}</div>

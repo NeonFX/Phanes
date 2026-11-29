@@ -8,6 +8,7 @@ import { toggleMixer, mixerOpen, mountMixer } from './mixer.js';
 import { openVideoInsights } from './publishing-insights.js';
 import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { openMarkerEditorFor, openMarkerList } from './markers.js';
+import { openBeatMenu } from './beats.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -206,19 +207,45 @@ function drawRuler() {
     let every = 1; while (gap * every < 7 && every < 64) every *= 2;
     const first = beatsIn(0, beats[0] + 1e-3).length - 1; // índice global da primeira batida visível: a escolha não "anda" ao rolar
     g.fillStyle = '#eeb879';
-    beats.forEach((t, i) => { if ((first + i) % every === 0) g.fillRect(Math.round(px(t) - scrollEl.scrollLeft), RULER_H - 4, 1, 4); }); // todas iguais: a grade não sabe qual batida abre o compasso
+    // o "1" do compasso (barPhase escolhido no menu Batidas) ganha um traço mais alto
+    const phase = Number(state.timeline?.settings?.beatGrid?.barPhase) || 0;
+    beats.forEach((t, i) => {
+      const k = first + i;
+      if (k % every !== 0) return;
+      const bar = ((k - phase) % 4 + 4) % 4 === 0;
+      g.fillRect(Math.round(px(t) - scrollEl.scrollLeft), RULER_H - (bar ? 8 : 4), bar ? 2 : 1, bar ? 8 : 4);
+    });
   }
   drawRetention();
+}
+
+/** Miniatura do conteúdo de um clipe composto: uma linha por faixa de dentro, os clipes na janela que ele mostra. */
+function compoundMap(clip) {
+  const data = state.timeline.compounds?.[clip.compound];
+  const map = h('div', { class: 'cmp-map' });
+  if (!data) return map;
+  const in0 = Number(clip.inPoint) || 0, in1 = in0 + clip.duration;
+  const rows = [...(data.tracks || [])].sort((a, b) => a.index - b.index);
+  const n = Math.max(1, rows.length);
+  rows.forEach((tr, i) => {
+    for (const c of data.clips || []) {
+      if (c.trackId !== tr.id || c.start >= in1 || c.start + c.duration <= in0) continue;
+      const a = Math.max(c.start, in0) - in0, b = Math.min(c.start + c.duration, in1) - in0;
+      map.append(h('i', { class: `k-${c.type === 'audio' ? 'audio' : c.type === 'text' ? 'text' : c.type === 'graphic' ? 'graphic' : 'video'}`, style: { left: `${px(a)}px`, width: `${Math.max(2, px(b - a))}px`, top: `${(i / n) * 100}%`, height: `calc(${100 / n}% - 2px)` } }));
+    }
+  });
+  return map;
 }
 
 function clipElement(clip, track) {
   const kind = clipKind(clip);
   const el = h('div', {
-    class: `clip k-${kind}${state.selection.has(clip.id) ? ' sel' : ''}${clip.groupId ? ' grp' : ''}${clip.disabled ? ' disabled' : ''}${clip.audio?.muted && kind !== 'text' && kind !== 'caption' && kind !== 'image' && kind !== 'adjustment' && clip.type === 'audio' ? ' muted' : ''}`,
+    class: `clip k-${kind}${clip.compound ? ' cmp' : ''}${state.selection.has(clip.id) ? ' sel' : ''}${clip.groupId ? ' grp' : ''}${clip.disabled ? ' disabled' : ''}${clip.audio?.muted && kind !== 'text' && kind !== 'caption' && kind !== 'image' && kind !== 'adjustment' && clip.type === 'audio' ? ' muted' : ''}`,
     dataset: { id: clip.id },
     style: { left: `${px(clip.start)}px`, width: `${Math.max(2, px(clip.duration))}px` }
   });
-  if (kind === 'video') { el.append(h('div', { class: 'strip' })); getStrip(clip.mediaName); }
+  if (clip.compound) el.append(compoundMap(clip));
+  else if (kind === 'video') { el.append(h('div', { class: 'strip' })); getStrip(clip.mediaName); }
   if (kind === 'image') el.append(h('div', { class: 'strip', style: { backgroundImage: `url(${thumbUrl(clip.mediaName)})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } }));
   const media = clip.mediaName ? mediaByName(clip.mediaName) : null;
   if ((kind === 'audio' || kind === 'music' || (kind === 'video' && media?.audio && !clip.audio?.muted)) && (!clip.freeze || clip.audio?.playDuringFreeze)) {
@@ -230,6 +257,7 @@ function clipElement(clip, track) {
   const speed = clip.speed || 1;
   if (clip.speedRamp) tags.push('rampa');
   else if (Math.abs(speed - 1) > 0.01) tags.push(`${speed.toFixed(2).replace(/\.?0+$/, '')}x`);
+  if (clip.compound) tags.push('composto');
   if (clip.freeze) tags.push('congelado');
   if (clip.mask) tags.push('máscara');
   if (clip.chromaKey?.enabled) tags.push('chroma');
@@ -1043,11 +1071,14 @@ function bindPointer() {
         { label: 'Excluir e fechar espaço', icon: 'ripple', kbd: 'Shift+Del', action: () => A.deleteSelected(true) }, '-',
         isVideo ? { label: 'Separar áudio', icon: 'detach', action: A.detachAudio } : null,
         isVideo ? { label: 'Congelar quadro (2s)', icon: 'freeze', action: A.freezeFrame } : null,
-        c.mediaName && !c.freeze && (isVideo || clipKind(c) === 'audio') ? { label: c.reversedFrom ? 'Tocar normal' : 'Tocar ao contrário', icon: 'undo', action: () => A.reverseClip(c) } : null,
+        c.mediaName && !c.freeze && !c.compound && (isVideo || clipKind(c) === 'audio') ? { label: c.reversedFrom ? 'Tocar normal' : 'Tocar ao contrário', icon: 'undo', action: () => A.reverseClip(c) } : null,
         { label: 'Adicionar keyframes aqui', icon: 'keyframe', kbd: 'Shift+K', action: A.addKeyframesAtPlayhead }, '-',
         { label: 'Copiar propriedades', kbd: 'Ctrl+Alt+C', action: A.copyProps },
         { label: 'Colar propriedades…', kbd: 'Ctrl+Alt+V', disabled: !state.propsClipboard, action: () => A.pasteProps({ x: ev.clientX, y: ev.clientY }) },
-        { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected }, '-',
+        { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected },
+        c.compound && state.selection.size === 1
+          ? { label: 'Desfazer composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: () => A.breakCompound(c) }
+          : state.selection.size > 1 ? { label: 'Criar clipe composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: A.compoundSelected } : null, '-',
         { label: 'Copiar para o agente', icon: 'agent', kbd: 'Ctrl+Shift+C', action: () => copyForAgent({ clipIds: [...state.selection] }) }
       ]);
     }
@@ -1239,6 +1270,7 @@ export function mountTimeline(root) {
   });
   barEls.mixer = h('button', { class: 'ib-txt tl-mixer-btn', title: 'Mixer: volume, mudo e solo por faixa, com medidores e loudness (Shift+M)', onclick: () => { toggleMixer(); updateBar(); } }, 'Mixer');
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
+  barEls.beats = h('button', { class: 'ib-txt tl-beats-btn', title: 'Batidas da música: marcar, encaixar cortes e acertar a grade (Shift+B encaixa a seleção)', onclick: e => openBeatMenu(e.currentTarget) }, 'Batidas');
   barEls.marker = ib('marker', 'Adicionar marcador (M) · M de novo edita', A.addMarker);
   barEls.markerList = ib('checklist', 'Marcadores e capítulos', () => openMarkerList(barEls.markerList));
   barEls.agent = ib('agent', 'Copiar para o agente (Ctrl+Shift+C): o trecho marcado com I/O, os clipes selecionados ou o ponto do playhead. Cole no chat do Claude, Codex…', () => copyForAgent());
@@ -1249,7 +1281,7 @@ export function mountTimeline(root) {
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
     barEls.kf, barEls.env, barEls.marker, barEls.markerList, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
-    h('span', { class: 'sp' }), barEls.mixer, h('span', { class: 'sep' }),
+    h('span', { class: 'sp' }), barEls.beats, barEls.mixer, h('span', { class: 'sep' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
   let headW = loadHeadWidth();

@@ -86,6 +86,8 @@ async function executeDirectionTool(name, args, context = {}) {
       }
       case 'match': return sem.matchNarration(pid, { phrases: args.phrases, start: args.start ?? 0, end: args.end ?? Infinity, perPhrase: args.perPhrase || 3, minScore: args.minScore ?? 0.2, mediaNames: args.mediaNames, excludeMedia: args.excludeMedia, catalog: args.catalog !== false });
       case 'track': return require('../../core/motion-track').motionTrack.track(pid, args, { client: by });
+      case 'pin': return require('../../core/motion-track').motionTrack.pin(pid, { clipId: args.clipId, hostClipId: args.hostClipId, rect: args.rect, time: args.time, followScale: args.followScale !== false, label: args.label }, { client: by });
+      case 'unpin': return require('../../core/motion-track').motionTrack.unpin(pid, args.clipId, { client: by });
     }
   }
   if (name === 'editorial_preferences') {

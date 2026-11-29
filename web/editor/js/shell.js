@@ -13,6 +13,7 @@ import { publishingPage, openPublishDialog, loadPublishing, publishingAttention,
 import { openVerticalCutsDialog } from './vertical-cuts.js';
 import { brandPage, openSaveTemplateDialog, openNewEpisode, templateMenu } from './brand.js';
 import { openModal, openMenu, hint, pillBar, searchBox, iconEl, ago } from './ui.js';
+import { loadAddons, addonList, onAddons, askInstall, askRemove, cancelInstall, addonProgress } from './addons.js';
 import {
   openProjectHistoryModal, openRelinkModal, openExportPackageModal, openImportPackageModal,
   openConfirmModal, openTextInputModal, formatDateShort, resolveApiMediaUrl
@@ -40,7 +41,7 @@ export const OPEN_AT_KEY = 'cs.open-at'; // "Precisa de você": abre o projeto j
 
 /** Proporção do projeto a partir do primeiro vídeo/imagem solto (lida no próprio navegador, antes de criar o projeto). */
 async function formatFromFile(file) {
-  const pick = (w, hgt) => { const r = w / hgt; return !(r > 0) ? '16:9' : r < 0.8 ? '9:16' : r < 1.25 ? '1:1' : '16:9'; };
+  const pick = (w, hgt) => { const r = w / hgt; return !(r > 0) ? '16:9' : r < 0.7 ? '9:16' : r < 0.9 ? '4:5' : r < 1.25 ? '1:1' : '16:9'; };
   try {
     if (IMAGE_RE.test(file.name)) { const bmp = await createImageBitmap(file); const f = pick(bmp.width, bmp.height); bmp.close?.(); return f; }
     if (!VIDEO_RE.test(file.name)) return '16:9';
@@ -194,7 +195,7 @@ function projectsPage({ openEditor }) {
             if (['short', 'podcast-clip'].includes(genre) && format !== '9:16') { format = '9:16'; templateId = (templates.find(x => x.id?.startsWith('blank') && x.format === '9:16') || blank).id; }
             render();
           } }, h('option', { value: '', selected: !genre }, 'Decidir depois'), genres.map(g => h('option', { value: g.id, selected: genre === g.id }, g.name)))) : null,
-        h('div', { class: 'pn-field' }, h('span', {}, 'Formato'), seg([['16:9', 'Horizontal', aspectShape('16:9', 16)], ['9:16', 'Vertical', aspectShape('9:16', 16)], ['1:1', 'Quadrado', aspectShape('1:1', 16)]], format, v => {
+        h('div', { class: 'pn-field' }, h('span', {}, 'Formato'), seg([['16:9', 'Horizontal', aspectShape('16:9', 16)], ['9:16', 'Vertical', aspectShape('9:16', 16)], ['1:1', 'Quadrado', aspectShape('1:1', 16)], ['4:5', 'Retrato', aspectShape('4:5', 16)]], format, v => {
           format = v; const t = templates.find(x => x.id === templateId);
           if (!t || t.format !== v) templateId = (templates.find(x => x.id?.startsWith('blank') && x.format === v) || blank).id;
           render();
@@ -253,6 +254,7 @@ function projectsPage({ openEditor }) {
     '-',
     { label: 'Renomear…', icon: 'edit', kbd: 'F2', action: () => rename(p) },
     { label: 'Duplicar…', icon: 'copy', action: () => duplicate(p) },
+    { label: 'Outros formatos…', icon: 'vertical', action: () => import('./formats.js').then(m => m.openFormatsDialog({ projectId: p.formatOf?.projectId || p.id, onChange: load })) },
     { label: 'Salvar como modelo…', icon: 'layers', action: () => openSaveTemplateDialog({ projectId: p.id, title: p.title, onSaved: load }) },
     { label: 'Histórico…', icon: 'reset', action: () => openProjectHistoryModal(p.id, p.title, { onRestored: load }) },
     { label: 'Exportar pacote…', icon: 'download', action: () => openExportPackageModal(p) },
@@ -340,6 +342,8 @@ function projectsPage({ openEditor }) {
     const st = attention?.projects?.[p.id] || {};
     const out = [];
     if (p.stage && p.stage.id !== 'idea' && !(p.stage.id === 'exported' && st.exported)) out.push(stageBadge(p.stage, { cls: 'pcard-stage' }));
+    if (p.formatOf?.format) out.push(h('span', { class: 'pchip', title: 'Versão reenquadrada de outro projeto' }, `Versão ${p.formatOf.format}`));
+    else if (p.formatVersions?.length) out.push(h('span', { class: 'pchip', title: p.formatVersions.map(v => v.format).join(' · ') }, `+${p.formatVersions.length} ${p.formatVersions.length === 1 ? 'formato' : 'formatos'}`));
     if (p.templateWaiting) out.push(h('button', { type: 'button', class: 'pchip warn', title: 'Solte a gravação no editor: ela entra no espaço do modelo', onclick: e => { e.stopPropagation(); openEditor(p.id); } }, 'Falta a gravação'));
     if (st.agent) out.push(h('button', { type: 'button', class: 'pchip accent', title: st.agent.summary || 'Ver o que mudou', onclick: e => { e.stopPropagation(); openAt(p.id, 'review'); } }, `${st.agent.name} editou`));
     if (st.exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
@@ -688,6 +692,28 @@ function modelsView({ compact = false } = {}) {
       }));
   };
 
+  // recursos opcionais: um clique instala, outro remove (o progresso vem de addons.js)
+  const ADDON_ICON = { stems: 'audio', cutout: 'lens', translate: 'captions' };
+  const addonsSection = () => {
+    const list = addonList();
+    if (!list.length) return null;
+    return section('Recursos opcionais', hint('Modelos grandes que só alguns usam. Ficam no seu computador e saem com um clique; o que você já fez com eles continua nos projetos.', 'Recursos opcionais'),
+      h('div', { class: 'row-list', dataset: { addons: '' } }, list.map(a => {
+        const prog = addonProgress(a), on = a.installed;
+        return h('div', { class: 'row-item' + (on ? ' on' : ''), dataset: { addon: a.id }, title: a.license },
+          h('span', { class: 'stat-dot' + (on ? ' ok' : prog ? ' busy' : a.state === 'failed' ? ' err' : '') }),
+          iconEl(ADDON_ICON[a.id] || 'sparkle', 15),
+          h('div', { class: 'grow' }, h('b', {}, a.label, on ? null : chipEl('Opcional')),
+            prog ? h('div', { class: 'progress' }, h('i', { style: { width: Math.max(2, prog.pct) + '%' } })) : null,
+            h('span', {}, prog ? prog.label + ' · ' + fmtBytes(a.progress.bytes) + ' de ' + fmtBytes(a.bytes)
+              : a.state === 'failed' ? 'Não terminou: ' + (a.error?.message || 'tente de novo')
+              : [a.about, fmtBytes(on ? a.diskBytes : a.bytes)].join(' · '))),
+          prog ? btn('Cancelar', () => cancelInstall(a.id), { cls: 'sm' }) : null,
+          !on && !prog ? btn(a.state === 'failed' ? 'Tentar de novo' : 'Instalar', () => askInstall(a.id), { cls: 'sm', ic: 'download' }) : null,
+          on ? moreBtn(a.label, [{ label: 'Remover…', icon: 'trash', action: () => askRemove(a.id) }]) : null);
+      })));
+  };
+
   const render = () => {
     if (!loaded) return put(body, skeleton(4));
     const data = state.desktop.whisper || {};
@@ -713,10 +739,12 @@ function modelsView({ compact = false } = {}) {
               { label: 'Excluir do computador…', icon: 'trash', action: () => openConfirmModal({ title: 'Excluir ' + name + '?', message: 'Os arquivos do modelo saem do computador. Você pode baixar de novo depois.', danger: true, confirmLabel: 'Excluir', onConfirm: async () => { await api('/whisper/models/' + encodeURIComponent(m.id), { method: 'DELETE' }); await refreshWhisperModels(); render(); } }) }
             ]) : null);
         })) : emptyLine('Nenhum modelo disponível.', btn('Atualizar', load, { cls: 'sm' }))),
+      compact ? null : addonsSection(),
       voiceSection());
   };
+  const off = onAddons(() => { if (!body.isConnected && loaded) return off(); if (loaded) render(); });
   async function load() {
-    try { await Promise.all([refreshWhisperModels(), loadVoice()]); } catch (err) { fail(err); }
+    try { await Promise.all([refreshWhisperModels(), loadVoice(), compact ? null : loadAddons().catch(() => null)]); } catch (err) { fail(err); }
     loaded = true; render(); poll();
   }
   render();

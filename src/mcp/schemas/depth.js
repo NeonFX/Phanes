@@ -63,6 +63,7 @@ DEPTH_TOOL_DEFINITIONS.push(
     pattern: { description: 'crescendo | steady | impact | breathe, ou lista de tempos por plano.' },
     select: { type: 'string', enum: ['best', 'spread'], description: 'build: best (padrão) escolhe o melhor trecho de cada faixa do material; spread só espalha.' },
     window: { ...N, description: 'scout: duração (s) da janela avaliada (padrão 2,5).' },
+    clipIds: { type: 'array', items: S, description: 'snap: só estes clipes (corte de entrada na faixa principal; nas outras faixas o clipe desliza até a batida).' },
     duration: N, start: N, bpm: N, offset: N, mute: B, push: B, replace: B, maxShift: N, dryRun: B, expectedRevision: REV
   })
 );

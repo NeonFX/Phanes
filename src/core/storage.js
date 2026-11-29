@@ -113,7 +113,7 @@ function isPidAlive(pid) {
   }
 }
 
-function copyDirRecursiveSync(srcDir, dstDir) {
+function copyDirRecursiveSync(srcDir, dstDir, { link = false } = {}) {
   if (!fs.existsSync(srcDir)) return;
   fs.mkdirSync(dstDir, { recursive: true });
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
@@ -121,8 +121,9 @@ function copyDirRecursiveSync(srcDir, dstDir) {
     const srcPath = path.join(srcDir, entry.name);
     const dstPath = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
-      copyDirRecursiveSync(srcPath, dstPath);
+      copyDirRecursiveSync(srcPath, dstPath, { link });
     } else if (entry.isFile()) {
+      if (link) { try { fs.linkSync(srcPath, dstPath); continue; } catch { /* outro volume ou sem permissão: copia */ } }
       fs.copyFileSync(srcPath, dstPath);
     }
   }
@@ -1036,7 +1037,7 @@ class StorageManager {
 
       const width = Number(timeline?.settings?.width) || 1920;
       const height = Number(timeline?.settings?.height) || 1080;
-      const format = meta?.format || (height > width ? '9:16' : (width === height ? '1:1' : '16:9'));
+      const format = meta?.format || (Math.abs(width / height - 0.8) < 0.02 ? '4:5' : height > width ? '9:16' : (width === height ? '1:1' : '16:9'));
       const resolution = meta?.resolution || (Math.max(width, height) >= 3840 ? '4k' : (Math.min(width, height) <= 720 ? '720p' : '1080p'));
 
       const proj = {
@@ -1499,7 +1500,7 @@ class StorageManager {
       },
       styleGuide: {
         pacing: input.styleGuide?.pacing || 'balanced',
-        defaultAspectRatio: ['16:9', '9:16', '1:1'].includes(input.styleGuide?.defaultAspectRatio)
+        defaultAspectRatio: ['16:9', '9:16', '1:1', '4:5'].includes(input.styleGuide?.defaultAspectRatio)
           ? input.styleGuide.defaultAspectRatio
           : '16:9',
         defaultResolution: input.styleGuide?.defaultResolution || '1080p',
@@ -1545,7 +1546,7 @@ class StorageManager {
       : 'longo';
     const workspaceId = safeId(input.workspaceId) || state.activeWorkspaceId || state.workspaces[0].id;
     const ws = state.workspaces.find(w => w.id === workspaceId) || state.workspaces[0];
-    const format = ['16:9', '9:16', '1:1'].includes(input.format)
+    const format = ['16:9', '9:16', '1:1', '4:5'].includes(input.format)
       ? input.format
       : (type === 'short' ? '9:16' : (ws?.styleGuide?.defaultAspectRatio || '16:9'));
     const rawRes = String(input.resolution || '').toLowerCase();
@@ -1641,6 +1642,17 @@ class StorageManager {
       const f = String(patch.folder ?? '').replace(/[\\/\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
       if (f) project.folder = f; else delete project.folder;
     }
+    // versões em outros formatos (format-versions.js): a cópia aponta para a origem e a origem lista as cópias
+    if (patch.format !== undefined && ['16:9', '9:16', '1:1', '4:5'].includes(patch.format)) project.format = patch.format;
+    if (patch.formatOf !== undefined) {
+      const v = patch.formatOf;
+      if (v && /^proj-[\w-]{4,60}$/.test(String(v.projectId || ''))) project.formatOf = { projectId: String(v.projectId), format: String(v.format || '').slice(0, 8) };
+      else delete project.formatOf;
+    }
+    if (Array.isArray(patch.formatVersions)) {
+      const list = patch.formatVersions.filter(v => v && /^proj-[\w-]{4,60}$/.test(String(v.projectId || ''))).slice(0, 8).map(v => ({ projectId: String(v.projectId), format: String(v.format || '').slice(0, 8) }));
+      if (list.length) project.formatVersions = list; else delete project.formatVersions;
+    }
     if (patch.archived !== undefined) project.archived = Boolean(patch.archived);
     if (patch.lastOpenedAt !== undefined) project.lastOpenedAt = String(patch.lastOpenedAt);
     if (patch.notes !== undefined && patch.editingNotes === undefined) project.editingNotes = String(patch.notes);
@@ -1695,7 +1707,7 @@ class StorageManager {
     return project;
   }
 
-  duplicateProject(projectId, { title } = {}) {
+  duplicateProject(projectId, { title, linkMedia = false } = {}) {
     const source = this.getProject(projectId);
     if (!source) {
       const err = new Error(`Projeto não encontrado: ${projectId}`);
@@ -1719,9 +1731,10 @@ class StorageManager {
     const srcPaths = this.projectPaths(source.id);
     const dstPaths = this.projectPaths(newId);
 
+    // linkMedia: mídias e prévias viram hard links (versões de formato não dobram o disco); o resto é cópia
     for (const key of ['raw', 'legacyMedia', 'proxies', 'analysis', 'compositions', 'luts']) {
       if (fs.existsSync(srcPaths[key])) {
-        copyDirRecursiveSync(srcPaths[key], dstPaths[key]);
+        copyDirRecursiveSync(srcPaths[key], dstPaths[key], { link: linkMedia && ['raw', 'legacyMedia', 'proxies'].includes(key) });
       }
     }
 

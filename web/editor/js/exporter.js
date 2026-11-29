@@ -11,7 +11,8 @@ import { openPublishDialog } from './publishing.js';
 const DIMS = {
   '16:9': { '720p': [1280, 720], '1080p': [1920, 1080], '4k': [3840, 2160] },
   '9:16': { '720p': [720, 1280], '1080p': [1080, 1920], '4k': [2160, 3840] },
-  '1:1': { '720p': [720, 720], '1080p': [1080, 1080], '4k': [2160, 2160] }
+  '1:1': { '720p': [720, 720], '1080p': [1080, 1080], '4k': [2160, 2160] },
+  '4:5': { '720p': [720, 900], '1080p': [1080, 1350], '4k': [2160, 2700] }
 };
 
 const PRESETS = [
@@ -635,7 +636,8 @@ export function openExport({ format } = {}) {
     const aspectField = field('Proporção', seg(opts.aspectRatio, [
       ['16:9', '16:9', 'Horizontal'],
       ['9:16', '9:16', 'Vertical'],
-      ['1:1', '1:1', 'Quadrado']
+      ['1:1', '1:1', 'Quadrado'],
+      ['4:5', '4:5', 'Retrato · feed do Instagram']
     ], v => onVideoSettingChange('aspectRatio', v)));
     const resolutionField = field('Resolução', seg(opts.resolution, [
       ['720p', '720p', `${dims720[0]}×${dims720[1]}`],
@@ -1064,6 +1066,13 @@ export function openExport({ format } = {}) {
               title: 'Título, descrição com capítulos, tags e legendas para Instagram e TikTok, prontos para colar',
               onclick: () => import('./publish-copy.js').then(m => m.openPublishCopy()),
               html: `${desktopIcon('copy', 14)} Textos`
+            }) : null,
+            jf.kind === 'video' ? h('button', {
+              type: 'button',
+              class: 'btn',
+              title: 'O mesmo vídeo em 9:16, 1:1 e 4:5, cada um reenquadrado',
+              onclick: () => import('./formats.js').then(m => m.openFormatsDialog({ projectId: state.projectId })),
+              html: `${icon('layers', 14)} Outros formatos`
             }) : null,
             h('button', {
               type: 'button',

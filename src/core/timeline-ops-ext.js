@@ -29,6 +29,51 @@ const color = (v, d) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() 
 
 const TRANSITION_ALIASES = { cut: 'none', corte: 'none', slide: 'slideleft', wipe: 'wipeleft', crossfade: 'dissolve' };
 
+/** Marca de música ajustada ao vídeo: grupo, posição, início original e a mídia (music-fit.js). */
+function normMusicFit(v) {
+  if (!v || typeof v !== 'object' || !/^[a-f0-9]{4,16}$/.test(String(v.group || ''))) return null;
+  return { group: String(v.group), index: Math.max(0, Math.min(99, Math.round(Number(v.index) || 0))), from: Math.max(0, round(Number(v.from) || 0)), source: String(v.source || '').replace(/[\\/]/g, '').slice(0, 200) };
+}
+
+/**
+ * Rostos desfocados (face-blur.js mede; compositor.applyFaceBlur desenha). Trilhas em tempo da FONTE:
+ * { id, label, on, from, to, score, keys: [[t, cx, cy, w, h]] } com posição e tamanho em fração da mídia.
+ */
+const FACE_STYLES = ['blur', 'pixelate', 'solid'];
+function normFaceBlur(v, prev = null) {
+  if (!v || typeof v !== 'object') return null;
+  const src = { ...(prev || {}), ...v };
+  const r4 = x => Math.round(x * 10000) / 10000;
+  const tracks = (Array.isArray(src.tracks) ? src.tracks : []).slice(0, 64).map((t, i) => {
+    const keys = (Array.isArray(t?.keys) ? t.keys : []).slice(0, 4000)
+      .filter(k => Array.isArray(k) && k.length >= 5 && k.slice(0, 5).every(x => Number.isFinite(+x)))
+      .map(k => [round(+k[0]), r4(clamp(+k[1], -0.5, 1.5)), r4(clamp(+k[2], -0.5, 1.5)), r4(clamp(+k[3], 0.002, 2)), r4(clamp(+k[4], 0.002, 2))])
+      .sort((a, b) => a[0] - b[0]);
+    if (!keys.length) return null;
+    return {
+      id: String(t.id || `f${i + 1}`).replace(/[^\w-]/g, '').slice(0, 24) || `f${i + 1}`,
+      label: t.label ? String(t.label).slice(0, 60) : `Rosto ${i + 1}`,
+      on: t.on !== false,
+      from: round(Number.isFinite(+t.from) ? +t.from : keys[0][0]),
+      to: round(Number.isFinite(+t.to) ? +t.to : keys[keys.length - 1][0]),
+      ...(Number.isFinite(+t.score) ? { score: r4(clamp(+t.score, 0, 1)) } : {}),
+      ...(/^[a-f0-9]{16}\.jpg$/.test(String(t.thumb || '')) ? { thumb: t.thumb } : {}),
+      keys
+    };
+  }).filter(Boolean);
+  const range = Array.isArray(src.range) && src.range.length === 2 && src.range.every(x => Number.isFinite(+x)) ? [round(+src.range[0]), round(+src.range[1])] : null;
+  return {
+    enabled: src.enabled !== false,
+    style: FACE_STYLES.includes(src.style) ? src.style : 'blur',
+    amount: Math.round(clamp(fin(src.amount, 60), 0, 100)),
+    grow: Math.round(clamp(fin(src.grow, 20), 0, 100)),
+    mediaName: src.mediaName ? String(src.mediaName).replace(/[\\/]/g, '').slice(0, 200) : null,
+    range,
+    ...(src.analysis && typeof src.analysis === 'object' ? { analysis: { fps: fin(src.analysis.fps, 0), samples: Math.round(fin(src.analysis.samples, 0)), at: String(src.analysis.at || '').slice(0, 40) } } : {}),
+    tracks
+  };
+}
+
 function normTransition(input = {}) {
   let type = String(input.type || 'none').toLowerCase();
   type = TRANSITION_ALIASES[type] || type;
@@ -580,8 +625,147 @@ function detachLinked(timeline, clip) {
   return au;
 }
 
+/* ---------- Clipes compostos ---------- */
+
+const COMPOUND_LIMIT = 400; // clipes dentro de um composto
+
+/**
+ * O que vira um composto a partir de uma seleção: os clipes (com o áudio vinculado aos vídeos escolhidos),
+ * o trecho [start, end] e a faixa visual da frente, onde o composto entra. Usado pela operação e pelo serviço
+ * (que antes grava a mixagem de som deste mesmo conjunto).
+ */
+function planCompound(timeline, clipIds) {
+  const ids = new Set((Array.isArray(clipIds) ? clipIds : []).map(String));
+  for (const c of timeline.clips) if (ids.has(c.id) && c.linkedAudioId) ids.add(c.linkedAudioId);
+  for (const c of timeline.clips) if (ids.has(c.id) && c.linkedTo) ids.add(c.linkedTo);
+  const clips = timeline.clips.filter(c => ids.has(c.id));
+  if (clips.length < 2) throw new Error('Escolha pelo menos dois clipes para juntar num composto');
+  if (clips.length > COMPOUND_LIMIT) throw new Error(`Clipes demais para um composto (${clips.length}; máximo ${COMPOUND_LIMIT})`);
+  const trackOf = c => timeline.tracks.find(t => t.id === c.trackId);
+  for (const c of clips) {
+    const tr = trackOf(c);
+    if (tr?.locked) throw new Error(`A faixa "${tr.name}" está bloqueada para edição`);
+    if (c.type === 'caption') throw new Error('Legendas ficam fora do composto: tire-as da seleção');
+  }
+  const visual = clips.filter(c => isVisualTrack(trackOf(c)));
+  if (!visual.length) throw new Error('O composto precisa de pelo menos um clipe de imagem (só áudio não vira composto)');
+  const start = round(Math.min(...clips.map(c => c.start)));
+  const end = round(Math.max(...clips.map(c => c.start + c.duration)));
+  // Faixa do composto: a de vídeo mais à frente da seleção (menor índice = mais à frente), desde que nenhum clipe de
+  // fora fique entre ela e a camada mais alta do conjunto no trecho (senão a ordem das camadas mudaria e a imagem
+  // também); nesse caso, a faixa mais à frente da seleção, mesmo sendo de texto.
+  const ids2 = new Set(clips.map(c => c.id));
+  const visTracks = [...new Set(visual.map(trackOf).filter(Boolean))].sort((a, b) => a.index - b.index);
+  const top = visTracks[0];
+  const between = t => timeline.clips.some(o => !ids2.has(o.id) && o.start < end - 0.001 && o.start + o.duration > start + 0.001
+    && (() => { const ot = trackOf(o); return ot && isVisualTrack(ot) && ot.index >= top.index && ot.index < t.index; })());
+  const front = visTracks.find(t => (t.type === 'video' || t.type === 'overlay') && !between(t)) || top;
+  const tracks = [...new Set(clips.map(c => c.trackId))].map(id => timeline.tracks.find(t => t.id === id)).filter(Boolean).sort((a, b) => a.index - b.index);
+  return { clips, start, end, duration: round(end - start), front, tracks };
+}
+
+/** Timeline só com os clipes do composto, em tempo relativo ao início do trecho (mixagem e conteúdo do composto). */
+function compoundContent(timeline, plan) {
+  return {
+    tracks: plan.tracks.map((t, i) => ({ ...clone(t), index: i, locked: false })),
+    clips: plan.clips.map(c => ({ ...clone(c), start: round(c.start - plan.start), groupId: null }))
+  };
+}
+
 function executeExtendedOperation(engine, timeline, op) {
   switch (op.type) {
+    case 'createCompound': {
+      const plan = planCompound(timeline, op.clipIds);
+      const content = compoundContent(timeline, plan);
+      const id = safeId(op.compoundId) || uid('cmp');
+      if (timeline.compounds?.[id]) throw new Error(`Já existe um composto com o id ${id}`);
+      const name = String(op.name || `Composto ${Object.keys(timeline.compounds || {}).length + 1}`).slice(0, 80);
+      timeline.compounds = { ...(timeline.compounds || {}), [id]: { id, name, duration: plan.duration, tracks: content.tracks, clips: content.clips } };
+      const removed = new Set(plan.clips.map(c => c.id));
+      timeline.clips = timeline.clips.filter(c => !removed.has(c.id));
+      // a faixa da frente ficou livre no trecho (os clipes dela saíram); se outro clipe ainda ocupa, vai para uma faixa livre
+      const busy = t => timeline.clips.some(c => c.trackId === t.id && c.start < plan.end - 0.001 && c.start + c.duration > plan.start + 0.001);
+      const track = !busy(plan.front) ? plan.front : freeOverlayTrack(timeline, plan.start, plan.duration);
+      const W = fin(timeline.settings?.width, 1920), H = fin(timeline.settings?.height, 1080);
+      const clip = {
+        id: safeId(op.newClipId) || uid('clip'), trackId: track.id, type: 'media', compound: id,
+        mediaName: op.mixdown ? String(op.mixdown).replace(/[\\/]/g, '').slice(0, 200) : null, mediaKind: 'video',
+        mediaDuration: plan.duration, mediaWidth: W, mediaHeight: H, compositionId: null,
+        label: name, start: plan.start, duration: plan.duration, inPoint: 0, outPoint: plan.duration, speed: 1,
+        transform: { scale: 1, x: 0, y: 0, rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },
+        transitionIn: normTransition(), transitionOut: normTransition(),
+        audio: { volume: 1, muted: false, fadeIn: 0, fadeOut: 0, pan: 0, playDuringFreeze: false, muteOnSpeedRamp: false, preservePitch: true, loop: false, fitToVideo: false },
+        style: {}, keyframes: {}, notes: ''
+      };
+      timeline.clips.push(clip);
+      return `${plan.clips.length} clipes juntados no composto "${name}" (${clip.id}) de ${plan.start}s a ${plan.end}s`;
+    }
+
+    case 'breakCompound': {
+      const clip = findClip(timeline, op.clipId, 'desfazer composto');
+      const data = clip.compound ? timeline.compounds?.[clip.compound] : null;
+      if (!data) throw new Error(`"${clip.id}" não é um clipe composto`);
+      assertUnlocked(timeline, clip);
+      if (clip.speedRamp || Math.abs(fin(clip.speed, 1) - 1) > 1e-6 || clip.reversedFrom) throw new Error('Volte a velocidade do composto para 1× antes de desfazê-lo');
+      const in0 = fin(clip.inPoint), in1 = in0 + clip.duration, shift = clip.start - in0;
+      const used = new Set(timeline.clips.map(c => c.id));
+      // conteúdo recortado na janela que o composto mostra
+      const tmp = { clips: clone(data.clips), tracks: clone(data.tracks) };
+      for (const c of [...tmp.clips]) {
+        if (c.start < in0 - 1e-6 && c.start + c.duration > in0 + 1e-6) {
+          splitClipAt(tmp, c, in0, `${c.id}~r`);
+        }
+      }
+      for (const c of [...tmp.clips]) {
+        if (c.start < in1 - 1e-6 && c.start + c.duration > in1 + 1e-6) {
+          splitClipAt(tmp, c, in1, `${c.id}~r`);
+        }
+      }
+      const inside = tmp.clips.filter(c => c.start >= in0 - 1e-6 && c.start + c.duration <= in1 + 1e-6 && c.duration > 0.01);
+      // cada faixa de dentro volta para a faixa de mesmo id (se livre no trecho) ou para uma nova, na mesma ordem
+      const front = timeline.tracks.find(t => t.id === clip.trackId);
+      timeline.clips = timeline.clips.filter(c => c.id !== clip.id);
+      const freeFor = (t, list) => !t.locked && !timeline.clips.some(o => o.trackId === t.id && list.some(c => o.start < c.start + shift + c.duration - 0.001 && o.start + o.duration > c.start + shift + 0.001));
+      const map = new Map();
+      let insertAt = front ? front.index : 0;
+      for (const st of [...tmp.tracks].sort((a, b) => a.index - b.index)) {
+        const list = inside.filter(c => c.trackId === st.id);
+        if (!list.length) continue;
+        const isAudio = st.type === 'audio';
+        let target = timeline.tracks.find(t => t.id === st.id && (t.type === 'audio') === isAudio && freeFor(t, list));
+        if (!target && !isAudio && front && front.type !== 'audio' && freeFor(front, list) && ![...map.values()].includes(front)) target = front;
+        if (!target) {
+          target = { ...clone(st), id: uid(isAudio ? 'au' : 'v'), locked: false };
+          if (isAudio) target.index = timeline.tracks.reduce((m, t) => Math.max(m, t.index), -1) + 1;
+          else { for (const t of timeline.tracks) if (t.index >= insertAt) t.index += 1; target.index = insertAt; }
+          timeline.tracks.push(target);
+        }
+        if (!isAudio) insertAt = target.index + 1;
+        map.set(st.id, target);
+      }
+      const rename = new Map();
+      for (const c of inside) {
+        let nid = c.id;
+        if (used.has(nid)) nid = uid('clip');
+        used.add(nid); rename.set(c.id, nid);
+      }
+      for (const c of inside) {
+        c.id = rename.get(c.id);
+        c.trackId = map.get(c.trackId).id;
+        c.start = round(c.start + shift);
+        if (c.linkedAudioId) { if (rename.has(c.linkedAudioId)) c.linkedAudioId = rename.get(c.linkedAudioId); else delete c.linkedAudioId; }
+        if (c.linkedTo) { if (rename.has(c.linkedTo)) c.linkedTo = rename.get(c.linkedTo); else delete c.linkedTo; }
+        timeline.clips.push(c);
+      }
+      if (!timeline.clips.some(c => c.compound === clip.compound)) {
+        const rest = { ...timeline.compounds }; delete rest[clip.compound];
+        timeline.compounds = rest;
+      }
+      const lost = [clip.color && Object.keys(clip.color).length && 'cor', clip.effects?.length && 'efeitos', clip.mask && 'máscara',
+        Object.keys(clip.keyframes || {}).length && 'animação', (clip.transform && (fin(clip.transform.scale, 1) !== 1 || fin(clip.transform.x) || fin(clip.transform.y) || fin(clip.transform.rotation))) && 'posição'].filter(Boolean);
+      return `Composto "${data.name}" desfeito: ${inside.length} clipes de volta na timeline${lost.length ? ` (o ajuste do composto em ${lost.join(', ')} não passa para os clipes)` : ''}`;
+    }
+
     case 'addText': {
       // legenda sem preset pedido usa o da marca (legenda simples ou destacada)
       const brandCaption = op.asCaption && !op.preset && timeline.brand?.captionPreset;
@@ -675,6 +859,7 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'setSpeed': {
       const clip = findClip(timeline, op.clipId, 'velocidade');
       assertUnlocked(timeline, clip);
+      if (clip.compound) throw new Error('Clipe composto toca em 1×: desfaça o composto para mudar a velocidade dos clipes');
       const before = clip.duration;
       applyClipPatch(clip, { speed: op.speed, keepDuration: op.keepDuration });
       if (op.ripple) for (const c of timeline.clips) if (c.trackId === clip.trackId && c.id !== clip.id && c.start >= clip.start + before - 1e-7) c.start = round(c.start + clip.duration - before);
@@ -685,6 +870,7 @@ function executeExtendedOperation(engine, timeline, op) {
 
     case 'setSpeedRamp': {
       const clip = findClip(timeline, op.clipId, 'rampa de velocidade');
+      if (clip.compound) throw new Error('Clipe composto toca em 1×: desfaça o composto para mudar a velocidade dos clipes');
       if (!clip.mediaName || clip.mediaKind === 'image') throw new Error('Rampa de velocidade só se aplica a clipes de vídeo');
       assertUnlocked(timeline, clip);
       const sourceSpan = compositor.sourceSpan(clip), before = clip.duration;
@@ -806,14 +992,85 @@ function executeExtendedOperation(engine, timeline, op) {
       return `Clipe colado em ${copy.start}s na faixa ${track.id} ("${copy.id}")`;
     }
 
+    case 'setMusicFit': {
+      // marca os segmentos de uma música ajustada ao vídeo (music-fit.js); null desfaz a marca
+      const clip = findClip(timeline, op.clipId, 'ajuste da música');
+      clip.musicFit = normMusicFit(op.musicFit);
+      if (!clip.musicFit) delete clip.musicFit;
+      return `"${clip.id}" ${clip.musicFit ? 'faz parte da música ajustada' : 'sem marca de ajuste'}`;
+    }
+
+    case 'setFaceBlur': {
+      // faceBlur: objeto completo (análise nova) ou null (remove). Ajustes: enabled, style, amount, grow;
+      // track { id, on } liga/desliga um rosto; all: true|false liga/desliga todos.
+      const clip = findClip(timeline, op.clipId, 'desfoque de rostos');
+      assertUnlocked(timeline, clip);
+      if (op.faceBlur === null || op.remove) { delete clip.faceBlur; return `Rostos de "${clip.id}" sem desfoque`; }
+      if (clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || !clip.mediaName) throw new Error('Desfoque de rostos só se aplica a vídeo ou imagem');
+      const patch = {};
+      for (const k of ['enabled', 'style', 'amount', 'grow']) if (op[k] !== undefined) patch[k] = op[k];
+      let next = op.faceBlur && typeof op.faceBlur === 'object' ? normFaceBlur({ ...op.faceBlur, ...patch }) : clip.faceBlur ? normFaceBlur(patch, clip.faceBlur) : null;
+      if (!next) throw new Error('Este clipe ainda não tem rostos detectados');
+      if (op.track && op.track.id) {
+        const tr = next.tracks.find(t => t.id === String(op.track.id));
+        if (!tr) throw new Error(`Rosto não encontrado: ${op.track.id}`);
+        if (op.track.on !== undefined) tr.on = Boolean(op.track.on);
+        if (op.track.label) tr.label = String(op.track.label).slice(0, 60);
+      }
+      if (typeof op.all === 'boolean') for (const tr of next.tracks) tr.on = op.all;
+      clip.faceBlur = next;
+      const on = next.tracks.filter(t => t.on).length;
+      return next.enabled === false ? `Desfoque de rostos desligado em "${clip.id}"` : `${on} de ${next.tracks.length} rosto(s) desfocado(s) em "${clip.id}"`;
+    }
+
+    case 'setPin': {
+      // clipe preso a um objeto do vídeo (motion-track.js): o caminho fica em analysis/tracks; os keyframes, no clipe.
+      // pin: null solta (e limpa x/y, e a escala quando ela seguia o objeto)
+      const clip = findClip(timeline, op.clipId, 'fixar no objeto');
+      assertUnlocked(timeline, clip);
+      const p = op.pin;
+      if (!p || !p.trackId) {
+        const had = clip.pin;
+        delete clip.pin;
+        if (had && op.clearKeyframes !== false && clip.keyframes) {
+          for (const k of ['x', 'y', ...(had.followScale ? ['scale'] : [])]) delete clip.keyframes[k];
+        }
+        return `"${clip.id}" solto do objeto`;
+      }
+      const s = v => String(v || '').replace(/[^\w.-]/g, '').slice(0, 80);
+      const n = (v, d) => Number.isFinite(+v) ? Math.round(+v * 1000) / 1000 : d;
+      clip.pin = {
+        trackId: s(p.trackId), hostClipId: p.hostClipId ? s(p.hostClipId) : null, label: p.label ? String(p.label).slice(0, 80) : null,
+        followScale: Boolean(p.followScale), offset: Array.isArray(p.offset) ? p.offset.slice(0, 2).map(v => Math.round(Number(v) || 0)) : [0, 0],
+        ...(p.followScale ? { baseScale: n(p.baseScale, 1) } : {}), refTime: n(p.refTime, 0),
+        ...(Number.isFinite(+p.coverage) ? { coverage: n(p.coverage) } : {}), ...(Number.isFinite(+p.meanConf) ? { meanConf: n(p.meanConf) } : {})
+      };
+      return `"${clip.id}" preso ao objeto${clip.pin.label ? ` "${clip.pin.label}"` : ''}`;
+    }
+
     case 'replaceClipSource': {
       // troca a mídia por trás do clipe mantendo posição, duração e tratamento (tocar ao contrário, reverse-clip.js)
       const clip = findClip(timeline, op.clipId, 'troca de mídia');
       assertUnlocked(timeline, clip);
+      if (clip.compound) throw new Error('Clipe composto não troca de mídia: desfaça o composto antes');
       const name = String(op.mediaName || '').replace(/[\\/]/g, '').slice(0, 200);
       if (!name) throw new Error('Informe mediaName');
       clip.mediaName = name;
       clip.inPoint = round(op.inPoint);
+      if (Number.isFinite(+op.mediaDuration) && +op.mediaDuration > 0) clip.mediaDuration = round(+op.mediaDuration);
+      if ('cutoutOf' in op) {
+        // fundo removido (cutout-service.js): a mídia nova tem alfa e cobre [srcStart, srcStart+duração] da original
+        const co = op.cutoutOf;
+        if (co?.mediaName) clip.cutoutOf = { mediaName: String(co.mediaName).replace(/[\\/]/g, '').slice(0, 200), srcStart: round(co.srcStart || 0), mediaDuration: Number.isFinite(+co.mediaDuration) ? round(+co.mediaDuration) : undefined };
+        else delete clip.cutoutOf;
+        return clip.cutoutOf ? `"${clip.id}" sem fundo` : `"${clip.id}" com o fundo original`;
+      }
+      if ('stemOf' in op) {
+        // separar voz e música (stems-service.js): só o som muda; inverter continua valendo
+        if (op.stemOf?.mediaName) clip.stemOf = { mediaName: String(op.stemOf.mediaName).replace(/[\\/]/g, '').slice(0, 200), part: op.stemOf.part === 'music' ? 'music' : 'voice' };
+        else delete clip.stemOf;
+        return clip.stemOf ? `"${clip.id}" toca só ${clip.stemOf.part === 'music' ? 'a música' : 'a voz'}` : `"${clip.id}" toca o som original`;
+      }
       if (op.reversedFrom) {
         const rf = op.reversedFrom;
         clip.reversedFrom = { mediaName: String(rf.mediaName).replace(/[\\/]/g, '').slice(0, 200), inPoint: round(rf.inPoint), span: round(rf.span) };
@@ -1596,6 +1853,10 @@ function executeExtendedOperation(engine, timeline, op) {
 
 module.exports = {
   executeExtendedOperation,
+  normMusicFit,
+  normFaceBlur,
+  planCompound,
+  compoundContent,
   normWords,
   freeOverlayTrack,
   applyClipPatch,

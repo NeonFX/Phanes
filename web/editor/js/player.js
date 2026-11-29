@@ -481,7 +481,8 @@ function syncMedia(t) {
   const needed = new Map();
   for (const L of C.collectDecodeLayers(tl, t)) {
     const c = L.clip;
-    if (!c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
+    // composto: a imagem vem dos clipes de dentro (camadas "nested", mudas); o som do conjunto é a mixagem (collectAudible)
+    if (c.compound || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     needed.set(c.id, { clip: c, lt: L.localT, gain: 0, tail: L.tail });
   }
   for (const A of C.collectAudible(tl, t)) {
@@ -1349,7 +1350,7 @@ export function mountPlayer(root) {
   tcEl = h('div', { class: 'tc' });
   qualityStatus = h('span', { class: 'muted', title: 'Qualidade da prévia durante a edição e a reprodução' });
   const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
-    ['16:9', '9:16', '1:1'].map(v => h('option', { value: v }, v)));
+    ['16:9', '9:16', '1:1', '4:5'].map(v => h('option', { value: v }, v)));
   const quality = h('select', { title: 'Qualidade do preview', onchange: e => { state.quality = e.target.value; localStorage.setItem('cs.editor.quality', state.quality); layoutStage(); } },
     [['auto', 'Preview: Auto'], ['high', 'Alta'], ['medium', 'Média'], ['low', 'Baixa']].map(([v, l]) => h('option', { value: v }, l)));
   state.quality = localStorage.getItem('cs.editor.quality') || 'auto';

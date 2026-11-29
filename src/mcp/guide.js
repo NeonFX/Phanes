@@ -346,7 +346,7 @@ O quadro e os roteiros são do usuário e aparecem ao vivo nas telas Quadro e Ro
 
 publishing não tem ação de aprovar: nada vai para a rede sem o usuário conferir e aprovar na página Publicação. Só proponha quando ele pedir.
 
-- accounts mostra redes e contas conectadas (sem credenciais) e os padrões do canal. YouTube com conta = envio pela API e agendamento na rede. Instagram, TikTok e YouTube sem conta = modo assistido: o texto fica pronto e o usuário posta. Conectar conta é só dele.
+- accounts mostra redes e contas conectadas (sem credenciais) e os padrões do canal. YouTube com conta = envio pela API e agendamento na rede. Instagram com conta = Reel publicado na hora (sem agendamento). TikTok com conta = privacy draft manda o vídeo para a caixa de entrada do app (estado ready até o usuário postar lá) ou posta direto (private/friends/followers/public; app não auditado só aceita private). Sem conta = modo assistido: o texto fica pronto e o usuário posta. Conectar conta é só dele.
 - Caminho: render action=export → qa action=export → publishing sources (jobId) → prepare. Sem título, descrição e tags, a proposta usa o título do projeto e os capítulos dos marcadores (o YouTube exige 3 ou mais marcas, a primeira em 00:00, 10 s entre elas). Revise com update.
 - Limites do YouTube conferidos em validation: título até 100 caracteres, descrição até 5000 bytes, tags até 500 caracteres, mais de 15 min só em canal verificado. Corrija os errors; conte os warnings ao usuário.
 - Agendar: publishAt com data, hora e fuso (2026-12-01T18:00:00-03:00). Ligado a um cartão, suggestedDate é a data do cartão: pergunte a hora em vez de inventar. Use defaults.time quando ele disser só o dia.

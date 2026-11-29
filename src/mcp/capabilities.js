@@ -34,7 +34,7 @@ function getStudioCapabilities(forceRefresh = false) {
     mediaEngine: {
       ffmpeg: tools.ffmpeg,
       ffprobe: tools.ffprobe,
-      supportedAspectRatios: ['16:9', '9:16', '1:1'],
+      supportedAspectRatios: ['16:9', '9:16', '1:1', '4:5'],
       supportedResolutions: ['720p', '1080p'],
       supportedFps: [24, 30, 60],
       tracksSupported: ['video (V1)', 'broll (V2)', 'overlay (OV1)', 'caption (CAP1)', 'voice (A1)', 'music (A2)', 'sfx (A3)']
@@ -62,7 +62,7 @@ function getStudioCapabilities(forceRefresh = false) {
     },
     publishing: {
       tool: 'publishing',
-      networks: { youtube: 'envio pela API do YouTube com a conta do usuário (upload retomável, agendamento nativo, miniatura, faixa de legendas, playlists)', instagram: 'assistido: texto pronto e página de envio', tiktok: 'assistido: texto pronto e página de envio' },
+      networks: { youtube: 'envio pela API do YouTube com a conta do usuário (upload retomável, agendamento nativo, miniatura, faixa de legendas, playlists)', instagram: 'Reels pela API com conta profissional e o app do usuário (sem agendamento); sem conta, assistido', tiktok: 'pela Content Posting API com o app do usuário: rascunho no app (privacy=draft) ou postagem direta (app não auditado só posta privado); sem agendamento; sem conta, assistido' },
       agentCan: ['listar contas (sem credenciais) com os padrões do canal', 'listar exportações e playlists', 'preparar, alterar e agendar propostas (com playlists e legendas)', 'checar o arquivo antes do envio', 'consultar', 'cancelar', 'ler o desempenho do canal e a retenção real de cada vídeo'],
       userOnly: ['conectar e desconectar contas', 'definir os padrões do canal', 'aprovar e enviar', 'mudar a data de um vídeo já enviado'],
       analytics: 'YouTube Analytics API com a conta do usuário: visualizações, tempo assistido, inscritos, fontes de tráfego e curva de retenção por vídeo (sem impressões nem CTR da miniatura, que a API não oferece)',

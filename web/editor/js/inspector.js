@@ -734,7 +734,7 @@ function projectPanel() {
   const duck = st.audioDucking || {};
   const out = [
     section('project', 'Projeto', [
-      row2('Proporção', seg([['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1']], st.aspectRatio, v => commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`))),
+      row2('Proporção', seg([['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5']], st.aspectRatio, v => commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`))),
       row2('Resolução', selectEl([['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']], st.resolution || '1080p', v => commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`))),
       row2('Quadros/s', selectEl(window.CSTimebase.PRESETS.map(v => [v, `${(window.CSTimebase.value(v)).toFixed(v.endsWith('/1001') ? 3 : 0)}`]), window.CSTimebase.ffmpeg(st.fpsRate || st.fps), v => commit({ type: 'setSettings', fps: v }, `${v} fps`))),
       h('div', { class: 'note', style: { margin: 0 } }, `${st.width}×${st.height} · duração ${fmtTime(tl.duration, fps())} · ${tl.clips.length} clipes`)

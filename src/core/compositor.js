@@ -460,10 +460,89 @@
     return { clip: src, track: null, localT: clamp(t - src.start, 0, src.duration), tail: false, transition: null };
   }
 
+  /* ---------- Clipes compostos (timeline.compounds) ---------- */
+
+  // Um clipe composto (clip.compound = id) mostra uma timeline interna inteira como uma camada só: transformação,
+  // cor, efeitos, máscara e transição valem para o conjunto. O tempo interno é o "tempo da fonte" do clipe
+  // (inPoint + tempo local), então aparar, dividir e mover funcionam como em qualquer mídia. O som do conjunto
+  // vem de uma mixagem gravada na criação (clip.mediaName), que segue o caminho de áudio de sempre.
+  const compoundCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  const MAX_COMPOUND_DEPTH = 4;
+
+  /** Timeline interna de um clipe composto, com ids prefixados pelo clipe (cópias do mesmo composto não colidem). */
+  function compoundTimeline(timeline, clip) {
+    const data = clip && clip.compound && timeline && timeline.compounds ? timeline.compounds[clip.compound] : null;
+    if (!data || !Array.isArray(data.clips)) return null;
+    let byClip = compoundCache ? compoundCache.get(data) : null;
+    if (!byClip) { byClip = new Map(); if (compoundCache) compoundCache.set(data, byClip); }
+    const key = `${clip.id}|${timeline.settings ? timeline.settings.width + 'x' + timeline.settings.height : ''}`;
+    let sub = byClip.get(key);
+    if (!sub) {
+      const prefix = `${clip.id}/`;
+      sub = {
+        projectId: timeline.projectId, settings: timeline.settings, compounds: timeline.compounds, markers: [],
+        tracks: data.tracks || [], duration: num(data.duration),
+        clips: data.clips.map(c => ({ ...c, id: prefix + c.id, groupId: null })),
+        depth: num(timeline.depth) + 1
+      };
+      byClip.set(key, sub);
+    }
+    return sub;
+  }
+
+  /** Todos os clipes, inclusive os de dentro dos compostos (tabelas de mídia, decodificação). */
+  function allClips(timeline, depth = 0) {
+    const out = [];
+    for (const c of (timeline && timeline.clips) || []) {
+      out.push(c);
+      if (c.compound && depth < MAX_COMPOUND_DEPTH) {
+        const sub = compoundTimeline(timeline, c);
+        if (sub) out.push(...allClips(sub, depth + 1));
+      }
+    }
+    return out;
+  }
+
+  /** Desenha a timeline interna no instante do clipe num canvas do tamanho exato da área do vídeo. */
+  function renderCompound(env, timeline, clip, lt, vp) {
+    if (num(timeline.depth) >= MAX_COMPOUND_DEPTH) return null;
+    const sub = compoundTimeline(timeline, clip);
+    if (!sub || !env.createCanvas) return null;
+    const w = Math.max(2, Math.round(vp.W * vp.S)), h = Math.max(2, Math.round(vp.H * vp.S));
+    const store = env.__compounds || (env.__compounds = new Map());
+    let cv = store.get(clip.id);
+    if (!cv || cv.width !== w || cv.height !== h) { cv = env.createCanvas(w, h); store.set(clip.id, cv); }
+    const subEnv = Object.create(env);
+    subEnv.width = w; subEnv.height = h; subEnv.transparent = true;
+    subEnv.compareSplitClipId = null; subEnv.__compounds = store;
+    // rascunhos próprios, do tamanho do composto (os do ambiente de fora têm o tamanho do vídeo inteiro)
+    const scr = env.__compoundScratch || (env.__compoundScratch = new Map());
+    const level = num(sub.depth);
+    subEnv.__compoundScratch = scr;
+    subEnv.scratch = (name, sw, sh) => {
+      const cw = sw || w, ch = sh || h, k = `${level}|${name}`;
+      let s = scr.get(k);
+      if (!s || s.width !== cw || s.height !== ch) { s = env.createCanvas(cw, ch); scr.set(k, s); }
+      return s;
+    };
+    const c2 = cv.getContext('2d');
+    renderFrame(c2, sub, clamp(sourceTime(clip, lt), 0, Math.max(0, num(sub.duration) - 1e-4)), subEnv);
+    return { image: cv, width: w, height: h };
+  }
+
   function collectDecodeLayers(timeline, t) {
     const layers = collectLayers(timeline, t);
     const active = new Set(layers.map(layer => layer.clip.id));
     for (const layer of layers.slice()) {
+      // compostos: a mídia é a dos clipes de dentro, no tempo interno (o próprio composto não tem imagem para decodificar)
+      if (layer.clip.compound) {
+        const sub = num(timeline.depth) < MAX_COMPOUND_DEPTH ? compoundTimeline(timeline, layer.clip) : null;
+        if (sub) {
+          const st = clamp(sourceTime(layer.clip, layer.localT), 0, Math.max(0, num(sub.duration) - 1e-4));
+          for (const m of collectDecodeLayers(sub, st)) if (!active.has(m.clip.id)) { layers.push({ ...m, nested: true }); active.add(m.clip.id); }
+        }
+        continue;
+      }
       // mídia dos nós de imagem/vídeo das cenas motion (pseudo-clipes estáveis "<clip>::<nó>")
       if (layer.clip.type === 'motion' && layer.motionPass !== 'front' && motionGraph()) {
         for (const m of motionGraph().decodeLayers(layer.clip, t)) if (!active.has(m.clip.id)) { layers.push(m); active.add(m.clip.id); }
@@ -1436,7 +1515,7 @@
       bw = textLayout.w;
       bh = textLayout.h;
     } else {
-      frame = env.getFrame ? env.getFrame(clip, sourceTime(clip, lt), layer) : null;
+      frame = clip.compound ? renderCompound(env, timeline, clip, lt, vp) : env.getFrame ? env.getFrame(clip, sourceTime(clip, lt), layer) : null;
       const dims = frame || (env.getDims ? env.getDims(clip) : null) || { width: W, height: H };
       const box = mediaBox(clip, dims, W, H);
       bw = box.bw;
@@ -1600,6 +1679,92 @@
   }
 
   /** Desenha a camada (já com quadro, layout e estado) em ctx. */
+  /* ---------- Rostos desfocados (clip.faceBlur) ---------- */
+
+  const FACE_STYLES = ['blur', 'pixelate', 'solid'];
+
+  /**
+   * Rostos visíveis no instante da FONTE (as trilhas são medidas na mídia, então corte, velocidade e rampa
+   * não as desalinham). Cada chave é [t, cx, cy, w, h] em fração da mídia; entre chaves, interpolação linear.
+   */
+  function faceBoxesAt(clip, srcT) {
+    const fb = clip && clip.faceBlur;
+    if (!fb || fb.enabled === false || !Array.isArray(fb.tracks) || !fb.tracks.length) return null;
+    if (fb.mediaName && clip.mediaName && fb.mediaName !== clip.mediaName) return null;
+    const out = [];
+    for (const tr of fb.tracks) {
+      if (!tr || tr.on === false || !Array.isArray(tr.keys) || !tr.keys.length) continue;
+      if (srcT < num(tr.from, -Infinity) || srcT > num(tr.to, Infinity)) continue;
+      const K = tr.keys;
+      let lo = 0, hi = K.length - 1;
+      if (srcT <= K[0][0]) { out.push(K[0]); continue; }
+      if (srcT >= K[hi][0]) { out.push(K[hi]); continue; }
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (K[m][0] <= srcT) lo = m; else hi = m; }
+      const a = K[lo], b = K[hi], u = (srcT - a[0]) / Math.max(1e-6, b[0] - a[0]);
+      out.push([srcT, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u, a[4] + (b[4] - a[4]) * u]);
+    }
+    return out.length ? out : null;
+  }
+
+  /**
+   * Desfoca (ou pixeliza, ou cobre) cada rosto na camada isolada, depois da mídia e antes da cor. A elipse cobre
+   * a cabeça; o raio do desfoque acompanha o tamanho do rosto na tela, então o resultado não muda com a resolução.
+   */
+  function applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, k) {
+    const fb = clip.faceBlur;
+    const amount = clamp(num(fb.amount, 60), 0, 100) / 100;
+    const grow = 1 + clamp(num(fb.grow, 20), 0, 100) / 100;
+    const style = FACE_STYLES.includes(fb.style) ? fb.style : 'blur';
+    const W = env.width, H = env.height;
+    const src = env.scratch ? env.scratch('faceSrc') : env.createCanvas(W, H);
+    const sc = src.getContext('2d');
+    sc.setTransform(1, 0, 0, 1, 0, 0);
+    sc.globalAlpha = 1; sc.globalCompositeOperation = 'source-over'; sc.filter = 'none';
+    sc.clearRect(0, 0, W, H);
+    sc.drawImage(tc.canvas, 0, 0);
+    for (const f of faces) {
+      const lx = (f[1] - 0.5) * bw, ly = (f[2] - 0.5) * bh, rx = Math.max(1e-3, f[3] * bw / 2 * grow), ry = Math.max(1e-3, f[4] * bh / 2 * grow);
+      const c = toScreen(lx, ly), R = Math.max(rx, ry) * k;
+      if (R < 0.5 || c.x + R < 0 || c.y + R < 0 || c.x - R > W || c.y - R > H) continue;
+      tc.save();
+      setLayerTransform(tc);
+      tc.beginPath();
+      tc.ellipse(lx, ly, rx, ry, 0, 0, Math.PI * 2);
+      tc.clip();
+      tc.setTransform(1, 0, 0, 1, 0, 0);
+      tc.globalAlpha = 1;
+      tc.globalCompositeOperation = 'source-over';
+      if (style === 'solid') {
+        tc.fillStyle = '#121212';
+        tc.fillRect(Math.floor(c.x - R), Math.floor(c.y - R), Math.ceil(2 * R) + 1, Math.ceil(2 * R) + 1);
+      } else if (style === 'pixelate') {
+        const n = Math.max(3, Math.round(14 - 10 * amount));
+        const pix = env.scratch ? env.scratch('facePix') : env.createCanvas(W, H);
+        const pc = pix.getContext('2d');
+        pc.setTransform(1, 0, 0, 1, 0, 0); pc.filter = 'none'; pc.globalAlpha = 1; pc.globalCompositeOperation = 'source-over';
+        pc.imageSmoothingEnabled = true;
+        pc.clearRect(0, 0, n, n);
+        pc.drawImage(src, c.x - R, c.y - R, 2 * R, 2 * R, 0, 0, n, n);
+        tc.imageSmoothingEnabled = false;
+        tc.drawImage(pix, 0, 0, n, n, c.x - R, c.y - R, 2 * R, 2 * R);
+        tc.imageSmoothingEnabled = true;
+      } else {
+        const r = Math.max(1.5, 2 * R * (0.06 + 0.2 * amount));
+        const m = Math.ceil(r * 2.5);
+        const x0 = Math.max(0, Math.floor(c.x - R - m)), y0 = Math.max(0, Math.floor(c.y - R - m));
+        const x1 = Math.min(W, Math.ceil(c.x + R + m)), y1 = Math.min(H, Math.ceil(c.y + R + m));
+        if (x1 - x0 >= 1 && y1 - y0 >= 1) {
+          tc.filter = `blur(${r.toFixed(2)}px)`;
+          // duas passadas: a segunda cobre a borda semitransparente que o desfoque deixa perto da beira do quadro
+          tc.drawImage(src, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+          tc.drawImage(src, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+          tc.filter = 'none';
+        }
+      }
+      tc.restore();
+    }
+  }
+
   function paintLayer(ctx, env, vp, L, st, lt) {
     const { timeline, layer, clip, isText, isGraphic, frame, textLayout, bw, bh } = L;
     const { W, H, S, ox, oy } = vp;
@@ -1615,7 +1780,9 @@
     const legacy = legacyGrade(clip, lt, env);
     const temp = num(legacy.temperature) / 100;
     const vig = env.bypassAllVisual ? 0 : vignetteAmount(evaluatedEffects);
-    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig) && env.createCanvas;
+    // privacidade vale também no rascunho (bypassAllVisual): rosto desfocado nunca aparece nítido
+    const faces = !isText && !isGraphic && frame ? faceBoxesAt(clip, sourceTime(clip, lt)) : null;
+    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces) && env.createCanvas;
     const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
 
     let tc = ctx;
@@ -1710,6 +1877,11 @@
     tc.restore();
 
     if (iso) {
+      if (faces) {
+        const th = (st.rotation * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
+        const toScreen = (x, y) => ({ x: ox + S * (cx + sc * (x * cs - y * sn)), y: oy + S * (cy + sc * (x * sn + y * cs)) });
+        applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
+      }
       if (hasColorGrade) {
         applyColorPass(tc, clip, effectiveColor, env, vp);
       }
@@ -1907,6 +2079,6 @@
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
-    voiceChain, duckingSpec, masterLimiter
+    voiceChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, compoundTimeline, allClips
   };
 });
