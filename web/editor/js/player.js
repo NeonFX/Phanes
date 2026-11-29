@@ -129,10 +129,13 @@ function ensureAudio() {
     configureDuckingFilter(duckEq, C.duckingSpec ? C.duckingSpec(state.timeline?.settings?.audioDucking) : {});
     const analyser = audioCtx.createAnalyser();
     analyser.fftSize = 1024;
-    voice.connect(master); voice.connect(analyser);
-    music.connect(duckEq).connect(duck).connect(master);
-    other.connect(master);
-    buses = { voice, music, other, duck, duckEq, analyser, buf: new Float32Array(analyser.fftSize) };
+    // soma dos barramentos antes do volume de monitoramento: é o que o mixer mede (nível e loudness da mixagem)
+    const mix = audioCtx.createGain();
+    mix.connect(master);
+    voice.connect(mix); voice.connect(analyser);
+    music.connect(duckEq).connect(duck).connect(mix);
+    other.connect(mix);
+    buses = { voice, music, other, duck, duckEq, analyser, mix, buf: new Float32Array(analyser.fftSize) };
     for (const entry of pool.values()) connectAudio(entry);
   } catch { audioCtx = null; }
 }
@@ -205,6 +208,92 @@ function routeEntry(entry, busName) {
   try { entry.pan.disconnect(); } catch {}
   entry.pan.connect(buses[busName] || buses.other);
   entry.busName = busName;
+  entry.meterTrack = null; // o disconnect acima também tirou o medidor da faixa
+}
+
+/* ── Mixer: solo de escuta e medidores ──
+ * Solo é só monitoração (como o volume de escuta): não entra na timeline nem na exportação.
+ * Medidores: cada faixa tem um analisador depois do ganho do clipe (volume, envelope e volume da faixa);
+ * o master mede a soma dos barramentos (depois do ducking) com ponderação K, em L e R, para a loudness (BS.1770, sem gate). */
+const soloTracks = new Set();
+export function isSolo(trackId) { return soloTracks.has(trackId); }
+export function setSolo(trackId, on) {
+  if (on) soloTracks.add(trackId); else soloTracks.delete(trackId);
+  requestRender();
+  emit('solo');
+}
+export function clearSolo() { if (soloTracks.size) { soloTracks.clear(); requestRender(); emit('solo'); } }
+const soloBlocks = trackId => soloTracks.size > 0 && !soloTracks.has(trackId);
+
+const trackMeters = new Map(); // trackId -> { analyser, buf }
+let masterMeter = null; // { l, r, peakL, peakR, bufL, bufR, pbL, pbR, hist: [{t, ms}] }
+function meterFor(trackId) {
+  let m = trackMeters.get(trackId);
+  if (!m && audioCtx) {
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;
+    m = { analyser, buf: new Float32Array(analyser.fftSize) };
+    trackMeters.set(trackId, m);
+  }
+  return m;
+}
+function routeMeter(entry, trackId) {
+  if (!entry.pan || entry.meterTrack === trackId) return;
+  const m = meterFor(trackId);
+  if (!m) return;
+  if (entry.meterTrack) { try { entry.pan.disconnect(trackMeters.get(entry.meterTrack)?.analyser); } catch {} }
+  try { entry.pan.connect(m.analyser); entry.meterTrack = trackId; } catch {}
+}
+function ensureMasterMeter() {
+  if (masterMeter || !audioCtx || !buses?.mix) return masterMeter;
+  // ponderação K (ITU-R BS.1770): prefiltro de prateleira alta e passa-altas RLB
+  const shelf = audioCtx.createBiquadFilter();
+  shelf.type = 'highshelf'; shelf.frequency.value = 1681.97; shelf.gain.value = 4;
+  const hp = audioCtx.createBiquadFilter();
+  hp.type = 'highpass'; hp.frequency.value = 38.14; hp.Q.value = 0.5;
+  const split = audioCtx.createChannelSplitter(2), rawSplit = audioCtx.createChannelSplitter(2);
+  const mk = () => { const a = audioCtx.createAnalyser(); a.fftSize = 2048; return a; };
+  const l = mk(), r = mk(), peakL = mk(), peakR = mk();
+  buses.mix.connect(shelf).connect(hp).connect(split);
+  split.connect(l, 0); split.connect(r, 1);
+  buses.mix.connect(rawSplit);
+  rawSplit.connect(peakL, 0); rawSplit.connect(peakR, 1);
+  masterMeter = { l, r, peakL, peakR, bufL: new Float32Array(2048), bufR: new Float32Array(2048), pbL: new Float32Array(2048), pbR: new Float32Array(2048), hist: [] };
+  return masterMeter;
+}
+const ms = buf => { let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i]; return s / buf.length; };
+const peakOf = buf => { let p = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > p) p = v; } return p; };
+const toDb = v => (v > 1e-7 ? 20 * Math.log10(v) : -Infinity);
+/**
+ * Leitura dos medidores (chame a cada quadro enquanto o mixer está aberto).
+ * tracks: Map trackId → { peakDb, rmsDb }; master: { peakL, peakR, rmsDb, momentary, shortTerm } (LUFS; -Infinity em silêncio).
+ */
+export function readMeters() {
+  if (!audioCtx) ensureAudio();
+  const tracks = new Map();
+  for (const [id, m] of trackMeters) {
+    m.analyser.getFloatTimeDomainData(m.buf);
+    tracks.set(id, { peakDb: toDb(peakOf(m.buf)), rmsDb: toDb(Math.sqrt(ms(m.buf))) });
+  }
+  const M = ensureMasterMeter();
+  if (!M) return { tracks, master: null, playing: Boolean(state.playing) };
+  M.l.getFloatTimeDomainData(M.bufL); M.r.getFloatTimeDomainData(M.bufR);
+  M.peakL.getFloatTimeDomainData(M.pbL); M.peakR.getFloatTimeDomainData(M.pbR);
+  const now = performance.now();
+  const power = ms(M.bufL) + ms(M.bufR);
+  if (state.playing) M.hist.push({ t: now, p: power }); else M.hist.length = 0;
+  while (M.hist.length && now - M.hist[0].t > 3000) M.hist.shift();
+  const lufs = win => {
+    const xs = M.hist.filter(x => now - x.t <= win);
+    if (!xs.length) return -Infinity;
+    const avg = xs.reduce((s, x) => s + x.p, 0) / xs.length;
+    return avg > 1e-10 ? -0.691 + 10 * Math.log10(avg) : -Infinity;
+  };
+  return {
+    tracks,
+    master: { peakL: toDb(peakOf(M.pbL)), peakR: toDb(peakOf(M.pbR)), momentary: lufs(400), shortTerm: M.hist.length && now - M.hist[0].t > 1500 ? lufs(3000) : -Infinity },
+    playing: Boolean(state.playing)
+  };
 }
 
 const busOf = track => C.audioBus(track, state.timeline?.settings?.audioDucking);
@@ -451,7 +540,8 @@ function syncMedia(t) {
     );
     if (entry.srcGain) entry.srcGain.gain.value = denoisedReady ? 0 : 1;
     if (entry.denoisedGain) entry.denoisedGain.gain.value = denoisedReady ? 1 : 0;
-    setGain(entry, shuttleGain && allowAudio ? n.gain : 0, n.clip.audio?.pan);
+    routeMeter(entry, n.clip.trackId);
+    setGain(entry, shuttleGain && allowAudio && !soloBlocks(n.clip.trackId) ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
       if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
@@ -1308,6 +1398,6 @@ export function mountPlayer(root) {
   on('stabilize', requestRender);
   on('audio-bypass', requestRender);
   on('voice-ab', requestRender);
-  on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); lutCache.clear(); colorCompare = { clipId: null, mode: 'off', splitX: 0.5 }; });
+  on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); lutCache.clear(); colorCompare = { clipId: null, mode: 'off', splitX: 0.5 }; clearSolo(); });
   requestAnimationFrame(loop);
 }

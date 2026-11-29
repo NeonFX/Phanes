@@ -8,7 +8,7 @@ import { requestRender } from './player.js';
 import { setDragItem } from './timeline.js';
 
 const G = () => window.CSGraphics;
-const CAT_LABEL = { titles: 'Títulos', annotation: 'Anotação', data: 'Dados', explainer: 'Explicação' };
+const CAT_LABEL = { titles: 'Títulos', annotation: 'Anotação', data: 'Dados', explainer: 'Explicação', audio: 'Áudio' };
 const SND_LABEL = { music: 'Trilhas', whoosh: 'Whoosh', tap: 'Toques', click: 'Cliques', pop: 'Pop', impact: 'Impactos', riser: 'Risers', chime: 'Chimes', paper: 'Papel', ui: 'Interface', ambience: 'Ambiente' };
 
 const ui = { gfxQuery: '', gfxCat: 'all', sndCat: 'all', sndQuery: '', sndVolume: 0.8, sndLevel: 0, srcOpen: null, sources: null, srcAccept: {}, srcPoll: null, sndShow: 120, sndEl: null, sounds: null, styles: null, evidence: null, evidenceRev: null, busy: false };

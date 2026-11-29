@@ -55,6 +55,44 @@ function watcher(el, onChange) {
 
 /* ══════════════ Quadro ══════════════ */
 
+/** Coluna que combina com a etapa do vídeo, pelo nome (as colunas são da pessoa: só sugere quando o nome bate). */
+const STAGE_WORDS = {
+  idea: ['ideia', 'pauta', 'backlog', 'a fazer'],
+  script: ['roteiro', 'texto', 'escrev'],
+  recorded: ['grava', 'capta', 'filma'],
+  editing: ['edic', 'edit', 'montag', 'pos'],
+  exported: ['export', 'pronto', 'revis', 'finaliz'],
+  scheduled: ['agend', 'publicac', 'postar']
+};
+const STAGE_FALLBACK = { exported: 'editing', scheduled: 'exported', script: 'idea' };
+export function stageColumn(columns, stageId) {
+  if (!stageId || !columns?.length) return null;
+  if (stageId === 'published') return columns.find(c => c.done) || null;
+  for (let id = stageId; id; id = STAGE_FALLBACK[id]) {
+    const words = STAGE_WORDS[id] || [];
+    const col = columns.find(c => !c.done && words.some(w => fold(c.name).includes(w)));
+    if (col) return col;
+  }
+  return null;
+}
+/** Etapa do vídeo como selo (ponto colorido + nome): o mesmo no Quadro e em Projetos. */
+export function stageBadge(st, { extra = '', cls = '' } = {}) {
+  if (!st) return null;
+  return h('span', { class: `kb-stage s-${st.id}${st.exportStale ? ' stale' : ''}${cls ? ` ${cls}` : ''}`, title: st.exportStale ? 'Exportado antes da última edição' : 'Etapa do vídeo, vista no próprio projeto' }, h('i'), `${st.label}${extra}`);
+}
+/** Põe um vídeo no quadro, na coluna da etapa em que ele está (ou na primeira). Devolve a coluna usada. */
+export async function addProjectCard(project) {
+  const board = await kanban('get');
+  const col = stageColumn(board.columns, project.stage?.id) || board.columns[0];
+  await kanban('add-card', { title: (project.title || 'Vídeo sem título').slice(0, 200), column: col.id, projectId: project.id });
+  return col;
+}
+/** Ids dos vídeos que já têm cartão (ativo ou arquivado). */
+export async function boardProjectIds() {
+  const board = await kanban('get');
+  return new Set([...board.columns.flatMap(c => c.cards.map(k => k.projectId)), ...(board.archivedProjectIds || [])].filter(Boolean));
+}
+
 export function boardPage({ go }) {
   let data = null, query = '', pick = '', addingIn = null, addingColumn = false, renaming = null, loadError = null, revision = -1, suppressClick = false;
   let view = lsGet('cs.board.view', 'board') === 'calendar' ? 'calendar' : 'board', month = monthOf(new Date()), addingDay = null, trayOpen = lsGet('cs.board.tray', window.innerWidth >= 1200 ? '1' : '0') !== '0';
@@ -64,7 +102,9 @@ export function boardPage({ go }) {
   let where = new Map();
   /** publicações (página Publicação): as que têm data aparecem no Calendário, ligadas ao cartão */
   let pubs = [], pubRevision = -1;
-  const pubSign = () => pubs.map(p => `${p.id}|${p.day}|${p.state}|${p.cardId}|${pubTitle(p)}`).join('\n');
+  /** os projetos (vídeos): o cartão ligado mostra o quadro do vídeo, a duração e a etapa; os que não têm cartão podem entrar no quadro */
+  let projects = null, projectsAt = 0, projectsLoading = null;
+  const pubSign =() => pubs.map(p => `${p.id}|${p.day}|${p.state}|${p.cardId}|${pubTitle(p)}`).join('\n');
   const isDone = card => where.get(card.id)?.done === true;
   const dueOf = card => { const d = dueInfo(card.due); return d && isDone(card) ? { ...d, tone: 'done' } : d; };
   const calHost = h('div', { class: 'cal', hidden: true });
@@ -73,14 +113,16 @@ export function boardPage({ go }) {
   const host = h('div', { class: 'kb', role: 'list', 'aria-label': 'Colunas do quadro' });
   const filterHost = h('div', { class: 'kb-filter', hidden: true });
   const archivedBtn = btn('Arquivados', () => openArchived(), { cls: 'ghost', ic: 'archive' });
+  const videosBtn = h('button', { type: 'button', class: 'btn ghost kb-videos-btn', hidden: true, title: 'Vídeos que ainda não estão no quadro', onclick: e => openVideos(e.currentTarget) });
+  const introHost = h('div', { class: 'kb-intro-host' });
   const search = searchBox({ placeholder: 'Buscar cartão', 'aria-label': 'Buscar cartão', oninput: e => { query = fold(e.target.value); render(); } });
   const el = h('div', { class: 'pg pg-board' },
     h('header', { class: 'pg-head' }, h('h1', {}, 'Quadro'),
       hint('Organize seus vídeos por etapa: arraste os cartões entre as colunas (ou use Alt + setas). No Calendário, os mesmos cartões aparecem no dia do prazo; arraste para outro dia para remarcar. Um agente conectado também pode criar, mover e agendar cartões quando você pedir.', 'Quadro'),
       viewSeg,
       h('span', { class: 'sp' }),
-      h('div', { class: 'pg-tools' }, search, archivedBtn, btn('Novo cartão', () => newCard(), { cls: 'primary', ic: 'plus' }))),
-    filterHost, host, calHost);
+      h('div', { class: 'pg-tools' }, search, videosBtn, archivedBtn, btn('Novo cartão', () => newCard(), { cls: 'primary', ic: 'plus' }))),
+    filterHost, introHost, host, calHost);
 
   const columns = () => data?.columns || [];
   const findCard = id => { for (const c of columns()) { const card = c.cards.find(x => x.id === id); if (card) return card; } return null; };
@@ -96,6 +138,78 @@ export function boardPage({ go }) {
     await loadPubs();
     render();
     watch.start();
+    loadProjects();
+  }
+  /** Lista de projetos: vem depois do quadro (não atrasa a tela) e no máximo a cada 15 s, ou quando pedida. */
+  function loadProjects({ force = false } = {}) {
+    if (projectsLoading || (!force && projects && Date.now() - projectsAt < 15000)) return projectsLoading;
+    projectsLoading = api('/editor/projects').then(r => { projects = r.projects || []; projectsAt = Date.now(); })
+      .catch(() => { projects = projects || []; })
+      .finally(() => { projectsLoading = null; if (!drag && el.isConnected) render(); });
+    return projectsLoading;
+  }
+  const projectOf = id => (id && projects ? projects.find(p => p.id === id) : null) || null;
+  /** vídeos sem nenhum cartão (ativo ou arquivado não conta: arquivado é decisão da pessoa, então também some daqui) */
+  const looseProjects = () => {
+    if (!projects || !data) return [];
+    const linked = new Set(columns().flatMap(c => c.cards.map(k => k.projectId)).filter(Boolean));
+    for (const id of data.archivedProjectIds || []) linked.add(id);
+    return projects.filter(p => !linked.has(p.id) && !p.example);
+  };
+  const columnForStage = stageId => stageColumn(columns(), stageId);
+  /** etapa do cartão: a do vídeo ligado; um vídeo ainda vazio com texto ligado está no roteiro */
+  const stageOfCard = card => {
+    const st = card.projectStage || projectOf(card.projectId)?.stage || null;
+    if (st?.id === 'idea' && card.scriptId) return { ...st, id: 'script', label: 'Roteiro' };
+    return st;
+  };
+  /** Sugere a próxima coluna só para a frente: nunca puxa um cartão de volta nem tira da etapa final. */
+  function suggestedColumn(card) {
+    const st = stageOfCard(card), here = where.get(card.id);
+    if (!st || !here || here.done) return null;
+    const target = columnForStage(st.id);
+    if (!target || target.id === here.id) return null;
+    const cols = columns();
+    return cols.indexOf(target) > cols.indexOf(here) ? target : null;
+  }
+  const mmss = s => { const t = Math.max(0, Math.round(s || 0)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+  const stageChip = (st, project) => stageBadge(st, { extra: st?.id === 'editing' && project?.duration ? ` · ${mmss(project.duration)}` : '' });
+  const openProject = id => { location.hash = `#/project/${id}`; };
+  async function bringProjects(list) {
+    if (!list.length) return;
+    let added = 0;
+    for (const p of list) {
+      const col = columnForStage(p.stage?.id) || columns()[0];
+      try { const r = await kanban('add-card', { title: (p.title || 'Vídeo sem título').slice(0, 200), column: col.id, projectId: p.id }); setRevision(r?.revision); added++; }
+      catch (err) { fail(err); break; }
+    }
+    await load();
+    if (added) toast(added === 1 ? `“${list[0].title}” entrou no quadro` : `${added} vídeos entraram no quadro`);
+  }
+  function openVideos(anchor) {
+    const list = looseProjects();
+    if (!list.length) return;
+    const pop = h('div', { class: 'kb-videos', role: 'dialog', 'aria-label': 'Vídeos fora do quadro' });
+    const close = () => { pop.remove(); document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onKey, true); };
+    const outside = e => { if (!pop.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) close(); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); anchor.focus(); } };
+    put(pop,
+      h('header', {}, h('b', {}, 'Fora do quadro'), h('span', { class: 'sp' }),
+        list.length > 1 ? btn(`Todos · ${list.length}`, () => { close(); bringProjects(list); }, { cls: 'sm' }) : null),
+      h('div', { class: 'kb-videos-list' }, list.map(p => {
+        const col = columnForStage(p.stage?.id) || columns()[0];
+        return h('button', { type: 'button', class: 'kb-video', title: `Adicionar em ${col.name}`, onclick: () => { close(); bringProjects([p]); } },
+          h('span', { class: 'kb-video-thumb' }, p.thumbnailUrl ? h('img', { src: p.thumbnailUrl, alt: '', loading: 'lazy', draggable: false }) : iconEl('film', 14)),
+          h('span', { class: 'kb-video-text' }, h('b', {}, p.title || 'Sem título'), h('span', {}, stageChip(p.stage, p), h('em', {}, `→ ${col.name}`))),
+          h('span', { class: 'kb-video-add', html: icon('plus', 14) }));
+      })));
+    document.body.append(pop);
+    const r = anchor.getBoundingClientRect();
+    pop.style.top = `${r.bottom + 6}px`;
+    pop.style.right = `${Math.max(12, window.innerWidth - r.right)}px`;
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', onKey, true);
+    requestAnimationFrame(() => pop.querySelector('.kb-video')?.focus());
   }
   async function loadPubs() {
     try { const p = await loadPublishing(); pubs = p.publications || []; pubRevision = p.revision; } catch { /* sem a área de publicação: o quadro segue igual */ }
@@ -215,17 +329,35 @@ export function boardPage({ go }) {
   }
   function cardEl(card) {
     const due = dueOf(card);
-    const node = h('article', { class: 'kb-card', tabindex: 0, role: 'listitem', dataset: { card: card.id }, 'aria-label': card.title,
+    const project = projectOf(card.projectId), st = card.projectId ? stageOfCard(card) : null;
+    const next = suggestedColumn(card);
+    // atalhos no cartão: abrir o vídeo e o texto sem passar pelo diálogo (não arrastam nem abrem o cartão)
+    const quick = (ic, label, onclick) => h('button', { type: 'button', class: 'kb-quick-btn', title: label, 'aria-label': label, html: icon(ic, 13),
+      onpointerdown: e => e.stopPropagation(), onclick: e => { e.stopPropagation(); onclick(); } });
+    const quickBar = card.projectId || card.scriptId ? h('div', { class: 'kb-quick' },
+      card.scriptId ? quick('doc', `Abrir o texto${card.scriptTitle ? ` “${card.scriptTitle}”` : ''}`, () => go('scripts', card.scriptId)) : null,
+      card.projectId ? quick('film', `Abrir o vídeo${card.projectTitle ? ` “${card.projectTitle}”` : ''}`, () => openProject(card.projectId)) : null) : null;
+    const scriptChip = card.scriptTitle
+      ? h('span', { class: 'kb-chip', title: `Texto: ${card.scriptTitle}` }, iconEl('doc', 11), card.scriptKind !== 'note' && card.scriptSeconds >= 5 ? `≈ ${mmss(card.scriptSeconds)}` : null)
+      : null;
+    const node = h('article', { class: `kb-card${project?.thumbnailUrl ? ' has-poster' : ''}`, tabindex: 0, role: 'listitem', dataset: { card: card.id }, 'aria-label': card.title,
       onclick: () => { if (!suppressClick) openCard(card.id); }, onkeydown: e => cardKey(e, card),
       oncontextmenu: e => { e.preventDefault(); cardMenu(card, e.clientX, e.clientY); } },
+      project?.thumbnailUrl ? h('div', { class: 'kb-poster' }, h('img', { src: project.thumbnailUrl, alt: '', loading: 'lazy', draggable: false }),
+        project.duration ? h('span', { class: 'kb-poster-time' }, mmss(project.duration)) : null) : null,
+      quickBar,
       card.labels.length ? h('div', { class: 'kb-labels' }, card.labels.map(l => labelEl(l))) : null,
       h('b', {}, card.title),
-      due || card.checklistTotal || card.notes || card.scriptId || card.projectId ? h('div', { class: 'kb-meta' },
+      st || due || card.checklistTotal || card.notes || card.scriptId || (card.projectId && !st) ? h('div', { class: 'kb-meta' },
+        stageChip(st, project?.thumbnailUrl ? null : project),
         due ? h('span', { class: `kb-chip ${due.tone}`, title: 'Prazo' }, iconEl('calendar', 11), due.text) : null,
         card.checklistTotal ? h('span', { class: `kb-chip${card.checklistDone === card.checklistTotal ? ' done' : ''}`, title: 'Lista de tarefas' }, iconEl('checklist', 11), `${card.checklistDone}/${card.checklistTotal}`) : null,
         card.notes ? h('span', { class: 'kb-chip', title: 'Tem anotações', html: icon('text', 11) }) : null,
-        card.scriptTitle ? h('span', { class: 'kb-chip', title: `Roteiro: ${card.scriptTitle}`, html: icon('doc', 11) }) : null,
-        card.projectTitle ? h('span', { class: 'kb-chip', title: `Vídeo: ${card.projectTitle}`, html: icon('film', 11) }) : null) : null);
+        scriptChip,
+        card.projectTitle && !st ? h('span', { class: 'kb-chip', title: `Vídeo: ${card.projectTitle}`, html: icon('film', 11) }) : null) : null,
+      next ? h('button', { type: 'button', class: 'kb-next', title: `O vídeo já está em “${st.label}”: mover o cartão para ${next.name}`,
+        onpointerdown: e => e.stopPropagation(),
+        onclick: e => { e.stopPropagation(); moveTo(card, next.id, 0).then(() => toast(`“${card.title}” foi para ${next.name}`)); } }, iconEl('right', 12), h('span', {}, next.name)) : null);
     node.addEventListener('pointerdown', e => startDrag(e, card, node));
     return node;
   }
@@ -291,6 +423,18 @@ export function boardPage({ go }) {
     where = new Map(columns().flatMap(c => c.cards.map(k => [k.id, c])));
     archivedBtn.hidden = !data.archivedCount;
     put(archivedBtn, iconEl('archive', 14), h('span', {}, `Arquivados · ${data.archivedCount}`));
+    // vídeos que ainda não têm cartão: um botão discreto; com o quadro vazio, um convite para trazê-los de uma vez
+    const loose = looseProjects();
+    videosBtn.hidden = !loose.length;
+    put(videosBtn, iconEl('film', 14), h('span', {}, 'Vídeos'), h('em', { class: 'kb-badge' }, String(loose.length)));
+    const empty = !columns().some(c => c.cards.length);
+    introHost.hidden = calendar || !empty || !loose.length;
+    put(introHost, introHost.hidden ? null : h('div', { class: 'kb-intro' },
+      h('div', { class: 'kb-intro-stack' }, loose.slice(0, 3).map(p => h('span', {}, p.thumbnailUrl ? h('img', { src: p.thumbnailUrl, alt: '', draggable: false }) : iconEl('film', 14)))),
+      h('div', { class: 'kb-intro-text' }, h('b', {}, loose.length === 1 ? '1 vídeo fora do quadro' : `${loose.length} vídeos fora do quadro`), h('span', {}, 'Cada um entra na coluna da etapa em que está.')),
+      h('span', { class: 'sp' }),
+      loose.length > 1 ? btn('Escolher', () => openVideos(videosBtn), { cls: 'ghost sm' }) : null,
+      btn(loose.length === 1 ? 'Trazer para o quadro' : 'Trazer todos', () => bringProjects(loose), { cls: 'primary sm', ic: 'plus' })));
     // filtros: só aparecem quando há o que filtrar (etiquetas em uso ou prazos vencidos)
     const all = columns().flatMap(c => c.cards), counts = new Map();
     for (const card of all) for (const l of card.labels) counts.set(l, (counts.get(l) || 0) + 1);

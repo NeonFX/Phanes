@@ -223,7 +223,7 @@ function libraryIsland(variant) {
 function mediaTab() {
   if (hasIsland('media-library')) return libraryIsland('visual');
   // máscaras de profundidade e fundos gerados são mídia derivada (geridas pelo efeito, não pelo usuário)
-  const items = state.medias.filter(m => m.kind !== 'audio' && !/^(matte|bgplate|evidence)_/i.test(m.name));
+  const items = state.medias.filter(m => m.kind !== 'audio' && !/^(matte|bgplate|evidence)_|-invertido-[a-f0-9]{8}\.(mp4|m4a)$/i.test(m.name));
   const tabMissing = items.filter(isMissingMedia).length;
   const grid = h('div', { class: 'media-grid' }, items.map(m => {
     const isMissing = isMissingMedia(m);
@@ -262,7 +262,7 @@ function mediaTab() {
 
 function audioTab() {
   if (hasIsland('audio-library')) return libraryIsland('audio');
-  const items = state.medias.filter(m => m.kind === 'audio');
+  const items = state.medias.filter(m => m.kind === 'audio' && !/-invertido-[a-f0-9]{8}\.m4a$/i.test(m.name));
   const tabMissing = items.filter(isMissingMedia).length;
   const withAudio = selectedClips().filter(c => clipKind(c) === 'video');
   return [

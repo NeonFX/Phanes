@@ -13,6 +13,8 @@ const SUPPORTED_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|p
 const VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|ogg|aac|flac)$/i;
 const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
+// nome de pasta da biblioteca: texto curto, sem barras (pastas não se aninham)
+const cleanFolder = v => String(v ?? '').replace(/[\\/\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
 const BROWSER_VIDEO_CODECS = ['h264', 'vp8', 'vp9', 'av1'];
 /** Intervalo médio (s) entre os tempos de quadros-chave dados; um só quadro-chave em 30 s ⇒ 30. */
 function keyframeIntervalOf(times) {
@@ -266,6 +268,51 @@ class MediaService {
     };
   }
 
+  /**
+   * Organização da biblioteca: pasta e favorito por mídia, guardados no índice (sobrevivem à nova sondagem).
+   * patch: { folder?: string|null, starred?: boolean }. Pastas existem enquanto alguma mídia está nelas.
+   */
+  organizeMedia(projectId, names, patch = {}) {
+    const id = safeId(projectId);
+    if (!id) throw new Error(`Projeto inválido: ${projectId}`);
+    const index = this.loadIndex(id);
+    const list = (Array.isArray(names) ? names : [names]).map(String);
+    const folder = patch.folder === undefined ? undefined : cleanFolder(patch.folder);
+    let changed = 0;
+    for (const n of list) {
+      const e = index[n];
+      if (!e) continue;
+      if (folder !== undefined) { if (folder) e.folder = folder; else delete e.folder; }
+      if (patch.starred !== undefined) { if (patch.starred) e.starred = true; else delete e.starred; }
+      changed++;
+    }
+    if (changed) this.saveIndex(id, index);
+    return { ok: true, changed, folders: this.mediaFolders(id) };
+  }
+
+  /** Renomeia uma pasta (to vazio desfaz a pasta: as mídias voltam para a raiz). */
+  renameMediaFolder(projectId, from, to) {
+    const id = safeId(projectId);
+    if (!id) throw new Error(`Projeto inválido: ${projectId}`);
+    const src = cleanFolder(from), dst = cleanFolder(to);
+    if (!src) throw new Error('Pasta inválida');
+    const index = this.loadIndex(id);
+    let changed = 0;
+    for (const e of Object.values(index)) {
+      if (e?.folder !== src) continue;
+      if (dst) e.folder = dst; else delete e.folder;
+      changed++;
+    }
+    if (changed) this.saveIndex(id, index);
+    return { ok: true, changed, folders: this.mediaFolders(id) };
+  }
+
+  mediaFolders(projectId) {
+    const counts = {};
+    for (const e of Object.values(this.loadIndex(projectId))) if (e?.folder) counts[e.folder] = (counts[e.folder] || 0) + 1;
+    return Object.entries(counts).sort((a, b) => a[0].localeCompare(b[0], 'pt-BR', { numeric: true })).map(([name, count]) => ({ name, count }));
+  }
+
   async listMedia(projectId) {
     const id = safeId(projectId);
     if (!id) throw new Error(`Projeto inválido: ${projectId}`);
@@ -321,7 +368,7 @@ class MediaService {
           cached = {
             ...(cached || {}),
             name,
-            displayName: cached?.origin === 'recorded-voiceover' && cached.displayName
+            displayName: (cached?.origin === 'recorded-voiceover' || cached?.stock) && cached.displayName
               ? cached.displayName
               : name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
             bytes: stat.size,

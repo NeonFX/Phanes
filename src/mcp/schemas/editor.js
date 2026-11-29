@@ -56,6 +56,9 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_freeze_frame', 'Insere um quadro congelado do clipe de vídeo no instante "at" da timeline.', {
     clipId: CLIP, at: { type: 'number' }, duration: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'at']),
+  def('timeline_reverse_clip', 'Toca o clipe (vídeo ou áudio) de trás para frente, ou volta ao normal se já estiver invertido. Gera uma cópia invertida do trecho usado (mídia nova no projeto) e troca a fonte do clipe; o áudio separado ligado vai junto. Desfazer volta ao trecho original mesmo depois de cortes.', {
+    clipId: CLIP
+  }, ['clipId']),
   def('timeline_detach_audio', 'Separa o áudio de um clipe de vídeo em um clipe próprio numa faixa de áudio.', { clipId: CLIP, expectedRevision: REV }, ['clipId']),
   def('timeline_add_transition', 'Aplica uma transição na entrada do clipe (usa o clipe anterior adjacente da mesma faixa). transitionType "none" volta ao corte seco.', {
     clipId: CLIP, transitionType: { type: 'string', enum: TRANSITIONS }, duration: { type: 'number' }, expectedRevision: REV

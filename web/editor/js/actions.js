@@ -1,5 +1,5 @@
 // Ações de edição compartilhadas por barra de ferramentas, atalhos e menus.
-import { state, C, commit, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind } from './store.js';
+import { state, C, commit, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind, api, refreshMedias, reloadTimeline } from './store.js';
 import { getActiveKeyframe, copyActiveKeyframe, pasteKeyframeAtPlayhead } from './timeline.js';
 
 const unlocked = clip => !trackById(clip.trackId)?.locked;
@@ -49,29 +49,8 @@ export function paste() {
 
 export function cutSelected() { copySelected(); return deleteSelected(false); }
 
-const PROP_KEYS = ['transform', 'color', 'effects', 'video', 'animation', 'blendMode', 'mask', 'chromaKey', 'style', 'adjustment'];
-export function copyProps() {
-  const c = primaryClip();
-  if (!c) return;
-  state.propsClipboard = { kind: clipKind(c), props: JSON.parse(JSON.stringify(Object.fromEntries(PROP_KEYS.filter(k => c[k] !== undefined).map(k => [k, c[k]])))), audio: c.audio ? { ...c.audio } : null };
-  toast('Propriedades copiadas');
-}
-export function pasteProps() {
-  const src = state.propsClipboard;
-  const targets = selectedClips();
-  if (!src || !targets.length) return;
-  const ops = targets.map(c => {
-    const isText = c.type === 'text' || c.type === 'caption';
-    const op = { type: 'setClip', clipId: c.id };
-    if (c.type === 'audio') { if (src.audio) op.audio = src.audio; return op; }
-    for (const [k, v] of Object.entries(src.props)) {
-      if (k === 'style' && !isText) continue;
-      op[k] = v;
-    }
-    return op;
-  });
-  return commit(ops, 'Colar propriedades');
-}
+// copiar/colar propriedades vivem em paste-props.js (painel para escolher o que colar)
+export { copyProps, pasteProps } from './paste-props.js';
 
 export function trimToPlayhead(edge) {
   const t = snapFrame(state.playhead);
@@ -277,4 +256,21 @@ export function applyTransition(type, duration = 0.5, clipId = null) {
   select(clip.id);
   if (type === 'none') return commit({ type: 'removeTransition', clipId: clip.id }, 'Corte seco');
   return commit({ type: 'addTransition', clipId: clip.id, transitionType: type, duration }, `Transição ${type}`);
+}
+
+/** Tocar ao contrário (ou voltar ao normal): o servidor gera a mídia invertida do trecho e troca no clipe. */
+export async function reverseClip(c = primaryClip()) {
+  if (!c?.mediaName || c.freeze) return false;
+  const on = Boolean(c.reversedFrom);
+  if (!on) toast('Invertendo o clipe…');
+  try {
+    await api(`/projects/${state.projectId}/clips/reverse`, { json: { clipId: c.id } });
+    await refreshMedias();
+    await reloadTimeline(true);
+    toast(on ? 'O clipe voltou a tocar normal' : 'O clipe toca ao contrário');
+    return true;
+  } catch (err) {
+    toast(err.message || 'Não deu para inverter o clipe', true);
+    return false;
+  }
 }

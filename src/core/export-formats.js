@@ -2,16 +2,20 @@
 // Formatos de saída da exportação. O MP4 H.264 é o caminho direto do exportador; os outros saem de uma etapa final:
 // - hevc / prores / gif: o exportador grava um MP4 mestre (qualidade máxima) e o FFmpeg converte;
 // - mp3 / wav: só a mixagem da timeline, sem compor quadros;
-// - png: um único quadro da timeline.
+// - png: um único quadro da timeline;
+// - alpha / pngalpha: fundo transparente (ProRes 4444 direto dos quadros RGBA, PNG com alfa).
 
 const FORMATS = {
   mp4: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · H.264' },
   hevc: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · HEVC', transcode: true },
   prores: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 422 HQ', transcode: true },
+  // fundo transparente: codificado direto dos quadros RGBA (o mestre H.264 perderia o alfa)
+  alpha: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 4444 · transparente', alpha: true },
   gif: { ext: 'gif', kind: 'gif', mime: 'image/gif', label: 'GIF animado', transcode: true },
   mp3: { ext: 'mp3', kind: 'audio', mime: 'audio/mpeg', label: 'MP3' },
   wav: { ext: 'wav', kind: 'audio', mime: 'audio/wav', label: 'WAV' },
-  png: { ext: 'png', kind: 'still', mime: 'image/png', label: 'PNG · quadro' }
+  png: { ext: 'png', kind: 'still', mime: 'image/png', label: 'PNG · quadro' },
+  pngalpha: { ext: 'png', kind: 'still', mime: 'image/png', label: 'PNG · quadro transparente', alpha: true }
 };
 
 const ALL_EXTS = [...new Set(Object.values(FORMATS).map(f => f.ext))];
@@ -25,6 +29,8 @@ function normalizeFormat(raw) {
   if (key === 'h264' || key === 'h.264') return 'mp4';
   if (key === 'h265' || key === 'hevc' || key === 'h.265') return 'hevc';
   if (key === 'mov') return 'prores';
+  if (key === 'transparent' || key === 'prores4444' || key === 'mov-alpha') return 'alpha';
+  if (key === 'png-alpha') return 'pngalpha';
   return FORMATS[key] ? key : 'mp4';
 }
 

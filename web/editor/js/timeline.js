@@ -3,7 +3,8 @@ import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead
 import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import * as A from './actions.js';
-import { pause } from './player.js';
+import { pause, requestRender } from './player.js';
+import { toggleMixer, mixerOpen, mountMixer } from './mixer.js';
 import { openVideoInsights } from './publishing-insights.js';
 import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { openMarkerEditorFor, openMarkerList } from './markers.js';
@@ -22,7 +23,7 @@ function loadHeadWidth() {
 }
 const MARK_H = 16; // faixa dos marcadores, acima dos tempos (como nos editores profissionais)
 const RULER_H = MARK_H + 24;
-const LANE_H = { video: 54, overlay: 46, adjustment: 36, text: 30, caption: 30, audio: 44 };
+const LANE_H = { video: 54, overlay: 46, adjustment: 36, text: 30, caption: 30, audio: 52 };
 const KF_ROW_H = 20;
 const RET_H = 40;
 const TL_RET_KEY = 'cs-editor-tl-retention';
@@ -251,8 +252,195 @@ function clipElement(clip, track) {
   const times = new Set();
   for (const list of Object.values(clip.keyframes || {})) for (const k of list) times.add(k.t);
   for (const t of times) el.append(h('div', { class: 'kfm', style: { left: `${px(t)}px` } }));
+  if (hasEnvelope(clip, kind, media)) el.append(envelopeEl(clip, track));
   if (!track.locked) el.append(h('div', { class: 'edge l' }), h('div', { class: 'edge r' }));
   return el;
+}
+
+/* ---------- Envelope de volume (rubber band) ----------
+ * A linha sobre o clipe é o volume dele ao longo do tempo, em dB: sem pontos, arrastar muda o volume do clipe inteiro;
+ * Ctrl+clique (ou Alt+clique) cria um ponto; pontos arrastam no tempo e no volume (Shift: só volume); duplo clique apaga.
+ * Os pontos são os keyframes de "volume" do clipe: a prévia e a exportação já tocam exatamente esta curva. */
+const ENV_MIN_DB = -48, ENV_MAX_DB = 12, ENV_TOP = 10, ENV_BOT = 92;
+const ENV_KEY = 'cs-editor-env';
+state.showEnv = (() => { try { return localStorage.getItem(ENV_KEY) !== '0'; } catch { return true; } })();
+const gainDb = g => (g > 1e-5 ? 20 * Math.log10(g) : -Infinity);
+function gainToY(g) {
+  const db = gainDb(g);
+  const pos = Number.isFinite(db) ? Math.max(0, Math.min(1, (db - ENV_MIN_DB) / (ENV_MAX_DB - ENV_MIN_DB))) : 0;
+  return ENV_BOT - pos * (ENV_BOT - ENV_TOP);
+}
+function yToGain(y) {
+  const pos = (ENV_BOT - y) / (ENV_BOT - ENV_TOP);
+  if (pos <= 0.003) return 0;
+  let db = ENV_MIN_DB + Math.min(1, pos) * (ENV_MAX_DB - ENV_MIN_DB);
+  if (Math.abs(db) < 0.6) db = 0; // ímã no 0 dB
+  return Math.min(4, Math.round(10 ** (db / 20) * 10000) / 10000);
+}
+export const fmtDb = g => { const db = gainDb(g); return Number.isFinite(db) ? `${db >= 0.05 ? '+' : db <= -0.05 ? '−' : ''}${Math.abs(db).toFixed(1)} dB` : '−∞ dB'; };
+const envBase = clip => Number(clip.audio?.volume ?? 1);
+const envList = clip => (clip.keyframes?.volume || []).slice().sort((a, b) => a.t - b.t);
+const envValueAt = (clip, t) => { const list = envList(clip); return list.length ? C.interpolateKeyframes(list, t, envBase(clip)) : envBase(clip); };
+
+function hasEnvelope(clip, kind, media) {
+  if (!state.showEnv || !clip.mediaName || clip.audio?.muted) return false;
+  if (clip.freeze && !clip.audio?.playDuringFreeze) return false;
+  if (kind === 'audio' || kind === 'music') return true;
+  // vídeo com som: só o clipe selecionado (a faixa de vídeo mostra a imagem; o envelope não deve cobri-la sempre)
+  return kind === 'video' && Boolean(media?.audio) && state.selection.has(clip.id) && state.selection.size === 1;
+}
+
+function envelopeEl(clip, track) {
+  const wrap = h('div', { class: `env${track.locked ? ' locked' : ''}${envList(clip).length ? ' has-pts' : ''}`, dataset: { env: clip.id } });
+  paintEnvelope(wrap, clip);
+  if (!track.locked) {
+    wrap.addEventListener('pointerdown', ev => envPointerDown(ev, clip.id));
+    wrap.addEventListener('dblclick', ev => {
+      const pt = ev.target.closest('.env-pt');
+      if (!pt) return;
+      ev.stopPropagation();
+      const c = clipById(clip.id);
+      const list = envList(c).filter((_, i) => i !== +pt.dataset.i);
+      commitEnvelope(c, list);
+    });
+    wrap.addEventListener('contextmenu', ev => {
+      if (!ev.target.closest('.env-pt, .env-hit')) return;
+      ev.preventDefault(); ev.stopPropagation();
+      envMenu(ev, clip.id, ev.target.closest('.env-pt'));
+    });
+  }
+  return wrap;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function paintEnvelope(wrap, clip) {
+  const W = Math.max(2, px(clip.duration));
+  const list = envList(clip);
+  const step = Math.max(2, W / 500);
+  const coords = [];
+  for (let x = 0; x <= W + 0.01; x += step) coords.push(`${x.toFixed(1)},${gainToY(envValueAt(clip, Math.min(clip.duration, x / state.zoom))).toFixed(2)}`);
+  if (!coords.length || !coords[coords.length - 1].startsWith(W.toFixed(1))) coords.push(`${W.toFixed(1)},${gainToY(envValueAt(clip, clip.duration)).toFixed(2)}`);
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'env-svg');
+  svg.setAttribute('viewBox', `0 0 ${W.toFixed(1)} 100`);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  const poly = (cls, extra = {}) => { const p = document.createElementNS(SVG_NS, 'polyline'); p.setAttribute('class', cls); p.setAttribute('points', coords.join(' ')); for (const [k, v] of Object.entries(extra)) p.setAttribute(k, v); return p; };
+  const unity = document.createElementNS(SVG_NS, 'line');
+  unity.setAttribute('class', 'env-unity'); unity.setAttribute('x1', '0'); unity.setAttribute('x2', W.toFixed(1));
+  unity.setAttribute('y1', gainToY(1).toFixed(2)); unity.setAttribute('y2', gainToY(1).toFixed(2));
+  svg.append(unity, poly('env-line'), poly('env-hit'));
+  const hit = svg.lastChild;
+  hit.setAttribute('data-tip', '1');
+  wrap.replaceChildren(svg, ...list.map((k, i) => h('i', { class: 'env-pt', dataset: { i }, title: `${fmtDb(k.v)} · ${k.t.toFixed(2)} s`, style: { left: `${px(k.t)}px`, top: `${gainToY(k.v)}%` } })));
+  wrap.classList.toggle('has-pts', list.length > 0);
+  wrap.title = list.length ? '' : `Volume ${fmtDb(envBase(clip))} · arraste a linha · Ctrl+clique cria um ponto`;
+}
+function repaintEnvelope(clipId) {
+  const wrap = lanesEl?.querySelector(`.env[data-env="${CSS.escape(clipId)}"]`);
+  const clip = clipById(clipId);
+  if (wrap && clip) paintEnvelope(wrap, clip);
+  return wrap;
+}
+function envTip(wrap, text, x, y) {
+  let tip = document.querySelector('.env-tip');
+  if (!tip) { tip = h('div', { class: 'env-tip' }); document.body.append(tip); }
+  if (text == null) { tip.remove(); return; }
+  tip.textContent = text;
+  tip.style.left = `${x}px`; tip.style.top = `${y}px`;
+}
+function commitEnvelope(clip, list) {
+  if (!list.length) return commit({ type: 'clearKeyframes', clipId: clip.id, property: 'volume' }, 'Envelope de volume');
+  return commit({ type: 'applyKeyframes', clipId: clip.id, keyframes: { volume: list.map(k => ({ t: k.t, v: k.v, e: k.e || 'linear' })) }, replaceProperty: true }, 'Envelope de volume');
+}
+function envMenu(ev, clipId, ptEl) {
+  const clip = clipById(clipId);
+  if (!clip) return;
+  const wrapRect = ev.target.closest('.env').getBoundingClientRect();
+  const t = Math.max(0, Math.min(clip.duration, (ev.clientX - wrapRect.left) / state.zoom));
+  const list = envList(clip);
+  openMenu(ev.clientX, ev.clientY, [
+    ptEl ? { label: 'Remover ponto', icon: 'trash', action: () => commitEnvelope(clip, list.filter((_, i) => i !== +ptEl.dataset.i)) }
+      : { label: 'Adicionar ponto aqui', icon: 'plus', action: () => commitEnvelope(clip, [...list, { t, v: envValueAt(clip, t), e: 'linear' }]) },
+    list.length ? { label: 'Remover todos os pontos', icon: 'reset', action: () => commitEnvelope(clip, []) } : null,
+    { label: 'Volume em 0 dB', icon: 'vol', action: () => list.length ? commitEnvelope(clip, list.map(k => ({ ...k, v: 1 }))) : commit({ type: 'setAudio', clipId: clip.id, audio: { volume: 1 } }, 'Volume do clipe') }
+  ].filter(Boolean));
+}
+function envPointerDown(ev, clipId) {
+  if (ev.button !== 0) return;
+  const onPt = ev.target.closest('.env-pt');
+  const onLine = ev.target.closest('.env-hit');
+  if (!onPt && !onLine) return; // fora da linha: o clipe se comporta como sempre (mover, aparar)
+  ev.preventDefault(); ev.stopPropagation();
+  let clip = clipById(clipId);
+  if (!clip) return;
+  pause();
+  if (!state.selection.has(clip.id)) { select(clip.id); clip = clipById(clipId); }
+  const rectNow = () => (lanesEl.querySelector(`.env[data-env="${CSS.escape(clipId)}"]`) || ev.target).getBoundingClientRect();
+  const r0 = rectNow();
+  const tAt = x => Math.max(0, Math.min(clip.duration, (x - r0.left) / state.zoom));
+  const yPct = y => ((y - r0.top) / Math.max(1, r0.height)) * 100;
+  let list = envList(clip);
+  const original = JSON.stringify({ list, base: envBase(clip) });
+  let drag;
+  if (onPt) {
+    drag = { kind: 'point', i: +onPt.dataset.i };
+  } else if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+    const t = tAt(ev.clientX);
+    // primeiro ponto: o início e o fim ficam presos no nível atual, para a linha dobrar só onde se puxa
+    if (!list.length) {
+      const base = envBase(clip);
+      list = [{ t: 0, v: base, e: 'linear' }, { t: clip.duration, v: base, e: 'linear' }].filter(k => Math.abs(k.t - t) > 0.05);
+    }
+    list = [...list, { t, v: envValueAt(clip, t), e: 'linear' }].sort((a, b) => a.t - b.t);
+    drag = { kind: 'point', i: list.findIndex(k => k.t === t), created: true };
+  } else if (!list.length) {
+    drag = { kind: 'base', y0: gainToY(envBase(clip)) };
+  } else {
+    const t = tAt(ev.clientX);
+    let b = list.findIndex(k => k.t >= t);
+    const idx = b <= 0 ? [b === -1 ? list.length - 1 : 0] : [b - 1, b];
+    drag = { kind: 'segment', idx, ys: idx.map(i => gainToY(list[i].v)) };
+  }
+  const startY = ev.clientY;
+  if (!clip.keyframes) clip.keyframes = {};
+  const apply = () => { if (list.length) clip.keyframes.volume = list; else delete clip.keyframes.volume; };
+  if (drag.created) apply();
+  const move = e => {
+    const dy = yPct(e.clientY) - yPct(startY);
+    let label;
+    if (drag.kind === 'base') {
+      const g = yToGain(drag.y0 + dy);
+      clip.audio = { ...(clip.audio || {}), volume: Math.min(3, g) };
+      label = fmtDb(clip.audio.volume);
+    } else if (drag.kind === 'segment') {
+      drag.idx.forEach((i, n) => { list[i] = { ...list[i], v: yToGain(drag.ys[n] + dy) }; });
+      label = fmtDb(list[drag.idx[0]].v);
+    } else {
+      const i = drag.i, k = list[i];
+      const lo = i > 0 ? list[i - 1].t + 0.01 : 0, hi = i < list.length - 1 ? list[i + 1].t - 0.01 : clip.duration;
+      const t = e.shiftKey ? k.t : Math.max(lo, Math.min(hi, tAt(e.clientX)));
+      list[i] = { ...k, t: Math.round(t * 1000) / 1000, v: yToGain(yPct(e.clientY)) };
+      label = `${fmtDb(list[i].v)} · ${list[i].t.toFixed(2)} s`;
+    }
+    apply();
+    repaintEnvelope(clipId);
+    envTip(null, label, e.clientX + 14, e.clientY - 26);
+    requestRender();
+    drag.moved = true;
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    envTip(null, null);
+    const now = JSON.stringify({ list, base: envBase(clip) });
+    if (now === original) return;
+    if (drag.kind === 'base') commit({ type: 'setAudio', clipId: clip.id, audio: { volume: clip.audio.volume } }, 'Volume do clipe');
+    else commitEnvelope(clip, list);
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
 }
 
 /* ---------- Retenção do público (vídeo publicado) ---------- */
@@ -458,6 +646,8 @@ function updateBar() {
   barEls.snap.classList.toggle('on', state.snap);
   if (barEls.ret) { barEls.ret.hidden = !retention; barEls.ret.classList.toggle('on', showRetention); }
   barEls.kf.classList.toggle('on', Boolean(state.showKf));
+  barEls.env?.classList.toggle('on', Boolean(state.showEnv));
+  barEls.mixer?.classList.toggle('on', mixerOpen());
   barEls.zoom.value = Math.log(state.zoom);
 }
 
@@ -853,9 +1043,10 @@ function bindPointer() {
         { label: 'Excluir e fechar espaço', icon: 'ripple', kbd: 'Shift+Del', action: () => A.deleteSelected(true) }, '-',
         isVideo ? { label: 'Separar áudio', icon: 'detach', action: A.detachAudio } : null,
         isVideo ? { label: 'Congelar quadro (2s)', icon: 'freeze', action: A.freezeFrame } : null,
+        c.mediaName && !c.freeze && (isVideo || clipKind(c) === 'audio') ? { label: c.reversedFrom ? 'Tocar normal' : 'Tocar ao contrário', icon: 'undo', action: () => A.reverseClip(c) } : null,
         { label: 'Adicionar keyframes aqui', icon: 'keyframe', kbd: 'Shift+K', action: A.addKeyframesAtPlayhead }, '-',
-        { label: 'Copiar propriedades', action: A.copyProps },
-        { label: 'Colar propriedades', disabled: !state.propsClipboard, action: A.pasteProps },
+        { label: 'Copiar propriedades', kbd: 'Ctrl+Alt+C', action: A.copyProps },
+        { label: 'Colar propriedades…', kbd: 'Ctrl+Alt+V', disabled: !state.propsClipboard, action: () => A.pasteProps({ x: ev.clientX, y: ev.clientY }) },
         { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected }, '-',
         { label: 'Copiar para o agente', icon: 'agent', kbd: 'Ctrl+Shift+C', action: () => copyForAgent({ clipIds: [...state.selection] }) }
       ]);
@@ -1041,6 +1232,12 @@ export function mountTimeline(root) {
   barEls.freeze = ib('freeze', 'Congelar quadro', A.freezeFrame);
   barEls.adj = h('button', { class: 'ib-txt', title: 'Inserir Camada de Ajuste não destrutiva no playhead', onclick: () => A.addAdjustmentLayer() }, '+ Ajuste');
   barEls.kf = ib('keyframe', 'Mostrar/ocultar trilhas de keyframes do clipe selecionado', () => { state.showKf = !state.showKf; render(); });
+  barEls.env = ib('wave', 'Envelope de volume nos clipes de áudio (arraste a linha; Ctrl+clique cria um ponto)', () => {
+    state.showEnv = !state.showEnv;
+    try { localStorage.setItem(ENV_KEY, state.showEnv ? '1' : '0'); } catch {}
+    render();
+  });
+  barEls.mixer = h('button', { class: 'ib-txt tl-mixer-btn', title: 'Mixer: volume, mudo e solo por faixa, com medidores e loudness (Shift+M)', onclick: () => { toggleMixer(); updateBar(); } }, 'Mixer');
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
   barEls.marker = ib('marker', 'Adicionar marcador (M) · M de novo edita', A.addMarker);
   barEls.markerList = ib('checklist', 'Marcadores e capítulos', () => openMarkerList(barEls.markerList));
@@ -1051,8 +1248,8 @@ export function mountTimeline(root) {
   const bar = h('div', { class: 'tl-bar' },
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
-    barEls.kf, barEls.marker, barEls.markerList, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
-    h('span', { class: 'sp' }),
+    barEls.kf, barEls.env, barEls.marker, barEls.markerList, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
+    h('span', { class: 'sp' }), barEls.mixer, h('span', { class: 'sep' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
   let headW = loadHeadWidth();
@@ -1111,7 +1308,9 @@ export function mountTimeline(root) {
   snapEl = h('div', { class: 'snapline', style: { display: 'none' } });
   contentEl = h('div', { class: 'tl-content' }, rulerEl, lanesEl, rangeVeil, playheadEl, snapEl);
   scrollEl = h('div', { class: 'tl-scroll' }, contentEl);
-  root.append(bar, h('div', { class: 'tl-main' }, heads, scrollEl));
+  const mixHost = h('aside', { class: 'tl-mixer', hidden: true, 'aria-label': 'Mixer' });
+  root.append(bar, h('div', { class: 'tl-main' }, heads, scrollEl, mixHost));
+  mountMixer(mixHost, { onToggle: updateBar });
 
   bindPointer();
   bindDrop();

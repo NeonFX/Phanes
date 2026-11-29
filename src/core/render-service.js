@@ -626,7 +626,7 @@ class RenderService {
         job.step = 'Renderizando o quadro';
         saveJob();
         const started = Date.now();
-        const still = await frameExporter.renderStill(projectId, timeline, job.stillTime || 0, { format: 'png', width: job.width });
+        const still = await frameExporter.renderStill(projectId, timeline, job.stillTime || 0, { format: 'png', width: job.width, transparent: Boolean(fmt.alpha) });
         await fsp.writeFile(tempOutPath, still.buffer);
         job.encoder = 'png';
         job.renderedFrames = 1;
@@ -647,6 +647,7 @@ class RenderService {
           quality: fmt.transcode ? 'max' : job.quality,
           videoBitrate: fmt.transcode ? null : job.videoBitrate,
           encoder: job.requestedEncoder || 'auto',
+          alpha: Boolean(fmt.alpha),
           includeAudio: fmt.kind === 'gif' ? false : job.includeAudio !== false,
           audioNormalize: job.audioNormalize,
           clippingProtection: job.clippingProtection,
@@ -762,7 +763,7 @@ class RenderService {
       // o que o arquivo tem de fato: só áudio, só imagem, vídeo sem som (GIF) ou vídeo com som
       const hasVideo = fmt.kind !== 'audio';
       const hasAudio = fmt.kind === 'audio' || (fmt.kind === 'video' && job.includeAudio !== false);
-      const fallbackVideoCodec = { mp4: 'h264', hevc: 'hevc', prores: 'prores', gif: 'gif', png: 'png' }[job.format] || null;
+      const fallbackVideoCodec = { mp4: 'h264', hevc: 'hevc', prores: 'prores', alpha: 'prores', gif: 'gif', png: 'png', pngalpha: 'png' }[job.format] || null;
       const fallbackAudioCodec = { mp3: 'mp3', wav: 'pcm_s24le', prores: 'pcm_s24le' }[job.format] || 'aac';
       try {
         const probed = await mediaService.probeFile(outPath);

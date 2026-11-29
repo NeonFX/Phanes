@@ -142,6 +142,8 @@ Cenas prontas são o piso. O que faz a peça parecer de referência é a cena es
 - creative_world: quando um objeto atravessa várias cenas e ganha sentido (tema motion).
 - graphics: componentes nativos (títulos, lower-thirds, cartões, gráficos) e perfis de estilo.
 - presenter_fx: efeitos com o apresentador; effect=keyword põe a frase-chave sobre a gravação no tempo da fala, com o fundo escurecido (dim).
+- Títulos por partes: animation.in/out type words | letters | typewriter num clipe de texto (palavra a palavra, letra a letra, máquina de escrever); duration é o tempo até a última parte entrar.
+- timeline action=reverse toca um clipe ao contrário (de novo: volta ao normal). Imagens e vídeos livres: creative_assets search provider=pexels|openverse allowOnline=true, depois import stockId (autor e licença ficam registrados e entram nos créditos da publicação).
 
 ## Itere olhando
 creative_composition action=look (ou motion_scene look) devolve só os quadros pedidos numa folha rotulada, em segundos: times=[…], ou at+span+count para ver o movimento em volta de um instante. Ciclo: editar → look → corrigir enquadramento, escala, sobreposição e cor → look. Render final só com os quadros certos. Se o estilo ainda não foi aprovado, mostre três quadros-chave ao usuário antes de animar a peça inteira.
@@ -266,6 +268,8 @@ O som é metade do vídeo. produced e showcase não saem sem trilha e efeitos; c
 
 ## Fluxo
 creative_composition action=events (declare os beats; sem isso eles são medidos no render aprovado) → sound_design plan (veja as escolhas) → apply mode=<formato do brief> → audio action=balance preset=<formato> → sound_design audit = ready → render action=preview num trecho curto para ouvir.
+Ajuste fino, como o usuário faz no mixer e no envelope da timeline: updateTrack {trackId, volume} é o fader da faixa (ganho linear 0–2,5; 1 = 0 dB; muted vale na exportação); applyKeyframes {clipId, keyframes:{volume:[{t,v,e}]}, replaceProperty:true} desenha o envelope do clipe (valores absolutos que substituem audio.volume; clearKeyframes property=volume volta ao nível fixo). Solo é só do editor e nunca vai para a timeline.
+Efeito de voz (rádio, telefone, megafone, robô, eco, caverna, grave, agudo): setAudio {clipId, fx} (null tira); sai num derivado igual no preview e na exportação, junto com a limpeza de voz. Visualizador de áudio: graphics component=audio-visualizer (style bars|mirror|wave|circle; params.track escolhe a faixa), as barras seguem o espectro real da mixagem.
 
 ## Medidas de referência
 - Explicação longa: trilha contínua por seções, ~20–26 dB abaixo da voz; efeitos concentrados nos inserts; impactos nos cortes 2,3× acima do acaso; whoosh terminando no corte; ~−18 LUFS integrado.
@@ -291,7 +295,8 @@ audio action=balance nivela cada trecho de voz e põe trilha e efeitos sob ela. 
 ## Peças derivadas
 - Miniatura: thumbnail_studio frames (olhe a folha: expressão e olhar não são medidos) → propose com 2–3 candidatas escolhidas por você (tempo, texto de 2–5 palavras, layouts distintos). O usuário escolhe ao publicar; para pré-preencher, publishing thumbnailPath.
 - Cortes verticais: vertical_cuts propose → leia os ganchos (a pontuação não entende o assunto) → create com os trechos escolhidos. Cada corte é um projeto 9:16 com a câmera seguindo o rosto; revise o enquadramento antes de exportar. O fluxo multi-shorts (shorts-analyze → shorts-propose → shorts-create → shorts-export) faz vários de uma vez. Nada é publicado.
-- Outros editores: project action=interchange-export (OpenTimelineIO). O pacote completo e editável é project action=export.`
+- Outros editores: project action=interchange-export (OpenTimelineIO). O pacote completo e editável é project action=export.
+- Sobreposição para outro editor: render format=alpha (ProRes 4444 com fundo transparente) ou pngalpha (quadro sem fundo).`
   },
   {
     id: 'autonomia',

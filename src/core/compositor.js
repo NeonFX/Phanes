@@ -22,7 +22,9 @@
   const VISUAL_TRACK_TYPES = ['video', 'overlay', 'adjustment', 'text', 'caption'];
   const OVERLAP_TRANSITIONS = ['dissolve', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'whipleft', 'whipright', 'blurdissolve'];
   const TRANSITION_TYPES = ['none', 'dissolve', 'fade', ...OVERLAP_TRANSITIONS.slice(1), 'flash'];
-  const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down'];
+  // words/letters/typewriter animam o texto por partes (palavra, letra) dentro do bloco: só valem em texto
+  const TEXT_UNIT_ANIMS = ['words', 'letters', 'typewriter'];
+  const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down', ...TEXT_UNIT_ANIMS];
   const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'lighter'];
   const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather', 'depth', 'tiltX', 'tiltY'];
   const EFFECT_TYPES = [
@@ -488,6 +490,14 @@
     return out;
   }
 
+  /** O que toca no instante T (para o visualizador): chave do espectro, tempo na mídia e ganho de cada clipe. */
+  function audioSourcesAt(timeline, T, trackId) {
+    const pid = timeline.projectId || '';
+    return collectAudible(timeline, T)
+      .filter(a => a.gain > 0.0005 && (!trackId || a.clip.trackId === trackId))
+      .map(a => ({ key: `${pid}|${a.clip.mediaName}`, time: num(a.clip.inPoint) + sourceOffset(a.clip, a.localT), gain: a.gain }));
+  }
+
   function audioGain(clip, track, localT) {
     if (!track || track.muted || clip.muted || clip.audio?.muted) return 0;
     if (clip.freeze && !clip.audio?.playDuringFreeze) return 0;
@@ -654,8 +664,38 @@
     ctx.closePath();
   }
 
+  /**
+   * Animação por partes do texto (palavra a palavra, letra a letra, máquina de escrever). Devolve, para o
+   * instante lt, uma função unidade → progresso 0..1, ou null quando o bloco está inteiro na tela.
+   * As partes entram em sequência; na saída, saem da última para a primeira. O layout não muda: cada parte
+   * é desenhada onde estaria no texto completo, então nada pula de lugar.
+   */
+  function textUnitAnim(clip, lt) {
+    const an = clip.animation || {};
+    const d = num(clip.duration);
+    let spec = null, p = 1;
+    if (an.in && TEXT_UNIT_ANIMS.includes(an.in.type) && num(an.in.duration) > 0 && lt < an.in.duration) { spec = an.in; p = clamp(lt / an.in.duration); }
+    else if (an.out && TEXT_UNIT_ANIMS.includes(an.out.type) && num(an.out.duration) > 0 && d - lt < an.out.duration) { spec = an.out; p = clamp((d - lt) / an.out.duration); }
+    if (!spec) return null;
+    return { type: spec.type, p };
+  }
+  function unitProgress(type, p, i, n) {
+    if (type === 'typewriter') return p * n >= i + 1 - 1e-9 ? 1 : 0;
+    // cada parte anima numa janela que se sobrepõe às vizinhas (palavras: ~3 ao mesmo tempo; letras: ~7)
+    const w = type === 'words' ? clamp(2.6 / n, 0.12, 0.7) : clamp(7 / n, 0.06, 0.5);
+    const start = n > 1 ? (i / (n - 1)) * (1 - w) : 0;
+    return clamp((p - start) / w);
+  }
+  function unitsOf(text, type) {
+    if (type === 'words') return text.split(/(\s+)/).filter(Boolean).map(t => ({ t, space: /^\s+$/.test(t) }));
+    return Array.from(text).map(t => ({ t, space: /^\s$/.test(t) }));
+  }
+
   // Desenha o bloco de texto centrado na origem atual do contexto.
-  function drawTextBlock(ctx, clip, L) {
+  function drawTextBlock(ctx, clip, L, lt = Infinity) {
+    const unit = Number.isFinite(lt) ? textUnitAnim(clip, lt) : null;
+    const total = unit ? L.lines.reduce((n, l) => n + unitsOf(l.text, unit.type).filter(u => !u.space).length, 0) : 0;
+    let seen = 0;
     const style = clip.style || {};
     const left = -L.w / 2;
     const top = -L.h / 2;
@@ -688,7 +728,7 @@
       const cy = y + lineH / 2;
       ctx.textAlign = 'left';
       const sw = num(style.strokeWidth);
-      if (sw > 0) {
+      if (sw > 0 && !(unit && total >= 1)) {
         ctx.shadowColor = 'transparent';
         ctx.strokeStyle = style.strokeColor || '#000000';
         ctx.lineWidth = sw * 2;
@@ -704,7 +744,33 @@
         ctx.shadowOffsetY = shY * (L.shadowScale || 1);
       }
       ctx.fillStyle = line.secondary && style.secondaryColor ? style.secondaryColor : (style.color || '#ffffff');
-      ctx.fillText(line.text, x, cy);
+      if (!unit || total < 1) ctx.fillText(line.text, x, cy);
+      else {
+        // por partes: o contorno já desenhado acima é o da linha inteira; aqui ele é refeito por parte
+        const parts = unitsOf(line.text, unit.type);
+        const shadow = { c: ctx.shadowColor, b: ctx.shadowBlur, x: ctx.shadowOffsetX, y: ctx.shadowOffsetY };
+        let prefix = '';
+        for (const part of parts) {
+          const px = x + (prefix ? ctx.measureText(prefix).width : 0);
+          prefix += part.t;
+          if (part.space) continue;
+          const q = unitProgress(unit.type, unit.p, seen++, total);
+          if (q <= 0.001) continue;
+          const e = easeOut(q);
+          const dy = unit.type === 'typewriter' ? 0 : (1 - e) * line.size * (unit.type === 'words' ? 0.32 : 0.22);
+          ctx.save();
+          ctx.globalAlpha *= unit.type === 'typewriter' ? 1 : e;
+          if (sw > 0) {
+            ctx.shadowColor = 'transparent';
+            ctx.strokeStyle = style.strokeColor || '#000000';
+            ctx.lineWidth = sw * 2;
+            ctx.strokeText(part.t, px, cy + dy);
+          }
+          ctx.shadowColor = shadow.c; ctx.shadowBlur = shadow.b; ctx.shadowOffsetX = shadow.x; ctx.shadowOffsetY = shadow.y;
+          ctx.fillText(part.t, px, cy + dy);
+          ctx.restore();
+        }
+      }
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
       ctx.shadowOffsetX = 0;
@@ -1594,11 +1660,11 @@
       if (r && r.pending && env.onPending) env.onPending(clip.id);
     } else if (isGraphic) {
       tc.translate(-W / 2, -H / 2);
-      graphics().draw(tc, clip, lt, W, H);
+      graphics().draw(tc, clip, lt, W, H, clip.component === 'audio-visualizer' ? { audio: track => audioSourcesAt(timeline, num(clip.start) + lt, track) } : null);
     } else if (isText) {
       textLayout.shadowScale = S * sc;
       if (textLayout.kinetic) drawKinetic(tc, clip, textLayout, lt);
-      else drawTextBlock(tc, clip, textLayout);
+      else drawTextBlock(tc, clip, textLayout, lt);
     } else {
       const tr = clip.transform || {};
       const cl = clamp(num(tr.cropLeft), 0, 0.95);
@@ -1711,10 +1777,13 @@
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     ctx.filter = 'none';
-    ctx.fillStyle = env.letterboxColor || '#000000';
-    ctx.fillRect(0, 0, env.width, env.height);
-    ctx.fillStyle = timeline.settings.backgroundColor || '#000000';
-    ctx.fillRect(vp.ox, vp.oy, vp.W * vp.S, vp.H * vp.S);
+    if (env.transparent) ctx.clearRect(0, 0, env.width, env.height); // exportação com alfa: sem fundo nem tarja
+    else {
+      ctx.fillStyle = env.letterboxColor || '#000000';
+      ctx.fillRect(0, 0, env.width, env.height);
+      ctx.fillStyle = timeline.settings.backgroundColor || '#000000';
+      ctx.fillRect(vp.ox, vp.oy, vp.W * vp.S, vp.H * vp.S);
+    }
     ctx.save();
     ctx.beginPath();
     ctx.rect(vp.ox, vp.oy, vp.W * vp.S, vp.H * vp.S);
@@ -1834,10 +1903,10 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
+    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
-    productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
+    productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
     voiceChain, duckingSpec, masterLimiter
   };
 });

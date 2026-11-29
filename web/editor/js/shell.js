@@ -8,7 +8,7 @@ import {
 } from './store.js';
 import { icon } from './icons.js';
 import { currentTheme, cycleTheme, themeOf } from './theme.js';
-import { boardPage, scriptsPage } from './organizer.js';
+import { boardPage, scriptsPage, stageBadge, addProjectCard, boardProjectIds } from './organizer.js';
 import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
 import { openVerticalCutsDialog } from './vertical-cuts.js';
 import { brandPage, openSaveTemplateDialog, openNewEpisode, templateMenu } from './brand.js';
@@ -71,10 +71,14 @@ function projectsPage({ openEditor }) {
   let projects = [], templates = [], userTemplates = [], recovery = null, loaded = false, loadError = null, attention = null, needsAll = false;
   let query = '', filter = 'all', sort = lsGet('cs-home-sort', 'updatedAt');
   let busy = null, recoveryHidden = false, loadSeq = 0;
+  /** vídeos que já têm cartão no Quadro (null enquanto não carregou) */
+  let onBoard = null;
 
   const notices = h('div', { class: 'pg-notices' });
   const needsHost = h('section', { class: 'needs', hidden: true, 'aria-label': 'Precisa de você' });
   const startHost = h('div', { class: 'start-row' });
+  const resumeHost = h('div', { class: 'resume-host' });
+  const startBand = h('div', { class: 'start-band' }, resumeHost, startHost);
   const pillsHost = h('div', { class: 'pg-filter' }), listHead = h('div', { class: 'pg-list-head', hidden: true }, pillsHost);
   const gridHost = h('div', {});
   const busyEl = h('div', { class: 'pg-busy', hidden: true, role: 'status' });
@@ -215,6 +219,20 @@ function projectsPage({ openEditor }) {
   };
   const act = async (fn, okMsg) => { try { await fn(); if (okMsg) toast(okMsg); load(); } catch (err) { fail(err); } };
   const togglePin = p => act(() => api(`/projects/${encodeURIComponent(p.id)}/pin`, { method: 'POST', json: { pinned: !p.pinned } }));
+  // pastas da página de projetos: uma por projeto, sem aninhar; mudar de pasta não conta como edição
+  const setFolder = (p, folder) => act(() => api(`/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', json: { folder: folder || '', _preserveUpdatedAt: true } }));
+  const folderNames = () => [...new Set(projects.map(x => x.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR', { numeric: true }));
+  const newFolder = p => openTextInputModal({ title: 'Nova pasta', label: 'Nome da pasta', placeholder: 'Ex.: Clientes', confirmLabel: 'Mover', onSubmit: async name => {
+    if (name?.trim()) { await setFolder(p, name.trim()); filter = `folder:${name.trim().slice(0, 48)}`; }
+  } });
+  const renameFolder = from => openTextInputModal({ title: 'Renomear pasta', label: 'Nome', value: from, confirmLabel: 'Renomear', onSubmit: async to => {
+    to = String(to || '').trim();
+    if (!to || to === from) return;
+    await Promise.all(projects.filter(x => x.folder === from).map(x => api(`/projects/${encodeURIComponent(x.id)}`, { method: 'PATCH', json: { folder: to, _preserveUpdatedAt: true } })));
+    if (filter === `folder:${from}`) filter = `folder:${to.slice(0, 48)}`;
+    load();
+  } });
+  const undoFolder = name => act(() => Promise.all(projects.filter(x => x.folder === name).map(x => api(`/projects/${encodeURIComponent(x.id)}`, { method: 'PATCH', json: { folder: '', _preserveUpdatedAt: true } }))));
   const rename = p => openTextInputModal({ title: 'Renomear projeto', label: 'Nome', value: p.title, confirmLabel: 'Renomear', onSubmit: async next => {
     if (next !== p.title) { await api(`/projects/${encodeURIComponent(p.id)}`, { method: 'PATCH', json: { title: next } }); load(); }
   } });
@@ -229,6 +247,9 @@ function projectsPage({ openEditor }) {
   const menuFor = p => [
     { label: 'Abrir', icon: 'play', action: () => openEditor(p.id) },
     { label: p.pinned ? 'Desafixar' : 'Fixar no topo', icon: 'star', action: () => togglePin(p) },
+    ...folderNames().filter(f => f !== p.folder).slice(0, 6).map(f => ({ label: `Mover para “${f}”`, icon: 'folder', action: () => setFolder(p, f) })),
+    { label: 'Nova pasta…', icon: 'folder', action: () => newFolder(p) },
+    p.folder ? { label: 'Tirar da pasta', icon: 'folder', action: () => setFolder(p, '') } : null,
     '-',
     { label: 'Renomear…', icon: 'edit', kbd: 'F2', action: () => rename(p) },
     { label: 'Duplicar…', icon: 'copy', action: () => duplicate(p) },
@@ -236,6 +257,9 @@ function projectsPage({ openEditor }) {
     { label: 'Histórico…', icon: 'reset', action: () => openProjectHistoryModal(p.id, p.title, { onRestored: load }) },
     { label: 'Exportar pacote…', icon: 'download', action: () => openExportPackageModal(p) },
     { label: 'Publicar…', icon: 'send', action: () => openPublishDialog({ projectId: p.id }) },
+    onBoard?.has(p.id)
+      ? { label: 'Ver no Quadro', icon: 'board', action: () => { location.hash = '#/board'; } }
+      : { label: 'Pôr no Quadro', icon: 'board', disabled: !onBoard, action: () => putOnBoard(p) },
     isWide(p) && p.duration >= 30 ? { label: 'Cortes verticais…', icon: 'vertical', action: () => openVerticalCutsDialog({ projectId: p.id }) } : null,
     p.mediaCount ? { label: 'Reconectar mídias…', icon: 'refresh', action: () => openRelinkModal(p.id, p.title, { onRelinked: load }) } : null,
     { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ projectId: p.id, reveal: false }).catch(fail) },
@@ -263,6 +287,7 @@ function projectsPage({ openEditor }) {
     const chips = statusChips(p);
     return h('article', {
       class: `pcard${p.pinned ? ' pinned' : ''}${issues.length ? ' issue' : ''}`, tabindex: 0, role: 'link', 'aria-label': `Abrir ${p.title}`, dataset: { project: p.id },
+      draggable: 'true', ondragstart: e => { e.dataTransfer.setData('application/x-phanes-project', p.id); e.dataTransfer.effectAllowed = 'move'; },
       title: `${p.clipCount || 0} clipe${p.clipCount === 1 ? '' : 's'} · ${p.mediaCount || 0} mídia${p.mediaCount === 1 ? '' : 's'} · ${fmtBytes(p.sizeBytes || 0)}`,
       onclick: () => openEditor(p.id),
       oncontextmenu: e => { e.preventDefault(); openMenuAt(e.clientX, e.clientY); },
@@ -276,14 +301,49 @@ function projectsPage({ openEditor }) {
     }, poster, h('div', { class: 'pcard-meta' }, h('b', {}, p.title), h('span', {}, meta), chips, issues));
   }
 
-  /** Estado do projeto em chips: o que o agente mudou desde que você abriu, o que já saiu. */
+  async function putOnBoard(p) {
+    try {
+      const col = await addProjectCard(p);
+      onBoard?.add(p.id);
+      toast(`“${p.title}” entrou no Quadro, em ${col.name}`);
+    } catch (err) { fail(err); }
+  }
+
+  /** "Continuar": o vídeo em que você mexeu por último, com a etapa e o passo seguinte, em destaque no topo. */
+  function renderResume() {
+    const last = [...projects].filter(p => !p.example && (p.clipCount > 0 || p.mediaCount > 0))
+      .sort((a, b) => String(b.lastOpenedAt || b.updatedAt || '').localeCompare(String(a.lastOpenedAt || a.updatedAt || '')))[0];
+    startBand.classList.toggle('has-resume', Boolean(last));
+    if (!last) return put(resumeHost);
+    const thumb = resolveApiMediaUrl(last.thumbnailUrl);
+    const st = last.stage;
+    // passo seguinte óbvio: exportado ainda não publicado → publicar
+    const nextStep = st?.id === 'exported' ? ['Publicar', 'send', () => openPublishDialog({ projectId: last.id })] : null;
+    put(resumeHost, h('article', { class: 'resume', tabindex: 0, role: 'link', 'aria-label': `Continuar ${last.title}`,
+      onclick: () => openEditor(last.id), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); openEditor(last.id); } },
+      oncontextmenu: e => { e.preventDefault(); openMenu(e.clientX, e.clientY, menuFor(last)); } },
+      h('div', { class: `resume-poster${last.format && last.format !== '16:9' ? ' fit' : ''}` },
+        thumb ? h('img', { src: thumb, alt: '', draggable: false }) : h('span', { class: 'pcard-blank' }, aspectShape(last.format, 40)),
+        last.duration > 0 ? h('span', { class: 'pcard-dur mono' }, fmtDur(last.duration)) : null),
+      h('div', { class: 'resume-text' },
+        h('span', { class: 'resume-eyebrow' }, 'Continuar'),
+        h('b', {}, last.title),
+        h('div', { class: 'resume-meta' }, stageBadge(st), h('span', {}, ago(last.lastOpenedAt || last.updatedAt))),
+        h('div', { class: 'resume-actions' },
+          btn('Abrir', e => { e.stopPropagation(); openEditor(last.id); }, { cls: 'primary sm', ic: 'play' }),
+          nextStep ? btn(nextStep[0], e => { e.stopPropagation(); nextStep[2](); }, { cls: 'sm', ic: nextStep[1] }) : null,
+          onBoard && !onBoard.has(last.id) ? btn('Pôr no Quadro', async e => { e.stopPropagation(); await putOnBoard(last); renderResume(); }, { cls: 'ghost sm', ic: 'board' }) : null))));
+  }
+
+  /** Estado do projeto em chips: a etapa do vídeo, o que o agente mudou desde que você abriu, o que já saiu. */
   function statusChips(p) {
     const st = attention?.projects?.[p.id] || {};
     const out = [];
+    if (p.stage && p.stage.id !== 'idea' && !(p.stage.id === 'exported' && st.exported)) out.push(stageBadge(p.stage, { cls: 'pcard-stage' }));
     if (p.templateWaiting) out.push(h('button', { type: 'button', class: 'pchip warn', title: 'Solte a gravação no editor: ela entra no espaço do modelo', onclick: e => { e.stopPropagation(); openEditor(p.id); } }, 'Falta a gravação'));
     if (st.agent) out.push(h('button', { type: 'button', class: 'pchip accent', title: st.agent.summary || 'Ver o que mudou', onclick: e => { e.stopPropagation(); openAt(p.id, 'review'); } }, `${st.agent.name} editou`));
     if (st.exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
-    return out.length ? h('div', { class: 'pcard-chips' }, out.slice(0, 2)) : null;
+    return out.length ? h('div', { class: 'pcard-chips' }, out.slice(0, 3)) : null;
   }
 
   const NEED_ICON = { agent: 'sparkle', export: 'download', 'export-failed': 'alert', 'publish-approve': 'send', 'publish-failed': 'alert' };
@@ -342,7 +402,12 @@ function projectsPage({ openEditor }) {
   }
 
   function renderStart() {
-    put(startHost, 
+    // o que mais se faz vem primeiro: soltar a gravação e gravar; depois os formatos em branco, os modelos e os shorts
+    put(startHost,
+      h('button', { type: 'button', class: 'start-card drop', title: 'Vídeos, áudios, imagens ou um pacote .zip', onclick: () => fileIn.click() },
+        h('span', { class: 'start-stage' }, dIcon('upload', 20)), h('b', {}, 'Solte arquivos'), h('span', {}, 'ou clique para escolher')),
+      h('button', { type: 'button', class: 'start-card rec', title: 'Grave a tela, a câmera ou a narração num projeto novo', onclick: recordNew },
+        h('span', { class: 'start-stage' }, h('span', { class: 'start-rec-dot', 'aria-hidden': 'true' })), h('b', {}, 'Gravar'), h('span', {}, 'tela, câmera ou voz')),
       ...templates.map(t => h('button', { type: 'button', class: 'start-card', title: t.description || null, onclick: () => quickCreate(t) },
         h('span', { class: 'start-stage' }, aspectShape(t.format, 30), t.id?.startsWith('blank') ? null : h('span', { class: 'start-tag' }, 'Modelo')),
         h('b', {}, t.name.replace(/^Em branco · /, '')), h('span', {}, t.format))),
@@ -351,12 +416,8 @@ function projectsPage({ openEditor }) {
         oncontextmenu: e => { e.preventDefault(); openMenu(e.clientX, e.clientY, templateMenu(t, load)); } },
         h('span', { class: 'start-stage' }, aspectShape(t.format, 30), h('span', { class: 'start-tag' }, 'Seu modelo')),
         h('b', {}, t.name), h('span', {}, [t.has?.intro && 'vinheta', t.has?.outro && 'encerramento', t.has?.music && 'trilha'].filter(Boolean).join(' · ') || t.format))),
-      h('button', { type: 'button', class: 'start-card rec', title: 'Grave a tela, a câmera ou a narração num projeto novo', onclick: recordNew },
-        h('span', { class: 'start-stage' }, h('span', { class: 'start-rec-dot', 'aria-hidden': 'true' })), h('b', {}, 'Gravar'), h('span', {}, 'tela, câmera ou voz')),
       h('button', { type: 'button', class: 'start-card', title: 'Escolha um vídeo longo: o Phanes acha os trechos que fecham sozinhos e cria shorts 9:16 com legenda', onclick: () => shortsIn.click() },
-        h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes verticais')),
-      h('button', { type: 'button', class: 'start-card drop', title: 'Vídeos, áudios, imagens ou um pacote .zip', onclick: () => fileIn.click() },
-        h('span', { class: 'start-stage' }, dIcon('upload', 20)), h('b', {}, 'Solte arquivos'), h('span', {}, 'ou clique para escolher')));
+        h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes verticais')));
   }
 
   function renderList() {
@@ -366,6 +427,12 @@ function projectsPage({ openEditor }) {
     const pinned = projects.filter(p => p.pinned);
     const tabs = [{ id: 'all', label: 'Todos', count: projects.length }];
     if (pinned.length) tabs.push({ id: 'pinned', label: 'Fixados', count: pinned.length });
+    // pastas: filtro, alvo de soltar projetos e menu (renomear, desfazer)
+    const isProjectDrag = e => [...(e.dataTransfer?.types || [])].includes('application/x-phanes-project');
+    const dropInto = folder => e => { const p = projects.find(x => x.id === e.dataTransfer.getData('application/x-phanes-project')); if (p && (p.folder || '') !== folder) setFolder(p, folder); };
+    tabs[0].accepts = isProjectDrag; tabs[0].onDrop = dropInto(''); tabs[0].title = 'Todos · solte um projeto aqui para tirar da pasta';
+    for (const f of folderNames()) tabs.push({ id: `folder:${f}`, label: f, icon: 'folder', count: projects.filter(x => x.folder === f).length, title: `${f} · solte projetos aqui · botão direito para renomear`,
+      accepts: isProjectDrag, onDrop: dropInto(f), menu: () => [{ label: 'Renomear…', icon: 'edit', action: () => renameFolder(f) }, { label: 'Desfazer pasta', icon: 'folder', action: () => undoFolder(f) }] });
     if (withIssue.length) tabs.push({ id: 'issues', label: 'Com pendências', count: withIssue.length });
     if (deleted.length) tabs.push({ id: 'deleted', label: 'Excluídos', count: deleted.length });
     if (!tabs.some(t => t.id === filter)) filter = 'all';
@@ -377,7 +444,8 @@ function projectsPage({ openEditor }) {
     if (filter === 'deleted') return put(gridHost, h('div', { class: 'pcard-grid' }, deleted.map(deletedCard)));
 
     let list = projects.filter(p => (filter !== 'pinned' || p.pinned) && (filter !== 'issues' || withIssue.includes(p)) &&
-      (!query || `${p.title || ''} ${p.format || ''} ${(p.tags || []).join(' ')}`.toLowerCase().includes(query)));
+      (!filter.startsWith('folder:') || p.folder === filter.slice(7)) &&
+      (!query || `${p.title || ''} ${p.format || ''} ${p.folder || ''} ${(p.tags || []).join(' ')}`.toLowerCase().includes(query)));
     const cmp = {
       title: (a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'pt-BR'),
       sizeBytes: (a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0),
@@ -408,7 +476,8 @@ function projectsPage({ openEditor }) {
       if (seq !== loadSeq) return;
       loadError = `Não foi possível carregar os projetos: ${cleanUiErrorMessage(err)}`;
     }
-    renderNotices(); renderNeeds(); renderStart(); renderList();
+    renderNotices(); renderNeeds(); renderResume(); renderStart(); renderList();
+    boardProjectIds().then(ids => { if (seq === loadSeq) { onBoard = ids; renderResume(); } }).catch(() => {});
   }
 
   const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar projeto', oninput: e => { query = e.target.value.trim().toLowerCase(); renderList(); } });
@@ -418,7 +487,7 @@ function projectsPage({ openEditor }) {
       h('div', { class: 'pg-tools' }, search, sortBtn,
         btn('Importar', () => openImportPackageModal({ onImported: load, openEditor }), { cls: 'ghost', dic: 'package', title: 'Importar um pacote de projeto (.zip)' }),
         btn('Novo projeto', openNewProject, { cls: 'primary', ic: 'plus' }))),
-    notices, needsHost, startHost,
+    notices, needsHost, startBand,
     listHead,
     gridHost, busyEl, dropVeil, fileIn, shortsIn);
 

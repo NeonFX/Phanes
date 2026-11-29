@@ -31,6 +31,11 @@ declare module 'legacy:store' {
     path?: string;
     contentChangedAt?: string | null;
     duplicateOf?: string | null;
+    /** pasta da biblioteca (uma só, sem aninhar) e favorito */
+    folder?: string;
+    starred?: boolean;
+    /** importada do banco de mídia: autor, licença e origem */
+    stock?: { id: string; provider: string; title?: string; creator?: string; creatorUrl?: string; license?: string; licenseLabel?: string; licenseUrl?: string; sourceUrl?: string; attribution?: string; credit?: boolean } | null;
   }
 
   export type Keyframe = { t: number; v: number; e?: string };
@@ -146,6 +151,7 @@ declare module 'legacy:store' {
   export function thumbUrl(name: string): string;
   export function fmtDur(sec: number): string;
   export function desktopIcon(name: string, size?: number): string;
+  export function desktopOpenExternal(url: string): Promise<void>;
   export function desktopOpenPath(opts: { projectId?: string | null; mediaName?: string; targetPath?: string; reveal?: boolean }): Promise<unknown>;
   export function desktopPickPath(opts: { mode: 'file' | 'folder'; title?: string }): Promise<string | null>;
   export function openDesktopSettings(tab?: string): unknown;
@@ -239,6 +245,8 @@ declare module 'legacy:motion-studio' {
 declare module 'legacy:clean-audio' {
   export interface CleanState { status: 'off' | 'unknown' | 'missing' | 'queued' | 'rendering' | 'ready' | 'failed' | string; key?: string; progress?: number | null; error?: string; url?: string }
   export function cleanupActive(spec: unknown): boolean;
+  export const VOICE_FX: Array<[string, string]>;
+  export function derivedSpec(audio: unknown): unknown;
   export function cleanState(mediaName: string, spec: unknown): CleanState;
   export function cleanSource(clip: import('legacy:store').Clip): string | null;
   export function retryClean(mediaName: string, spec: unknown): CleanState;

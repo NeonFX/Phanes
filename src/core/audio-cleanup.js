@@ -32,6 +32,35 @@ const fin = (v, d) => (Number.isFinite(+v) ? +v : d);
 const dbLin = db => Math.pow(10, db / 20);
 
 /** Normaliza o que vem do inspetor ou do agente; chaves desconhecidas são descartadas. */
+/**
+ * Efeitos de voz (clip.audio.fx): presets como os dos editores de celular. Viajam no mesmo arquivo derivado
+ * da limpeza (depois dela), então o preview e a exportação ouvem o mesmo sinal. A mudança de tom usa
+ * asetrate + atempo (sem rubberband): o tom muda e a duração fica igual.
+ */
+const VOICE_FX = {
+  radio: { label: 'Rádio', filters: ['highpass=f=450', 'lowpass=f=2900', 'acrusher=bits=11:mode=log:aa=1:mix=0.6', 'acompressor=threshold=0.12:ratio=5:attack=5:release=80:makeup=2.5'] },
+  telefone: { label: 'Telefone', filters: ['highpass=f=320', 'lowpass=f=3300', 'acompressor=threshold=0.1:ratio=6:attack=4:release=60:makeup=3', 'volume=-1dB'] },
+  megafone: { label: 'Megafone', filters: ['highpass=f=600', 'lowpass=f=3600', 'volume=9dB', 'asoftclip=type=tanh', 'volume=-6dB'] },
+  robo: { label: 'Robô', filters: ["afftfilt=real='hypot(re,im)':imag='0':win_size=1024:overlap=0.75", 'volume=-3dB'] },
+  eco: { label: 'Eco', filters: ['aecho=0.9:0.8:220|440:0.32|0.16'] },
+  caverna: { label: 'Caverna', filters: ['aecho=0.85:0.85:47|97|163|251:0.42|0.33|0.25|0.18', 'volume=-2dB'] },
+  grave: { label: 'Grave', filters: ['asetrate=40320', 'aresample=48000', 'atempo=1.190476'] },
+  agudo: { label: 'Agudo', filters: ['asetrate=60000', 'aresample=48000', 'atempo=0.8'] }
+};
+const fxFilters = spec => (spec && VOICE_FX[spec.fx] ? VOICE_FX[spec.fx].filters : []);
+
+/**
+ * Especificação do arquivo derivado de um clipe: a limpeza (se houver) mais o efeito de voz. Sem efeito, é a
+ * própria limpeza, e a chave do cache não muda para quem já tinha arquivos limpos.
+ */
+function specFor(audio) {
+  if (!audio) return null;
+  const c = audio.cleanup && audio.cleanup.enabled !== false ? audio.cleanup : null;
+  const fx = VOICE_FX[audio.fx] ? audio.fx : null;
+  if (!fx) return c;
+  return { ...(c || { enabled: true, denoise: 0, noiseFloorDb: -50, hum: 0, declick: false, declip: false, gate: 0 }), fx };
+}
+
 function normalize(v) {
   if (!v || typeof v !== 'object') return null;
   if (v.enabled === false) return { enabled: false };
@@ -51,16 +80,18 @@ function normalize(v) {
     out.measured = Object.fromEntries(['noiseFloorDb', 'speechDb', 'snrDb', 'humExcessDb'].filter(k => Number.isFinite(+m[k])).map(k => [k, r1(+m[k])]));
   }
   if (v.analyzedAt) out.analyzedAt = String(v.analyzedAt).slice(0, 40);
+  if (VOICE_FX[v.fx]) out.fx = v.fx;
   return out;
 }
 
-const active = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01));
+const active = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01 || VOICE_FX[spec.fx]));
 
 /** Filtros FFmpeg da limpeza, na ordem documentada no topo (cadeia linear, sem a amostra do ruído). */
 function filters(raw) {
   const spec = normalize(raw);
   if (!active(spec)) return [];
   const f = [];
+  if (spec.enabled === false) return f;
   if (spec.declip) f.push('adeclip=w=55:o=75');
   if (spec.declick) f.push('adeclick=w=55:o=75');
   if (spec.hum) for (const k of [1, 2, 3]) f.push(`bandreject=f=${spec.hum * k}:width_type=q:w=${k === 1 ? 18 : 24}`);
@@ -77,6 +108,9 @@ function filters(raw) {
 function graph(raw, { pre = [], latency = null, duration = null } = {}) {
   const spec = normalize(raw);
   const chain = filters(spec);
+  // o efeito de voz vem depois da limpeza e fica fora da compensação de atraso (eco e mudança de tom não têm
+  // um atraso medível por correlação; o robô atrasa ~10 ms, abaixo do perceptível)
+  const fx = fxFilters(spec);
   // tudo a 48 kHz (a taxa da exportação): a latência medida dos filtros é em amostras a 48 kHz
   const lead = ['aresample=48000', ...pre].join(',') + ',';
   // alguns filtros atrasam o sinal (o afftdn, 25 ms nesta versão do FFmpeg). O atraso medido sai do começo e
@@ -86,7 +120,7 @@ function graph(raw, { pre = [], latency = null, duration = null } = {}) {
   const p = spec?.profile;
   if (!p || !(spec.denoise > 0.01)) {
     const drop = chain.reduce((s, f) => s + lat(f), 0);
-    return `[0:a:0]${lead}${chain.join(',') || 'anull'}${tail(drop)}[out]`;
+    return `[0:a:0]${lead}${[...chain, ...fx].join(',') || 'anull'}${tail(drop)}[out]`;
   }
   const len = r2(p.end - p.start);
   const before = chain.filter(f => !f.startsWith('afftdn') && !f.startsWith('agate'));
@@ -96,7 +130,7 @@ function graph(raw, { pre = [], latency = null, duration = null } = {}) {
   return [
     `[0:a:0]${lead}${before.length ? `${before.join(',')},` : ''}asplit=2[src][smp]`,
     `[smp]atrim=start=${p.start}:end=${p.end},asetpts=PTS-STARTPTS[noise]`,
-    `[noise][src]concat=n=2:v=0:a=1,asendcmd=c='0.0 afftdn sn start',asendcmd=c='${Math.max(0.1, len - 0.02).toFixed(2)} afftdn sn stop',${dn}${after.length ? `,${after.join(',')}` : ''}${tail(drop)}[out]`
+    `[noise][src]concat=n=2:v=0:a=1,asendcmd=c='0.0 afftdn sn start',asendcmd=c='${Math.max(0.1, len - 0.02).toFixed(2)} afftdn sn stop',${dn}${after.length ? `,${after.join(',')}` : ''}${fx.length ? `,${fx.join(',')}` : ''}${tail(drop)}[out]`
   ].join(';');
 }
 const filterName = f => String(f).split('=')[0];
@@ -337,7 +371,7 @@ async function prune(projectId, mediaName) {
   let timeline;
   try { timeline = require('./timeline-engine').timelineEngine.getTimeline(projectId); } catch { return; }
   const keep = new Set();
-  for (const c of timeline.clips || []) if (c.mediaName === mediaName && active(normalize(c.audio?.cleanup))) { try { keep.add(keyFor(projectId, mediaName, c.audio.cleanup)); } catch {} }
+  for (const c of timeline.clips || []) { const sp = specFor(c.audio); if (c.mediaName === mediaName && active(normalize(sp))) { try { keep.add(keyFor(projectId, mediaName, sp)); } catch {} } }
   const prefix = `${path.basename(mediaName).replace(/[^\w.-]+/g, '_')}.`;
   for (const name of await fsp.readdir(cacheDir(projectId)).catch(() => [])) {
     if (!name.startsWith(prefix) || !name.endsWith('.flac')) continue;
@@ -355,15 +389,15 @@ async function prune(projectId, mediaName) {
  */
 async function prepareTimeline(projectId, timeline, { signal = null, onProgress = null } = {}) {
   const files = new Map(), failed = [];
-  const need = (timeline.clips || []).filter(c => c.mediaName && active(normalize(c.audio?.cleanup)));
+  const need = (timeline.clips || []).filter(c => c.mediaName && active(normalize(specFor(c.audio))));
   let done = 0;
   for (const c of need) {
     if (signal?.aborted) throw new Error('Exportação cancelada');
-    const r = await ensure(projectId, c.mediaName, c.audio.cleanup, { wait: true, signal });
+    const r = await ensure(projectId, c.mediaName, specFor(c.audio), { wait: true, signal });
     if (r.status === 'ready') files.set(c.id, r.file); else failed.push({ clipId: c.id, mediaName: c.mediaName, error: r.error || r.status });
     onProgress?.(++done / need.length);
   }
   return { files, failed };
 }
 
-module.exports = { normalize, filters, graph, active, analyze, status, ensure, prepareTimeline, keyFor, fileFor, measureLatencies, audioTiming, VERSION };
+module.exports = { VOICE_FX, specFor, fxFilters, normalize, filters, graph, active, analyze, status, ensure, prepareTimeline, keyFor, fileFor, measureLatencies, audioTiming, VERSION };

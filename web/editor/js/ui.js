@@ -138,7 +138,17 @@ document.addEventListener('scroll', () => closePop(), true);
  * o resto abre no menu "Mais", com a quantidade de cada um. items: [{ id, label, count }].
  */
 export function pillBar(items, current, onPick) {
-  const pills = items.map(it => h('button', { type: 'button', class: `pn-pill${current === it.id ? ' on' : ''}`, 'aria-pressed': String(current === it.id), title: it.count != null ? `${it.label} · ${it.count}` : null, onclick: () => onPick(it.id) }, it.label));
+  const pills = items.map(it => {
+    const b = h('button', { type: 'button', class: `pn-pill${current === it.id ? ' on' : ''}`, 'aria-pressed': String(current === it.id), title: it.title || (it.count != null ? `${it.label} · ${it.count}` : null), onclick: () => onPick(it.id),
+      oncontextmenu: it.menu ? e => { e.preventDefault(); openMenu(e.clientX, e.clientY, it.menu()); } : null }, it.icon ? iconEl(it.icon, 11) : null, it.label);
+    // pílula que recebe algo arrastado (ex.: projeto solto numa pasta)
+    if (it.onDrop) {
+      b.addEventListener('dragover', e => { if (it.accepts?.(e)) { e.preventDefault(); b.classList.add('drop'); } });
+      b.addEventListener('dragleave', () => b.classList.remove('drop'));
+      b.addEventListener('drop', e => { b.classList.remove('drop'); if (it.accepts?.(e)) { e.preventDefault(); it.onDrop(e); } });
+    }
+    return b;
+  });
   const more = h('button', { type: 'button', class: 'pn-pill', 'aria-haspopup': 'menu', title: 'Outras categorias', hidden: true, onclick: e => {
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(r.left, r.bottom + 4, items.filter((it, i) => pills[i].hidden).map(it => ({ label: it.label, kbd: it.count != null ? String(it.count) : null, action: () => onPick(it.id) })));
