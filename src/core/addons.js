@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Recursos opcionais: modelos locais grandes que só alguns usam (separar voz e música, remover o fundo
- * de qualquer objeto). Não vêm no instalador; a pessoa instala e remove com um
+ * Recursos opcionais: modelos locais que só alguns usam (separar voz e música, remover o fundo
+ * de qualquer objeto, achar rostos para desfocar). Não vêm no instalador; a pessoa instala e remove com um
  * clique (Motores ou direto no recurso), sempre com confirmação explícita.
  *
  * - Cada recurso vive em <appData>/addons/<id>/ com um addon.json (versão, arquivos, data).
@@ -27,6 +27,12 @@ const CATALOG = [
     about: 'Recorta produtos, animais e objetos. Pessoas já funcionam sem isto.',
     license: 'Apache-2.0 (ISNet / DIS)',
     files: [{ name: 'isnet-general-use.onnx', url: 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx', bytes: 178648008, sha256: '60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a' }]
+  },
+  {
+    id: 'faces', version: 1, label: 'Desfocar rostos', icon: 'eyeoff',
+    about: 'Acha rostos, até pequenos no fundo, para desfocar.',
+    license: 'MIT (YuNet, OpenCV Zoo)',
+    files: [{ name: 'face_detection_yunet_2023mar.onnx', url: 'https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx', bytes: 232589, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' }]
   }
 ].map(a => ({ ...a, bytes: a.files.reduce((s, f) => s + f.bytes, 0) }));
 const BY_ID = new Map(CATALOG.map(a => [a.id, a]));

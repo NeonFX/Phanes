@@ -64,6 +64,17 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       const clip = timelineEngine.getTimeline(args.projectId).clips.find(c => c.id === args.clipId);
       return { ...r, clip: clip ? { id: clip.id, mediaName: clip.mediaName, inPoint: clip.inPoint, duration: clip.duration, reversedFrom: clip.reversedFrom || null } : null };
     }
+    case 'timeline_compound': {
+      const cs = require('../../core/compound-service');
+      const mode = args.mode || (Array.isArray(args.clipIds) && args.clipIds.length ? 'create' : args.clipId ? 'break' : 'list');
+      if (mode === 'list') return { compounds: cs.describeCompounds(timelineEngine.getTimeline(args.projectId)) };
+      if (mode === 'break') { const r = cs.breakCompound(args.projectId, { clipId: args.clipId, expectedRevision: args.expectedRevision }, { client: clientName }); return { summary: r.summary, revision: r.timeline?.revision }; }
+      if (mode === 'create') {
+        const r = await cs.createCompound(args.projectId, { clipIds: args.clipIds, name: args.name, expectedRevision: args.expectedRevision }, { client: clientName });
+        return { clipId: r.clipId, compoundId: r.compoundId, clips: r.clips, start: r.start, duration: r.duration, summary: r.summary, revision: r.timeline?.revision };
+      }
+      throw Object.assign(new Error('mode deve ser create, break ou list'), { code: 'INVALID_ARGUMENT' });
+    }
     case 'timeline_fit_music':
       return require('../../core/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });
     case 'audio_stems': {

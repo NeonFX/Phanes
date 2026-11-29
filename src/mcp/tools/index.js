@@ -569,7 +569,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       const addons = require('../../core/addons');
       const id = args.addon;
       if (args.action === 'status' || !args.action) return id ? addons.addonStatus(id) : addons.addonStatus();
-      if (!id) throw Object.assign(new Error('Informe addon (stems | cutout).'), { code: 'INVALID_ARGUMENT' });
+      if (!id) throw Object.assign(new Error('Informe addon (stems | cutout | faces).'), { code: 'INVALID_ARGUMENT' });
       if (args.action === 'install') return addons.installAddon(id, { confirm: args.confirm === true });
       if (args.action === 'cancel') return addons.cancelAddon(id);
       if (args.action === 'remove') return addons.removeAddon(id, { confirm: args.confirm === true });

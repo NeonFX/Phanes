@@ -471,12 +471,12 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'studio_addons',
-    description: 'Recursos opcionais locais: stems (separar voz e música, 67 MB), cutout (remover fundo de objetos, 179 MB). status lista estado, tamanho e origem; install e remove só com confirm=true e com pedido explícito do usuário (download grande); cancel interrompe. Um por vez.',
+    description: 'Recursos opcionais locais: stems (separar voz e música, 67 MB), cutout (remover fundo de objetos, 179 MB), faces (achar rostos para desfocar, 0,2 MB). status lista estado, tamanho e origem; install e remove só com confirm=true e com pedido explícito do usuário (download grande); cancel interrompe. Um por vez.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['status', 'install', 'cancel', 'remove'] },
-        addon: { type: 'string', enum: ['stems', 'cutout'] },
+        addon: { type: 'string', enum: ['stems', 'cutout', 'faces'] },
         confirm: { type: 'boolean', description: 'true só quando o usuário pediu o download ou a remoção.' }
       },
       required: ['action']

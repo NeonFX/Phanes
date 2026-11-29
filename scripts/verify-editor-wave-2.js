@@ -111,8 +111,8 @@ async function videoProject(title, seconds = 12) {
 
   await check('recursos opcionais: confirmação, arquivo adulterado descartado, instalar e remover', async () => {
     const all = addons.addonStatus();
-    assert.deepEqual(all.addons.map(a => a.id).sort(), ['cutout', 'stems']);
-    assert.ok(all.addons.every(a => a.state === 'absent' && a.bytes > 1e6 && a.license && a.sources.length));
+    assert.deepEqual(all.addons.map(a => a.id).sort(), ['cutout', 'faces', 'stems']);
+    assert.ok(all.addons.every(a => a.state === 'absent' && a.bytes > 1e5 && a.license && a.sources.length));
     assert.equal(addons.installAddon('stems', {}).code, 'CONFIRMATION_REQUIRED');
     assert.throws(() => addons.addonPath('stems', 'Kim_Vocal_2.onnx'), e => e.code === 'ADDON_MISSING' && e.status === 412);
     // fonte com o arquivo errado: a instalação falha e não deixa nada pela metade

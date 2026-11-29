@@ -28,6 +28,7 @@ const ACTIONS = {
   selectAll: ['Selecionar tudo', 'Ctrl+A', A.selectAll],
   group: ['Agrupar', 'Ctrl+G', A.groupSelected],
   ungroup: ['Desagrupar', 'Ctrl+Shift+G', A.ungroupSelected],
+  compound: ['Criar clipe composto (ou desfazer, com um composto selecionado)', 'Ctrl+Alt+G', A.toggleCompound],
   copyProps: ['Copiar propriedades', 'Ctrl+Alt+C', A.copyProps],
   pasteProps: ['Colar propriedades', 'Ctrl+Alt+V', A.pasteProps],
   trimStart: ['Aparar início até o playhead', 'Q', () => A.trimToPlayhead('left')],

@@ -259,8 +259,49 @@ export function applyTransition(type, duration = 0.5, clipId = null) {
 }
 
 /** Tocar ao contrário (ou voltar ao normal): o servidor gera a mídia invertida do trecho e troca no clipe. */
+/**
+ * Clipe composto: junta a seleção (de várias faixas) num clipe só. O servidor grava a mixagem do som antes,
+ * então a edição pode levar um instante; Ctrl+Z desfaz como qualquer outra.
+ */
+let compounding = false;
+export async function compoundSelected() {
+  const clips = selectedClips().filter(c => c.type !== 'caption');
+  if (clips.length < 2) return toast('Selecione dois ou mais clipes para juntar num composto');
+  if (compounding) return false;
+  compounding = true;
+  toast('Juntando os clipes…');
+  try {
+    const r = await api(`/projects/${state.projectId}/compound`, { json: { clipIds: clips.map(c => c.id) } });
+    await refreshMedias();
+    await reloadTimeline(true);
+    select(r.clipId);
+    toast(`${r.clips} clipes viraram um composto`);
+    return true;
+  } catch (err) {
+    toast(err.message || 'Não deu para criar o composto', true);
+    return false;
+  } finally { compounding = false; }
+}
+export async function breakCompound(c = primaryClip()) {
+  if (!c?.compound) return false;
+  try {
+    await api(`/projects/${state.projectId}/compound/break`, { json: { clipId: c.id } });
+    await reloadTimeline(true);
+    select([]);
+    toast('Composto desfeito: os clipes voltaram às faixas');
+    return true;
+  } catch (err) {
+    toast(err.message || 'Não deu para desfazer o composto', true);
+    return false;
+  }
+}
+export function toggleCompound() {
+  const sel = selectedClips();
+  return sel.length === 1 && sel[0].compound ? breakCompound(sel[0]) : compoundSelected();
+}
+
 export async function reverseClip(c = primaryClip()) {
-  if (!c?.mediaName || c.freeze) return false;
+  if (!c?.mediaName || c.freeze || c.compound) return false;
   const on = Boolean(c.reversedFrom);
   if (!on) toast('Invertendo o clipe…');
   try {

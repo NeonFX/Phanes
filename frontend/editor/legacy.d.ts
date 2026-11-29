@@ -6,7 +6,7 @@ declare module 'legacy:store' {
   export type StoreEvent =
     | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate' | 'rendered'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
-    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout'
+    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout' | 'faces'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
     | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node'
     | 'open-tab' | 'range';
@@ -179,6 +179,8 @@ declare module 'legacy:actions' {
   export function detachAudio(): unknown;
   export function placeMedia(media: MediaItem | null, mode?: 'insert' | 'overwrite'): Promise<unknown>;
   export function holdMedia(media: MediaItem | null): void;
+  export function breakCompound(clip?: import('legacy:store').Clip): Promise<boolean>;
+  export function compoundSelected(): Promise<boolean | unknown>;
 }
 
 declare module 'legacy:brand' {
@@ -262,6 +264,12 @@ declare module 'legacy:stems' {
 declare module 'legacy:cutout' {
   export function cutoutJob(clipId: string): { progress: number; estimate: number } | null;
   export function toggleCutout(clip: import('legacy:store').Clip): Promise<void>;
+}
+
+declare module 'legacy:faces' {
+  export function facesJob(clipId: string): { progress: number; estimate: number } | null;
+  export function detectFaces(clip: import('legacy:store').Clip): Promise<void>;
+  export function faceThumbUrl(name: string): string;
 }
 
 declare module 'legacy:addons' {

@@ -25,8 +25,9 @@ export interface MediaLibraryProps {
 
 type Sort = 'recent' | 'name' | 'duration';
 const isMissing = (m: MediaItem) => Boolean(m.missingMedia || m.missing || m.status === 'missing');
-// mídia derivada, gerida pelo efeito que a criou (máscaras, fundos, cópias invertidas de "tocar ao contrário")
-const DERIVED = /^(matte|bgplate|evidence)_|-invertido-[a-f0-9]{8}\.(mp4|m4a)$/i;
+// mídia derivada, gerida pelo efeito que a criou (máscaras, fundos, cópias invertidas de "tocar ao contrário",
+// som gravado dos clipes compostos)
+const DERIVED = /^(matte|bgplate|evidence)_|-invertido-[a-f0-9]{8}\.(mp4|m4a)$|^composto_[\w-]+\.wav$/i;
 const label = (m: MediaItem) => m.displayName || m.name;
 const pref = <T,>(key: string, fallback: T): T => { try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback; } catch { return fallback; } };
 const setPref = (key: string, v: unknown) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch { /* opcional */ } };

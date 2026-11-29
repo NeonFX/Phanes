@@ -481,7 +481,8 @@ function syncMedia(t) {
   const needed = new Map();
   for (const L of C.collectDecodeLayers(tl, t)) {
     const c = L.clip;
-    if (!c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
+    // composto: a imagem vem dos clipes de dentro (camadas "nested", mudas); o som do conjunto é a mixagem (collectAudible)
+    if (c.compound || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     needed.set(c.id, { clip: c, lt: L.localT, gain: 0, tail: L.tail });
   }
   for (const A of C.collectAudible(tl, t)) {

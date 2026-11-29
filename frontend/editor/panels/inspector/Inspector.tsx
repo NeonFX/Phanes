@@ -3,6 +3,8 @@
 // Re-renderização: seleção/timeline/mídia; `livechange` (arrastes no canvas e gestos locais); playhead SÓ com
 // a reprodução parada e SÓ se o clipe tem keyframes (valores interpolados) — nunca a cada quadro de playback.
 import { PinSection } from './PinSection';
+import { FaceSection } from './FaceSection';
+import { CompoundSection } from './CompoundSection';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
 import { state, subscribe, primaryClip, clipKind, select, type Clip } from 'legacy:store';
@@ -75,7 +77,7 @@ export function Inspector() {
         {clip ? <>
           <span className="cs-inspector__swatch" style={{ background: KIND_TONE[kind!] || 'var(--cs-gray-8)' }} aria-hidden="true" />
           <b title={String(clip.label || clip.mediaName || '')}>{view.count > 1 ? `${view.count} clipes selecionados` : String(clip.label || clip.mediaName || 'Clipe')}</b>
-          <Badge tone={clip.compositionId ? 'accent' : 'neutral'}>{clip.compositionId ? 'Composição' : (KIND_LABEL[kind!] || kind)}</Badge>
+          <Badge tone={clip.compositionId || clip.compound ? 'accent' : 'neutral'}>{clip.compositionId ? 'Composição' : clip.compound ? 'Composto' : (KIND_LABEL[kind!] || kind)}</Badge>
           {locked && <Badge tone="warn" title="A faixa deste clipe está bloqueada">bloqueado</Badge>}
           <IconButton icon="x" size="sm" label="Limpar seleção (mostrar projeto)" onClick={() => select(null)} />
         </> : <>
@@ -149,16 +151,21 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <OriginSection clip={clip} kind={kind} />
   </>;
   const media = clip.mediaName ? state.medias.find(m => m.name === clip.mediaName) : null;
+  // composto: a mídia é a mixagem de som; o que depende do arquivo de vídeo (estabilizar, velocidade, recorte,
+  // rostos, profundidade) fica para os clipes de dentro
+  const cmp = Boolean(clip.compound);
+  const src = kind === 'video' && !cmp;
   return <>
     {depthLayer}
+    {cmp && <CompoundSection key={`cmp-${clip.id}`} {...common} />}
     {clip.compositionId && <CompositionSection clip={clip} />}
     <TransformSection {...common} kind={kind} />
     <CameraSection key={clip.id} {...common} />
     <MotionSection {...common} />
     <CropSection {...common} />
-    {kind === 'video' && clip.mediaName && <StabilizeSection {...common} />}
-    {kind === 'video' && <LegacySlot name="speed" clip={clip} version={v} />}
-    {kind === 'video' && <LegacySlot name="depth-source" clip={clip} version={v} />}
+    {src && clip.mediaName && <StabilizeSection {...common} />}
+    {src && <LegacySlot name="speed" clip={clip} version={v} />}
+    {src && <LegacySlot name="depth-source" clip={clip} version={v} />}
     {kind === 'video' && media?.audio !== false && <AudioSection {...common} kind={kind} />}
     <ColorPanel {...common} />
     {kind === 'video' && media?.audio !== false && clip.mediaName && <TreatmentSection {...common} />}
@@ -167,7 +174,8 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <TransitionSection {...common} />
     <AnimationSection {...common} />
     <OpticalFxSection {...common} />
-    {(kind === 'video' || kind === 'image') && clip.mediaName && !clip.compositionId && <CutoutSection {...common} />}
+    {(src || kind === 'image') && clip.mediaName && !clip.compositionId && <CutoutSection {...common} />}
+    {(src || kind === 'image') && clip.mediaName && !clip.compositionId && <FaceSection key={`faces-${clip.id}`} {...common} />}
     <MaskSection {...common} />
     <ChromaSection {...common} />
     <KeyframesSection {...common} />

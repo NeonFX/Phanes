@@ -193,7 +193,7 @@ class FrameSource {
     for (const clip of this.timeline.clips || []) {
       const ahead = clip.start - t;
       if (ahead <= 0 || ahead > lookahead) continue;
-      if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption' || clip.type === 'audio' || clip.disabled) continue;
+      if (!clip.mediaName || clip.compound || clip.type === 'text' || clip.type === 'caption' || clip.type === 'audio' || clip.disabled) continue;
       if (!this.visualTracks.has(clip.trackId) || IMAGE_RE.test(clip.mediaName) || this.decoders.has(clip.id)) continue;
       const file = this.resolve(clip.mediaName);
       if (!file) continue;
@@ -373,7 +373,8 @@ class FrameSource {
     const needed = new Set();
     for (const layer of layers) {
       const clip = layer.clip;
-      if (!clip.mediaName || clip.type === 'text' || clip.type === 'caption') continue;
+      // composto: só a mixagem de som (a imagem é desenhada a partir dos clipes de dentro, que vêm como camadas próprias)
+      if (!clip.mediaName || clip.compound || clip.type === 'text' || clip.type === 'caption') continue;
       const file = this.resolve(clip.mediaName);
       if (!file) throw new Error(`Mídia não encontrada no clipe ${clip.id}: ${clip.mediaName}`);
       if (IMAGE_RE.test(clip.mediaName)) {
@@ -1038,7 +1039,7 @@ async function exportSequential(projectId, timeline, outPath, job) {
 
 // inclui a mídia dos nós de imagem/vídeo das cenas motion (clip.graph)
 const clipMediaNames = c => [c.mediaName, ...(c.type === 'motion' && Array.isArray(c.graph?.nodes) ? c.graph.nodes.map(n => (n.type === 'image' || n.type === 'video') && n.mediaName) : [])].filter(Boolean);
-const mediaNamesOf = timeline => [...new Set((timeline.clips || []).flatMap(clipMediaNames))];
+const mediaNamesOf = timeline => [...new Set(compositor.allClips(timeline).flatMap(clipMediaNames))];
 
 /** Caminhos e tamanhos das mídias da timeline, resolvidos aqui: o processo de cada trecho não abre o banco. */
 function mediaTable(projectId, timeline) {

@@ -2586,6 +2586,38 @@ function createHttpServer(options = {}) {
         }
 
         // remover o fundo de um clipe (recurso opcional "cutout"); de novo devolve o fundo original
+        // igualar a cor de clipes a uma referência (ajusta os controles editáveis de cada um)
+        if (sub1 === 'color-match' && !sub2 && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/color-match').matchColor(projectId, {
+            referenceClipId: String(body.referenceClipId || ''), clipIds: Array.isArray(body.clipIds) ? body.clipIds : [], all: body.all === true,
+            strength: body.strength, keepLook: body.keepLook === true, dryRun: body.dryRun === true, expectedRevision: body.expectedRevision
+          }, { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
+        }
+
+        // clipe composto: juntar a seleção num clipe só (grava a mixagem de som) ou desfazer
+        if (sub1 === 'compound' && req.method === 'POST' && (!sub2 || sub2 === 'break')) {
+          const body = await readJsonBody(req);
+          const cs = require('./src/core/compound-service');
+          const r = sub2 === 'break'
+            ? cs.breakCompound(projectId, { clipId: String(body.clipId || ''), expectedRevision: body.expectedRevision }, { client: 'web-ui' })
+            : await cs.createCompound(projectId, { clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], name: body.name ? String(body.name) : undefined, expectedRevision: body.expectedRevision }, { client: 'web-ui' });
+          return sendJson(res, 200, r);
+        }
+
+        // desfocar rostos: análise em segundo plano (recurso opcional "faces"), miniaturas de cada rosto
+        if (sub1 === 'faces') {
+          const { faceBlur } = require('./src/core/face-blur');
+          if (!sub2 && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, faceBlur.start(projectId, String(body.clipId || ''), { client: 'web-ui' })); }
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, faceBlur.status(projectId, String(url.searchParams.get('clipId') || '')));
+          if (sub2 === 'thumb' && req.method === 'GET') {
+            const file = faceBlur.thumbPath(projectId, String(url.searchParams.get('name') || ''));
+            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
+            return fs.createReadStream(file).pipe(res);
+          }
+        }
+
         if (sub1 === 'cutout' && !sub2) {
           const { cutoutService } = require('./src/core/cutout-service');
           if (req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, cutoutService.start(projectId, String(body.clipId || ''), { client: 'web-ui' })); }

@@ -13,7 +13,8 @@ const VISUAL_EDIT_ACTIONS = new Set([
   'lut-delete',
   'color-apply',
   'fx-apply',
-  'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review', 'reframe-apply', 'screen-zoom', 'cutout'
+  'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review', 'reframe-apply', 'screen-zoom', 'cutout',
+  'color-match', 'faces-detect', 'faces-set'
 ]);
 
 const VISUAL_RENDER_ACTIONS = new Set(['scopes', 'direction-audition', 'reframe-analyze', 'reframe-preview']);
@@ -65,6 +66,28 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
       const { cutoutService } = require('../../core/cutout-service');
       const st = cutoutService.start(pid, args.clipId, { client: context.clientName });
       return args.wait === true ? cutoutService.wait(pid, args.clipId) : st;
+    }
+    case 'color-match':
+      return require('../../core/color-match').matchColor(pid, {
+        referenceClipId: args.referenceClipId, clipIds: args.clipIds || (args.clipId ? [args.clipId] : []), all: args.all === true,
+        strength: args.strength, keepLook: args.keepLook === true, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision
+      }, { client: context.clientName });
+    case 'faces-detect': {
+      const { faceBlur } = require('../../core/face-blur');
+      const st = faceBlur.start(pid, args.clipId, { client: context.clientName });
+      return args.wait === true ? faceBlur.wait(pid, args.clipId) : st;
+    }
+    case 'faces-status':
+      return require('../../core/face-blur').faceBlur.status(pid, args.clipId);
+    case 'faces-set': {
+      const op = { type: 'setFaceBlur', clipId: args.clipId };
+      if (args.remove === true) op.remove = true;
+      for (const k of ['style', 'amount', 'grow', 'enabled']) if (args[k] !== undefined) op[k] = args[k];
+      if (args.faceId) op.track = { id: args.faceId, ...(args.on !== undefined ? { on: args.on } : {}), ...(args.label ? { label: args.label } : {}) };
+      else if (typeof args.on === 'boolean') op.all = args.on;
+      const r = timelineEngine.applyOperations(pid, [op], { client: context.clientName, expectedRevision: args.expectedRevision });
+      const fb = r.timeline.clips.find(c => c.id === args.clipId)?.faceBlur;
+      return { ok: true, revision: r.timeline.revision, faceBlur: fb ? { enabled: fb.enabled, style: fb.style, amount: fb.amount, grow: fb.grow, faces: fb.tracks.map(t => ({ id: t.id, label: t.label, on: t.on, from: t.from, to: t.to })) } : null };
     }
     case 'cutout-status':
       return require('../../core/cutout-service').cutoutService.status(pid, args.clipId);

@@ -10,13 +10,14 @@ const VISUAL_ACTIONS = [
   'fx-apply',
   'adjustment-add', 'camera-apply', 'camera-presets', 'camera-preset-save',
   'scopes', 'direction-context', 'direction-audition', 'direction-list', 'direction-get', 'direction-review',
-  'reframe-analyze', 'reframe-preview', 'reframe-apply', 'screen-list', 'screen-events', 'screen-zoom', 'cutout', 'cutout-status'
+  'reframe-analyze', 'reframe-preview', 'reframe-apply', 'screen-list', 'screen-events', 'screen-zoom', 'cutout', 'cutout-status',
+  'color-match', 'faces-detect', 'faces-status', 'faces-set'
 ];
 
 const VISUAL_TOOL_DEFINITIONS = [
   {
     name: 'visual_pipeline',
-    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. cutout remove o fundo de um clipe de vídeo ou imagem (qualquer objeto; recurso opcional cutout, local): roda em segundo plano (wait=true espera; cutout-status acompanha), troca a mídia do clipe por uma com transparência e o que está embaixo aparece; chamar de novo devolve o fundo original. Sem o recurso: ADDON_MISSING (peça ao usuário para instalar). A captura começa exclusivamente no desktop com consentimento do Windows.',
+    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. cutout remove o fundo de um clipe de vídeo ou imagem (qualquer objeto; recurso opcional cutout, local): roda em segundo plano (wait=true espera; cutout-status acompanha), troca a mídia do clipe por uma com transparência e o que está embaixo aparece; chamar de novo devolve o fundo original. Sem o recurso: ADDON_MISSING (peça ao usuário para instalar). color-match iguala a cor de clipIds (ou all=true) à de referenceClipId ajustando os controles editáveis de cada um (exposição, balanço, contraste, saturação, tons) e herdando o look/LUT da referência (keepLook mantém o do clipe); strength 0–100; dryRun só mede (before/after = distância de aparência). faces-detect acha e acompanha os rostos de um clipe (recurso opcional faces, local; wait=true espera) e já os desfoca; faces-status acompanha; faces-set muda style (blur, pixelate, solid), amount, grow, enabled, liga/desliga um rosto (faceId + on, ex.: manter o apresentador visível) ou todos (on sem faceId); remove=true tira. A captura começa exclusivamente no desktop com consentimento do Windows.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'action'],
@@ -26,7 +27,19 @@ const VISUAL_TOOL_DEFINITIONS = [
         expectedRevision: { type: 'string', description: 'Revisão base esperada (concorrência otimista)' },
         clipId: { type: 'string', description: 'ID do clipe ou camada de ajuste alvo' },
         reframeId: { type: 'string', description: 'Plano retornado por reframe-analyze.' },
-        wait: { type: 'boolean', description: 'cutout: espera terminar.' },
+        wait: { type: 'boolean', description: 'cutout e faces-detect: espera terminar.' },
+        referenceClipId: { type: 'string', description: 'color-match: clipe cuja aparência os outros devem ter.' },
+        clipIds: { type: 'array', maxItems: 60, items: { type: 'string' }, description: 'color-match: clipes a igualar.' },
+        all: { type: 'boolean', description: 'color-match: iguala todos os clipes de vídeo/imagem à referência.' },
+        strength: { type: 'number', minimum: 0, maximum: 100, description: 'color-match: quanto do ajuste aplicar (padrão 100).' },
+        keepLook: { type: 'boolean', description: 'color-match: mantém o look/LUT de cada clipe e só corrige a diferença.' },
+        dryRun: { type: 'boolean', description: 'color-match: mede sem aplicar.' },
+        style: { type: 'string', enum: ['blur', 'pixelate', 'solid'], description: 'faces-set: estilo de cobertura.' },
+        amount: { type: 'number', minimum: 0, maximum: 100, description: 'faces-set: intensidade do desfoque/pixelização.' },
+        grow: { type: 'number', minimum: 0, maximum: 100, description: 'faces-set: quanto a área cresce além da cabeça (%).' },
+        faceId: { type: 'string', description: 'faces-set: rosto (f1, f2…) a ligar/desligar com on.' },
+        on: { type: 'boolean', description: 'faces-set: desfocar (true) ou manter visível (false).' },
+        remove: { type: 'boolean', description: 'faces-set: remove o desfoque de rostos do clipe.' },
         captureId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
         segment: { type: 'integer', minimum: 1, maximum: 32 },
         eventKind: { type: 'string', enum: ['move', 'left', 'right', 'scroll', 'scroll-x'] },

@@ -59,6 +59,9 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_reverse_clip', 'Toca o clipe (vídeo ou áudio) de trás para frente, ou volta ao normal se já estiver invertido. Gera uma cópia invertida do trecho usado (mídia nova no projeto) e troca a fonte do clipe; o áudio separado ligado vai junto. Desfazer volta ao trecho original mesmo depois de cortes.', {
     clipId: CLIP
   }, ['clipId']),
+  def('timeline_compound', 'Clipe composto. Com clipIds (2+, de qualquer faixa, com pelo menos um de imagem; o áudio ligado vai junto) junta tudo num clipe só que se move, corta, divide e recebe cor, efeitos, máscara e transição como um vídeo; o som do conjunto vira uma mixagem gravada. Com clipId de um composto, desfaz: os clipes voltam às faixas, recortados na parte que o composto mostra (exige velocidade 1×; o ajuste do próprio composto não passa para eles). Sem nenhum dos dois, lista o que há dentro de cada composto. Para editar por dentro: desfazer, editar, juntar de novo. mode (create|break|list) força o modo.', {
+    mode: { type: 'string', enum: ['create', 'break', 'list'] }, clipIds: { type: 'array', items: { type: 'string' } }, clipId: CLIP, name: { type: 'string' }, expectedRevision: REV
+  }),
   def('timeline_detach_audio', 'Separa o áudio de um clipe de vídeo em um clipe próprio numa faixa de áudio.', { clipId: CLIP, expectedRevision: REV }, ['clipId']),
   def('timeline_fit_music', 'Ajusta um clipe de música para o final dela cair no fim do vídeo (ou em end): corta um trecho do meio (música longa) ou repete um trecho (curta), sempre em compassos inteiros, onde o som das batidas combina; a sobra de até um compasso sai do começo. Vira clipes comuns na mesma faixa (clip.musicFit marca o grupo; chamar de novo refaz a partir do original). dryRun devolve o plano sem mexer.', {
     clipId: CLIP, end: { type: 'number', description: 'Instante da timeline onde a música deve terminar. Padrão: fim do vídeo.' }, dryRun: { type: 'boolean' }

@@ -23,8 +23,10 @@ export async function loadAddons() {
     try { cache = await api('/addons'); } finally { loading = null; }
     for (const a of addonList()) {
       const was = before.get(a.id);
-      if (was === 'installing' && a.state === 'ready') {
-        toast(a.label + ' instalado');
+      // pronto com ação esperando: roda mesmo sem ter visto "installing" (recurso pequeno ou do cache termina
+      // antes da primeira consulta e o estado pula direto de ausente para pronto)
+      if (a.state === 'ready' && (was === 'installing' || pending.has(a.id))) {
+        if (was !== 'ready') toast(a.label + ' instalado');
         const then = pending.get(a.id); pending.delete(a.id);
         if (then) { try { await then(); } catch (err) { fail(err); } }
       } else if (was === 'installing' && a.state !== 'installing') {
