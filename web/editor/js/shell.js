@@ -961,7 +961,7 @@ registerDesktopUi({ openSettings: openDesktopSettings, openOnboarding: openOnboa
 const PAGES = [
   { id: 'projects', label: 'Projetos', svg: () => icon('film', 17) },
   { id: 'board', label: 'Quadro', svg: () => icon('board', 17) },
-  { id: 'scripts', label: 'Roteiros', svg: () => icon('doc', 17) },
+  { id: 'scripts', label: 'Textos', svg: () => icon('doc', 17) },
   { id: 'publish', label: 'Publicação', svg: () => icon('send', 17) },
   { id: 'brand', label: 'Marca', svg: () => icon('palette', 17) },
   { id: 'agent', label: 'Agente', svg: () => icon('agent', 17), hint: 'Um agente de IA (Claude, Codex ou outro cliente MCP) edita seus projetos pelas mesmas ferramentas do editor. Conecte uma vez; ele passa a enxergar projetos, mídias e timeline.' },

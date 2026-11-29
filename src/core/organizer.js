@@ -369,13 +369,22 @@ const VERSION_GAP_MS = 10 * 60 * 1000;
 
 const validScriptId = id => typeof id === 'string' && /^[\w-]{3,64}$/.test(id);
 const scriptFile = id => path.join(SCRIPTS_DIR, `${id}.json`);
-const HEADING = /^\s*(#{1,3})\s+(.+?)\s*$/;
+const markup = require('./script-markup');
+const HEADING = markup.HEADING;
+/** Tipos de texto: roteiro (fala, tempo, teleprompter, vídeo) ou nota (texto livre: ideias, briefings, legendas). */
+const KINDS = ['script', 'note'];
+const kindValue = value => {
+  if (value === undefined || value === null || value === '') return 'script';
+  if (!KINDS.includes(value)) fail('INVALID_ARGUMENTS', `kind deve ser ${KINDS.join(' ou ')}`);
+  return value;
+};
 const countWords = value => (String(value || '').trim().match(/\S+/g) || []).length;
 
-/** O que é dito em voz alta: sem os títulos de seção ("# Gancho") e sem as marcações entre colchetes ("[corte]", "[B-roll: mesa]"). */
-function spokenText(body) {
-  return String(body || '').split('\n').filter(line => !HEADING.test(line)).join('\n').replace(/\[[^\]\n]*\]/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
+/**
+ * O que é dito em voz alta: sem os títulos de seção ("# Gancho"), sem as marcações entre colchetes ("[corte]",
+ * "[B-roll: mesa]") e sem a formatação (negrito, listas, links…). Mesma regra do navegador: ver script-markup.js.
+ */
+const spokenText = markup.spokenText;
 function stats(body) {
   const spokenWords = countWords(spokenText(body));
   return { words: countWords(body), spokenWords, characters: String(body || '').length, estimatedSeconds: Math.round(spokenWords / WORDS_PER_SECOND) };
@@ -494,7 +503,7 @@ function loadScriptFile(file) {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!s || typeof s.id !== 'string') return null;
     return { id: s.id, title: typeof s.title === 'string' ? s.title : 'Sem título', body: typeof s.body === 'string' ? s.body : '', tags: Array.isArray(s.tags) ? s.tags.filter(t => typeof t === 'string') : [],
-      projectId: s.projectId || null, folderId: typeof s.folderId === 'string' ? s.folderId : null, pinned: s.pinned === true,
+      projectId: s.projectId || null, folderId: typeof s.folderId === 'string' ? s.folderId : null, pinned: s.pinned === true, kind: KINDS.includes(s.kind) ? s.kind : 'script',
       targetSeconds: Number.isFinite(s.targetSeconds) && s.targetSeconds > 0 ? Math.round(s.targetSeconds) : null,
       revision: Number(s.revision) || 1, createdAt: s.createdAt || null, updatedAt: s.updatedAt || null, updatedBy: s.updatedBy || null };
   } catch { return null; }
@@ -518,7 +527,7 @@ function placement(s, lookup) {
   return { folder, fields: { folderId: folder ? folder.id : null, folderName: folder ? folder.name : null, pinned: s.pinned, targetSeconds, targetSource: s.targetSeconds ? 'script' : targetSeconds ? 'folder' : null } };
 }
 function scriptSummary(s, lookup) {
-  return { id: s.id, title: s.title, tags: s.tags, projectId: s.projectId, projectTitle: s.projectId ? lookup.project(s.projectId) : null, ...placement(s, lookup).fields, ...stats(s.body),
+  return { id: s.id, title: s.title, kind: s.kind, tags: s.tags, projectId: s.projectId, projectTitle: s.projectId ? lookup.project(s.projectId) : null, ...placement(s, lookup).fields, ...stats(s.body),
     excerpt: spokenText(s.body).replace(/\s+/g, ' ').trim().slice(0, 180), revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt, updatedBy: s.updatedBy };
 }
 /** `folder` = id ou nome da pasta; `unfiled` = só os que estão fora de pastas. Fixados primeiro, depois os mais recentes. */
@@ -545,7 +554,7 @@ function scriptView(s, { offset = 0, limit } = {}) {
   const start = Math.max(0, Math.floor(Number(offset)) || 0);
   const take = limit === undefined || limit === null ? s.body.length : Math.max(1, Math.floor(Number(limit)) || s.body.length);
   const body = s.body.slice(start, start + take), lookup = makeScriptLookup(), place = placement(s, lookup);
-  return { id: s.id, title: s.title, body, ...(body.length < s.body.length ? { bodyOffset: start, bodyTruncated: true } : {}), tags: s.tags, projectId: s.projectId, projectTitle: s.projectId ? lookup.project(s.projectId) : null,
+  return { id: s.id, title: s.title, kind: s.kind, body, ...(body.length < s.body.length ? { bodyOffset: start, bodyTruncated: true } : {}), tags: s.tags, projectId: s.projectId, projectTitle: s.projectId ? lookup.project(s.projectId) : null,
     ...place.fields, ...(place.folder?.brief ? { folderBrief: place.folder.brief } : {}), ...stats(s.body), sections: outline(s.body),
     revision: s.revision, createdAt: s.createdAt, updatedAt: s.updatedAt, updatedBy: s.updatedBy };
 }
@@ -561,10 +570,10 @@ const folderIdOf = ref => (ref === null || ref === '' ? null : resolveFolder(rea
 function createScript(input = {}, by) {
   const folderRef = input.folder !== undefined ? input.folder : input.folderId;
   const script = { id: uid('scr'), title: text(input.title, 'title', LIMITS.title, { fallback: '' }) || 'Sem título', body: text(input.body, 'body', LIMITS.scriptBody),
-    tags: stringList(input.tags, 'tags', LIMITS.tags, LIMITS.label), projectId: linkedProject(input.projectId), folderId: folderRef === undefined ? null : folderIdOf(folderRef), pinned: input.pinned === true,
+    tags: stringList(input.tags, 'tags', LIMITS.tags, LIMITS.label), projectId: linkedProject(input.projectId), folderId: folderRef === undefined ? null : folderIdOf(folderRef), pinned: input.pinned === true, kind: kindValue(input.kind),
     targetSeconds: input.targetSeconds === undefined ? null : targetValue(input.targetSeconds), revision: 1, createdAt: iso() };
   saveScript(script, by);
-  return { summary: `Roteiro “${script.title}” criado`, script: scriptView(script) };
+  return { summary: `${script.kind === 'note' ? 'Nota' : 'Roteiro'} “${script.title}” criad${script.kind === 'note' ? 'a' : 'o'}`, script: scriptView(script) };
 }
 
 /* ── Histórico: o texto anterior fica guardado antes de ser trocado, para o usuário poder voltar ── */
@@ -643,7 +652,8 @@ function updateScript(ref, patch = {}, by) {
   const folderRef = patch.folder !== undefined ? patch.folder : patch.folderId;
   if (folderRef !== undefined) { next.folderId = folderIdOf(folderRef); organized = true; }
   if (patch.pinned !== undefined) { next.pinned = patch.pinned === true; organized = true; }
-  if (!changed && !organized) fail('INVALID_ARGUMENTS', 'Nada para alterar: informe title, body, append, tags, projectId, targetSeconds, folder ou pinned');
+  if (patch.kind !== undefined) { next.kind = kindValue(patch.kind); organized = true; }
+  if (!changed && !organized) fail('INVALID_ARGUMENTS', 'Nada para alterar: informe title, body, append, tags, projectId, targetSeconds, folder, pinned ou kind');
   if ((next.body !== undefined && next.body !== before.body) || (next.title !== undefined && next.title !== before.title)) keepVersion(script, by, { always: patch.keepPrevious === true });
   Object.assign(script, next);
   if (changed) script.revision += 1;
@@ -682,7 +692,7 @@ function revisions() {
 }
 
 module.exports = {
-  LIMITS, DEFAULT_COLUMNS, WORDS_PER_SECOND, ROOT_DIR,
+  LIMITS, DEFAULT_COLUMNS, WORDS_PER_SECOND, ROOT_DIR, KINDS,
   getBoard, getAgenda, addCard, updateCard, moveCard, archiveCard, deleteCard, addColumn, renameColumn, updateColumn, moveColumn, deleteColumn,
   spokenText, outline, listFolders, createFolder, updateFolder, deleteFolder,
   listScripts, getScript, createScript, updateScript, deleteScript, restoreScript, listVersions, getVersion, restoreVersion, revisions

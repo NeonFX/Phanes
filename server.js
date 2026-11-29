@@ -1331,7 +1331,7 @@ function createHttpServer(options = {}) {
       if (pathname === '/core/compositor.js') {
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
       }
-      if (pathname === '/core/motion.js' || pathname === '/core/color-lut.js' || pathname === '/core/motion-graph.js' || pathname === '/core/motion-render.js' || pathname === '/core/motion-components.js') {
+      if (pathname === '/core/motion.js' || pathname === '/core/color-lut.js' || pathname === '/core/motion-graph.js' || pathname === '/core/motion-render.js' || pathname === '/core/motion-components.js' || pathname === '/core/script-markup.js') {
         const base = path.basename(pathname);
         return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', base), base);
       }
@@ -2579,6 +2579,19 @@ function createHttpServer(options = {}) {
         const file = require('./src/core/publishing').thumbnailFile(String(url.searchParams.get('id') || ''), url.searchParams.get('variant') || null);
         if (!file) return sendError(res, 404, 'Sem miniatura');
         return await streamFileWithRange(req, res, file, path.basename(file));
+      }
+      // Exportar um texto (página Textos) para o arquivo que a pessoa escolheu no diálogo de salvar: .md como está, .txt sem formatação.
+      if (pathname === '/api/organizer/export' && req.method === 'POST') {
+        const { script, format, path: dest } = await readJsonBody(req);
+        if (typeof dest !== 'string' || !path.isAbsolute(dest)) return sendError(res, 400, 'Caminho inválido');
+        const ext = format === 'txt' ? '.txt' : '.md';
+        const target = /\.(md|markdown|txt)$/i.test(dest) ? dest : `${dest}${ext}`;
+        const doc = require('./src/core/organizer').getScript(script);
+        const markup = require('./src/core/script-markup');
+        const content = ext === '.txt' ? `${doc.title}\n\n${markup.plainText(doc.body)}` : (doc.body.endsWith('\n') ? doc.body : `${doc.body}\n`);
+        await fs.promises.mkdir(path.dirname(target), { recursive: true });
+        await fs.promises.writeFile(target, content, 'utf8');
+        return sendJson(res, 200, { ok: true, path: target });
       }
       if (pathname === '/api/organizer' && req.method === 'POST') {
         const body = await readJsonBody(req);

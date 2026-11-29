@@ -41,4 +41,7 @@ document.body.append(toastHost);
 createRoot(toastHost).render(<Toaster />);
 setToastSink(({ message, tone }) => pushToast({ message, tone }));
 
+// Editor de textos (página Textos): pedaço separado, carregado só quando a página abre um texto.
+export const loadWriter = () => import('./writer');
+
 export const reactLayerVersion = 2;

@@ -98,7 +98,7 @@ function draw() {
   if (!scriptPane) return;
   const head = h('div', { class: 'pn-head' }, h('b', {}, 'Roteiro'), hint(HELP, 'Roteiro do vídeo'), h('span', { class: 'sp' }),
     script ? moreButton([
-      { label: 'Abrir em Roteiros', icon: 'doc', action: () => openInScripts(script.id) },
+      { label: 'Abrir em Textos', icon: 'doc', action: () => openInScripts(script.id) },
       { label: 'Atualizar', icon: 'refresh', action: load }, '-',
       { label: 'Desligar deste vídeo', icon: 'x', action: unlink }
     ], { label: 'Mais ações do roteiro' }) : null);
@@ -126,7 +126,7 @@ function draw() {
       ? h('div', { class: 'rt-none' }, h('span', {}, 'Nenhuma gravação transcrita.'), hint('Importe a gravação e analise com transcrição (aba Inteligência, ou peça ao agente). As tomadas de cada fala aparecem aqui.', 'Casar gravação e roteiro'))
       : takes ? null : h('div', { class: 'pn-meta faint' }, 'Procurando as falas na gravação…');
   put(scriptPane, head,
-    h('button', { type: 'button', class: 'rt-title', title: 'Abrir em Roteiros', onclick: () => openInScripts(script.id) }, h('b', {}, script.title), iconEl('right', 12)),
+    h('button', { type: 'button', class: 'rt-title', title: 'Abrir em Textos', onclick: () => openInScripts(script.id) }, h('b', {}, script.title), iconEl('right', 12)),
     h('div', { class: 'pn-meta' }, `${script.estimatedSeconds ? `${clock(script.estimatedSeconds)} de fala` : 'Sem texto'}${script.targetSeconds ? ` · meta ${clock(script.targetSeconds)}` : ''}`),
     h('div', { class: 'row rt-actions' },
       h('button', { type: 'button', class: 'btn sm', disabled: !script.body?.trim(), onclick: () => openTeleprompter(script), html: `${icon('screen', 13)}<span>Teleprompter</span>` }),
