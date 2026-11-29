@@ -69,7 +69,7 @@ const ORGANIZER_TOOL_DEFINITIONS = [
       revision: { type: 'integer', minimum: 1, description: 'version/restore-version: revisão guardada (de versions)' },
       baseRevision: { type: 'integer', minimum: 1, description: 'update/append: revision lida; evita sobrescrever uma edição mais nova' },
       keepPrevious: { type: 'boolean', description: 'update/append: guarda o texto atual no histórico antes de gravar (use antes de uma reescrita grande)' },
-      format: { type: 'string', enum: ['16:9', '9:16', '1:1'], description: 'start-video: formato do projeto (padrão 16:9)' },
+      format: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'], description: 'start-video: formato do projeto (padrão 16:9)' },
       force: { ...B, description: 'start-video: cria outro projeto mesmo que o roteiro já tenha um' },
       mediaName: { type: 'string', description: 'takes/rough-cut: só esta gravação (padrão: todas as mídias transcritas do projeto)' },
       prefer: { type: 'string', enum: ['last', 'best'], description: 'takes/rough-cut: qual tomada escolher quando a fala foi regravada' },

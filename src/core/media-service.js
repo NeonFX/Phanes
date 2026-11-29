@@ -26,6 +26,8 @@ function keyframeIntervalOf(times) {
 // costumam usar GOP longo (x264/OBS: 250 quadros ≈ 8 s) e cada seek decodifica desde o quadro-chave anterior:
 // medido ~250 ms por seek em 1080p com GOP de 8,3 s contra ~11 ms no proxy (scripts/bench-seek.js).
 const PROXY_GOP_SECONDS = 4;
+/** Vídeos com transparência (VP9 com alfa): sem proxy (o H.264 perderia o alfa) e decodificados com libvpx-vp9. */
+const ALPHA_MEDIA_RE = /^(creative|matte)_.*\.webm$|-sem-fundo-[a-f0-9]{8}\.webm$/i;
 
 /**
  * Dimensões da faixa de vídeo como ela aparece. width/height são as de EXIBIÇÃO: o celular em pé grava o quadro
@@ -368,7 +370,7 @@ class MediaService {
           cached = {
             ...(cached || {}),
             name,
-            displayName: (cached?.origin === 'recorded-voiceover' || cached?.stock) && cached.displayName
+            displayName: (cached?.origin === 'recorded-voiceover' || cached?.stock || cached?.stemOf || cached?.cutoutOf) && cached.displayName
               ? cached.displayName
               : name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
             bytes: stat.size,
@@ -1042,7 +1044,7 @@ class MediaService {
 
   needsProxy(info) {
     if (!info || !info.video || info.isImage) return false;
-    if (/^(creative|matte)_.*\.webm$/i.test(info.name || '')) return false;
+    if (ALPHA_MEDIA_RE.test(info.name || '')) return false;
     // pelas dimensões do arquivo (as de exibição trocam no celular em pé, que não precisava de proxy por isso)
     if ((info.codedHeight ?? info.height ?? 0) > 1080 || (info.codedWidth ?? info.width ?? 0) > 1920) return true;
     if ((info.bitRate || 0) > 16_000_000) return true;
@@ -1057,7 +1059,7 @@ class MediaService {
 
   proxyState(projectId, info) {
     if (!info || !info.video || info.isImage) return 'none';
-    if (/^(creative|matte)_.*\.webm$/i.test(info.name || '')) return 'none';
+    if (ALPHA_MEDIA_RE.test(info.name || '')) return 'none';
     const key = `${projectId}/${info.name}`;
     const job = this._proxyJobs?.get(key);
     if (job) return job.status === 'running' ? `running:${job.progress}` : job.status;
@@ -1322,5 +1324,6 @@ module.exports = {
   mediaService,
   MediaService,
   computeQuickFingerprintSync,
-  computeFileSha256
+  computeFileSha256,
+  ALPHA_MEDIA_RE
 };

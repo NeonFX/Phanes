@@ -2469,6 +2469,35 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 @media (max-width: 560px) { .vc-pos { display: none; } .vc-row { gap: 9px; } }
 @media (prefers-reduced-motion: reduce) { .vc-row.is-skel > i, .vc-row.is-skel b { animation: none; } .vc-row, .vc-title, .vc-list { transition: none; } }
 /* ── fim cortes verticais ── */
+/* ── outros formatos ── */
+.fv { display: flex; flex-direction: column; gap: 12px; }
+.fv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.fv-card { position: relative; display: flex; flex-direction: column; min-height: 190px; border-radius: 12px; border: 1px solid var(--cs-hairline); background: linear-gradient(180deg, rgba(255, 255, 255, .04), rgba(255, 255, 255, .012)); transition: border-color var(--cs-dur-fast) var(--cs-ease), background var(--cs-dur-fast) var(--cs-ease); }
+.fv-card:hover { border-color: var(--cs-hairline-strong); }
+.fv-card.on { border-color: var(--cs-accent); background: color-mix(in srgb, var(--cs-accent) 7%, transparent); }
+.fv-card.is-skel { animation: pn-pulse 1.4s ease-in-out infinite; }
+.fv-pick { all: unset; box-sizing: border-box; flex: 1; display: flex; flex-direction: column; gap: 3px; padding: 10px 10px 12px; cursor: pointer; border-radius: 12px; }
+.fv-pick:focus-visible { box-shadow: var(--cs-focus-ring); }
+.fv-pick:disabled { cursor: default; }
+.fv-frame { position: relative; align-self: center; height: 104px; max-width: 100%; display: grid; place-items: center; margin-bottom: 8px; border-radius: 6px; overflow: hidden; background: var(--cs-surface-2); }
+.fv-card.made .fv-frame { box-shadow: 0 0 0 1px var(--cs-hairline); }
+.fv-poster { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fv-busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(8, 9, 11, .55); }
+.fv-card.on .fmt-shape, .fv-pick:hover .fmt-shape { border-color: var(--cs-accent); }
+.fv-label { display: flex; align-items: baseline; gap: 6px; }
+.fv-label b { font-weight: 600; color: var(--cs-text-1); }
+.fv-label .mono { font-size: 11px; color: var(--cs-text-3); }
+.fv-sub { font-size: var(--cs-fs-sm); color: var(--cs-text-3); font-variant-numeric: tabular-nums; }
+.fv-card.made .fv-sub { color: var(--cs-ok, var(--cs-text-2)); }
+.fv-card.on .fv-sub { color: var(--cs-accent); }
+.fv-check { position: absolute; top: 8px; right: 8px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--cs-accent); color: var(--cs-on-accent, #fff); opacity: 0; transform: scale(.7); transition: opacity var(--cs-dur-fast) var(--cs-ease), transform var(--cs-dur-fast) var(--cs-ease); }
+.fv-card.on .fv-check { opacity: 1; transform: none; }
+.fv-open { position: absolute; right: 6px; bottom: 6px; }
+.fv-note { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; background: var(--cs-surface-2); font-size: var(--cs-fs-sm); color: var(--cs-text-2); }
+.fv-note > span { flex: 1; min-width: 0; }
+.fv-note.warn { color: var(--cs-warn); }
+@media (prefers-reduced-motion: reduce) { .fv-card, .fv-check { transition: none; } .fv-card.is-skel { animation: none; } }
+/* ── fim outros formatos ── */
 .pb-check { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--cs-text); cursor: pointer; }
 .pb-check > input { flex: none; margin: 0; }
 .pb-checks { display: flex; flex-direction: column; gap: 9px; padding-top: 2px; }
@@ -2496,6 +2525,7 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .pb-center { justify-content: center; gap: 8px; }
 .pb-steps ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
 .pb-steps p { margin: 8px 0 0; color: var(--cs-text-3); }
+.pb-code { display: block; min-width: 0; padding: 6px 9px; border-radius: var(--cs-radius-sm, 6px); background: var(--cs-surface-2, rgba(127,127,127,.08)); font: 12px/1.4 var(--cs-font-mono, ui-monospace, Consolas, monospace); color: var(--cs-text-2); overflow-wrap: anywhere; user-select: all; }
 
 .cal-card.cal-pub { padding-left: 3px; background: var(--cs-info-subtle); }
 .cal-card.cal-pub:hover { background: rgba(116, 168, 247, .2); }

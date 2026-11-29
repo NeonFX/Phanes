@@ -24,7 +24,8 @@ function scheduleAutoVersion(projectId) {
 const ASPECT_DIMENSIONS = {
   '16:9': { '1080p': [1920, 1080], '720p': [1280, 720], '4k': [3840, 2160] },
   '9:16': { '1080p': [1080, 1920], '720p': [720, 1280], '4k': [2160, 3840] },
-  '1:1': { '1080p': [1080, 1080], '720p': [720, 720], '4k': [2160, 2160] }
+  '1:1': { '1080p': [1080, 1080], '720p': [720, 720], '4k': [2160, 2160] },
+  '4:5': { '1080p': [1080, 1350], '720p': [720, 900], '4k': [2160, 2700] }
 };
 
 function resolveDimensions(aspectRatio = '16:9', resolution = '1080p') {
@@ -513,7 +514,7 @@ class TimelineEngine {
 
     switch (op.type) {
       case 'setSettings': {
-        if (op.aspectRatio && ['16:9', '9:16', '1:1'].includes(op.aspectRatio)) {
+        if (op.aspectRatio && ['16:9', '9:16', '1:1', '4:5'].includes(op.aspectRatio)) {
           timeline.settings.aspectRatio = op.aspectRatio;
         }
         if (op.resolution && ['1080p', '720p', '4k'].includes(op.resolution)) {
@@ -555,7 +556,7 @@ class TimelineEngine {
           // grade de batidas da trilha (montage): bpm + fase no tempo da timeline; null remove
           const g = op.beatGrid;
           if (g === null) delete timeline.settings.beatGrid;
-          else if (Number(g.bpm) >= 40 && Number(g.bpm) <= 240) timeline.settings.beatGrid = { ...(() => { /* andamento variável: a grade é a lista de batidas (s, crescente) */ if (!Array.isArray(g.times)) return {}; const ts = g.times.map(Number).filter(Number.isFinite).map(t => Math.round(t * 1000) / 1000); if (ts.length < 4 || ts.length > 4000 || ts.some((t, i) => i && t <= ts[i - 1])) throw new Error('beatGrid.times deve ter de 4 a 4000 instantes crescentes'); return { times: ts }; })(), bpm: Math.round(Number(g.bpm) * 100) / 100, offset: Math.round((Number(g.offset) || 0) * 1000) / 1000, mediaName: g.mediaName ? String(g.mediaName).slice(0, 200) : null, source: g.source ? String(g.source).slice(0, 60) : null, confidence: Number.isFinite(Number(g.confidence)) ? Number(g.confidence) : null };
+          else if (Number(g.bpm) >= 40 && Number(g.bpm) <= 240) timeline.settings.beatGrid = { ...(() => { /* andamento variável: a grade é a lista de batidas (s, crescente) */ if (!Array.isArray(g.times)) return {}; const ts = g.times.map(Number).filter(Number.isFinite).map(t => Math.round(t * 1000) / 1000); if (ts.length < 4 || ts.length > 4000 || ts.some((t, i) => i && t <= ts[i - 1])) throw new Error('beatGrid.times deve ter de 4 a 4000 instantes crescentes'); return { times: ts }; })(), bpm: Math.round(Number(g.bpm) * 100) / 100, offset: Math.round((Number(g.offset) || 0) * 1000) / 1000, mediaName: g.mediaName ? String(g.mediaName).slice(0, 200) : null, source: g.source ? String(g.source).slice(0, 60) : null, confidence: Number.isFinite(Number(g.confidence)) ? Number(g.confidence) : null, ...(Number.isInteger(Number(g.barPhase)) && Number(g.barPhase) > 0 ? { barPhase: Number(g.barPhase) % 4 } : {}) };
           else throw new Error('beatGrid.bpm deve estar entre 40 e 240');
         }
         if (op.audioNormalize !== undefined) {
@@ -699,6 +700,8 @@ class TimelineEngine {
         if (op.extendsProduction !== undefined) clip.extendsProduction = Boolean(op.extendsProduction);
         if (op.pass) clip.pass = String(op.pass).slice(0, 20);
         if (op.origin) clip.origin = String(op.origin).slice(0, 40);
+        if (op.musicFit) { const mf = ext.normMusicFit(op.musicFit); if (mf) clip.musicFit = mf; }
+        if (op.stemOf?.mediaName) clip.stemOf = { mediaName: String(op.stemOf.mediaName).replace(/[\\/]/g, '').slice(0, 200), part: op.stemOf.part === 'music' ? 'music' : 'voice' };
         const extra = {};
         if (info?.syntheticVoice && !op.syntheticVoice) extra.syntheticVoice = info.syntheticVoice;
         for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop', 'motionBlur', 'motionPath']) if (op[k] !== undefined) extra[k] = op[k];

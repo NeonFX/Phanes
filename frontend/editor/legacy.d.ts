@@ -6,7 +6,7 @@ declare module 'legacy:store' {
   export type StoreEvent =
     | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate' | 'rendered'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
-    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab'
+    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
     | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node'
     | 'open-tab' | 'range';
@@ -252,6 +252,26 @@ declare module 'legacy:clean-audio' {
   export function retryClean(mediaName: string, spec: unknown): CleanState;
   export function audioBypassed(): boolean;
   export function setAudioBypass(v: boolean): void;
+}
+
+declare module 'legacy:stems' {
+  export function stemsJob(mediaName: string): { progress: number; keep: string; clipId: string } | null;
+  export function separateClip(clip: import('legacy:store').Clip, keep: 'voice' | 'music' | 'both' | 'original'): Promise<void>;
+}
+
+declare module 'legacy:cutout' {
+  export function cutoutJob(clipId: string): { progress: number; estimate: number } | null;
+  export function toggleCutout(clip: import('legacy:store').Clip): Promise<void>;
+}
+
+declare module 'legacy:addons' {
+  export interface AddonState { id: string; label: string; about: string; bytes: number; diskBytes: number; state: 'absent' | 'installing' | 'ready' | 'failed' | 'outdated'; installed: boolean; license: string; progress: { bytes: number; total: number; file: string } | null; error: { message: string } | null }
+  export function loadAddons(): Promise<unknown>;
+  export function addonState(id: string): AddonState | null;
+  export function addonReady(id: string): boolean;
+  export function onAddons(fn: () => void): () => void;
+  export function ensureAddon(id: string, then?: () => unknown): Promise<unknown>;
+  export function addonProgress(a: AddonState | null): { pct: number; label: string } | null;
 }
 
 declare module 'legacy:stabilize' {

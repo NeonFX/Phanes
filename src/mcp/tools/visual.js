@@ -13,7 +13,7 @@ const VISUAL_EDIT_ACTIONS = new Set([
   'lut-delete',
   'color-apply',
   'fx-apply',
-  'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review', 'reframe-apply', 'screen-zoom'
+  'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review', 'reframe-apply', 'screen-zoom', 'cutout'
 ]);
 
 const VISUAL_RENDER_ACTIONS = new Set(['scopes', 'direction-audition', 'reframe-analyze', 'reframe-preview']);
@@ -61,6 +61,13 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
       return require('../../core/continuous-reframe').analyze(pid, args);
     case 'reframe-preview':
       return require('../../core/continuous-reframe').preview(pid, args);
+    case 'cutout': {
+      const { cutoutService } = require('../../core/cutout-service');
+      const st = cutoutService.start(pid, args.clipId, { client: context.clientName });
+      return args.wait === true ? cutoutService.wait(pid, args.clipId) : st;
+    }
+    case 'cutout-status':
+      return require('../../core/cutout-service').cutoutService.status(pid, args.clipId);
     case 'reframe-apply':
       return require('../../core/continuous-reframe').apply(pid, args, { client: context.clientName, transport: context.transport });
     case 'capabilities':

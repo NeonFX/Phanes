@@ -453,4 +453,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { boxFilter, makeGuided, temporalStabilize, upsample };
+module.exports = { boxFilter, makeGuided, temporalStabilize, upsample, RawReader };

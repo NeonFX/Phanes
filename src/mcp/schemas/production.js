@@ -28,7 +28,7 @@ const PLAN_PROPS = {
   graphics: { type: 'array', description: 'Componentes gráficos nativos (graphics_list_components): [{ id?, component, params, atItem + atWord (palavra/expressão dita no item; lead em s, padrão 0,25) | atItem/atBeat + offset | start, duration, trackId, transform, theme, rationale }]. Também podem ir dentro do item (structure[].items[].graphics).', items: { type: 'object' } },
   objective: { type: 'string', description: 'Objetivo do vídeo' },
   audience: { type: 'string', description: 'Público-alvo' },
-  format: { type: 'object', description: '{ aspectRatio: "16:9"|"9:16"|"1:1", resolution: "720p"|"1080p"|"4k", fps: número ou razão (30000/1001), targetDuration: segundos, platform }' },
+  format: { type: 'object', description: '{ aspectRatio: "16:9"|"9:16"|"1:1"|"4:5", resolution: "720p"|"1080p"|"4k", fps: número ou razão (30000/1001), targetDuration: segundos, platform }' },
   structure: {
     type: 'array',
     description: `Estrutura narrativa em ordem: [{ id?, role: hook|intro|context|development|highlight|climax|cta|outro|other, title, purpose, items: [...] }]. Cada item é um trecho na faixa principal, na ordem em que aparece. ${SEGMENT_REF} Campos do item: id?, removeRanges [{start,end,reason}] (segundos da mídia a cortar de dentro do trecho), trimPauses (true = corta as pausas marcadas como "trim" pela análise, preservando as narrativas), speed, volume, muted, transition {type,duration} (entrada do item), framing {fit: contain|cover|fill, scale, x, y, cropTop…}, layout (presenter|punch-in|split-top|split-bottom|full-visual ou { type, focus:{x,y} normalizado no rosto/objeto, zoom, seam }: gera escala/posição/recorte exatos; em split-top o apresentador vai para a metade de baixo), mode (presenter|real-broll|screen-demo|explainer-2d|explainer-3d|diagram|card|combo|background: o que este plano representa, usado na auditoria de direção), broll [{ segmentId|mediaName+start+end, at (segundos após o início do item) ou atWord, duration, volume, framing, layout (split-top = visual na metade de cima), mode, transition }], title {text, preset, offset, duration}, rationale (justificativa editorial). Imagens usam "duration". Montagem inteligente: fromText/toText (cita as palavras ditas: o trecho começa/termina exatamente nelas, sem timecode), snapToPhrases (bordas no silêncio entre frases), removeDisfluencies ("recommended" | "high" | "all" | [IDs de speech_find_edit_candidates]), audioLead (J-cut: o som do item entra N s antes da imagem) / audioLag (L-cut: o som do item anterior continua N s), camera {preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift, intensity 0–1, at | atWord, duration, point {x,y}}, graphics [...]; no B-roll: atWord (entra quando a palavra é dita), camera.`,
@@ -190,7 +190,7 @@ const PRODUCTION_TOOL_DEFINITIONS = [
   }),
   def('render_preview', 'Renderiza um preview rápido (720p) da timeline atual como job. Use range para avaliar só um trecho curto sem exportar o vídeo inteiro. Acompanhe com render_get_status; inspecione com qa_analyze_export (jobId).', {
     range: { type: 'object', description: '{ start, end } em segundos da timeline', properties: { start: { type: 'number' }, end: { type: 'number' } } },
-    aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+    aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
     fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
     waitSeconds: { type: 'number', description: 'Aguardar até N segundos pela conclusão (0–600)' },
     waitForCompletion: { type: 'boolean', description: 'Aguardar até terminar (pode exceder o tempo limite do cliente em vídeos longos; prefira waitSeconds)' }
@@ -198,7 +198,7 @@ const PRODUCTION_TOOL_DEFINITIONS = [
   def('render_export', 'Exporta o vídeo final (MP4/H.264, NVENC quando disponível) como job. A produção só está concluída quando este job termina e o arquivo é válido (confira com qa_analyze_export).', {
     format: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'alpha', 'gif', 'mp3', 'wav', 'png', 'pngalpha'], description: 'Arquivo de saída (padrão mp4). hevc/prores: vídeo; alpha: ProRes 4444 com fundo transparente; pngalpha: quadro PNG transparente; gif: até 720 px, 15 fps, sem som; mp3/wav: só a mixagem; png: o quadro em `time`' },
     time: { type: 'number', description: 'Só com format=png: segundo da timeline do quadro' },
-    aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+    aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
     resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
     fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
     quality: { type: 'string', enum: ['low', 'medium', 'high'] },

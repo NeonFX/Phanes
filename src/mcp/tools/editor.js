@@ -64,6 +64,15 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       const clip = timelineEngine.getTimeline(args.projectId).clips.find(c => c.id === args.clipId);
       return { ...r, clip: clip ? { id: clip.id, mediaName: clip.mediaName, inPoint: clip.inPoint, duration: clip.duration, reversedFrom: clip.reversedFrom || null } : null };
     }
+    case 'timeline_fit_music':
+      return require('../../core/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });
+    case 'audio_stems': {
+      const { stemsService } = require('../../core/stems-service');
+      if (args.action === 'separate') return stemsService.start(args.projectId, String(args.mediaName || ''));
+      if (args.action === 'status') return stemsService.status(args.projectId, String(args.mediaName || ''));
+      if (args.action === 'apply') return stemsService.applyStems(args.projectId, args.clipId, { keep: args.keep || 'voice', client: clientName });
+      throw Object.assign(new Error('action deve ser separate, status ou apply'), { code: 'INVALID_ARGUMENT' });
+    }
 
     case 'captions_import_srt': {
       const { timeline, ...rest } = captionService.importSrt(args.projectId, args.srt || '', { ...args, ...meta });

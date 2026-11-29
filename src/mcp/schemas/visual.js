@@ -10,13 +10,13 @@ const VISUAL_ACTIONS = [
   'fx-apply',
   'adjustment-add', 'camera-apply', 'camera-presets', 'camera-preset-save',
   'scopes', 'direction-context', 'direction-audition', 'direction-list', 'direction-get', 'direction-review',
-  'reframe-analyze', 'reframe-preview', 'reframe-apply', 'screen-list', 'screen-events', 'screen-zoom'
+  'reframe-analyze', 'reframe-preview', 'reframe-apply', 'screen-list', 'screen-events', 'screen-zoom', 'cutout', 'cutout-status'
 ];
 
 const VISUAL_TOOL_DEFINITIONS = [
   {
     name: 'visual_pipeline',
-    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. A captura começa exclusivamente no desktop com consentimento do Windows.',
+    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. cutout remove o fundo de um clipe de vídeo ou imagem (qualquer objeto; recurso opcional cutout, local): roda em segundo plano (wait=true espera; cutout-status acompanha), troca a mídia do clipe por uma com transparência e o que está embaixo aparece; chamar de novo devolve o fundo original. Sem o recurso: ADDON_MISSING (peça ao usuário para instalar). A captura começa exclusivamente no desktop com consentimento do Windows.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'action'],
@@ -26,13 +26,14 @@ const VISUAL_TOOL_DEFINITIONS = [
         expectedRevision: { type: 'string', description: 'Revisão base esperada (concorrência otimista)' },
         clipId: { type: 'string', description: 'ID do clipe ou camada de ajuste alvo' },
         reframeId: { type: 'string', description: 'Plano retornado por reframe-analyze.' },
+        wait: { type: 'boolean', description: 'cutout: espera terminar.' },
         captureId: { type: 'string', pattern: '^[a-f0-9]{32}$' },
         segment: { type: 'integer', minimum: 1, maximum: 32 },
         eventKind: { type: 'string', enum: ['move', 'left', 'right', 'scroll', 'scroll-x'] },
         offset: { type: 'integer', minimum: 0 },
         screenMode: { type: 'string', enum: ['click', 'follow'] },
         highlight: { type: 'boolean', description: 'Em screen-zoom, adiciona destaques editáveis aos cliques.' },
-        format: { type: 'string', enum: ['9:16', '16:9', '1:1'], description: 'Proporção do projeto ao aplicar reframe de clipe inteiro. Omitir usa a atual.' },
+        format: { type: 'string', enum: ['9:16', '16:9', '1:1', '4:5'], description: 'Proporção do projeto ao aplicar reframe de clipe inteiro. Omitir usa a atual.' },
         content: { type: 'string', enum: ['auto', 'talking', 'interview', 'screen', 'gameplay', 'documentary'] },
         layout: { type: 'string', enum: ['auto', 'crop', 'contain'] },
         target: { type: 'array', minItems: 4, maxItems: 4, items: { type: 'number', minimum: 0, maximum: 1 }, description: 'Alvo manual [x,y,w,h] da fonte.' },

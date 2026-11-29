@@ -7,6 +7,7 @@ import { zoomBy, zoomFit, deleteActiveKeyframe } from './timeline.js';
 import { toggleMixer } from './mixer.js';
 import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
+import { snapToBeat } from './beats.js';
 
 const ACTIONS = {
   play: ['Reproduzir / pausar', 'Space', togglePlay],
@@ -38,6 +39,7 @@ const ACTIONS = {
   markOut: ['Marcar saída do trecho', 'O', markOut],
   clearMarks: ['Limpar trecho marcado', 'Ctrl+Shift+X', clearMarks],
   copyForAgent: ['Copiar para o agente (trecho, clipes ou ponto)', 'Ctrl+Shift+C', () => copyForAgent()],
+  beatSnap: ['Encaixar seleção na batida', 'Shift+B', () => snapToBeat(true)],
   snap: ['Alternar snapping', 'N', () => { state.snap = !state.snap; emit('timeline'); }],
   frameBack: ['Quadro anterior', 'ArrowLeft', () => stepFrame(-1)],
   frameFwd: ['Próximo quadro', 'ArrowRight', () => stepFrame(1)],

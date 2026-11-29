@@ -8,6 +8,7 @@ import { toggleMixer, mixerOpen, mountMixer } from './mixer.js';
 import { openVideoInsights } from './publishing-insights.js';
 import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { openMarkerEditorFor, openMarkerList } from './markers.js';
+import { openBeatMenu } from './beats.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -206,7 +207,14 @@ function drawRuler() {
     let every = 1; while (gap * every < 7 && every < 64) every *= 2;
     const first = beatsIn(0, beats[0] + 1e-3).length - 1; // índice global da primeira batida visível: a escolha não "anda" ao rolar
     g.fillStyle = '#eeb879';
-    beats.forEach((t, i) => { if ((first + i) % every === 0) g.fillRect(Math.round(px(t) - scrollEl.scrollLeft), RULER_H - 4, 1, 4); }); // todas iguais: a grade não sabe qual batida abre o compasso
+    // o "1" do compasso (barPhase escolhido no menu Batidas) ganha um traço mais alto
+    const phase = Number(state.timeline?.settings?.beatGrid?.barPhase) || 0;
+    beats.forEach((t, i) => {
+      const k = first + i;
+      if (k % every !== 0) return;
+      const bar = ((k - phase) % 4 + 4) % 4 === 0;
+      g.fillRect(Math.round(px(t) - scrollEl.scrollLeft), RULER_H - (bar ? 8 : 4), bar ? 2 : 1, bar ? 8 : 4);
+    });
   }
   drawRetention();
 }
@@ -1239,6 +1247,7 @@ export function mountTimeline(root) {
   });
   barEls.mixer = h('button', { class: 'ib-txt tl-mixer-btn', title: 'Mixer: volume, mudo e solo por faixa, com medidores e loudness (Shift+M)', onclick: () => { toggleMixer(); updateBar(); } }, 'Mixer');
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
+  barEls.beats = h('button', { class: 'ib-txt tl-beats-btn', title: 'Batidas da música: marcar, encaixar cortes e acertar a grade (Shift+B encaixa a seleção)', onclick: e => openBeatMenu(e.currentTarget) }, 'Batidas');
   barEls.marker = ib('marker', 'Adicionar marcador (M) · M de novo edita', A.addMarker);
   barEls.markerList = ib('checklist', 'Marcadores e capítulos', () => openMarkerList(barEls.markerList));
   barEls.agent = ib('agent', 'Copiar para o agente (Ctrl+Shift+C): o trecho marcado com I/O, os clipes selecionados ou o ponto do playhead. Cole no chat do Claude, Codex…', () => copyForAgent());
@@ -1249,7 +1258,7 @@ export function mountTimeline(root) {
     barEls.undo, barEls.redo, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
     barEls.kf, barEls.env, barEls.marker, barEls.markerList, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
-    h('span', { class: 'sp' }), barEls.mixer, h('span', { class: 'sep' }),
+    h('span', { class: 'sp' }), barEls.beats, barEls.mixer, h('span', { class: 'sep' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
   let headW = loadHeadWidth();

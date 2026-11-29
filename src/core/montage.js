@@ -248,10 +248,25 @@ const montage = {
   },
 
   /** Ajusta cortes existentes da faixa principal para a batida mais próxima (roll edit). */
-  snap(pid, { maxShift, dryRun = false, expectedRevision, client = 'montage', transport } = {}) {
+  snap(pid, { maxShift, clipIds, dryRun = false, expectedRevision, client = 'montage', transport } = {}) {
     const tl = timelineEngine.getTimeline(pid), g = tl.settings?.beatGrid;
     if (!(g?.bpm > 0)) fail('GRID_REQUIRED', 'Sem grade de batidas: rode montage action=grid antes.');
     const main = mainTrackId(tl);
+    // com clipIds: só os cortes que abrem esses clipes na faixa principal e, nas outras faixas, o clipe inteiro
+    // desliza até a batida mais próxima (texto, B-roll, efeito sonoro), sem encostar no vizinho
+    const only = Array.isArray(clipIds) && clipIds.length ? new Set(clipIds.map(String)) : null;
+    const slides = [];
+    if (only) {
+      for (const c of tl.clips.filter(x => only.has(x.id) && x.trackId !== main && !x.locked && !x.disabled)) {
+        const nb = beatTrack.nearestBeat(g, c.start), d = nb.time - c.start;
+        const limit = clamp(Number(maxShift) || nb.beatLen * 0.5, 0.02, nb.beatLen * 0.5);
+        if (Math.abs(d) < 0.012 || Math.abs(d) > limit || nb.time < 0) continue;
+        const ns = nb.time, ne = nb.time + c.duration;
+        const hit = tl.clips.some(o => o.id !== c.id && o.trackId === c.trackId && !only.has(o.id) && o.start < ne - 1e-3 && o.start + o.duration > ns + 1e-3);
+        if (hit) continue;
+        slides.push({ type: 'move', clipId: c.id, start: r3(ns), _from: c.start });
+      }
+    }
     const clips = tl.clips.filter(c => c.trackId === main && !c.disabled).sort((a, b) => a.start - b.start);
     const ops = [], moved = [];
     // fala: mover o corte não pode cortar uma palavra nem trazer de volta uma que a edição tirou
@@ -265,6 +280,7 @@ const montage = {
     let keptSpeech = 0;
     for (let i = 1; i < clips.length; i++) {
       const a = clips[i - 1], b = clips[i];
+      if (only && !only.has(b.id)) continue;
       if (Math.abs(a.start + a.duration - b.start) > 0.05 || a.locked || b.locked || a.speedRamp || b.speedRamp) continue;
       const nb = beatTrack.nearestBeat(g, b.start), beat = nb.time, d = beat - b.start;
       const limit = clamp(Number(maxShift) || nb.beatLen * 0.5, 0.02, nb.beatLen * 0.5);
@@ -282,6 +298,7 @@ const montage = {
       // os clipes seguintes leem os valores já ajustados
       a.duration += d; b.start = beat; b.inPoint = Math.max(0, (b.inPoint || 0) + d * sp); b.duration -= d;
     }
+    for (const s of slides) { moved.push({ at: r3(s._from), to: s.start, shift: r3(s.start - s._from), clipId: s.clipId, slide: true }); ops.push({ type: 'move', clipId: s.clipId, start: s.start }); }
     const speechNote = keptSpeech ? `${keptSpeech} corte(s) ficaram onde estão porque mover cortaria ou devolveria fala.` : undefined;
     if (!moved.length) return { ok: true, moved: 0, keptSpeech, note: speechNote || 'Nenhum corte a ajustar: já estão na grade ou longe demais dela (maxShift).' };
     if (dryRun) return { ok: true, dryRun: true, wouldMove: moved.length, keptSpeech, cuts: moved, note: speechNote };

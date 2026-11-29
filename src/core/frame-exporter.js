@@ -39,7 +39,9 @@ function loadCanvas() {
 
 const IMAGE_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 // composições do motor criativo e mattes: VP9 com alfa (decodificados pelo libvpx para manter a transparência)
-const ALPHA_FILE_RE = /^(creative|matte)_.*\.webm$/i;
+// matte, composição e fundo removido: o mesmo padrão de media-service.ALPHA_MEDIA_RE (aqui literal: o require
+// circular durante a carga do núcleo ainda não teria a exportação)
+const ALPHA_FILE_RE = /^(creative|matte)_.*\.webm$|-sem-fundo-[a-f0-9]{8}\.webm$/i;
 // codecs sem canal alfa (ProRes 4444, PNG, QuickTime RLE etc. podem ter): só estes entram na janela recortada em RGB
 const OPAQUE_CODECS = /^(h264|hevc|av1|mpeg4|mpeg[12]video|vp8|vp9|mjpeg|vc1|wmv[123]|h263|theora|dvvideo|msmpeg4v\d)$/;
 const even = n => Math.max(2, Math.round(n / 2) * 2);

@@ -768,7 +768,7 @@ export function boardPage({ go }) {
 
 /* ══════════════ Roteiros ══════════════ */
 
-const FORMATS = [['16:9', 'Horizontal'], ['9:16', 'Vertical'], ['1:1', 'Quadrado']];
+const FORMATS = [['16:9', 'Horizontal'], ['9:16', 'Vertical'], ['1:1', 'Quadrado'], ['4:5', 'Retrato']];
 const TARGETS = [15, 30, 60, 90, 180, 300, 600];
 /** Modelos que aparecem num texto vazio: estrutura pronta, nada de conteúdo inventado. */
 const STARTERS = [

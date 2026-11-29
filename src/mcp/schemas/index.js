@@ -60,7 +60,7 @@ const TOOL_DEFINITIONS = [
         title: { type: 'string' },
         workspaceId: { type: 'string' },
         type: { type: 'string', enum: ['longo', 'trailer', 'short', 'documentario', 'educacional', 'anuncio'] },
-        format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        format: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
         fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
         pinned: { type: 'boolean' },
@@ -91,7 +91,7 @@ const TOOL_DEFINITIONS = [
         projectId: { type: 'string' },
         title: { type: 'string' },
         type: { type: 'string' },
-        format: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        format: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
         fps: { type: 'number' },
         pinned: { type: 'boolean' },
@@ -187,6 +187,20 @@ const TOOL_DEFINITIONS = [
       properties: {
         projectId: { type: 'string' },
         title: { type: 'string', description: 'Nome opcional da cópia' }
+      }
+    }
+  },
+  {
+    name: 'project_formats',
+    description: 'Versões do projeto em outros formatos (16:9, 9:16, 1:1, 4:5) de uma vez: cada formato vira um projeto irmão na mesma pasta (mídias em hard link), com cada clipe de vídeo reenquadrado pelo reenquadramento contínuo e imagens cobrindo o quadro; textos e legendas se reposicionam. status lista as versões e o trabalho em curso; create cria ou refaz (a versão antiga daquele formato vai para o backup) e roda em segundo plano; wait=true espera terminar. Clipes que o reenquadramento recusa ficam como estavam e voltam em skipped.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'string', description: 'O projeto original (não uma versão)' },
+        action: { type: 'string', enum: ['status', 'create'], default: 'status' },
+        formats: { type: 'array', items: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] }, description: 'Formatos a criar; o atual é ignorado' },
+        wait: { type: 'boolean', description: 'create: espera as versões ficarem prontas' }
       }
     }
   },
@@ -454,6 +468,19 @@ const TOOL_DEFINITIONS = [
     name: 'storage_get_usage',
     description: 'Retorna o uso detalhado de disco em 8 categorias (mídias, proxies, thumbnails, cache de análise, renders temp, exportações, backups e modelos) e por projeto.',
     inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'studio_addons',
+    description: 'Recursos opcionais locais: stems (separar voz e música, 67 MB), cutout (remover fundo de objetos, 179 MB). status lista estado, tamanho e origem; install e remove só com confirm=true e com pedido explícito do usuário (download grande); cancel interrompe. Um por vez.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'install', 'cancel', 'remove'] },
+        addon: { type: 'string', enum: ['stems', 'cutout'] },
+        confirm: { type: 'boolean', description: 'true só quando o usuário pediu o download ou a remoção.' }
+      },
+      required: ['action']
+    }
   },
   {
     name: 'storage_cleanup',
@@ -935,7 +962,7 @@ const TOOL_DEFINITIONS = [
       required: ['projectId'],
       properties: {
         projectId: { type: 'string' },
-        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
         fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
         waitForCompletion: { type: 'boolean', description: 'Se true, aguarda o término de renders curtos antes de responder' }
       }
@@ -951,7 +978,7 @@ const TOOL_DEFINITIONS = [
         projectId: { type: 'string' },
         format: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'alpha', 'gif', 'mp3', 'wav', 'png', 'pngalpha'], description: 'Arquivo de saída (padrão mp4)' },
         time: { type: 'number', description: 'Só com format=png: segundo da timeline do quadro' },
-        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1'] },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
         resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
         fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
         quality: { type: 'string', enum: ['draft', 'standard', 'high', 'max'] },

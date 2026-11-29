@@ -2,6 +2,7 @@
 // Lê o clipe selecionado do store compartilhado (sem cópia da timeline) e edita pelos comandos canônicos.
 // Re-renderização: seleção/timeline/mídia; `livechange` (arrastes no canvas e gestos locais); playhead SÓ com
 // a reprodução parada e SÓ se o clipe tem keyframes (valores interpolados) — nunca a cada quadro de playback.
+import { PinSection } from './PinSection';
 import { useEffect, useRef, useState } from 'react';
 import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
 import { state, subscribe, primaryClip, clipKind, select, type Clip } from 'legacy:store';
@@ -19,7 +20,7 @@ import { MotionSceneSection } from './MotionSceneSection';
 import { MotionSection, LookSection, StabilizeSection } from './ProSections';
 import {
   KIND_LABEL, TransformSection, CropSection, AudioSection, FadeSection, TransitionSection,
-  AnimationSection, MaskSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
+  AnimationSection, MaskSection, CutoutSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
 } from './sections';
 
 const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)', motion: 'var(--cs-clip-graphic, #ef8f5b)', adjustment: '#a78bfa' };
@@ -93,7 +94,7 @@ export function Inspector() {
 function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string; locked: boolean; revision: string }) {
   const v = `${clip.id}:${revision}`;
   const depthLayer = clip.fx?.group ? <LegacySlot name="depth-layer" clip={clip} version={v} /> : null;
-  const tracking = <LegacySlot name="tracking" clip={clip} version={v} />;
+  const tracking = <PinSection key={`pin-${clip.id}`} clip={clip} locked={locked} />;
   const common = { clip, locked };
   if (kind === 'adjustment') return <>
     <AdjustmentSection {...common} />
@@ -166,6 +167,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     <TransitionSection {...common} />
     <AnimationSection {...common} />
     <OpticalFxSection {...common} />
+    {(kind === 'video' || kind === 'image') && clip.mediaName && !clip.compositionId && <CutoutSection {...common} />}
     <MaskSection {...common} />
     <ChromaSection {...common} />
     <KeyframesSection {...common} />

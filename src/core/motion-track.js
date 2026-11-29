@@ -58,26 +58,71 @@ function ncc(img, W, tpl, tw, th, x, y, st) {
 }
 function patch(img, W, x, y, tw, th) { const t = new Float32Array(tw * th); for (let j = 0; j < th; j++) for (let i = 0; i < tw; i++) t[j * tw + i] = img[(y + j) * W + x + i]; return t; }
 
-function follow(frames, W, H, k0, rect, dir, { minConf = 0.4 } = {}) {
-  let [x, y, tw, th] = rect; let tpl = patch(frames[k0], W, x, y, tw, th);
-  const st = Math.max(1, Math.round(Math.max(tw, th) / 40));
+/** Reamostra (bilinear) um patch sw×sh para dw×dh. */
+function resample(src, sw, sh, dw, dh) {
+  if (sw === dw && sh === dh) return src.slice();
+  const out = new Float32Array(dw * dh), kx = sw / dw, ky = sh / dh;
+  for (let j = 0; j < dh; j++) {
+    const fy = Math.min(sh - 1, Math.max(0, (j + 0.5) * ky - 0.5)), y0 = fy | 0, y1 = Math.min(sh - 1, y0 + 1), ty = fy - y0;
+    for (let i = 0; i < dw; i++) {
+      const fx = Math.min(sw - 1, Math.max(0, (i + 0.5) * kx - 0.5)), x0 = fx | 0, x1 = Math.min(sw - 1, x0 + 1), tx = fx - x0;
+      const a = src[y0 * sw + x0], b = src[y0 * sw + x1], c = src[y1 * sw + x0], d = src[y1 * sw + x1];
+      out[j * dw + i] = (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+    }
+  }
+  return out;
+}
+
+/**
+ * Segue a região quadro a quadro. Com scale=true também mede o tamanho: a cada quadro testa a janela 3% e 6% menor e
+ * maior em torno do melhor encaixe e fica com a escala que casa melhor com o modelo (objeto que se aproxima
+ * ou se afasta). s é a escala relativa ao quadro de referência.
+ */
+function follow(frames, W, H, k0, rect, dir, { minConf = 0.4, scale = false } = {}) {
+  const [x0, y0, tw, th] = rect;
+  const tpl = patch(frames[k0], W, x0, y0, tw, th);
+  let sc = 1, cur = { w: tw, h: th, t: tpl };
+  const sized = s => { const w = Math.max(8, Math.min(W - 2, Math.round(tw * s))), h = Math.max(8, Math.min(H - 2, Math.round(th * s))); return { w, h, t: resample(tpl, tw, th, w, h) }; };
+  let cx = x0 + tw / 2, cy = y0 + th / 2;
   const out = []; let lowRun = 0;
+  const fits = (nx, ny, w, h) => nx >= 0 && ny >= 0 && nx + w <= W && ny + h <= H;
   for (let k = k0 + dir; k >= 0 && k < frames.length; k += dir) {
-    const img = frames[k], R = Math.max(6, Math.round(Math.max(tw, th) * 0.6));
+    const img = frames[k], { w: cw, h: ch } = cur;
+    const st = Math.max(1, Math.round(Math.max(cw, ch) / 40)), R = Math.max(6, Math.round(Math.max(cw, ch) * 0.6));
+    const x = Math.round(cx - cw / 2), y = Math.round(cy - ch / 2);
     let best = { s: -2, x, y };
     for (let dy = -R; dy <= R; dy += 2) for (let dx = -R; dx <= R; dx += 2) {
-      const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx + tw > W || ny + th > H) continue;
-      const s = ncc(img, W, tpl, tw, th, nx, ny, st * 2); if (s > best.s) best = { s, x: nx, y: ny };
+      const nx = x + dx, ny = y + dy; if (!fits(nx, ny, cw, ch)) continue;
+      const s = ncc(img, W, cur.t, cw, ch, nx, ny, st * 2); if (s > best.s) best = { s, x: nx, y: ny };
     }
     const c0 = best; best = { s: -2, x: c0.x, y: c0.y };
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-      const nx = c0.x + dx, ny = c0.y + dy; if (nx < 0 || ny < 0 || nx + tw > W || ny + th > H) continue;
-      const s = ncc(img, W, tpl, tw, th, nx, ny, st); if (s > best.s) best = { s, x: nx, y: ny };
+      const nx = c0.x + dx, ny = c0.y + dy; if (!fits(nx, ny, cw, ch)) continue;
+      const s = ncc(img, W, cur.t, cw, ch, nx, ny, st); if (s > best.s) best = { s, x: nx, y: ny };
     }
-    if (best.s < minConf) { if (++lowRun >= 3) { out.push({ k, lost: true }); break; } out.push({ k, x, y, conf: Math.max(0, best.s), weak: true }); continue; }
-    lowRun = 0; x = best.x; y = best.y;
-    out.push({ k, x, y, conf: best.s });
-    if (best.s > 0.75) { const p = patch(img, W, x, y, tw, th); for (let i = 0; i < tpl.length; i++) tpl[i] = tpl[i] * 0.88 + p[i] * 0.12; }
+    let next = cur, ns = sc;
+    if (scale && best.s >= minConf) {
+      const bcx = best.x + cw / 2, bcy = best.y + ch / 2;
+      for (const f of [0.94, 0.97, 1 / 0.97, 1 / 0.94]) {
+        const s2 = Math.max(0.25, Math.min(4, sc * f)), cand = sized(s2);
+        if (cand.w === cw && cand.h === ch) continue;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = Math.round(bcx - cand.w / 2) + dx, ny = Math.round(bcy - cand.h / 2) + dy; if (!fits(nx, ny, cand.w, cand.h)) continue;
+          const s = ncc(img, W, cand.t, cand.w, cand.h, nx, ny, Math.max(1, Math.round(Math.max(cand.w, cand.h) / 40)));
+          // a escala nova precisa ganhar com folga: ruído de 1% não faz o texto pulsar
+          if (s > best.s + 0.002) { best = { s, x: nx, y: ny }; next = cand; ns = s2; }
+        }
+      }
+    }
+    if (best.s < minConf) { if (++lowRun >= 3) { out.push({ k, lost: true }); break; } out.push({ k, x, y, w: cw, h: ch, s: sc, conf: Math.max(0, best.s), weak: true }); continue; }
+    lowRun = 0; cur = next; sc = ns;
+    cx = best.x + cur.w / 2; cy = best.y + cur.h / 2;
+    out.push({ k, x: best.x, y: best.y, w: cur.w, h: cur.h, s: sc, conf: best.s });
+    if (best.s > 0.75) {
+      const p = resample(patch(img, W, best.x, best.y, cur.w, cur.h), cur.w, cur.h, tw, th);
+      for (let i = 0; i < tpl.length; i++) tpl[i] = tpl[i] * 0.88 + p[i] * 0.12;
+      if (scale) cur = sized(sc); else cur = { w: tw, h: th, t: tpl };
+    }
   }
   return out;
 }
@@ -117,7 +162,8 @@ const motionTrack = {
     const W = AW, H = Math.max(2, Math.round(AW * (info.height || 9) / (info.width || 16) / 2) * 2);
     const mi = require('./media-intelligence-service').mediaIntelligenceService;
     const fp = mi.loadRecord(pid, mediaName)?.fingerprint?.hash || `${info.size || ''}-${info.duration}`;
-    const id = `trk-${crypto.createHash('sha1').update(JSON.stringify({ fp, mediaName, at: r3(at), rect: target.rect.map(r4), from: r3(from), to: r3(to), fps, v: 1 })).digest('hex').slice(0, 12)}`;
+    const scale = args.scale === true;
+    const id = `trk-${crypto.createHash('sha1').update(JSON.stringify({ fp, mediaName, at: r3(at), rect: target.rect.map(r4), from: r3(from), to: r3(to), fps, v: 1, ...(scale ? { scale: 2 } : {}) })).digest('hex').slice(0, 12)}`;
     let tr = this.load(pid, id);
     if (!tr) {
       const started = Date.now();
@@ -126,16 +172,23 @@ const motionTrack = {
       const k0 = Math.max(0, Math.min(frames.length - 1, Math.round((at - from) * fps)));
       const tw = Math.max(8, Math.min(W - 2, Math.round(rw * W))), th = Math.max(8, Math.min(H - 2, Math.round(rh * H)));
       const x0 = Math.max(0, Math.min(W - tw, Math.round(rx * W))), y0 = Math.max(0, Math.min(H - th, Math.round(ry * H)));
-      const fwd = follow(frames, W, H, k0, [x0, y0, tw, th], 1), back = follow(frames, W, H, k0, [x0, y0, tw, th], -1);
-      const raw = [...back.reverse(), { k: k0, x: x0, y: y0, conf: 1 }, ...fwd].filter(p => !p.lost);
-      // suavização leve (3 amostras) sem atravessar trechos fracos
-      const pts = raw.map((p, i) => { const nb = raw.slice(Math.max(0, i - 1), i + 2).filter(q => !q.weak || p.weak); const mx = nb.reduce((a, q) => a + q.x, 0) / nb.length, my = nb.reduce((a, q) => a + q.y, 0) / nb.length; return { t: r3(from + p.k / fps), x: r4(mx / W), y: r4(my / H), w: r4(tw / W), h: r4(th / H), conf: r3(p.conf), weak: p.weak || undefined }; });
+      const fwd = follow(frames, W, H, k0, [x0, y0, tw, th], 1, { scale }), back = follow(frames, W, H, k0, [x0, y0, tw, th], -1, { scale });
+      const raw = [...back.reverse(), { k: k0, x: x0, y: y0, w: tw, h: th, s: 1, conf: 1 }, ...fwd].filter(p => !p.lost);
+      // suavização leve sem atravessar trechos fracos: centro em 3 amostras, escala em 5 (o tamanho oscila mais)
+      const near = (i, r, p) => raw.slice(Math.max(0, i - r), i + r + 1).filter(q => !q.weak || p.weak);
+      const pts = raw.map((p, i) => {
+        const nb = near(i, 1, p), sb = near(i, 2, p);
+        const mx = nb.reduce((a, q) => a + q.x + q.w / 2, 0) / nb.length, my = nb.reduce((a, q) => a + q.y + q.h / 2, 0) / nb.length;
+        const s = scale ? sb.reduce((a, q) => a + q.s, 0) / sb.length : 1;
+        const w = scale ? tw * s : tw, h = scale ? th * s : th;
+        return { t: r3(from + p.k / fps), x: r4((mx - w / 2) / W), y: r4((my - h / 2) / H), w: r4(w / W), h: r4(h / H), ...(scale ? { s: r3(s) } : {}), conf: r3(p.conf), weak: p.weak || undefined };
+      });
       const lostFwd = fwd.some(p => p.lost), lostBack = back.some(p => p.lost);
       const path_ = pts.map(p => [p.x + p.w / 2, p.y + p.h / 2]);
       const travel = path_.reduce((a, p, i) => i ? a + Math.hypot(p[0] - path_[i - 1][0], p[1] - path_[i - 1][1]) : 0, 0);
-      tr = { id, version: 1, mediaName, label: target.label || args.label || null, at: r3(at), rect: target.rect.map(r4), from: r3(from), to: r3(to), fps, grid: [W, H], fingerprint: fp, createdAt: new Date().toISOString(), createdBy: client,
+      tr = { id, version: 1, scale, mediaName, label: target.label || args.label || null, at: r3(at), rect: target.rect.map(r4), from: r3(from), to: r3(to), fps, grid: [W, H], fingerprint: fp, createdAt: new Date().toISOString(), createdBy: client,
         samples: pts, summary: { coverage: r3((pts.length) / Math.max(1, frames.length)), validFrom: pts[0]?.t, validTo: pts[pts.length - 1]?.t, lost: { forward: lostFwd, backward: lostBack }, meanConf: r3(pts.reduce((a, p) => a + p.conf, 0) / pts.length), travel: r3(travel), weakSamples: pts.filter(p => p.weak).length, ms: Date.now() - started },
-        limits: 'Translação 2D por correlação; escala/rotação/oclusão longa não são modeladas. Use validFrom–validTo e conf.' };
+        limits: scale ? 'Posição e tamanho por correlação em várias escalas; rotação e oclusão longa não são modeladas. Use validFrom–validTo e conf.' : 'Translação 2D por correlação; escala/rotação/oclusão longa não são modeladas. Use validFrom–validTo e conf.' };
       atomicWriteJsonSync(path.join(tracksDir(pid), `${id}.json`), tr);
     }
     const out = { id: tr.id, mediaName, label: tr.label, from: tr.from, to: tr.to, summary: tr.summary, limits: tr.limits, samples: tr.samples.length > 60 ? tr.samples.filter((_, i) => i % Math.ceil(tr.samples.length / 60) === 0) : tr.samples, usage: 'creative_composition sync.tracks:[{id}] → import { trackAt } from "creative/kit"; trackAt(id, srcTime) → {x,y,w,h,conf} (0–1 da fonte).' };
@@ -152,7 +205,14 @@ const motionTrack = {
     const hosts = tl.clips.filter(c => c.mediaName === tr.mediaName && c.id !== clip.id && (!opts.hostClipId || c.id === opts.hostClipId));
     const W = tl.settings.width, H = tl.settings.height;
     const anchor = opts.anchor || 'center', off = Array.isArray(opts.offset) ? opts.offset.map(Number) : [0, 0];
-    const kx = [], ky = []; let host = null;
+    // seguir o tamanho: escala do clipe = escala de agora × (tamanho do objeto na tela ÷ tamanho no instante do pino);
+    // o deslocamento até o objeto acompanha (texto em cima da cabeça continua em cima quando ela cresce)
+    const followScale = opts.followScale === true && tr.scale;
+    const baseScale = Number.isFinite(+opts.baseScale) ? +opts.baseScale : Number(clip.transform?.scale ?? 1);
+    const refT = Number.isFinite(+opts.refTime) ? +opts.refTime : tr.at;
+    let refSize = null;
+    const kx = [], ky = [], ks = []; let host = null;
+    const pending = [];
     for (const s of tr.samples) {
       if (s.weak) continue;
       for (const h of hosts) {
@@ -166,13 +226,84 @@ const motionTrack = {
         const bw = h.transform?.fit === 'fill' ? W : tr.grid[0] * k, bh = h.transform?.fit === 'fill' ? H : tr.grid[1] * k, sc = (st.scale || 1) * (st.sm || 1);
         const u = s.x + (anchor === 'top' ? s.w / 2 : anchor === 'left' ? 0 : s.w / 2), v = s.y + (anchor === 'top' ? 0 : s.h / 2);
         const px = W / 2 + (st.x || 0) + (st.dx || 0) + (u - 0.5) * bw * sc, py = H / 2 + (st.y || 0) + (st.dy || 0) + (v - 0.5) * bh * sc;
-        kx.push({ t: r3(T - clip.start), v: Math.round(px - W / 2 + off[0]), e: 'linear' }); ky.push({ t: r3(T - clip.start), v: Math.round(py - H / 2 + off[1]), e: 'linear' });
+        const size = (s.s || 1) * sc;
+        pending.push({ t: r3(T - clip.start), px, py, size, src: s.t });
         host = h.id; break;
       }
     }
-    if (kx.length < 2) fail('TRACK_NOT_VISIBLE', 'O caminho não cai em nenhum trecho em que um clipe desta mídia aparece durante o clipe alvo');
-    const r = timelineEngine.applyOperations(pid, [{ type: 'applyKeyframes', clipId: clip.id, keyframes: { x: kx, y: ky } }], { expectedRevision, client, tool: 'media_semantics', summary: `Clipe ${clip.id} segue "${tr.label || tr.id}"` });
-    return { clipId: clip.id, hostClipId: host, keyframes: kx.length, revision: r.revision, note: 'x/y relativos ao centro do quadro; câmera/keyframes do hospedeiro já projetados.' };
+    if (pending.length < 2) fail('TRACK_NOT_VISIBLE', 'O caminho não cai em nenhum trecho em que um clipe desta mídia aparece durante o clipe alvo');
+    const ref = pending.reduce((b, p) => Math.abs(p.src - refT) < Math.abs(b.src - refT) ? p : b, pending[0]);
+    refSize = ref.size || 1;
+    // keepOffset: o clipe fica onde está agora em relação ao objeto (o texto ao lado da cabeça continua ao lado)
+    if (opts.keepOffset) {
+      const lt = Math.max(0, Math.min(clip.duration, ref.t));
+      const cxNow = Number.isFinite(+opts.at?.[0]) ? +opts.at[0] : comp.prop(clip, 'x', lt), cyNow = Number.isFinite(+opts.at?.[1]) ? +opts.at[1] : comp.prop(clip, 'y', lt);
+      off[0] = cxNow - (ref.px - W / 2); off[1] = cyNow - (ref.py - H / 2);
+    }
+    for (const p of pending) {
+      const k = followScale ? p.size / refSize : 1;
+      kx.push({ t: p.t, v: Math.round(p.px - W / 2 + off[0] * k), e: 'linear' });
+      ky.push({ t: p.t, v: Math.round(p.py - H / 2 + off[1] * k), e: 'linear' });
+      if (followScale) ks.push({ t: p.t, v: Math.round(baseScale * k * 1000) / 1000, e: 'linear' });
+    }
+    const keyframes = { x: kx, y: ky, ...(followScale ? { scale: ks } : opts.clearScale ? { scale: [] } : {}) };
+    const ops = [{ type: 'applyKeyframes', clipId: clip.id, keyframes }];
+    // o vínculo fica no clipe: soltar, refazer e a interface sabem a que o clipe está preso
+    if (opts.pin) ops.push({ type: 'setPin', clipId: clip.id, pin: { trackId: tr.id, hostClipId: host, label: tr.label || null, followScale: Boolean(followScale), offset: off.map(Math.round), baseScale: followScale ? baseScale : undefined, refTime: r3(refT), coverage: tr.summary?.coverage, meanConf: tr.summary?.meanConf } });
+    const r = timelineEngine.applyOperations(pid, ops, { expectedRevision, client, tool: 'media_semantics', summary: `Clipe ${clip.id} segue "${tr.label || tr.id}"` });
+    const lastT = kx[kx.length - 1].t, firstT = kx[0].t;
+    return { clipId: clip.id, hostClipId: host, keyframes: kx.length, followScale: Boolean(followScale), span: [firstT, lastT], covers: r3((lastT - firstT) / Math.max(0.001, clip.duration)), revision: r.revision, note: 'x/y relativos ao centro do quadro; câmera/keyframes do hospedeiro já projetados.' };
+  },
+
+  /**
+   * Fixar um clipe (texto, figurinha, imagem, gráfico) num objeto do vídeo, como nos editores de celular.
+   * rect [x,y,w,h] 0–1 no vídeo hospedeiro no instante `time` da timeline. O caminho cobre o tempo do clipe na tela;
+   * followScale também acompanha o tamanho. O clipe mantém a distância que tem hoje até o objeto.
+   */
+  async pin(pid, { clipId, hostClipId, rect, time, followScale = true, label } = {}, { client = 'editor' } = {}) {
+    const { timelineEngine } = require('./timeline-engine');
+    const comp = require('./compositor');
+    const tl = timelineEngine.getTimeline(pid);
+    const clip = tl.clips.find(c => c.id === clipId); if (!clip) fail('CLIP_NOT_FOUND', `Clipe ${clipId} não existe`, 404);
+    const t = Number.isFinite(+time) ? +time : clip.start;
+    const host = hostClipId ? tl.clips.find(c => c.id === hostClipId)
+      : tl.clips.filter(c => c.id !== clip.id && c.mediaName && c.mediaKind === 'video' && c.type !== 'audio' && !c.freeze && !c.subject && t >= c.start && t < c.start + c.duration)
+        .sort((a, b) => (tl.tracks.find(x => x.id === a.trackId)?.index ?? 0) - (tl.tracks.find(x => x.id === b.trackId)?.index ?? 0))[0];
+    if (!host?.mediaName || host.mediaKind !== 'video' || host.freeze) fail('PIN_NO_VIDEO', 'Coloque a agulha sobre o vídeo que mostra o objeto.');
+    if (host.speedRamp) fail('PIN_RAMP', 'O vídeo tem rampa de velocidade: fixe num trecho sem rampa.');
+    const tt = comp.clamp(t, host.start, host.start + host.duration - 0.04);
+    const at = comp.sourceTime(host, tt - host.start);
+    // o clipe na tela, dentro do vídeo hospedeiro (até 60 s em volta do instante escolhido)
+    const a = Math.max(host.start, clip.start), b = Math.min(host.start + host.duration, clip.start + clip.duration);
+    let from = comp.sourceTime(host, Math.max(0, a - host.start)), to = comp.sourceTime(host, Math.max(0, b - host.start - 1e-3));
+    if (to - from > 58) { from = Math.max(from, at - 29); to = Math.min(to, from + 58); }
+    from = Math.min(from, at); to = Math.max(to, at + 0.1);
+    const res = await this.track(pid, { mediaName: host.mediaName, rect, at, from, to, scale: followScale !== false, label: label || 'Objeto' }, { client });
+    const tr = this.load(pid, res.id);
+    const applied = this.applyToClip(pid, tr, { clipId, hostClipId: host.id, followScale: followScale !== false, refTime: at, keepOffset: true, pin: true }, { client });
+    return { ...applied, trackId: tr.id, summary: tr.summary };
+  },
+
+  /** Solta o clipe do objeto (limpa os keyframes de posição e, se seguia, de escala). */
+  unpin(pid, clipId, { client = 'editor' } = {}) {
+    const { timelineEngine } = require('./timeline-engine');
+    const clip = timelineEngine.getTimeline(pid).clips.find(c => c.id === clipId); if (!clip) fail('CLIP_NOT_FOUND', `Clipe ${clipId} não existe`, 404);
+    if (!clip.pin) fail('NOT_PINNED', 'Este clipe não está preso a um objeto.');
+    const r = timelineEngine.applyOperations(pid, [{ type: 'setPin', clipId, pin: null }], { client, summary: 'Soltar do objeto' });
+    return { clipId, revision: r.revision };
+  },
+
+  /** Refaz o vínculo com o mesmo objeto (depois de mover ou cortar), com ou sem acompanhar o tamanho. */
+  async repin(pid, clipId, { followScale, client = 'editor' } = {}) {
+    const { timelineEngine } = require('./timeline-engine');
+    const clip = timelineEngine.getTimeline(pid).clips.find(c => c.id === clipId); if (!clip) fail('CLIP_NOT_FOUND', `Clipe ${clipId} não existe`, 404);
+    const p = clip.pin; if (!p) fail('NOT_PINNED', 'Este clipe não está preso a um objeto.');
+    const old = this.load(pid, p.trackId); if (!old) fail('TRACK_MISSING', 'O caminho do objeto sumiu. Fixe de novo.');
+    const fs_ = followScale === undefined ? p.followScale : Boolean(followScale);
+    const tr = fs_ && !old.scale ? this.load(pid, (await this.track(pid, { mediaName: old.mediaName, rect: old.rect, at: old.at, from: old.from, to: old.to, fps: old.fps, scale: true, label: old.label }, { client })).id) : old;
+    // mantém a distância de agora até o objeto e a escala de base de antes
+    const applied = this.applyToClip(pid, tr, { clipId, hostClipId: p.hostClipId || undefined, followScale: fs_, baseScale: p.baseScale ?? clip.transform?.scale ?? 1, refTime: p.refTime, offset: p.offset, clearScale: p.followScale && !fs_, pin: true }, { client });
+    return { ...applied, trackId: tr.id };
   }
 };
 

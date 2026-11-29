@@ -60,6 +60,12 @@ const EDITOR_TOOL_DEFINITIONS = [
     clipId: CLIP
   }, ['clipId']),
   def('timeline_detach_audio', 'Separa o áudio de um clipe de vídeo em um clipe próprio numa faixa de áudio.', { clipId: CLIP, expectedRevision: REV }, ['clipId']),
+  def('timeline_fit_music', 'Ajusta um clipe de música para o final dela cair no fim do vídeo (ou em end): corta um trecho do meio (música longa) ou repete um trecho (curta), sempre em compassos inteiros, onde o som das batidas combina; a sobra de até um compasso sai do começo. Vira clipes comuns na mesma faixa (clip.musicFit marca o grupo; chamar de novo refaz a partir do original). dryRun devolve o plano sem mexer.', {
+    clipId: CLIP, end: { type: 'number', description: 'Instante da timeline onde a música deve terminar. Padrão: fim do vídeo.' }, dryRun: { type: 'boolean' }
+  }, ['clipId']),
+  def('audio_stems', 'Separa voz e acompanhamento (recurso opcional stems, local). separate inicia a separação de uma mídia inteira em segundo plano (mediaName) e status acompanha; as duas partes viram mídias do projeto (<nome>-voz-… e <nome>-instrumental-…). apply aplica num clipe: keep=voice (só a voz), music (só a música), both (as duas em clipes de áudio) ou original (desfaz). Sem o recurso instalado devolve ADDON_MISSING: peça ao usuário para instalar (studio action=addon-install).', {
+    action: { type: 'string', enum: ['separate', 'status', 'apply'] }, mediaName: { type: 'string' }, clipId: CLIP, keep: { type: 'string', enum: ['voice', 'music', 'both', 'original'] }
+  }, ['action']),
   def('timeline_add_transition', 'Aplica uma transição na entrada do clipe (usa o clipe anterior adjacente da mesma faixa). transitionType "none" volta ao corte seco.', {
     clipId: CLIP, transitionType: { type: 'string', enum: TRANSITIONS }, duration: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'transitionType']),

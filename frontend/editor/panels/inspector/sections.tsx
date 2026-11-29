@@ -12,6 +12,9 @@ import { liveRender, send, setClip, num } from './edit';
 import '../studio-sound.css';
 import { EasingButton } from './ProSections';
 import { VOICE_FX, derivedSpec, cleanState } from 'legacy:clean-audio';
+import { stemsJob, separateClip } from 'legacy:stems';
+import { addonState, addonProgress, onAddons } from 'legacy:addons';
+import { cutoutJob, toggleCutout } from 'legacy:cutout';
 
 export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Cena motion', adjustment: 'Camada de Ajuste' };
 const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
@@ -292,6 +295,51 @@ function VoiceFxRow({ clip, locked }: { clip: Clip; locked: boolean }) {
   );
 }
 
+/** Separar voz e música (recurso opcional): a escolha atual fica marcada; "Original" desfaz. */
+const STEM_CHOICES: Array<['voice' | 'music' | 'both' | 'original', string]> = [['voice', 'Só a voz'], ['music', 'Só a música'], ['both', 'As duas'], ['original', 'Original']];
+function StemsRow({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const [, setTick] = useState(0);
+  useEffect(() => { const a = subscribe('stems', () => setTick(t => t + 1)); const b = onAddons(() => setTick(t => t + 1)); return () => { a(); b(); }; }, []);
+  const stemOf = (clip as any).stemOf as { mediaName: string; part: string } | undefined;
+  const source = stemOf?.mediaName || clip.mediaName || '';
+  const job = stemsJob(source);
+  const addon = addonState('stems');
+  const prog = addonProgress(addon);
+  const cur = stemOf ? stemOf.part : 'original';
+  const status = job ? `separando ${Math.round((job.progress || 0) * 100)}%` : prog ? `instalando ${prog.pct.toFixed(0)}%` : '';
+  return (
+    <div className="vfx">
+      <div className="vfx-head"><span>Separar voz e música</span>{status && <span className="vfx-state" data-status="rendering">{status}</span>}</div>
+      <div className="vfx-chips">
+        {STEM_CHOICES.filter(([id]) => id !== 'original' || stemOf).map(([id, label]) => (
+          <button key={id} type="button" className={'vfx-chip' + (cur === id && id !== 'both' ? ' on' : '')} aria-pressed={cur === id} disabled={locked || Boolean(job) || Boolean(prog)}
+            onClick={() => { if (cur !== id) void separateClip(clip, id); }}>{label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Ajustar a música ao vídeo: o final da música cai no fim do vídeo (corta ou repete compassos). */
+function MusicFitRow({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const fitted = Boolean((clip as any).musicFit);
+  const run = async () => {
+    try {
+      const r = await api(`/projects/${state.projectId}/music/fit`, { json: { clipId: clip.id } }) as { mode: string; join?: { repeats?: number; from: number; to: number } | null; skipped?: number };
+      await reloadTimeline(true);
+      const span = r.join ? Math.abs(r.join.to - r.join.from) : 0;
+      toast(r.mode === 'cut' ? `A música termina com o vídeo · ${Math.round(span)} s saíram do meio` : r.mode === 'loop' ? `A música termina com o vídeo · ${Math.round(span)} s repetidos${(r.join?.repeats || 1) > 1 ? ` ${r.join!.repeats}×` : ''}` : 'A música já termina com o vídeo');
+    } catch (err) { toast((err as Error).message || 'Não deu para ajustar a música', true); }
+  };
+  return (
+    <Row label="Duração">
+      <AsyncButton size="sm" icon="fit" disabled={locked} onRun={run} title="Corta ou repete compassos onde o som combina, para o final da música cair no fim do vídeo">
+        {fitted ? 'Reajustar ao vídeo' : 'Ajustar ao vídeo'}
+      </AsyncButton>
+    </Row>
+  );
+}
+
 export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
   const muted = Boolean(clip.audio?.muted);
   const maxFade = Math.min(10, clip.duration);
@@ -313,9 +361,11 @@ export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string;
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, preservePitch: v }, 'Preservar pitch')} />
       {kind === 'audio' && <ToggleRow label="Repetir até o fim da produção" checked={Boolean(clip.audio?.fitToVideo)} disabled={locked}
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, fitToVideo: v, loop: v }, 'Trilha até o fim')} />}
+      {(kind === 'audio' || kind === 'music') && clip.mediaName && !clip.freeze && <MusicFitRow clip={clip} locked={locked} />}
       {clip.freeze && <ToggleRow label="Manter áudio durante quadro congelado" checked={Boolean(clip.audio?.playDuringFreeze)}
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: v }, 'Áudio no quadro congelado')} />}
       {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <VoiceFxRow clip={clip} locked={locked} />}
+      {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <StemsRow clip={clip} locked={locked} />}
       {(kind === 'audio' || kind === 'video') && <StudioSoundSub clip={clip} locked={locked} />}
     </Section>
   );
@@ -443,6 +493,29 @@ export function MaskSection({ clip, locked }: { clip: Clip; locked: boolean }) {
 }
 
 /* ---------- Chroma key ---------- */
+/** Remover o fundo de qualquer objeto (recurso opcional). O que está embaixo do clipe aparece onde era fundo. */
+export function CutoutSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const [, setTick] = useState(0);
+  useEffect(() => { const a = subscribe('cutout', () => setTick(t => t + 1)); const b = onAddons(() => setTick(t => t + 1)); return () => { a(); b(); }; }, []);
+  const done = Boolean((clip as any).cutoutOf);
+  const job = cutoutJob(clip.id);
+  const prog = addonProgress(addonState('cutout'));
+  const left = job && job.estimate > 0 ? Math.max(0, Math.round(job.estimate * (1 - (job.progress || 0)))) : 0;
+  const status = job ? `${done ? 'voltando' : 'recortando'} ${Math.round((job.progress || 0) * 100)}%${left > 20 ? ` · ~${left >= 90 ? `${Math.round(left / 60)} min` : `${left} s`}` : ''}` : prog ? `instalando ${prog.pct.toFixed(0)}%` : '';
+  return (
+    <Section id="insp-cutout" title="Fundo" defaultOpen={done || Boolean(job)}>
+      <div className="vfx">
+        <div className="vfx-head"><span>{done ? 'Sem fundo' : 'Remover o fundo'}</span>{status && <span className="vfx-state" data-status="rendering">{status}</span>}</div>
+        <div className="vfx-chips">
+          <button type="button" className={'vfx-chip' + (done ? ' on' : '')} aria-pressed={done} disabled={locked || Boolean(job) || Boolean(prog) || done}
+            title="Recorta pessoa, produto ou objeto em destaque; o que está embaixo aparece no lugar do fundo" onClick={() => void toggleCutout(clip)}>Remover fundo</button>
+          {done && <button type="button" className="vfx-chip" disabled={locked || Boolean(job)} onClick={() => void toggleCutout(clip)}>Fundo original</button>}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
 export function ChromaSection({ clip, locked }: { clip: Clip; locked: boolean }) {
   const ck = clip.chromaKey;
   const sendCk = (patch: Record<string, unknown>, final: boolean) => {

@@ -29,6 +29,12 @@ const color = (v, d) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() 
 
 const TRANSITION_ALIASES = { cut: 'none', corte: 'none', slide: 'slideleft', wipe: 'wipeleft', crossfade: 'dissolve' };
 
+/** Marca de música ajustada ao vídeo: grupo, posição, início original e a mídia (music-fit.js). */
+function normMusicFit(v) {
+  if (!v || typeof v !== 'object' || !/^[a-f0-9]{4,16}$/.test(String(v.group || ''))) return null;
+  return { group: String(v.group), index: Math.max(0, Math.min(99, Math.round(Number(v.index) || 0))), from: Math.max(0, round(Number(v.from) || 0)), source: String(v.source || '').replace(/[\\/]/g, '').slice(0, 200) };
+}
+
 function normTransition(input = {}) {
   let type = String(input.type || 'none').toLowerCase();
   type = TRANSITION_ALIASES[type] || type;
@@ -806,6 +812,39 @@ function executeExtendedOperation(engine, timeline, op) {
       return `Clipe colado em ${copy.start}s na faixa ${track.id} ("${copy.id}")`;
     }
 
+    case 'setMusicFit': {
+      // marca os segmentos de uma música ajustada ao vídeo (music-fit.js); null desfaz a marca
+      const clip = findClip(timeline, op.clipId, 'ajuste da música');
+      clip.musicFit = normMusicFit(op.musicFit);
+      if (!clip.musicFit) delete clip.musicFit;
+      return `"${clip.id}" ${clip.musicFit ? 'faz parte da música ajustada' : 'sem marca de ajuste'}`;
+    }
+
+    case 'setPin': {
+      // clipe preso a um objeto do vídeo (motion-track.js): o caminho fica em analysis/tracks; os keyframes, no clipe.
+      // pin: null solta (e limpa x/y, e a escala quando ela seguia o objeto)
+      const clip = findClip(timeline, op.clipId, 'fixar no objeto');
+      assertUnlocked(timeline, clip);
+      const p = op.pin;
+      if (!p || !p.trackId) {
+        const had = clip.pin;
+        delete clip.pin;
+        if (had && op.clearKeyframes !== false && clip.keyframes) {
+          for (const k of ['x', 'y', ...(had.followScale ? ['scale'] : [])]) delete clip.keyframes[k];
+        }
+        return `"${clip.id}" solto do objeto`;
+      }
+      const s = v => String(v || '').replace(/[^\w.-]/g, '').slice(0, 80);
+      const n = (v, d) => Number.isFinite(+v) ? Math.round(+v * 1000) / 1000 : d;
+      clip.pin = {
+        trackId: s(p.trackId), hostClipId: p.hostClipId ? s(p.hostClipId) : null, label: p.label ? String(p.label).slice(0, 80) : null,
+        followScale: Boolean(p.followScale), offset: Array.isArray(p.offset) ? p.offset.slice(0, 2).map(v => Math.round(Number(v) || 0)) : [0, 0],
+        ...(p.followScale ? { baseScale: n(p.baseScale, 1) } : {}), refTime: n(p.refTime, 0),
+        ...(Number.isFinite(+p.coverage) ? { coverage: n(p.coverage) } : {}), ...(Number.isFinite(+p.meanConf) ? { meanConf: n(p.meanConf) } : {})
+      };
+      return `"${clip.id}" preso ao objeto${clip.pin.label ? ` "${clip.pin.label}"` : ''}`;
+    }
+
     case 'replaceClipSource': {
       // troca a mídia por trás do clipe mantendo posição, duração e tratamento (tocar ao contrário, reverse-clip.js)
       const clip = findClip(timeline, op.clipId, 'troca de mídia');
@@ -814,6 +853,20 @@ function executeExtendedOperation(engine, timeline, op) {
       if (!name) throw new Error('Informe mediaName');
       clip.mediaName = name;
       clip.inPoint = round(op.inPoint);
+      if (Number.isFinite(+op.mediaDuration) && +op.mediaDuration > 0) clip.mediaDuration = round(+op.mediaDuration);
+      if ('cutoutOf' in op) {
+        // fundo removido (cutout-service.js): a mídia nova tem alfa e cobre [srcStart, srcStart+duração] da original
+        const co = op.cutoutOf;
+        if (co?.mediaName) clip.cutoutOf = { mediaName: String(co.mediaName).replace(/[\\/]/g, '').slice(0, 200), srcStart: round(co.srcStart || 0), mediaDuration: Number.isFinite(+co.mediaDuration) ? round(+co.mediaDuration) : undefined };
+        else delete clip.cutoutOf;
+        return clip.cutoutOf ? `"${clip.id}" sem fundo` : `"${clip.id}" com o fundo original`;
+      }
+      if ('stemOf' in op) {
+        // separar voz e música (stems-service.js): só o som muda; inverter continua valendo
+        if (op.stemOf?.mediaName) clip.stemOf = { mediaName: String(op.stemOf.mediaName).replace(/[\\/]/g, '').slice(0, 200), part: op.stemOf.part === 'music' ? 'music' : 'voice' };
+        else delete clip.stemOf;
+        return clip.stemOf ? `"${clip.id}" toca só ${clip.stemOf.part === 'music' ? 'a música' : 'a voz'}` : `"${clip.id}" toca o som original`;
+      }
       if (op.reversedFrom) {
         const rf = op.reversedFrom;
         clip.reversedFrom = { mediaName: String(rf.mediaName).replace(/[\\/]/g, '').slice(0, 200), inPoint: round(rf.inPoint), span: round(rf.span) };
@@ -1596,6 +1649,7 @@ function executeExtendedOperation(engine, timeline, op) {
 
 module.exports = {
   executeExtendedOperation,
+  normMusicFit,
   normWords,
   freeOverlayTrack,
   applyClipPatch,
