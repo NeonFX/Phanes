@@ -38,14 +38,14 @@ const ORGANIZER_TOOL_DEFINITIONS = [
       confirm: B
     }),
   def('script_documents',
-    'Roteiros de texto do usuário (tela "Roteiros"), organizados em pastas. ' +
+    'Textos do usuário (tela "Textos"), organizados em pastas: roteiros (kind "script", padrão: fala com tempo estimado) e notas (kind "note": ideias, briefings, legendas; sem tempo de fala). ' +
     'list devolve título, pasta, tempo estimado de fala (~150 palavras/min, sem contar títulos "# Seção" nem marcações "[entre colchetes]"), meta de duração e um trecho; filtre com folder, query ou unfiled. ' +
     'get devolve o texto inteiro (offset/limit em caracteres para roteiros longos), as seções com o tempo de cada uma e, se a pasta tiver, folderBrief: o briefing da pasta (público, tom, formato) — siga-o ao escrever ou editar. ' +
     'create grava um roteiro novo (title, body, folder); update altera title/body/tags/projectId/targetSeconds e também organiza (folder = id ou nome, null tira da pasta; pinned fixa no topo); append acrescenta text ao fim sem reescrever o resto. ' +
     'delete manda para a lixeira (restore traz de volta) e exige confirm=true. script aceita o scriptId ou o título exato. ' +
     'Pastas: folders lista (com briefing e meta padrão de duração), create-folder (name, brief, targetSeconds), update-folder (folder + name/brief/targetSeconds/position), delete-folder (confirm=true; os roteiros ficam sem pasta, ou vão para a lixeira com deleteScripts=true). ' +
     'Histórico: toda troca de texto guarda a versão anterior; versions lista, version devolve o texto de uma (revision) e restore-version volta para ela. ' +
-    'Formato do texto: texto simples; uma linha "# Título" abre uma seção (gancho, desenvolvimento, chamada final) e "[marcações]" são indicações de cena/corte que não são faladas. Se a meta (targetSeconds) existir, escreva para caber nela. ' +
+    'Formato do texto: Markdown simples (**negrito**, *itálico*, ==destaque==, listas "- ", tarefas "- [ ] ", citação "> ", links [texto](url)); uma linha "# Título" (até ###) abre uma seção (gancho, desenvolvimento, chamada final) e "[marcações]" são indicações de cena/corte. Títulos, marcações e formatação não contam como fala. Se a meta (targetSeconds) existir, escreva para caber nela. ' +
     'Para fazer um vídeo de um roteiro: start-video cria o projeto já ligado ao roteiro, com um marcador de capítulo por seção no tempo estimado de fala (format 16:9, 9:16 ou 1:1); depois produza no projeto (voice_narration, edit_brief, timeline_*). Para ligar a um projeto que já existe: update projectId. ' +
     'Corte pelo roteiro (o usuário gravou a si mesmo lendo o texto, com erros e regravações): takes casa a transcrição das gravações do projeto com o roteiro e devolve, fala por fala, todas as tomadas (com nota 0–1), a escolhida (prefer "last" = a última boa, padrão; "best" = a de maior nota), status recorded/partial/missing, o que foi dito fora do roteiro (offScript) e os trechos já na ordem do roteiro (segments). rough-cut monta isso na timeline (um clipe por trecho + marcador de capítulo por seção; dryRun=true só mostra). Precisa de fala transcrita (media_analyze_project transcribe=true). ' +
     'O texto é do usuário: em update envie baseRevision (a revision lida) para não passar por cima de uma edição dele; se vier SCRIPT_CONFLICT, leia de novo e reaplique. Não reescreva nem reorganize roteiros sem ele pedir.',
@@ -53,7 +53,8 @@ const ORGANIZER_TOOL_DEFINITIONS = [
     {
       script: { type: 'string', description: 'scriptId ou título exato do roteiro' },
       title: { type: 'string', maxLength: 200 },
-      body: { type: 'string', maxLength: 500000, description: 'Texto completo do roteiro (texto simples; "# Título" abre seção; "[...]" não é falado)' },
+      body: { type: 'string', maxLength: 500000, description: 'Texto completo (Markdown simples; "# Título" abre seção; "[...]" não é falado)' },
+      kind: { type: 'string', enum: ['script', 'note'], description: 'create/update: roteiro (script, padrão) ou nota (note)' },
       text: { type: 'string', maxLength: 500000, description: 'append: trecho a acrescentar ao fim' },
       tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 40 } },
       projectId: { type: ['string', 'null'], description: 'Projeto de vídeo feito a partir deste roteiro; null desliga' },

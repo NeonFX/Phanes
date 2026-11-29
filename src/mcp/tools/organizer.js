@@ -46,7 +46,7 @@ async function executeOrganizerTool(name, args = {}, ctx = {}) {
     if (a === 'takes' || a === 'rough-cut') return scriptTakes(organizer, a, args, { by, ctx, name });
     if (a === 'start-video') return startVideo(organizer, args, { by, ctx, name });
     if (a === 'create') result = organizer.createScript(args, by);
-    else if (a === 'update') result = organizer.updateScript(required(args.script, 'script', a), { title: args.title, body: args.body, tags: args.tags, projectId: args.projectId, targetSeconds: args.targetSeconds, folder: args.folder, pinned: args.pinned, baseRevision: args.baseRevision, keepPrevious: args.keepPrevious }, by);
+    else if (a === 'update') result = organizer.updateScript(required(args.script, 'script', a), { title: args.title, body: args.body, tags: args.tags, projectId: args.projectId, targetSeconds: args.targetSeconds, folder: args.folder, pinned: args.pinned, kind: args.kind, baseRevision: args.baseRevision, keepPrevious: args.keepPrevious }, by);
     else if (a === 'append') result = organizer.updateScript(required(args.script, 'script', a), { append: required(args.text, 'text', a), baseRevision: args.baseRevision, keepPrevious: args.keepPrevious }, by);
     else if (a === 'delete') {
       if (args.confirm !== true) return needConfirm('O roteiro vai para a lixeira do organizador.', 'restore traz de volta.');

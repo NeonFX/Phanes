@@ -8,6 +8,7 @@
  * engolida ou a mais ("tipo", "né"). Nada aqui depende de modelo: a entrada são palavras com início/fim.
  */
 const { fold, token } = require('./speech-editing');
+const markup = require('./script-markup');
 
 const r3 = v => Math.round((Number(v) || 0) * 1000) / 1000;
 /** Palavras que a fala ganha de graça sem deixar de ser a mesma frase. */
@@ -64,7 +65,7 @@ function scriptLines(body, lang = languageOf(body)) {
   for (const raw of String(body || '').split(/\r?\n/)) {
     const head = HEADING.exec(raw);
     if (head) { section = head[1].trim(); continue; }
-    const spoken = raw.replace(/\[[^\]\n]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+    const spoken = String(markup.spokenLine(raw) ?? '').replace(/\s+/g, ' ').trim(); // sem marcações, links nem formatação
     if (!spoken) continue;
     const parts = spoken.split(/(?<=[.!?…])\s+/).map(s => s.trim()).filter(Boolean);
     const merged = [];

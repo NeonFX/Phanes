@@ -1,6 +1,6 @@
 // Organização pessoal: Quadro (kanban) e Roteiros. A tela usa as mesmas operações que os agentes recebem pelo MCP
 // (kanban_board e script_documents, via POST /api/organizer); o que o agente muda aparece aqui em poucos segundos.
-import { h, put, api, toast, cleanUiErrorMessage, copyText } from './store.js';
+import { h, put, api, toast, cleanUiErrorMessage, copyText, isTauriDesktop, desktopPickPath, desktopOpenExternal } from './store.js';
 import { icon } from './icons.js';
 import { openModal, openMenu, hint, pillBar, searchBox, iconEl, ago } from './ui.js';
 import { openConfirmModal } from './home.js';
@@ -626,10 +626,39 @@ export function boardPage({ go }) {
 
 const FORMATS = [['16:9', 'Horizontal'], ['9:16', 'Vertical'], ['1:1', 'Quadrado']];
 const TARGETS = [15, 30, 60, 90, 180, 300, 600];
+/** Modelos que aparecem num texto vazio: estrutura pronta, nada de conteúdo inventado. */
+const STARTERS = [
+  { label: 'YouTube', icon: 'film', title: 'Vídeo para o YouTube', target: 480, hint: 'Gancho, contexto, três pontos e chamada final',
+    body: '# Gancho\n[na tela: a promessa do vídeo] \n\n# Contexto\nPor que isso importa para quem está assistindo.\n\n# Desenvolvimento\n## Ponto 1\n\n## Ponto 2\n\n## Ponto 3\n\n# Chamada final\nO que fazer agora. [na tela: inscreva-se]\n' },
+  { label: 'Short ou Reels', icon: 'vertical', title: 'Vídeo curto', target: 45, hint: 'Gancho de 3 segundos, conteúdo e fecho que puxa de volta ao início',
+    body: '# Gancho\n[corte] Uma frase que para o dedo.\n\n# Conteúdo\n\n# Fecho\nUma frase que conecta com o começo. [corte]\n' },
+  { label: 'Tutorial', icon: 'checklist', title: 'Tutorial', target: 300, hint: 'O que vai aprender, o que precisa, passo a passo e resultado',
+    body: '# O que você vai aprender\n\n# Antes de começar\n- [ ] \n\n# Passo a passo\n1. \n2. \n3. \n\n# Resultado\n[B-roll: o resultado final]\n\n# Próximos passos\n' },
+  { label: 'Publi', icon: 'star', title: 'Publi', target: 60, hint: 'Gancho, problema, solução, prova e oferta',
+    body: '# Gancho\n\n# Problema\n\n# Solução\n[B-roll: o produto em uso]\n\n# Prova\n\n# Oferta e chamada\n[na tela: cupom ou link]\n' },
+  { label: 'Ideias', icon: 'sparkle', title: 'Ideias', kind: 'note', hint: 'Lista de ideias de vídeos para marcar quando gravar',
+    body: '# Ideias de vídeo\n- [ ] \n\n# Para pesquisar\n- \n' },
+  { label: 'Plano de gravação', icon: 'clapper', title: 'Plano de gravação', kind: 'note', hint: 'Equipamento, cenas e imagens de apoio',
+    body: '# Equipamento\n- [ ] Câmera e bateria\n- [ ] Microfone\n- [ ] Luz\n\n# Cenas\n1. \n\n# Imagens de apoio\n- [ ] \n' },
+  { label: 'Descrição e legenda', icon: 'send', title: 'Textos de publicação', kind: 'note', hint: 'Título, descrição, legenda e hashtags',
+    body: '# Título\n\n# Descrição\n\n# Legenda\n\n# Hashtags\n' }
+];
+const LOOK_KEY = 'cs.writer.look';
+const readLook = () => { try { return JSON.parse(localStorage.getItem(LOOK_KEY) || '{}') || {}; } catch { return {}; } };
+/** O editor novo vem do bundle React (pedaço próprio). Sem ele, a página usa o campo de texto simples. */
+let writerModule = null, writerLoading = null;
+function loadWriterModule() {
+  if (writerModule) return Promise.resolve(writerModule);
+  writerLoading ||= import('/editor/app/editor-app.js').then(m => m.loadWriter?.()).then(m => (writerModule = m?.createWriter ? m : null)).catch(() => null);
+  return writerLoading;
+}
 const HEADING = /^\s*(#{1,3})\s+(.+?)\s*$/;
 const countWords = value => (String(value || '').trim().match(/\S+/g) || []).length;
-/** O que é dito em voz alta (igual ao núcleo): sem os títulos "# Seção" e sem as marcações "[entre colchetes]". */
-const spokenText = body => String(body || '').split('\n').filter(line => !HEADING.test(line)).join('\n').replace(/\[[^\]\n]*\]/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+/** Regras da marcação (src/core/script-markup.js, carregado como /core/script-markup.js): as mesmas do núcleo. */
+const MK = () => window.CSScriptMarkup || null;
+/** O que é dito em voz alta (igual ao núcleo): sem títulos "# Seção", marcações "[entre colchetes]", links e formatação. */
+const spokenText = body => MK()?.spokenText(body) ?? String(body || '').split('\n').filter(line => !HEADING.test(line)).join('\n').replace(/\[[^\]\n]*\]/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+const kindOf = d => (d?.kind === 'note' ? 'note' : 'script');
 const speechSeconds = body => countWords(spokenText(body)) / 2.5;
 /** Seções abertas por linhas "# Título", cada uma com o tempo de fala. */
 function outline(body) {
@@ -709,11 +738,15 @@ export function openTeleprompter(script) {
     for (const raw of script.body.split('\n')) {
       const m = HEADING.exec(raw);
       if (m) { blocks.push(h('h3', {}, m[2])); continue; }
-      const line = showCues ? raw : raw.replace(/\[[^\]\n]*\]/g, ' ').replace(/\s{2,}/g, ' ');
-      if (!line.trim()) { if (blocks.length && blocks[blocks.length - 1].tagName !== 'BR') blocks.push(h('br')); continue; }
+      const mk = MK();
+      if (mk && /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(raw)) continue;
+      const line = mk ? raw.replace(/^\s{0,3}(>\s?)+/, '').replace(/^(\s*)([-*+]|\d{1,3}[.)])\s+(\[[ xX]\]\s+)?/, '') : raw;
+      const visible = showCues ? line : line.replace(/\[[^\]\n]*\](?!\()/g, ' ').replace(/\s{2,}/g, ' ');
+      if (!visible.trim()) { if (blocks.length && blocks[blocks.length - 1].tagName !== 'BR') blocks.push(h('br')); continue; }
       const p = h('p');
-      if (showCues) for (const part of line.split(/(\[[^\]\n]*\])/)) { if (part) p.append(/^\[.*\]$/.test(part) ? h('i', {}, part) : part); }
-      else p.textContent = line.trim();
+      if (mk) p.innerHTML = mk.inlineHtml(line.trim(), { cues: showCues ? 'show' : 'hide', links: false }).replace(/\s{2,}/g, ' ');
+      else if (showCues) for (const part of line.split(/(\[[^\]\n]*\])/)) { if (part) p.append(/^\[.*\]$/.test(part) ? h('i', {}, part) : part); }
+      else p.textContent = visible.trim();
       blocks.push(p);
     }
     put(text, blocks.length ? blocks : h('p', { class: 'tp-empty' }, 'Este roteiro ainda não tem texto.'));
@@ -813,20 +846,152 @@ async function openHistory(script, { onRestore }) {
 export function scriptsPage({ go, openEditor }) {
   let list = null, folders = [], query = '', doc = null, folderOpen = null, dirty = false, saving = false, saveTimer = null, conflict = null, stamp = null, loadError = null;
   let namingFolder = null, suppressClick = false, briefTimer = null;
+  // editor novo: uma instância para a página; cada texto aberto guarda o próprio estado (com o desfazer)
+  let writer = null, writerDoc = null, editorApi = null, zen = false;
+  const writerStates = new Map(), hooks = {};
+  let look = readLook();
+  async function ensureWriter() {
+    if (writer) return writer;
+    const mod = await loadWriterModule();
+    if (!mod || writer) return writer;
+    writer = mod.createWriter({
+      text: '', kind: 'script', settings: look,
+      speechSeconds: speechSeconds,
+      onChange: t => hooks.change?.(t),
+      onCursor: info => hooks.cursor?.(info),
+      onSave: () => { flush(); },
+      onOpenLink: url => desktopOpenExternal(url),
+      onEscape: () => { if (zen) { setZen(false); return true; } return false; }
+    });
+    return writer;
+  }
+  function setZen(on) {
+    zen = !!on;
+    wrap.classList.toggle('zen', zen);
+    document.body.classList.toggle('writer-zen', zen);
+    if (doc) renderMain({ keepFocus: true });
+  }
+  window.addEventListener('hashchange', () => { if (zen && !location.hash.startsWith('#/scripts')) setZen(false); });
+  /** Aparência do texto: fonte, tamanho, largura e modos de escrita (guardado neste computador). */
+  function openLook(anchor) {
+    document.querySelector('.sc-look')?.remove();
+    const seg = (items, value, pick) => h('div', { class: 'seg sc-look-seg' }, items.map(([v, label, cls]) => h('button', { type: 'button', class: `seg-btn${v === value ? ' on' : ''}${cls ? ` ${cls}` : ''}`, 'aria-pressed': String(v === value), onclick: () => pick(v) }, label)));
+    const toggle = (key, label, hintText) => h('label', { class: 'sc-look-row exp-switch', title: hintText }, h('span', {}, label),
+      h('input', { type: 'checkbox', checked: !!writer.settings()[key], onchange: e => set({ [key]: e.target.checked }) }));
+    const set = patch => { look = writer.setSettings(patch); try { localStorage.setItem(LOOK_KEY, JSON.stringify(look)); } catch {} draw(); };
+    const panel = h('div', { class: 'menu sc-look', role: 'dialog', 'aria-label': 'Aparência do texto' });
+    function draw() {
+      const c = writer.settings();
+      put(panel,
+        seg([['serif', 'Serifada', 'f-serif'], ['sans', 'Sem serifa', 'f-sans'], ['mono', 'Mono', 'f-mono']], c.font, v => set({ font: v })),
+        h('div', { class: 'sc-look-row' }, h('span', {}, 'Tamanho'), h('span', { class: 'sc-look-step' },
+          h('button', { type: 'button', class: 'ib', 'aria-label': 'Menor', onclick: () => set({ size: Math.max(13, c.size - 1) }) }, 'A−'), h('b', {}, String(c.size)),
+          h('button', { type: 'button', class: 'ib', 'aria-label': 'Maior', onclick: () => set({ size: Math.min(28, c.size + 1) }) }, 'A+'))),
+        h('div', { class: 'sc-look-row' }, h('span', {}, 'Largura'), seg([['narrow', 'Estreita'], ['normal', 'Normal'], ['wide', 'Larga']], c.width, v => set({ width: v }))),
+        h('hr'),
+        toggle('focus', 'Modo foco', 'Só o parágrafo em que você está fica nítido'),
+        toggle('typewriter', 'Máquina de escrever', 'A linha em que você escreve fica sempre no meio da tela'),
+        toggle('smart', 'Aspas e travessão', 'Troca " por “ ”, -- por — e ... por …'));
+    }
+    draw();
+    document.body.append(panel);
+    const r = anchor.getBoundingClientRect(), pr = panel.getBoundingClientRect();
+    panel.style.left = `${Math.max(8, Math.min(r.right - pr.width, window.innerWidth - pr.width - 8))}px`;
+    panel.style.top = `${r.bottom + 6}px`;
+    const off = e => { if (!panel.contains(e.target) && e.target !== anchor) { panel.remove(); document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', esc, true); } };
+    const esc = e => { if (e.key === 'Escape') { e.stopPropagation(); panel.remove(); document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', esc, true); writer.focus(); } };
+    document.addEventListener('pointerdown', off, true);
+    document.addEventListener('keydown', esc, true);
+  }
+  const fileName = t => (String(t || 'Sem título').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Sem título');
+  /** Exporta o texto salvo: .md (como está) ou .txt (sem os símbolos de formatação). */
+  async function exportDoc(format) {
+    if (!(await flush())) return;
+    const ext = format === 'txt' ? 'txt' : 'md';
+    const name = `${fileName(doc.title)}.${ext}`;
+    try {
+      if (isTauriDesktop()) {
+        const dest = await desktopPickPath({ mode: 'save', title: 'Exportar texto', defaultName: name, filters: [{ name: ext === 'md' ? 'Markdown' : 'Texto', extensions: [ext] }] });
+        if (!dest) return;
+        const r = await api('/organizer/export', { json: { script: doc.id, format: ext, path: dest } });
+        toast(`Exportado: ${r.path.split(/[\\/]/).pop()}`);
+        return;
+      }
+      const mk = MK();
+      const content = ext === 'txt' ? `${doc.title}\n\n${mk ? mk.plainText(doc.body) : doc.body}` : doc.body;
+      const a = h('a', { href: URL.createObjectURL(new Blob([content], { type: ext === 'md' ? 'text/markdown' : 'text/plain' })), download: name });
+      document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    } catch (err) { fail(err); }
+  }
+  /** Imprimir ou salvar em PDF: o texto formatado numa página limpa (o diálogo do sistema oferece "Salvar como PDF"). */
+  async function printDoc() {
+    await flush();
+    const mk = MK();
+    if (!mk) return toast('Não foi possível preparar a impressão', true);
+    const esc = mk.escapeHtml;
+    const meta = kindOf(doc) === 'note' ? '' : `<p class="meta">${esc(clock(speechSeconds(doc.body)))} de fala</p>`;
+    const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(doc.title)}</title><style>
+@font-face { font-family: 'EB Garamond'; src: url('/core/fonts/EBGaramond-400.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: 'EB Garamond'; src: url('/core/fonts/EBGaramond-700.woff2') format('woff2'); font-weight: 700; }
+@page { margin: 22mm 20mm; }
+body { font: 12.5pt/1.55 'EB Garamond', Georgia, serif; color: #111; }
+h1.title { font-size: 24pt; margin: 0 0 2pt; } .meta { color: #777; font: 9pt Inter, 'Segoe UI', sans-serif; margin: 0 0 18pt; }
+h1, h2, h3 { break-after: avoid; } h1 { font-size: 17pt; margin: 18pt 0 4pt; } h2 { font-size: 14pt; margin: 14pt 0 3pt; } h3 { font-size: 12.5pt; margin: 10pt 0 2pt; }
+p { margin: 0 0 8pt; orphans: 3; widows: 3; } blockquote { margin: 0 0 8pt; padding-left: 12pt; border-left: 2pt solid #bbb; font-style: italic; color: #333; }
+.cue { font: 8.5pt Inter, 'Segoe UI', sans-serif; color: #666; background: #eee; border-radius: 3pt; padding: 0 4pt; }
+mark { background: #f6e3b4; } code { font: 10pt Consolas, monospace; } hr { border: 0; border-top: 1px solid #ccc; margin: 14pt 0; }
+li.task { list-style: none; margin-left: -14pt; } .box { display: inline-block; width: 9pt; height: 9pt; border: 1pt solid #555; border-radius: 2pt; margin-right: 5pt; font: 8pt sans-serif; text-align: center; line-height: 9pt; font-style: normal; }
+li.done { color: #777; text-decoration: line-through; } a { color: inherit; }
+</style></head><body><h1 class="title">${esc(doc.title)}</h1>${meta}${mk.toHtml(doc.body, { cues: 'show' })}</body></html>`;
+    const frame = h('iframe', { class: 'sc-print', title: 'Impressão', 'aria-hidden': 'true' });
+    frame.srcdoc = html;
+    frame.onload = () => { setTimeout(() => { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (err) { fail(err); } setTimeout(() => frame.remove(), 60000); }, 250); };
+    document.body.append(frame);
+  }
+  /** Ctrl+P: pula para qualquer texto pelo título. */
+  function openSwitcher() {
+    if (!list?.length) return;
+    document.querySelector('.sc-switch')?.remove();
+    let picked = 0, shown = [];
+    const input = h('input', { type: 'text', class: 'sc-switch-in', placeholder: 'Ir para…', 'aria-label': 'Ir para um texto' });
+    const results = h('div', { class: 'sc-switch-list', role: 'listbox' });
+    const box = h('div', { class: 'sc-switch', role: 'dialog', 'aria-label': 'Ir para um texto' }, h('div', { class: 'sc-switch-card' }, input, results));
+    const close = () => { box.remove(); };
+    const go = s => { close(); if (s) open(s.id); };
+    const draw = () => {
+      const q = fold(input.value);
+      shown = list.filter(s => !q || fold(`${s.title} ${s.folderName || ''} ${s.tags.join(' ')}`).includes(q)).slice(0, 12);
+      picked = Math.min(picked, Math.max(0, shown.length - 1));
+      put(results, shown.length ? shown.map((s, i) => h('button', { type: 'button', class: `sc-switch-item${i === picked ? ' on' : ''}`, role: 'option', 'aria-selected': String(i === picked), onclick: () => go(s), onmousemove: () => { if (picked !== i) { picked = i; draw(); } } },
+        iconEl(kindOf(s) === 'note' ? 'edit' : 'doc', 13), h('span', {}, s.title || 'Sem título'), s.folderName ? h('small', {}, s.folderName) : null)) : h('div', { class: 'sc-none muted' }, 'Nada encontrado.'));
+    };
+    input.addEventListener('input', () => { picked = 0; draw(); });
+    input.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); picked = Math.min(shown.length - 1, picked + 1); draw(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); picked = Math.max(0, picked - 1); draw(); }
+      else if (e.key === 'Enter') { e.preventDefault(); go(shown[picked]); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); editorApi?.focus(); }
+    });
+    box.addEventListener('pointerdown', e => { if (e.target === box) close(); });
+    document.body.append(box);
+    draw(); input.focus();
+  }
   const collapsed = new Set((() => { try { return JSON.parse(lsGet('cs.scripts.collapsed', '[]')); } catch { return []; } })());
-  const tree = h('div', { class: 'sc-items', role: 'tree', 'aria-label': 'Pastas e roteiros' });
+  const tree = h('div', { class: 'sc-items', role: 'tree', 'aria-label': 'Pastas e textos' });
   const editHost = h('section', { class: 'sc-edit' });
   const status = h('span', { class: 'sc-state muted', 'aria-live': 'polite' });
-  const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar roteiro', oninput: e => { query = fold(e.target.value); renderSide(); } });
+  const search = searchBox({ placeholder: 'Buscar', 'aria-label': 'Buscar texto', oninput: e => { query = fold(e.target.value); renderSide(); } });
   const filePick = h('input', { type: 'file', accept: '.txt,.md,.markdown,text/plain,text/markdown', multiple: true, hidden: true });
   const side = h('aside', { class: 'sc-side' },
-    h('header', { class: 'pg-head' }, h('h1', {}, 'Roteiros'),
+    h('header', { class: 'pg-head' }, h('h1', {}, 'Textos'),
       hint(() => h('div', { class: 'sc-help' },
-        h('p', {}, 'O texto é salvo sozinho. Agrupe os roteiros de uma série, canal ou cliente em pastas; o briefing da pasta vale para você e para o agente.'),
-        h('p', {}, h('code', {}, '# Título'), ' abre uma seção. ', h('code', {}, '[marcação]'), ' é indicação de cena e não conta como fala.')), 'Roteiros'),
+        h('p', {}, 'Roteiros mostram o tempo de fala e vão para o teleprompter e o vídeo; notas são texto livre. Tudo é salvo sozinho, e o briefing da pasta vale para você e para o agente.'),
+        h('p', {}, 'Digite ', h('code', {}, '/'), ' para seções, listas e marcações de cena. ', h('code', {}, '[marcação]'), ' não conta como fala. Ctrl+P procura um texto pelo título.')), 'Textos'),
       h('span', { class: 'sp' }),
       h('button', { type: 'button', class: 'btn ghost icon', title: 'Nova pasta', 'aria-label': 'Nova pasta', html: icon('folderplus', 15), onclick: () => { namingFolder = 'new'; renderSide(); } }),
-      h('button', { type: 'button', class: 'btn primary icon', title: 'Novo roteiro', 'aria-label': 'Novo roteiro', html: icon('plus', 15), onclick: () => create({ folder: currentFolderId() }) })),
+      h('button', { type: 'button', class: 'btn primary icon', title: 'Novo texto', 'aria-label': 'Novo texto', html: icon('plus', 15), onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, [
+        { label: 'Roteiro', icon: 'mic', kbd: 'Ctrl+Alt+N', action: () => create({ folder: currentFolderId() }) },
+        { label: 'Nota', icon: 'edit', action: () => create({ folder: currentFolderId(), kind: 'note' }) }]); } })),
     search, tree, filePick);
   const dropVeil = h('div', { class: 'pg-drop sc-drop', hidden: true }, h('div', {}, iconEl('upload', 28), h('b', {}, 'Solte para importar'), h('span', {}, 'Arquivos .md e .txt viram roteiros')));
   const wrap = h('div', { class: 'sc' }, side, editHost, dropVeil);
@@ -876,6 +1041,7 @@ export function scriptsPage({ go, openEditor }) {
   async function open(id) {
     if (doc?.id === id && !folderOpen) { showSide(false); return; }
     await flush();
+    await ensureWriter();
     try { doc = await docs('get', { script: id }); }
     catch (err) { doc = null; fail(err); }
     folderOpen = null; dirty = false; conflict = null; setStatus('');
@@ -896,7 +1062,7 @@ export function scriptsPage({ go, openEditor }) {
   async function create(input = {}) {
     await flush();
     try {
-      const r = await docs('create', { title: input.title || 'Sem título', body: input.body || '', tags: input.tags || [], ...(input.folder ? { folder: input.folder } : {}) });
+      const r = await docs('create', { title: input.title || 'Sem título', body: input.body || '', tags: input.tags || [], kind: input.kind || 'script', ...(input.folder ? { folder: input.folder } : {}) });
       await refresh(); await open(r.script.id);
       requestAnimationFrame(() => { const t = editHost.querySelector('.sc-title'); t?.focus(); if (!input.title) t?.select(); });
     } catch (err) { fail(err); }
@@ -935,7 +1101,7 @@ export function scriptsPage({ go, openEditor }) {
   async function organize(script, patch, done) {
     try {
       const r = await docs('update', { script: script.id, ...patch });
-      if (doc?.id === script.id) Object.assign(doc, { folderId: r.script.folderId, folderName: r.script.folderName, folderBrief: r.script.folderBrief, pinned: r.script.pinned, targetSeconds: r.script.targetSeconds, targetSource: r.script.targetSource, revision: r.script.revision });
+      if (doc?.id === script.id) Object.assign(doc, { folderId: r.script.folderId, folderName: r.script.folderName, folderBrief: r.script.folderBrief, pinned: r.script.pinned, kind: r.script.kind, targetSeconds: r.script.targetSeconds, targetSource: r.script.targetSource, revision: r.script.revision });
       await refresh(); renderMain({ keepFocus: true });
       if (done) toast(done);
     } catch (err) { fail(err); }
@@ -962,7 +1128,7 @@ export function scriptsPage({ go, openEditor }) {
     openMenu(x, y, [
       { label: script.pinned ? 'Desafixar' : 'Fixar no topo', icon: 'pin', action: () => organize(script, { pinned: !script.pinned }) },
       { label: 'Mover para…', icon: 'folder', action: () => openMenu(x, y, moveItems(script)) },
-      { label: 'Duplicar', icon: 'copy', action: async () => { const full = doc?.id === script.id ? doc : await docs('get', { script: script.id }).catch(() => null); if (full) create({ title: `${full.title} (cópia)`, body: full.body, tags: full.tags, folder: full.folderId }); } },
+      { label: 'Duplicar', icon: 'copy', action: async () => { const full = doc?.id === script.id ? doc : await docs('get', { script: script.id }).catch(() => null); if (full) create({ title: `${full.title} (cópia)`, body: full.body, tags: full.tags, folder: full.folderId, kind: kindOf(full) }); } },
       { label: 'Adicionar ao Quadro', icon: 'board', action: () => addToBoard(script) }, '-',
       { label: 'Excluir…', icon: 'trash', action: () => remove(script) }
     ]);
@@ -1049,7 +1215,7 @@ export function scriptsPage({ go, openEditor }) {
       oncontextmenu: e => { e.preventDefault(); scriptMenu(s, e.clientX, e.clientY); } },
       h('b', {}, s.pinned ? h('span', { class: 'sc-pin', title: 'Fixado', html: icon('pin', 11) }) : null, h('span', {}, s.title || 'Sem título')),
       rich && s.excerpt ? h('span', { class: 'sc-excerpt' }, s.excerpt) : null,
-      h('small', { class: over ? 'over' : '' }, [s.spokenWords ? (target ? `${clock(s.estimatedSeconds)} de ${clock(target)}` : clock(s.estimatedSeconds)) : 'Vazio', ago(s.updatedAt), s.projectTitle ? 'com vídeo' : null, rich && query && s.folderName ? s.folderName : null].filter(Boolean).join(' · ')),
+      h('small', { class: over && kindOf(s) === 'script' ? 'over' : '' }, [kindOf(s) === 'note' ? (s.words ? `Nota · ${s.words.toLocaleString('pt-BR')} palavra${s.words === 1 ? '' : 's'}` : 'Nota vazia') : s.spokenWords ? (target ? `${clock(s.estimatedSeconds)} de ${clock(target)}` : clock(s.estimatedSeconds)) : 'Vazio', ago(s.updatedAt), s.projectTitle ? 'com vídeo' : null, rich && query && s.folderName ? s.folderName : null].filter(Boolean).join(' · ')),
       h('button', { type: 'button', class: 'ib sc-item-more', title: 'Ações', 'aria-label': `Ações de ${s.title}`, html: icon('more', 14), onclick: e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); scriptMenu(s, r.left, r.bottom + 4); } }));
     node.addEventListener('pointerdown', e => startDrag(e, s, node));
     return node;
@@ -1082,7 +1248,7 @@ export function scriptsPage({ go, openEditor }) {
     }
     const pinned = list.filter(s => s.pinned), loose = list.filter(s => !s.folderId && !s.pinned);
     const naming = namingFolder === 'new' || namingFolder?.moving ? nameField('', namingFolder) : null;
-    if (!list.length && !folders.length && !naming) return put(tree, h('div', { class: 'sc-none muted' }, 'Nenhum roteiro ainda.'));
+    if (!list.length && !folders.length && !naming) return put(tree, h('div', { class: 'sc-none muted' }, 'Nenhum texto ainda.'));
     put(tree,
       pinned.length ? group('Fixados', pinned.map(s => item(s))) : null,
       folders.length || naming ? group('Pastas', [folders.map(folderRow), naming]) : null,
@@ -1146,70 +1312,174 @@ export function scriptsPage({ go, openEditor }) {
         btn('Usar a outra versão', () => { if (conflict.remote) { doc = conflict.remote; dirty = false; conflict = null; setStatus(''); renderMain(); refresh(); } }, { cls: 'sm', disabled: !conflict.remote })))));
   }
   function renderEditor() {
-    const meta = h('span', { class: 'sc-meta muted' });
-    const goal = h('button', { type: 'button', class: 'sc-goal', onclick: e => {
+    const note = kindOf(doc) === 'note';
+    const meta = h('span', { class: 'sc-meta muted', 'aria-live': 'off' });
+    const goal = h('button', { type: 'button', class: 'sc-goal', hidden: note, onclick: e => {
       const r = e.currentTarget.getBoundingClientRect(), inherited = doc.targetSource === 'folder';
       openMenu(r.left, r.bottom + 4, [
         ...TARGETS.map(v => ({ label: clock(v), icon: doc.targetSeconds === v && !inherited ? 'check' : '', action: () => organize(doc, { targetSeconds: v }) })), '-',
         { label: doc.folderId && folderOf(doc.folderId)?.targetSeconds ? `Usar a da pasta (${clock(folderOf(doc.folderId).targetSeconds)})` : 'Sem meta', icon: !doc.targetSeconds || inherited ? 'check' : '', action: () => organize(doc, { targetSeconds: null }) }
       ]);
     } });
-    const rail = h('nav', { class: 'sc-outline', 'aria-label': 'Seções do roteiro' });
+    const kindBtn = h('button', { type: 'button', class: `sc-kind${note ? ' note' : ''}`, title: 'Tipo de texto', onclick: e => {
+      const r = e.currentTarget.getBoundingClientRect();
+      openMenu(r.left, r.bottom + 4, [
+        { label: 'Roteiro — fala, tempo e teleprompter', icon: note ? '' : 'check', action: () => { if (note) organize(doc, { kind: 'script' }, 'Agora é um roteiro'); } },
+        { label: 'Nota — texto livre', icon: note ? 'check' : '', action: () => { if (!note) organize(doc, { kind: 'note' }, 'Agora é uma nota'); } }
+      ]);
+    } }, iconEl(note ? 'edit' : 'mic', 12), h('span', {}, note ? 'Nota' : 'Roteiro'));
+    const rail = h('nav', { class: 'sc-outline', 'aria-label': 'Seções' });
     let sections = [];
-    const secBtn = h('button', { type: 'button', class: 'ib sc-sec-btn', title: 'Seções', 'aria-label': 'Seções do roteiro', hidden: true, html: icon('layers', 15), onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, sections.map(x => ({ label: x.title || 'Início', kbd: clock(x.seconds), action: () => { scrollToOffset(text, x.offset); drawOutline(); } }))); } });
+    const secBtn = h('button', { type: 'button', class: 'ib sc-sec-btn', title: 'Seções', 'aria-label': 'Seções', hidden: true, html: icon('layers', 15), onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, sections.map(x => ({ label: x.title || 'Início', kbd: note ? '' : clock(x.seconds), action: () => { surface.scrollTo(x.offset); drawOutline(); } }))); } });
     const drawMeta = () => {
-      const words = countWords(doc.body), seconds = speechSeconds(doc.body), target = doc.targetSeconds;
-      meta.textContent = words ? `${words.toLocaleString('pt-BR')} palavra${words === 1 ? '' : 's'} · ${clock(seconds)} de fala` : 'Sem texto ainda';
+      const sel = surface.selected();
+      if (sel && sel.trim()) {
+        const w = countWords(sel);
+        meta.textContent = note ? `${w.toLocaleString('pt-BR')} de ${countWords(doc.body).toLocaleString('pt-BR')} palavras selecionadas` : `${w.toLocaleString('pt-BR')} palavra${w === 1 ? '' : 's'} selecionada${w === 1 ? '' : 's'} · ${clock(speechSeconds(sel))} de fala`;
+      } else {
+        const words = countWords(doc.body), chars = doc.body.length;
+        meta.textContent = !words ? 'Sem texto ainda'
+          : note ? `${words.toLocaleString('pt-BR')} palavra${words === 1 ? '' : 's'} · ${chars.toLocaleString('pt-BR')} caracteres · ${Math.max(1, Math.round(words / 230))} min de leitura`
+            : `${words.toLocaleString('pt-BR')} palavra${words === 1 ? '' : 's'} · ${clock(speechSeconds(doc.body))} de fala`;
+      }
+      if (note) return;
+      const seconds = speechSeconds(doc.body), target = doc.targetSeconds;
       const ratio = target ? seconds / target : 0;
       goal.className = `sc-goal${target ? (ratio > 1.1 ? ' over' : ratio >= .85 ? ' near' : '') : ' unset'}`;
       goal.title = target ? `Meta de duração${doc.targetSource === 'folder' ? ' (da pasta)' : ''}: ${clock(target)}` : 'Definir uma meta de duração';
       put(goal, iconEl('target', 12), target ? h('span', {}, `meta ${clock(target)}`) : null, target ? h('i', {}, h('i', { style: { width: `${Math.min(100, ratio * 100)}%` } })) : null);
     };
+    // sumário: clique leva à seção; arrastar reordena as seções no texto
     const drawOutline = () => {
       sections = outline(doc.body);
       rail.hidden = !sections.length; secBtn.hidden = !sections.length;
-      const caret = text.selectionStart ?? 0;
+      const caret = surface.caret();
       let active = -1; sections.forEach((s, i) => { if (s.offset <= caret) active = i; });
-      put(rail, sections.map((s, i) => h('button', { type: 'button', class: `sc-sec l${s.level}${i === active ? ' on' : ''}`, title: s.title || 'Início', onclick: () => { scrollToOffset(text, s.offset); drawOutline(); } },
-        h('span', {}, s.title || 'Início'), h('small', {}, clock(s.seconds)))));
+      put(rail, sections.map((s, i) => {
+        const b = h('button', { type: 'button', class: `sc-sec l${s.level}${i === active ? ' on' : ''}`, title: s.title ? `${s.title}${surface.canMove ? '\nArraste para reordenar' : ''}` : 'Início', dataset: { i: String(i) },
+          onclick: () => { if (dragSec?.moved) return; surface.scrollTo(s.offset); drawOutline(); } },
+          h('span', {}, s.title || 'Início'), note ? null : h('small', {}, clock(s.seconds)));
+        if (surface.canMove && s.level) b.addEventListener('pointerdown', ev => startSectionDrag(ev, i));
+        return b;
+      }));
     };
-    const title = h('input', { type: 'text', class: 'sc-title', value: doc.title, placeholder: 'Título', maxLength: 200, 'aria-label': 'Título do roteiro',
-      oninput: e => { doc.title = e.target.value; touch(); }, onkeydown: e => { if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); text.focus(); } } });
-    const text = h('textarea', { class: 'sc-body', value: doc.body, placeholder: 'Comece a escrever…', spellcheck: true, 'aria-label': 'Texto do roteiro',
-      oninput: e => { doc.body = e.target.value; paintMarks(); drawMeta(); drawOutline(); touch(); },
-      onscroll: e => { marks.scrollTop = e.target.scrollTop; },
-      onkeyup: () => drawOutline(), onclick: () => drawOutline(),
-      onkeydown: e => {
-        if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey) { e.preventDefault(); typeInto(text, '    '); }
-        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flush(); }
-      } });
-    // Camada atrás do campo que colore os títulos de seção e as marcações de cena (o campo fica com o texto transparente).
-    const marks = h('div', { class: 'sc-marks', 'aria-hidden': 'true' });
-    const write = h('div', { class: 'sc-write' }, marks, text);
-    const paintMarks = () => {
-      const plain = doc.body.length > 80000; // texto enorme: sem cores, para digitar sem atraso
-      write.classList.toggle('plain', plain);
-      if (plain) return;
-      const parts = [], lines = doc.body.split('\n');
-      lines.forEach((line, i) => {
-        if (HEADING.test(line)) parts.push(h('span', { class: 'hd' }, line));
-        else for (const part of line.split(/(\[[^\]\n]*\])/)) { if (part) parts.push(/^\[[^\]]*\]$/.test(part) ? h('span', { class: 'cue' }, part) : part); }
-        if (i < lines.length - 1) parts.push('\n');
-      });
-      parts.push('\n​');
-      put(marks, parts);
-      marks.scrollTop = text.scrollTop;
+    let dragSec = null;
+    const sectionEnd = i => { const s = sections[i]; const next = sections.slice(i + 1).find(x => x.level && x.level <= s.level); return next ? next.offset : doc.body.length; };
+    function startSectionDrag(ev, i) {
+      if (ev.button !== 0) return;
+      const y0 = ev.clientY;
+      dragSec = { i, moved: false, over: null };
+      const items = [...rail.querySelectorAll('.sc-sec')];
+      const move = e => {
+        if (!dragSec.moved && Math.abs(e.clientY - y0) < 5) return;
+        dragSec.moved = true; rail.classList.add('dragging'); items[i].classList.add('dragging');
+        let over = null;
+        for (const it of items) { const r = it.getBoundingClientRect(); if (e.clientY < r.top + r.height / 2) { over = Number(it.dataset.i); break; } }
+        dragSec.over = over ?? sections.length;
+        items.forEach(it => it.classList.toggle('drop-before', Number(it.dataset.i) === dragSec.over));
+        rail.classList.toggle('drop-end', dragSec.over === sections.length);
+      };
+      const up = () => {
+        window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true);
+        rail.classList.remove('dragging', 'drop-end'); items.forEach(it => it.classList.remove('dragging', 'drop-before'));
+        const d = dragSec; setTimeout(() => { dragSec = null; }, 0);
+        if (!d.moved || d.over === null) return;
+        const from = sections[d.i].offset, to = sectionEnd(d.i);
+        const at = d.over >= sections.length ? doc.body.length : sections[d.over].offset;
+        if (at >= from && at <= to) return;
+        surface.moveBlock(from, to, at);
+        toast('Seção movida · Ctrl+Z desfaz');
+      };
+      window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true);
+    }
+    const starters = h('div', { class: 'sc-starters', role: 'group', 'aria-label': 'Começar com um modelo' });
+    const drawStarters = () => {
+      const show = !doc.body.trim();
+      starters.hidden = !show;
+      if (!show || starters.childElementCount) return;
+      put(starters, h('span', { class: 'sc-starters-label' }, 'Começar com'), STARTERS.map(t => h('button', { type: 'button', class: 'sc-starter', title: t.hint, onclick: () => applyStarter(t) }, iconEl(t.icon, 13), t.label)));
     };
-    const addSection = () => {
-      const s = text.selectionStart, before = text.value.slice(0, s);
-      const lead = !before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
-      text.setSelectionRange(s, text.selectionEnd);
-      typeInto(text, `${lead}# `);
-    };
-    const addCue = () => {
-      const s = text.selectionStart, e2 = text.selectionEnd, picked = text.value.slice(s, e2);
-      typeInto(text, `[${picked}]`, picked ? s + picked.length + 2 : s + 1);
-    };
+    async function applyStarter(t) {
+      if (doc.body.trim()) return;
+      const patch = {};
+      if ((t.kind || 'script') !== kindOf(doc)) patch.kind = t.kind || 'script';
+      if (t.target && !doc.targetSeconds) patch.targetSeconds = t.target;
+      if (Object.keys(patch).length) { await flush(); await organize(doc, patch); }
+      surface.replaceAll(t.body);
+      if (!doc.title.trim() || doc.title === 'Sem título') { doc.title = t.title || doc.title; titleEl.value = doc.title; touch(); }
+    }
+
+    const titleEl = h('input', { type: 'text', class: 'sc-title', value: doc.title, placeholder: 'Título', maxLength: 200, 'aria-label': 'Título',
+      oninput: e => { doc.title = e.target.value; touch(); }, onkeydown: e => { if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); surface.focus(); } } });
+    const surface = writer ? writerSurface() : textareaSurface();
+    const hooksFor = { meta: drawMeta, outline: drawOutline, starters: drawStarters };
+    function writerSurface() {
+      if (writerDoc !== doc.id) {
+        if (writerDoc) writerStates.set(writerDoc, writer.saveState());
+        writer.load(doc.body, kindOf(doc), writerStates.get(doc.id));
+        writerDoc = doc.id;
+      } else {
+        if (writer.getText() !== doc.body) writer.setText(doc.body);
+        writer.setKind(kindOf(doc));
+      }
+      let sel = '';
+      hooks.change = t => { doc.body = t; hooksFor.meta(); hooksFor.outline(); hooksFor.starters(); touch(); };
+      hooks.cursor = info => { const was = sel; sel = info.selected; if (was || sel) hooksFor.meta(); hooksFor.outline(); };
+      return {
+        el: h('div', { class: 'sc-write wr-host' }, writer.dom),
+        canMove: true,
+        caret: () => writer.selection().head,
+        selected: () => sel,
+        focus: () => writer.focus(),
+        scrollTo: o => writer.scrollToOffset(o),
+        run: cmd => writer.run(cmd),
+        moveBlock: (a, b, at) => writer.moveBlock(a, b, at),
+        replaceAll: t => { writer.view.dispatch({ changes: { from: 0, to: writer.view.state.doc.length, insert: t }, selection: { anchor: 0 }, userEvent: 'input' }); writer.focus(); }
+      };
+    }
+    // Sem o editor novo (falhou ao carregar): o campo de texto de antes, com títulos e marcações coloridos por trás.
+    function textareaSurface() {
+      const marks = h('div', { class: 'sc-marks', 'aria-hidden': 'true' });
+      const text = h('textarea', { class: 'sc-body', value: doc.body, placeholder: 'Comece a escrever…', spellcheck: true, 'aria-label': 'Texto',
+        oninput: e => { doc.body = e.target.value; paintMarks(); drawMeta(); drawOutline(); drawStarters(); touch(); },
+        onscroll: e => { marks.scrollTop = e.target.scrollTop; },
+        onkeyup: () => drawOutline(), onclick: () => drawOutline(), onselect: () => drawMeta(),
+        onkeydown: e => {
+          if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey) { e.preventDefault(); typeInto(text, '    '); }
+          else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); flush(); }
+        } });
+      const el = h('div', { class: 'sc-write' }, marks, text);
+      function paintMarks() {
+        const plain = doc.body.length > 80000;
+        el.classList.toggle('plain', plain);
+        if (plain) return;
+        const parts = [], lines = doc.body.split('\n');
+        lines.forEach((line, i) => {
+          if (HEADING.test(line)) parts.push(h('span', { class: 'hd' }, line));
+          else for (const part of line.split(/(\[[^\]\n]*\])/)) { if (part) parts.push(/^\[[^\]]*\]$/.test(part) ? h('span', { class: 'cue' }, part) : part); }
+          if (i < lines.length - 1) parts.push('\n');
+        });
+        parts.push('\n​');
+        put(marks, parts);
+        marks.scrollTop = text.scrollTop;
+      }
+      paintMarks();
+      return {
+        el, canMove: false,
+        caret: () => text.selectionStart ?? 0,
+        selected: () => text.value.slice(text.selectionStart, text.selectionEnd),
+        focus: () => text.focus(),
+        scrollTo: o => scrollToOffset(text, o),
+        run: cmd => {
+          if (cmd === 'h1') { const s = text.selectionStart, before = text.value.slice(0, s); typeInto(text, `${!before || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n'}# `); }
+          else if (cmd === 'cue') { const s = text.selectionStart, picked = text.value.slice(s, text.selectionEnd); typeInto(text, `[${picked}]`, picked ? s + picked.length + 2 : s + 1); }
+          else text.focus();
+        },
+        moveBlock: () => {},
+        replaceAll: t => { text.focus(); text.select(); typeInto(text, t, 0); }
+      };
+    }
+
     const tagsHost = h('div', { class: 'kc-labels sc-tags' });
     const drawTags = () => put(tagsHost, doc.tags.map(t => labelEl(t, () => { doc.tags = doc.tags.filter(x => x !== t); drawTags(); touch(); })),
       h('input', { type: 'text', class: 'field kc-chip-in', placeholder: doc.tags.length ? 'Outra…' : 'Etiqueta', maxLength: 40, 'aria-label': 'Nova etiqueta',
@@ -1220,48 +1490,67 @@ export function scriptsPage({ go, openEditor }) {
     const crumb = doc.folderId
       ? h('button', { type: 'button', class: 'sc-crumb', title: 'Abrir a pasta', onclick: () => openFolder(doc.folderId) }, iconEl('folder', 13), h('span', {}, doc.folderName), iconEl('right', 11))
       : h('button', { type: 'button', class: 'sc-crumb unset', title: 'Colocar numa pasta', onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, moveItems(doc)); } }, iconEl('folder', 13), h('span', {}, 'Sem pasta'));
-    const videoBtn = doc.projectId
+    const videoBtn = note ? null : doc.projectId
       ? btn('Abrir vídeo', async () => { if (await flush()) openEditor(doc.projectId); }, { ic: 'film', title: doc.projectTitle || null })
       : h('button', { type: 'button', class: 'btn', title: 'Cria um projeto de vídeo ligado a este roteiro', onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, FORMATS.map(([value, label]) => ({ label: `${label} · ${value}`, icon: 'film', action: () => makeVideo(value) }))); } }, iconEl('film', 14), h('span', {}, 'Criar vídeo'));
-    const tool = (ic, label, fn) => h('button', { type: 'button', class: 'ib', title: label, 'aria-label': label, html: icon(ic, 15), onclick: fn });
-    drawMeta(); drawTags(); renderConflict(); paintMarks();
+    const tool = (ic, label, fn, extra = {}) => h('button', { type: 'button', class: 'ib', title: label, 'aria-label': label, html: icon(ic, 15), onclick: fn, ...extra });
+    const textMenu = e => {
+      const r = e.currentTarget.getBoundingClientRect();
+      openMenu(r.right - 230, r.bottom + 4, [
+        { label: 'Buscar e substituir', icon: 'search', kbd: 'Ctrl+F', disabled: !writer, action: () => surface.run('find') },
+        { label: 'Copiar texto', icon: 'copy', action: () => copyText(doc.body, 'Texto copiado') },
+        note ? null : { label: 'Copiar só a fala', icon: 'mic', action: () => copyText(spokenText(doc.body), 'Fala copiada') },
+        { label: 'Exportar…', icon: 'export', action: () => openMenu(r.right - 230, r.bottom + 4, [
+          { label: 'Markdown (.md)', icon: 'doc', action: () => exportDoc('md') },
+          { label: 'Texto simples (.txt)', icon: 'doc', action: () => exportDoc('txt') },
+          { label: 'PDF ou impressão', icon: 'download', action: () => printDoc() }
+        ]) },
+        { label: 'Histórico…', icon: 'history', action: async () => { await flush(); openHistory(doc, { onRestore: fresh => { doc = fresh; dirty = false; conflict = null; setStatus('Salvo'); renderMain(); refresh(); } }); } }, '-',
+        { label: note ? 'Transformar em roteiro' : 'Transformar em nota', icon: note ? 'mic' : 'edit', action: () => organize(doc, { kind: note ? 'script' : 'note' }, note ? 'Agora é um roteiro' : 'Agora é uma nota') },
+        { label: doc.pinned ? 'Desafixar' : 'Fixar no topo', icon: 'pin', action: () => organize(doc, { pinned: !doc.pinned }) },
+        { label: 'Mover para…', icon: 'folder', action: () => openMenu(r.right - 230, r.bottom + 4, moveItems(doc)) },
+        { label: 'Adicionar ao Quadro', icon: 'board', action: () => addToBoard(doc) },
+        { label: 'Duplicar', icon: 'copy', action: async () => { await flush(); create({ title: `${doc.title} (cópia)`, body: doc.body, tags: doc.tags, folder: doc.folderId, kind: kindOf(doc) }); } },
+        doc.projectId ? { label: 'Desligar do vídeo', icon: 'x', action: async () => { try { await flush(); const r2 = await docs('update', { script: doc.id, projectId: null }); doc.projectId = null; doc.projectTitle = null; doc.revision = r2.script.revision; renderMain(); refresh(); } catch (err) { fail(err); } } } : null, '-',
+        { label: 'Excluir…', icon: 'trash', action: () => remove(doc) }
+      ]);
+    };
+    drawMeta(); drawTags(); renderConflict(); drawStarters();
     put(editHost,
       h('div', { class: 'sc-bar' },
-        h('button', { type: 'button', class: 'ib sc-back', title: 'Todos os roteiros', 'aria-label': 'Todos os roteiros', html: icon('back', 15), onclick: () => showSide(true) }),
+        h('button', { type: 'button', class: 'ib sc-back', title: 'Todos os textos', 'aria-label': 'Todos os textos', html: icon('back', 15), onclick: () => showSide(true) }),
         crumb, status, h('span', { class: 'sp' }),
-        secBtn, tool('heading', 'Nova seção (# Título)', addSection), tool('bracket', 'Marcação de cena [não falada]', addCue), h('i', { class: 'sc-sep' }),
-        tool('screen', 'Teleprompter', async () => { await flush(); openTeleprompter(doc); }),
+        secBtn,
+        tool('heading', 'Seção (Ctrl+Alt+1)', () => surface.run('h1')),
+        note ? null : tool('bracket', 'Marcação de cena — não é falada (Ctrl+Shift+M)', () => surface.run('cue')),
+        writer ? tool('search', 'Buscar e substituir (Ctrl+F)', () => surface.run('find')) : null,
+        writer ? h('button', { type: 'button', class: 'ib sc-aa', title: 'Aparência do texto', 'aria-label': 'Aparência do texto', onclick: e => openLook(e.currentTarget) }, 'Aa') : null,
+        tool('expand', zen ? 'Sair do modo escrita (Esc)' : 'Modo escrita: só o texto na tela (Ctrl+Shift+Enter)', () => setZen(!zen), { class: `ib${zen ? ' on' : ''}` }),
+        h('i', { class: 'sc-sep' }),
+        note ? null : tool('screen', 'Teleprompter', async () => { await flush(); openTeleprompter(doc); }),
         videoBtn,
-        h('button', { type: 'button', class: 'ib', title: 'Mais ações', 'aria-label': 'Mais ações do roteiro', html: icon('more', 15), onclick: e => {
-          const r = e.currentTarget.getBoundingClientRect();
-          openMenu(r.right - 210, r.bottom + 4, [
-            { label: 'Copiar texto', icon: 'copy', action: () => copyText(doc.body, 'Roteiro copiado') },
-            { label: 'Copiar só a fala', icon: 'mic', action: () => copyText(spokenText(doc.body), 'Fala copiada') },
-            { label: 'Histórico…', icon: 'history', action: async () => { await flush(); openHistory(doc, { onRestore: fresh => { doc = fresh; dirty = false; conflict = null; setStatus('Salvo'); renderMain(); refresh(); } }); } }, '-',
-            { label: doc.pinned ? 'Desafixar' : 'Fixar no topo', icon: 'pin', action: () => organize(doc, { pinned: !doc.pinned }) },
-            { label: 'Mover para…', icon: 'folder', action: () => openMenu(r.right - 210, r.bottom + 4, moveItems(doc)) },
-            { label: 'Adicionar ao Quadro', icon: 'board', action: () => addToBoard(doc) },
-            { label: 'Duplicar', icon: 'copy', action: async () => { await flush(); create({ title: `${doc.title} (cópia)`, body: doc.body, tags: doc.tags, folder: doc.folderId }); } },
-            doc.projectId ? { label: 'Desligar do vídeo', icon: 'x', action: async () => { try { await flush(); const r2 = await docs('update', { script: doc.id, projectId: null }); doc.projectId = null; doc.projectTitle = null; doc.revision = r2.script.revision; renderMain(); refresh(); } catch (err) { fail(err); } } } : null, '-',
-            { label: 'Excluir…', icon: 'trash', action: () => remove(doc) }
-          ]);
-        } })),
+        h('button', { type: 'button', class: 'ib', title: 'Mais ações', 'aria-label': 'Mais ações do texto', html: icon('more', 15), onclick: textMenu })),
       conflictHost,
-      h('div', { class: 'sc-stage' }, h('div', { class: 'sc-page' }, title, h('div', { class: 'sc-sub' }, meta, goal, tagsHost), write), rail));
+      h('div', { class: 'sc-stage' }, h('div', { class: 'sc-page' }, titleEl, h('div', { class: 'sc-sub' }, kindBtn, meta, goal, tagsHost), starters, surface.el), rail));
+    writer?.view.requestMeasure();
     drawOutline();
+    editorApi = surface;
   }
   function renderMain({ keepFocus = false } = {}) {
-    const focused = keepFocus && doc && editHost.contains(document.activeElement) ? { cls: document.activeElement.className, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd, top: editHost.querySelector('.sc-body')?.scrollTop } : null;
+    const inWriter = keepFocus && writer && writer.dom.contains(document.activeElement);
+    const focused = keepFocus && doc && !inWriter && editHost.contains(document.activeElement) ? { cls: document.activeElement.className, start: document.activeElement.selectionStart, end: document.activeElement.selectionEnd, top: editHost.querySelector('.sc-body')?.scrollTop } : null;
+    if (!doc) editorApi = null;
     if (doc) renderEditor();
     else if (folderOpen && folderOf(folderOpen)) renderFolder(folderOf(folderOpen));
     else {
       folderOpen = null;
       put(editHost, h('div', { class: 'pg-hero' },
         h('span', { class: 'pg-hero-mark' }, iconEl('doc', 26)),
-        h('b', {}, list?.length ? 'Escolha um roteiro' : 'Escreva seu primeiro roteiro'),
-        h('span', {}, list?.length ? 'Ou comece um novo.' : 'O texto é salvo sozinho, e um agente conectado pode transformar o roteiro em vídeo.'),
-        h('div', { class: 'row' }, btn('Novo roteiro', () => create(), { cls: 'primary', ic: 'plus' }), btn('Importar .txt ou .md', () => filePick.click(), { ic: 'upload' }))));
+        h('b', {}, list?.length ? 'Escolha um texto' : 'Escreva seu primeiro texto'),
+        h('span', {}, list?.length ? 'Ou comece um novo (Ctrl+P procura pelo título).' : 'Roteiros com tempo de fala e teleprompter, ou notas livres. Tudo salvo sozinho.'),
+        h('div', { class: 'row' }, btn('Novo roteiro', () => create(), { cls: 'primary', ic: 'plus' }), btn('Nova nota', () => create({ kind: 'note' }), { ic: 'edit' }), btn('Importar .txt ou .md', () => filePick.click(), { ic: 'upload' }))));
     }
+    if (inWriter && doc) writer.focus();
     if (focused) { const again = [...editHost.querySelectorAll('input, textarea')].find(n => n.className === focused.cls); if (again) { again.focus({ preventScroll: true }); try { again.setSelectionRange(focused.start, focused.end); } catch {} if (focused.top != null && again.classList.contains('sc-body')) again.scrollTop = focused.top; } }
   }
 
@@ -1297,6 +1586,14 @@ export function scriptsPage({ go, openEditor }) {
     else if (!doc && !folderOpen) { renderMain(); showSide(true); }
     if (!arg) setHash(doc ? doc.id : folderOpen ? `folder/${folderOpen}` : '');
   }
+  el.addEventListener('keydown', e => {
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (mod && !e.shiftKey && !e.altKey && k === 'p') { e.preventDefault(); openSwitcher(); }
+    else if (mod && e.altKey && k === 'n') { e.preventDefault(); create({ folder: currentFolderId() }); }
+    else if (mod && e.shiftKey && e.key === 'Enter' && doc) { e.preventDefault(); setZen(!zen); }
+    else if (e.key === 'Escape' && zen && !e.defaultPrevented && !document.querySelector('.menu, .sc-switch, .sc-look')) { setZen(false); }
+  });
+  ensureWriter();
   showSide(true);
   renderSide(); renderMain();
   return { el, load };

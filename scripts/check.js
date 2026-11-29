@@ -170,6 +170,8 @@ const STEPS = [
   ['node', 'scripts/verify-caption-styles.js'],
   ['node', '--check', 'scripts/verify-publish-copy.js'],
   ['node', 'scripts/verify-publish-copy.js'],
+  ['node', '--check', 'scripts/verify-script-markup.js'],
+  ['node', 'scripts/verify-script-markup.js'],
   ['node', '--check', 'scripts/verify-rotated-media.js'],
   ['node', 'scripts/verify-rotated-media.js'],
   ['node', '--check', 'src/core/motion.js'],
