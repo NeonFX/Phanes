@@ -350,6 +350,21 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .trans:hover { background: var(--accent); color: var(--accent-ink); opacity: 1; }
 .kfd { position: absolute; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; transform: rotate(45deg); background: var(--accent); border: 1px solid #000; cursor: ew-resize; z-index: 2; }
 .kfd:hover, .kfd.on { background: #fff; }
+/* Gráfico de valor de keyframes (linha aberta) */
+button.th.kfh { border: 0; border-bottom: 1px solid var(--line); width: 100%; text-align: left; cursor: pointer; font: inherit; font-size: 10px; display: flex; align-items: flex-start; gap: 4px; padding-top: 4px; padding-left: 10px; }
+button.th.kfh:hover, button.th.kfh.on { color: var(--text); }
+.kfh-caret { width: 8px; opacity: .7; }
+.lane.kfg { background: #0a0a0d; touch-action: none; }
+.kfg-svg { position: absolute; top: 0; overflow: visible; pointer-events: none; }
+.kfg-curve { fill: none; stroke: var(--accent); stroke-width: 1.75; }
+.kfg-arms { fill: none; stroke: #ffffff55; stroke-width: 1; }
+.kfg-dots { position: absolute; inset: 0; }
+.kfd.kfg-pt { cursor: move; margin: -5px 0 0 -5px; width: 10px; height: 10px; z-index: 3; }
+.kfg-h { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #0a0a0d; border: 1.5px solid #fff; cursor: crosshair; z-index: 2; }
+.kfg-h:hover { background: #fff; }
+.kfg-scale { position: absolute; font-size: 9px; color: var(--faint); pointer-events: none; font-variant-numeric: tabular-nums; }
+.kfg-scale.top { top: 2px; } .kfg-scale.bottom { bottom: 2px; }
+.kfg-tip { position: absolute; z-index: 5; padding: 2px 6px; border-radius: 4px; background: #000c; color: #fff; font-size: 10.5px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
 .kf-span { position: absolute; top: 3px; bottom: 3px; background: #ffffff0d; border-radius: 3px; pointer-events: none; }
 .playhead { position: absolute; top: 0; bottom: 0; width: 1px; background: #fff; z-index: 6; pointer-events: none; }
 .playhead::before { content: ""; position: absolute; top: 16px; left: -5px; width: 11px; height: 12px; background: #fff; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); }

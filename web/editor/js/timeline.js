@@ -9,6 +9,7 @@ import { openVideoInsights } from './publishing-insights.js';
 import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { openMarkerEditorFor, openMarkerList } from './markers.js';
 import { openBeatMenu } from './beats.js';
+import { graphLane, GRAPH_H } from './kf-graph.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -746,7 +747,11 @@ function render({ reuse = false } = {}) {
     const kc = showKfFor(track);
     if (kc) {
       for (const prop of kfProps(kc)) {
-        headsInner.append(h('div', { class: 'th kfh', style: { height: `${KF_ROW_H}px` } }, KF_LABELS[prop] || prop));
+        // clicar no nome abre a linha como gráfico de valor (uma propriedade por vez)
+        const graph = state.kfGraph === prop;
+        headsInner.append(h('button', { type: 'button', class: `th kfh${graph ? ' on' : ''}`, style: { height: `${graph ? GRAPH_H : KF_ROW_H}px` }, title: graph ? 'Fechar o gráfico' : 'Abrir o gráfico de valor: arraste os pontos e as alças da curva', 'aria-expanded': graph ? 'true' : 'false', onclick: () => { state.kfGraph = graph ? null : prop; render({ reuse: true }); } },
+          h('span', { class: 'kfh-caret' }, graph ? '▾' : '▸'), KF_LABELS[prop] || prop));
+        if (graph) { rows.push(graphLane(kc, prop, px, KF_LABELS[prop] || prop)); continue; }
         const row = h('div', { class: 'lane kfl', style: { height: `${KF_ROW_H}px` }, dataset: { kfclip: kc.id, prop } },
           h('div', { class: 'kf-span', style: { left: `${px(kc.start)}px`, width: `${px(kc.duration)}px` } }));
         (kc.keyframes?.[prop] || []).forEach((k, i) => {

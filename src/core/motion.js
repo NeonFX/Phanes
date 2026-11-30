@@ -309,5 +309,33 @@
     return { shutter: Math.round(clamp(fin(v.shutter, 180), 15, 720)), samples: Math.round(clamp(fin(v.samples, 12), 2, 32)) };
   }
 
-  return { FAMILIES, DIRS, PRESETS, ALIASES, parse, normalize, isValid, ease, overshoots, integral, sample, interpolate, pathEnabled, pathPosition, normalizePath, normalizeBlur, cubicBezier };
+  /* ---------- alças de curva (editor gráfico de keyframes) ---------- */
+
+  // Alças cúbicas equivalentes às curvas com nome (aproximação padrão, erro máximo de poucos %). Servem para o
+  // editor gráfico mostrar alças onde o usuário escolheu uma curva pelo nome; arrastar grava cubic-bezier(...).
+  const BEZIER_OF = {
+    linear: [0.333, 0.333, 0.667, 0.667], ease: [0.65, 0, 0.35, 1],
+    'sine-in': [0.12, 0, 0.39, 0], 'sine-out': [0.61, 1, 0.88, 1], 'sine-in-out': [0.37, 0, 0.63, 1],
+    'quad-in': [0.11, 0, 0.5, 0], 'quad-out': [0.5, 1, 0.89, 1], 'quad-in-out': [0.45, 0, 0.55, 1],
+    'cubic-in': [0.32, 0, 0.67, 0], 'cubic-out': [0.33, 1, 0.68, 1], 'cubic-in-out': [0.65, 0, 0.35, 1],
+    'quart-in': [0.5, 0, 0.75, 0], 'quart-out': [0.25, 1, 0.5, 1], 'quart-in-out': [0.76, 0, 0.24, 1],
+    'quint-in': [0.64, 0, 0.78, 0], 'quint-out': [0.22, 1, 0.36, 1], 'quint-in-out': [0.83, 0, 0.17, 1],
+    'expo-in': [0.7, 0, 0.84, 0], 'expo-out': [0.16, 1, 0.3, 1], 'expo-in-out': [0.87, 0, 0.13, 1],
+    'circ-in': [0.55, 0, 1, 0.45], 'circ-out': [0, 0.55, 0.45, 1], 'circ-in-out': [0.85, 0, 0.15, 1]
+  };
+  /** [x1, y1, x2, y2] da curva, ou null quando ela não cabe numa cúbica (hold, steps, spring, back, elastic, bounce). */
+  function bezierOf(e) {
+    const p = parse(e === undefined || e === null || e === '' ? 'linear' : e);
+    if (!p) return null;
+    const m = /^cubic-bezier\(([^)]*)\)$/.exec(p.key);
+    if (m) return m[1].split(',').map(Number);
+    return BEZIER_OF[p.key] ? BEZIER_OF[p.key].slice() : null;
+  }
+  /** Texto da curva para um par de alças: x preso em 0..1, y de -1 a 2, o limite do motor (antecipação e overshoot). */
+  function bezierString(x1, y1, x2, y2) {
+    const r = v => Math.round(v * 1000) / 1000;
+    return `cubic-bezier(${r(clamp(x1, 0, 1))},${r(clamp(y1, -1, 2))},${r(clamp(x2, 0, 1))},${r(clamp(y2, -1, 2))})`;
+  }
+
+  return { FAMILIES, DIRS, PRESETS, ALIASES, parse, normalize, isValid, ease, overshoots, integral, sample, interpolate, pathEnabled, pathPosition, normalizePath, normalizeBlur, cubicBezier, bezierOf, bezierString };
 });
