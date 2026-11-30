@@ -10,6 +10,7 @@ import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } fro
 import { openMarkerEditorFor, openMarkerList } from './markers.js';
 import { openBeatMenu } from './beats.js';
 import { graphLane, GRAPH_H } from './kf-graph.js';
+import { sequenceStrip } from './sequences.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -1801,7 +1802,7 @@ export function mountTimeline(root) {
   contentEl = h('div', { class: 'tl-content' }, rulerEl, lanesEl, rangeVeil, playheadEl, snapEl);
   scrollEl = h('div', { class: 'tl-scroll' }, contentEl);
   const mixHost = h('aside', { class: 'tl-mixer', hidden: true, 'aria-label': 'Mixer' });
-  root.append(bar, h('div', { class: 'tl-main' }, heads, scrollEl, mixHost));
+  root.append(bar, sequenceStrip(), h('div', { class: 'tl-main' }, heads, scrollEl, mixHost));
   mountMixer(mixHost, { onToggle: updateBar });
 
   bindPointer();

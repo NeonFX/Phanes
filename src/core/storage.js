@@ -694,15 +694,40 @@ class StorageManager {
       luts: path.join(base, 'luts'),
       legacyOutputs: path.join(base, 'outputs')
     };
+    // várias timelines por projeto (sequences.js): a sequência ativa responde por timeline/revisões/versões
+    paths.timelineRoot = paths.timeline;
+    paths.sequence = this._activeSequence(base);
+    if (paths.sequence !== 'main') {
+      paths.timeline = path.join(paths.timelineRoot, 'sequences', paths.sequence);
+      paths.revisions = path.join(paths.timeline, 'revisions');
+      paths.snapshots = path.join(paths.timeline, 'snapshots');
+    }
     // roda várias vezes por edição da timeline: as pastas conferidas há menos de 250 ms não são conferidas de novo
     const now = Date.now();
-    if (this._pathsEnsured?.base === base && now - this._pathsEnsured.at < 250 && now >= this._pathsEnsured.at) return paths;
+    if (this._pathsEnsured?.base === base && this._pathsEnsured.sequence === paths.sequence && now - this._pathsEnsured.at < 250 && now >= this._pathsEnsured.at) return paths;
     for (const d of [paths.base, paths.raw, paths.proxies, paths.analysis, paths.timeline, paths.revisions, paths.snapshots, paths.compositions, paths.temp, paths.exports]) {
       if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
     }
-    this._pathsEnsured = { base, at: now };
+    this._pathsEnsured = { base, at: now, sequence: paths.sequence };
     return paths;
   }
+
+  /** Id da sequência ativa do projeto ('main' quando o projeto tem uma timeline só). Lido do disco no máximo a cada 250 ms. */
+  _activeSequence(base) {
+    const now = Date.now();
+    const hit = this._sequenceHit;
+    if (hit && hit.base === base && now - hit.at < 250 && now >= hit.at) return hit.id;
+    let id = 'main';
+    try {
+      const active = safeId(JSON.parse(fs.readFileSync(path.join(base, 'timeline', 'sequences.json'), 'utf8')).active);
+      if (active && active !== 'main' && fs.existsSync(path.join(base, 'timeline', 'sequences', active))) id = active;
+    } catch { /* sem arquivo: uma timeline só */ }
+    this._sequenceHit = { base, at: now, id };
+    return id;
+  }
+
+  /** Chamado por sequences.js ao trocar a sequência ativa neste processo. */
+  forgetActiveSequence() { this._sequenceHit = null; this._pathsEnsured = null; }
 
   _computeSha256(input) {
     return crypto.createHash('sha256').update(input || '', 'utf8').digest('hex');

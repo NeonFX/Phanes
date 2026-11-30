@@ -160,6 +160,23 @@ class TimelineEngine {
     return { ...result, timeline: rest, delta: { base: d.base, removed: d.removed, clips: clips.filter(c => ids.has(c.id)), count: clips.length } };
   }
 
+  /**
+   * Quem edita pode dizer em qual sequência estava olhando (`options.sequence`). Se a ativa mudou nesse meio
+   * tempo (outra janela, um agente), a edição é recusada em vez de cair na timeline errada: os números de
+   * revisão são por sequência e podem coincidir.
+   */
+  assertSequence(projectId, sequence) {
+    if (sequence === undefined || sequence === null || sequence === '') return;
+    const active = storage.projectPaths(projectId).sequence;
+    if (String(sequence) !== active) {
+      const err = new Error('A sequência aberta mudou. Recarregue a timeline antes de editar.');
+      err.code = 'SEQUENCE_CHANGED';
+      err.status = 409;
+      err.activeSequence = active;
+      throw err;
+    }
+  }
+
   getTimelineFilePath(projectId) {
     const paths = storage.projectPaths(projectId);
     return path.join(paths.timeline, 'timeline.json');
@@ -1046,6 +1063,7 @@ class TimelineEngine {
       throw new Error('A lista "operations" deve conter pelo menos uma operação');
     }
 
+    this.assertSequence(projectId, options.sequence);
     const current = this.getTimeline(projectId);
     const expectedNorm = this.normalizeRevisionId(options.expectedRevision);
     if (expectedNorm && expectedNorm !== current.revision) {
@@ -1141,6 +1159,7 @@ class TimelineEngine {
 
   /** Desfaz (direction=-1) ou refaz (direction=+1) a última alteração usando os snapshots de revisão. */
   stepHistory(projectId, direction, options = {}) {
+    this.assertSequence(projectId, options.sequence);
     const current = this.getTimeline(projectId);
     const hist = current.history || { undo: [], redo: [] };
     const from = direction < 0 ? [...(hist.undo || [])] : [...(hist.redo || [])];
@@ -1286,6 +1305,7 @@ class TimelineEngine {
   }
 
   restoreRevision(projectId, targetRevision, options = {}) {
+    this.assertSequence(projectId, options.sequence);
     const current = this.getTimeline(projectId);
     const expectedNorm = this.normalizeRevisionId(options.expectedRevision);
     if (expectedNorm && expectedNorm !== current.revision) {

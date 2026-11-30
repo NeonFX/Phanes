@@ -361,7 +361,7 @@ function enqueue(fn) {
 async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
   try {
     const res = await api(`/projects/${state.projectId}/timeline/operations`, {
-      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision, delta: true }
+      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision, sequence: state.sequences?.active, delta: true }
     });
     if (!isContinuous || (pendingCount <= 1 && !debounced.size)) {
       const tl = timelineFrom(res);
@@ -374,8 +374,10 @@ async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
     return state.timeline;
   } catch (err) {
     if (err.status === 409 || err.data?.code === 'REVISION_CONFLICT') {
+      const moved = err.data?.code === 'SEQUENCE_CHANGED';
       await loadProject(state.projectId, { resetView: false }).catch(() => reloadTimeline(true));
-      toast('A timeline foi alterada externamente; revisão sincronizada');
+      if (moved) { state.selection = new Set(); emit('selection'); }
+      toast(moved ? 'Outra sequência foi aberta neste projeto; a timeline foi trocada' : 'A timeline foi alterada externamente; revisão sincronizada');
       setSave('saved');
       return null;
     }
@@ -438,7 +440,7 @@ function history(dir) {
   flushDebounced();
   return enqueue(async () => {
     try {
-      const res = await api(`/projects/${state.projectId}/timeline/${dir}?delta=1`, { method: 'POST' });
+      const res = await api(`/projects/${state.projectId}/timeline/${dir}?delta=1${state.sequences?.active ? `&sequence=${encodeURIComponent(state.sequences.active)}` : ''}`, { method: 'POST' });
       const tl = timelineFrom(res);
       if (tl) applyTimeline(tl); else await reloadTimeline(true);
       toast(res.summary || (dir === 'undo' ? 'Desfeito' : 'Refeito'), false, { key: 'history' });
@@ -447,6 +449,68 @@ function history(dir) {
     }
   });
 }
+/* ---------- Sequências: várias timelines no mesmo projeto ---------- */
+
+const playheadOf = new Map(); // `${projeto}:${sequência}` → onde o usuário parou em cada uma
+const seqKey = () => `${state.projectId}:${state.sequences?.active || 'main'}`;
+
+export async function refreshSequences() {
+  if (!state.projectId) return null;
+  const pid = state.projectId;
+  const r = await api(`/projects/${pid}/sequences`);
+  if (pid !== state.projectId) return null;
+  state.sequences = { active: r.active, sequences: r.sequences };
+  emit('sequences');
+  return state.sequences;
+}
+
+/** A resposta de abrir/criar/excluir traz a lista e a timeline da sequência que ficou ativa. */
+function enterSequence(r) {
+  playheadOf.set(seqKey(), state.playhead);
+  state.sequences = { active: r.active, sequences: r.sequences };
+  clearCarry();
+  state.selection = new Set();
+  state.activeKf = null;
+  state.playing = false;
+  state.kfGraph = null;
+  const { sequence, ...tl } = r.timeline;
+  state.playhead = Math.min(playheadOf.get(seqKey()) || 0, tl.duration || 0);
+  applyTimeline(tl, { keepSelection: false });
+  emit('sequences');
+  emit('selection');
+  emit('playhead');
+}
+
+const sequenceCall = (path, options, done) => enqueue(async () => {
+  try {
+    const r = await api(`/projects/${state.projectId}/sequences${path}`, options);
+    if (r.timeline) enterSequence(r); else { state.sequences = { active: r.active, sequences: r.sequences }; emit('sequences'); }
+    if (done) toast(done(r), false, { key: 'sequence' });
+    return r;
+  } catch (err) {
+    toast(err.message, true);
+    return null;
+  }
+});
+
+export function openSequence(id) { flushDebounced(); return sequenceCall(`/${encodeURIComponent(id)}/activate`, { method: 'POST' }); }
+export function createSequence(opts = {}) { flushDebounced(); return sequenceCall('', { json: opts }, r => `Sequência "${r.name}" criada`); }
+export function renameSequence(id, name) { return sequenceCall(`/${encodeURIComponent(id)}`, { method: 'PATCH', json: { name } }); }
+export function removeSequence(id) { flushDebounced(); return sequenceCall(`/${encodeURIComponent(id)}`, { method: 'DELETE' }, () => 'Sequência excluída'); }
+
+/** Outra janela ou um agente trocou a sequência aberta: o editor acompanha. */
+export async function followSequence(active) {
+  if (!state.projectId) return;
+  const before = state.sequences?.active || 'main';
+  if (active && active === before) { await refreshSequences().catch(() => {}); return; }
+  await whenIdle().catch(() => {});
+  const pid = state.projectId;
+  const [seqs, tl] = await Promise.all([api(`/projects/${pid}/sequences`), api(`/projects/${pid}/timeline`)]);
+  if (pid !== state.projectId) return;
+  if (seqs.active === (state.sequences?.active || 'main')) { state.sequences = { active: seqs.active, sequences: seqs.sequences }; emit('sequences'); return; }
+  enterSequence({ ...seqs, timeline: tl });
+}
+
 export const canUndo = () => (state.timeline?.history?.undo?.length || 0) > 0;
 export const canRedo = () => (state.timeline?.history?.redo?.length || 0) > 0;
 
@@ -462,6 +526,8 @@ export async function loadProject(id, { resetView = true } = {}) {
   state.project = bundle.project;
   state.medias = (bundle.medias || []).map(normalizeMedia);
   state.compositions = bundle.compositions || [];
+  if (resetView) state.sequences = null;
+  refreshSequences().catch(() => {});
   clearCarry();
   if (resetView) {
     state.selection = new Set();

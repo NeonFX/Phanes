@@ -2029,14 +2029,37 @@ function createHttpServer(options = {}) {
           }
         }
 
+        // várias timelines por projeto: lista, cria (vazia ou cópia), abre, renomeia, reordena e exclui
+        if (sub1 === 'sequences') {
+          const sequences = require('./src/core/sequences');
+          const withTimeline = r => ({ ...r, timeline: { ...timelineEngine.getTimeline(projectId), sequence: r.active } });
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, sequences.list(projectId));
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 201, withTimeline(sequences.create(projectId, { name: body.name, from: body.from, aspectRatio: body.aspectRatio, resolution: body.resolution, activate: body.activate, client: body.client || 'web-ui' })));
+          }
+          if (sub2 === 'order' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, sequences.reorder(projectId, Array.isArray(body.ids) ? body.ids : []));
+          }
+          if (sub2 && sub3 === 'activate' && req.method === 'POST') return sendJson(res, 200, withTimeline(sequences.activate(projectId, sub2)));
+          if (sub2 && !sub3 && (req.method === 'PATCH' || req.method === 'PUT')) {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, sequences.rename(projectId, sub2, body.name));
+          }
+          if (sub2 && !sub3 && req.method === 'DELETE') return sendJson(res, 200, withTimeline(sequences.remove(projectId, sub2)));
+        }
+
         if (sub1 === 'timeline') {
+          // quem edita diz em qual sequência estava; se a ativa mudou, a edição é recusada (409) em vez de cair na errada
+          const sequenceChanged = err => err.code === 'SEQUENCE_CHANGED' && (sendError(res, 409, err.message, { code: err.code, activeSequence: err.activeSequence }), true);
           if (!sub2 && req.method === 'GET') {
-            return sendJson(res, 200, timelineEngine.getTimeline(projectId));
+            return sendJson(res, 200, { ...timelineEngine.getTimeline(projectId), sequence: storage.projectPaths(projectId).sequence });
           }
           if ((sub2 === 'undo' || sub2 === 'redo') && req.method === 'POST') {
-            const result = sub2 === 'undo'
-              ? timelineEngine.undo(projectId, { client: 'web-ui', transport: 'rest-api' })
-              : timelineEngine.redo(projectId, { client: 'web-ui', transport: 'rest-api' });
+            const stepOpts = { client: 'web-ui', transport: 'rest-api', sequence: url.searchParams.get('sequence') || undefined };
+            let result;
+            try { result = sub2 === 'undo' ? timelineEngine.undo(projectId, stepOpts) : timelineEngine.redo(projectId, stepOpts); } catch (err) { if (sequenceChanged(err)) return; throw err; }
             // ?delta=1: só os clipes que mudaram (o editor emenda no que já tem)
             return sendJson(res, 200, url.searchParams.get('delta') === '1' ? timelineEngine.deltaResponse(result) : result);
           }
@@ -2045,6 +2068,7 @@ function createHttpServer(options = {}) {
             try {
               const result = timelineEngine.applyOperations(projectId, body.operations || [], {
                 expectedRevision: body.expectedRevision,
+                sequence: body.sequence,
                 summary: body.summary,
                 client: body.client || 'web-ui',
                 transport: 'rest-api',
@@ -2052,6 +2076,7 @@ function createHttpServer(options = {}) {
               });
               return sendJson(res, 200, body.delta === true ? timelineEngine.deltaResponse(result) : result);
             } catch (err) {
+              if (sequenceChanged(err)) return;
               if (err.code === 'REVISION_CONFLICT') {
                 return sendError(res, 409, err.message, {
                   code: err.code,
@@ -2070,11 +2095,13 @@ function createHttpServer(options = {}) {
             try {
               const result = timelineEngine.restoreRevision(projectId, body.targetRevision || body.revision, {
                 expectedRevision: body.expectedRevision,
+                sequence: body.sequence,
                 client: body.client || 'web-ui',
                 transport: 'rest-api'
               });
               return sendJson(res, 200, result);
             } catch (err) {
+              if (sequenceChanged(err)) return;
               if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') {
                 return sendError(res, 409, err.message, {
                   code: err.code || 'REVISION_CONFLICT',

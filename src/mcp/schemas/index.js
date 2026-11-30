@@ -142,6 +142,24 @@ const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'project_sequences',
+    description: 'Sequências do projeto: várias timelines no mesmo projeto (cortes alternativos, versão vertical, teaser), cada uma com clipes, formato e histórico próprios; a mídia é do projeto. Uma está aberta por vez e TODAS as ferramentas de timeline, legenda, cor e exportação agem nela. list mostra todas e qual está aberta; create cria (from: empty | active | <id> para copiar; aspectRatio e resolution opcionais; activate=false não abre); open abre uma (o editor do usuário acompanha); rename; remove (a primeira não sai; a pasta fica recuperável).',
+    inputSchema: {
+      type: 'object',
+      required: ['action', 'projectId'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'create', 'open', 'rename', 'remove'] },
+        projectId: { type: 'string' },
+        sequenceId: { type: 'string', description: 'open, rename, remove: id da sequência (main é a primeira)' },
+        name: { type: 'string' },
+        from: { type: 'string', description: 'create: empty (padrão), active (copia a aberta) ou o id de uma sequência' },
+        aspectRatio: { type: 'string', description: 'create: 16:9, 9:16, 1:1, 4:5… (padrão: o da origem)' },
+        resolution: { type: 'string' },
+        activate: { type: 'boolean', description: 'create: abrir a sequência nova (padrão true)' }
+      }
+    }
+  },
+  {
     name: 'project_templates',
     description: 'Modelos do usuário (a estrutura de uma série: vinheta, encerramento, trilha, lower-thirds, logo e estilo de legenda). list; inspect mostra as mídias da faixa principal e qual é a gravação; save salva o projeto como modelo (contentMedia = a gravação, que sai do modelo e vira o espaço); create cria um projeto do modelo; fill põe a gravação (mediaNames já importadas) no espaço: o encerramento anda, a trilha estica; delete. Salve só a pedido do usuário.',
     inputSchema: {

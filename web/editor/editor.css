@@ -239,6 +239,17 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .tl-bar .zoom { width: 110px; }
 .tl-bar .ib-txt { height: 22px; padding: 0 7px; border-radius: 4px; border: 1px solid var(--line-2); background: var(--surface-2, #22232b); color: var(--text); font-size: 11px; font-weight: 500; cursor: pointer; margin-left: 3px; }
 .tl-bar .ib-txt:hover { border-color: #a78bfa; color: #ddd6fe; }
+/* Abas de sequência (várias timelines por projeto) */
+.tl-seqs { height: 26px; flex: none; display: flex; align-items: stretch; gap: 1px; padding: 0 8px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.tl-seqs::-webkit-scrollbar { display: none; }
+.tl-seq { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.tl-seq .nm { overflow: hidden; text-overflow: ellipsis; }
+.tl-seq:hover { color: var(--text); }
+.tl-seq.on { color: var(--text); border-bottom-color: var(--cs-accent, var(--accent)); font-weight: 500; }
+.tl-seq .fmt { font-size: 9.5px; padding: 1px 4px; border-radius: 3px; background: #ffffff12; color: var(--faint); font-variant-numeric: tabular-nums; }
+.tl-seq-name { width: 130px; height: 18px; padding: 0 4px; border: 1px solid var(--cs-accent, var(--accent)); border-radius: 3px; background: #0a0a0d; color: var(--text); font: inherit; font-size: 11px; outline: none; }
+.tl-seq-add { width: 24px; border: 0; background: none; color: var(--faint); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.tl-seq-add:hover { color: var(--text); }
 .tl-main { flex: 1; min-height: 0; display: flex; position: relative; }
 .tl-heads { width: var(--tl-head-w, 164px); min-width: 120px; max-width: 280px; flex: none; position: relative; border-right: 1px solid var(--line); overflow: hidden; background: var(--panel); z-index: 3; }
 .tl-head-split { width: 5px; cursor: col-resize; flex: none; margin: 0 -2px; z-index: 5; transition: background .12s; }
