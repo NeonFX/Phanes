@@ -11,7 +11,7 @@ import { depthSourceSection, depthLayerSection, directionSection } from './depth
 
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Motion' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)', motion: 'var(--c-graphic)' };
-const TRANSITIONS = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
+const TRANSITIONS = [['none', 'Corte seco'], ...window.CSCompositor.TRANSITIONS.map(t => [t.id, t.label])];
 const ANIMS = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
 // só em texto: animam o bloco por partes (compositor.TEXT_UNIT_ANIMS)
 const TEXT_ANIMS = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];

@@ -14,15 +14,17 @@ const def = (name, description, properties, required = []) => ({
   inputSchema: { type: 'object', required: ['projectId', ...required], properties: { projectId: P, ...properties } }
 });
 
-const TRANSITIONS = ['none', 'dissolve', 'fade', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'flash'];
+const TRANSITIONS = require('../../core/compositor').TRANSITION_TYPES;
+// presets de texto (títulos) + a legenda padrão; os estilos só de legenda ficam em captions
+const TEXT_PRESET_IDS = Object.entries(require('../../core/compositor').TEXT_PRESETS).filter(([, p]) => !p.caption).map(([k]) => k);
 const KF_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather'];
 
 const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_undo', 'Desfaz a última alteração da timeline (mesmo histórico usado pelo editor web).', {}),
   def('timeline_redo', 'Refaz a última alteração desfeita da timeline.', {}),
-  def('timeline_add_text', 'Adiciona um clipe de texto/título à timeline usando um preset editável (minimal, cinematic, highlight, lower-third, caption).', {
+  def('timeline_add_text', 'Adiciona um clipe de texto/título à timeline usando um preset editável (' + TEXT_PRESET_IDS.join(', ') + ').', {
     text: { type: 'string' },
-    preset: { type: 'string', enum: ['minimal', 'cinematic', 'highlight', 'lower-third', 'caption'] },
+    preset: { type: 'string', enum: TEXT_PRESET_IDS },
     start: { type: 'number', description: 'Início em segundos' },
     duration: { type: 'number' },
     trackId: { type: 'string' },

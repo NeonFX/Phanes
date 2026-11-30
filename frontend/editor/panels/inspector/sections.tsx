@@ -17,7 +17,7 @@ import { addonState, addonProgress, onAddons } from 'legacy:addons';
 import { cutoutJob, toggleCutout } from 'legacy:cutout';
 
 export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Cena motion', adjustment: 'Camada de Ajuste' };
-const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
+const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ...(((window as any).CSCompositor?.TRANSITIONS || []) as Array<{ id: string; label: string }>).map(t => [t.id, t.label] as [string, string])];
 const ANIMS: Array<[string, string]> = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
 // só em títulos: o texto entra (ou sai) por partes — o compositor desenha cada palavra ou letra com o próprio tempo
 const TEXT_ANIMS: Array<[string, string]> = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];

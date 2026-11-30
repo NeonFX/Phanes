@@ -2,7 +2,7 @@
 // de componentes, perfil de estilo, passagens da produção e evidência de revisão. Tudo chama as mesmas
 // operações e tools usadas pelos agentes MCP — a interface não tem chat nem modelo próprio.
 import { state, h, toast, api, commit, snapFrame, select, desktopOpenExternal } from './store.js';
-import { help, hint, searchBox, pillBar } from './ui.js';
+import { help, hint, searchBox, pillBar, tile } from './ui.js';
 import { icon } from './icons.js';
 import { requestRender } from './player.js';
 import { setDragItem } from './timeline.js';
@@ -43,7 +43,8 @@ export function graphicsTab() {
   const lib = G();
   if (!lib) return h('div', { class: 'pn-empty' }, h('b', {}, 'Gráficos indisponíveis'), 'A biblioteca de componentes não carregou nesta instalação.');
   ensureFonts().then(() => { for (const c of document.querySelectorAll('.gfx-card canvas[data-comp]')) drawPreview(c, c.dataset.comp); });
-  const all = Object.values(lib.COMPONENTS);
+  // os stickers têm painel próprio (uma miniatura por forma)
+  const all = Object.values(lib.COMPONENTS).filter(c => c.category !== 'sticker');
   const cats = ['all', ...new Set(all.map(c => c.category))];
   const list = all.filter(c => ui.gfxCat === 'all' || c.category === ui.gfxCat);
   const fold = v => String(v || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -85,6 +86,45 @@ export function graphicsTab() {
         h('div', { class: 'nm' }, comp.label));
     })));
 }
+/* ------------------------------------------------------------------ stickers */
+
+function drawSticker(canvas, st, t) {
+  const S = 132;
+  canvas.width = S; canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  G().draw(ctx, { component: 'sticker', duration: 3, params: { shape: st.id, color: st.color, size: 0.72, loop: t == null ? 'none' : 'pulse' } }, t ?? 1.5, S, S);
+}
+
+export function stickersTab() {
+  const lib = G();
+  if (!lib?.STICKERS) return h('div', { class: 'pn-empty' }, h('b', {}, 'Stickers indisponíveis'));
+  ensureFonts().then(() => { for (const c of document.querySelectorAll('canvas[data-sticker]')) drawSticker(c, lib.STICKERS[c.dataset.sticker]); });
+  const all = Object.values(lib.STICKERS);
+  const insert = (st, at = {}) => {
+    const start = at.start ?? snapFrame(state.playhead);
+    const clipId = `stk-${st.id}-${Date.now().toString(36)}`;
+    commit({ type: 'addGraphic', clipId, component: 'sticker', label: st.label, start, duration: 3, params: { shape: st.id, color: st.color, ...(st.text ? { text: st.text } : {}) }, ...(at.trackId ? { trackId: at.trackId } : {}) }, `Sticker "${st.label}" inserido`);
+    setTimeout(() => select(clipId), 250);
+  };
+  const one = st => {
+    const cv = h('canvas', { dataset: { sticker: st.id } });
+    drawSticker(cv, st);
+    let raf = null;
+    const play = () => { cancelAnimationFrame(raf); const t0 = performance.now(); const step = now => { drawSticker(cv, st, ((now - t0) / 1000) % 2.6); raf = requestAnimationFrame(step); }; raf = requestAnimationFrame(step); };
+    const stop = () => { cancelAnimationFrame(raf); raf = null; drawSticker(cv, st); };
+    const el = tile({ stage: cv, name: st.label, title: 'Clique para pôr no playhead · arraste para a timeline', onclick: () => insert(st) });
+    el.querySelector('.tile-stage')?.classList.add('sq');
+    el.draggable = true;
+    el.addEventListener('pointerenter', play); el.addEventListener('pointerleave', stop);
+    el.addEventListener('dragstart', ev => { setDragItem({ kind: 'graphic', duration: 3, accepts: tr => tr.type !== 'audio' && tr.type !== 'caption', place: at => insert(st, at) }); ev.dataTransfer.effectAllowed = 'copy'; ev.dataTransfer.setData('text/plain', 'graphic'); });
+    el.addEventListener('dragend', () => setDragItem(null));
+    return el;
+  };
+  return h('div', { class: 'pn' },
+    h('div', { class: 'pn-head' }, h('b', {}, 'Stickers'), hint('Clique para pôr no playhead ou arraste para a timeline. Cor, texto, tamanho e movimento ficam no painel de propriedades; mova e gire direto no monitor.')),
+    h('div', { class: 'tile-grid c4' }, [...new Set(all.map(s => s.group))].flatMap(g => [h('div', { class: 'tile-group' }, g), ...all.filter(s => s.group === g).map(one)])));
+}
+
 /* ------------------------------------------------------------------ biblioteca sonora */
 
 export function soundsTab() {

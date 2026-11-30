@@ -658,7 +658,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         projectId: { type: 'string' },
         clipId: { type: 'string' },
-        transitionType: { type: 'string', enum: ['none', 'fade', 'dissolve', 'wipeleft', 'wiperight', 'slideup', 'slidedown', 'zoom'] },
+        transitionType: { type: 'string', enum: require('../../core/compositor').TRANSITION_TYPES },
         duration: { type: 'number' },
         side: { type: 'string', enum: ['in', 'out'] },
         expectedRevision: { type: 'string' }

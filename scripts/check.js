@@ -175,6 +175,8 @@ const STEPS = [
   ['node', 'scripts/verify-timeline-trim.js'],
   ['node', '--check', 'scripts/verify-timeline-scale.js'],
   ['node', 'scripts/verify-timeline-scale.js'],
+  ['node', '--check', 'scripts/verify-library.js'],
+  ['node', 'scripts/verify-library.js'],
   ['node', '--check', 'scripts/verify-auto-versions.js'],
   ['node', 'scripts/verify-auto-versions.js'],
   ['node', '--check', 'scripts/verify-caption-styles.js'],

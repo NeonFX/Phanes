@@ -7,7 +7,7 @@ import * as A from './actions.js';
 import { setDragItem } from './timeline.js';
 import { requestRender, setPreviewTime } from './player.js';
 import { intelligenceTab, agentTab, mountIntelligence, refreshIntelligenceTab } from './intelligence.js';
-import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
+import { graphicsTab, stickersTab, soundsTab, onDirectorRender } from './director.js';
 import { creativeTab } from './creative.js';
 import { directionTab } from './direction.js';
 import { voicesTab } from './voices.js';
@@ -18,7 +18,7 @@ import { scenesGallery } from './motion-studio.js';
 // Painéis (state.libraryTab guarda sempre o painel; quem pula para um painel continua usando o id dele).
 const TAB_LABEL = {
   media: 'Mídia', transcript: 'Transcrição', script: 'Roteiro', captions: 'Legendas', audio: 'Áudio', sounds: 'Sons', voices: 'Vozes IA',
-  text: 'Texto', graphics: 'Gráficos', motion: 'Motion', transitions: 'Transições', effects: 'Efeitos',
+  text: 'Texto', graphics: 'Gráficos', stickers: 'Stickers', motion: 'Motion', transitions: 'Transições', effects: 'Efeitos',
   review: 'Check-up', agent: 'Agente', direction: 'Direção', creative: 'Creative', intel: 'Inteligência'
 };
 // A barra lateral mostra só as áreas de edição; os painéis de cada área viram abas no topo.
@@ -27,7 +27,7 @@ const GROUPS = [
   ['speech', 'transcript', 'Fala', ['transcript', 'script']],
   ['captions', 'captions', 'Legendas', ['captions']],
   ['sound', 'audio', 'Áudio', ['audio', 'sounds', 'voices']],
-  ['titles', 'text', 'Títulos', ['text', 'graphics', 'motion']],
+  ['titles', 'text', 'Títulos', ['text', 'graphics', 'stickers', 'motion']],
   ['fx', 'effects', 'Efeitos', ['transitions', 'effects']],
   ['review', 'checklist', 'Revisar', ['review']],
   ['ai', 'agent', 'IA', ['agent', 'direction', 'creative', 'intel']]
@@ -48,10 +48,8 @@ const MOTION_PALETTES = [
   ['emerald-tech', 'Verde', '#14291e', '#8fd694'],
   ['crimson-boss', 'Vermelho', '#2e1212', '#f08c7a']
 ];
-const TRANSITIONS = [
-  ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'],
-  ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']
-];
+// a lista vem do compositor (uma só para biblioteca, inspetor, timeline e MCP)
+const TRANSITIONS = window.CSCompositor.TRANSITIONS;
 const EFFECTS = [['blur', 'Desfoque', 30], ['grayscale', 'Preto e branco', 100], ['sepia', 'Sépia', 80], ['invert', 'Inverter', 100], ['hue', 'Matiz', 40], ['vignette', 'Vinheta', 60]];
 const ANIMS = [['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
 
@@ -534,7 +532,45 @@ function hoverPreview(el, clip, make, span = null) {
   return el;
 }
 
-const txStage = type => h('span', { class: 'tx', dataset: { t: type } }, h('i', { class: 'a' }), type === 'fade' ? h('i', { class: 'k' }) : null, h('i', { class: 'b' }), type === 'flash' ? h('i', { class: 'w' }) : null);
+/** Miniatura de uma transição: A (quente) → B (frio), com a mesma conta do preview e da exportação. Parada mostra o meio. */
+function txStage(type) {
+  const C = window.CSCompositor, W = 160, H = 90, meta = TRANSITIONS.find(t => t.id === type);
+  const cv = h('canvas', { class: 'tx', width: W, height: H });
+  const c = cv.getContext('2d');
+  const side = (c0, c1, pose) => {
+    if (pose.alpha <= 0) return;
+    c.save();
+    if (pose.wipe) { C.wipePath(c, pose.wipe, W, H); c.clip(); }
+    c.globalAlpha = Math.min(1, pose.alpha);
+    c.filter = pose.blur ? `blur(${(pose.blur * W / 1280).toFixed(2)}px)` : 'none';
+    c.translate(W / 2 + pose.dx, H / 2 + pose.dy); c.rotate(pose.rot * Math.PI / 180); c.scale(pose.sm, pose.sm);
+    const g = c.createLinearGradient(-W / 2, -H / 2, W / 2, H / 2); g.addColorStop(0, c0); g.addColorStop(1, c1);
+    c.fillStyle = g; c.fillRect(-W / 2, -H / 2, W, H);
+    c.restore();
+  };
+  const still = { alpha: 1, dx: 0, dy: 0, sm: 1, rot: 0, blur: 0, wipe: null };
+  const draw = p => {
+    c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = 'none'; c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
+    // fade: o clipe anterior some no preto e só então o novo aparece; flash: corte seco com clarão
+    const pIn = type === 'fade' ? Math.max(0, p * 2 - 1) : p;
+    if (meta.overlap) side('#8a5a33', '#d9a161', C.transitionPose(type, p, W, H, true));
+    else if (type === 'fade') side('#8a5a33', '#d9a161', { ...still, alpha: 1 - Math.min(1, p * 2) });
+    const pose = C.transitionPose(type, pIn, W, H, false);
+    side('#1d4470', '#58a0d8', pose);
+    if (pose.flash) { c.globalAlpha = pose.flash; c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); c.globalAlpha = 1; }
+  };
+  let raf = 0;
+  cv.play = () => {
+    cancelAnimationFrame(raf);
+    const t0 = performance.now();
+    // 0,3 s parado em A, 1,1 s de transição, 0,6 s parado em B
+    const tick = () => { const t = ((performance.now() - t0) / 1000) % 2; draw(Math.min(1, Math.max(0, (t - 0.3) / 1.1))); raf = requestAnimationFrame(tick); };
+    tick();
+  };
+  cv.stop = () => { cancelAnimationFrame(raf); draw(type === 'flash' ? 0.25 : 0.5); };
+  cv.stop();
+  return cv;
+}
 
 function transitionsTab() {
   const clip = primaryClip();
@@ -543,7 +579,17 @@ function transitionsTab() {
   const dur = clip?.transitionIn?.duration || transDur;
   const apply = () => { if (canApply && cur !== 'none') A.applyTransition(cur, transDur, clip.id); };
   const num = h('input', { type: 'number', min: 0.1, max: 3, step: 0.05, value: dur, 'aria-label': 'Duração em segundos', onchange: e => { transDur = Math.max(0.1, +e.target.value || 0.5); apply(); } });
-  const curLabel = TRANSITIONS.find(t => t[0] === cur)?.[1];
+  const curLabel = TRANSITIONS.find(t => t.id === cur)?.label;
+  const groups = [...new Set(TRANSITIONS.map(t => t.group))];
+  const one = ({ id: type, label }) => {
+    const stage = txStage(type);
+    const el = tile({ stage, name: label, on: Boolean(canApply) && cur === type, title: 'Passe o mouse para ver no seu vídeo · clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) });
+    el.addEventListener('mouseenter', stage.play); el.addEventListener('focus', stage.play);
+    el.addEventListener('mouseleave', stage.stop); el.addEventListener('blur', stage.stop);
+    return draggable(hoverPreview(el, canApply ? clip : null,
+      c => ({ ...c, transitionIn: { ...(c.transitionIn || {}), type, duration: Math.min(transDur, c.duration) } }),
+      c => [c.start, Math.min(transDur, c.duration) + 0.3]), { kind: 'transition', type });
+  };
   return h('div', { class: 'pn' },
     h('div', { class: 'pn-head' }, h('b', {}, 'Transições'),
       hint('Clique para aplicar na entrada do clipe selecionado, ou arraste até um corte na timeline. A transição usa o final do clipe anterior da mesma faixa e sai igual no preview e na exportação.'),
@@ -551,13 +597,7 @@ function transitionsTab() {
     targetLine(canApply ? clip : null, 'Selecione o clipe que entra', canApply ? chip(curLabel || 'Corte seco', curLabel ? 'accent' : '', { plain: true, title: 'Transição de entrada deste clipe' }) : null),
     h('div', { class: 'pn-slider' }, h('span', {}, 'Duração'),
       h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value: dur, 'aria-label': 'Duração da transição', oninput: e => { transDur = +e.target.value; num.value = transDur; }, onchange: apply }), num),
-    h('div', { class: 'tile-grid c3' }, TRANSITIONS.map(([type, label]) => draggable(
-      hoverPreview(
-        tile({ stage: txStage(type), name: label, on: Boolean(canApply) && cur === type, title: 'Passe o mouse para ver no seu vídeo · clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) }),
-        canApply ? clip : null,
-        c => ({ ...c, transitionIn: { ...(c.transitionIn || {}), type, duration: Math.min(transDur, c.duration) } }),
-        c => [c.start, Math.min(transDur, c.duration) + 0.3]),
-      { kind: 'transition', type }))));
+    h('div', { class: 'tile-grid c3' }, groups.flatMap(g => [h('div', { class: 'tile-group' }, g), ...TRANSITIONS.filter(t => t.group === g).map(one)])));
 }
 
 function effectsTab() {
@@ -697,7 +737,7 @@ function render() {
   tabsEl.querySelector('.lib-tab.on')?.scrollIntoView({ block: 'nearest' });
   subEl.hidden = group[3].length < 2;
   subEl.replaceChildren(...(group[3].length < 2 ? [] : group[3].map(id => h('button', { type: 'button', class: id === state.libraryTab ? 'on' : '', dataset: { tab: id }, onclick: () => openTab(id) }, TAB_LABEL[id]))));
-  const fn = { media: mediaTab, script: scriptTab, transcript: transcriptTab, review: reviewTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
+  const fn = { media: mediaTab, script: scriptTab, transcript: transcriptTab, review: reviewTab, audio: audioTab, voices: voicesTab, text: textTab, captions: captionsTab, transitions: transitionsTab, effects: effectsTab, direction: directionTab, creative: creativeTab, motion: motionTab, graphics: graphicsTab, stickers: stickersTab, sounds: soundsTab, intel: intelligenceTab, agent: agentTab }[state.libraryTab] || mediaTab;
   const top = bodyEl.scrollTop;
   // Abas podem devolver um único nó (Inteligência/Agente) ou uma lista de nós.
   let nodes;
@@ -744,7 +784,7 @@ export function mountLibrary(root) {
   on('library-tab', id => { if (id === 'review') news(false); });
   onDirectorRender(() => { if (['graphics', 'sounds'].includes(state.libraryTab)) render(); else if (state.libraryTab === 'agent') refreshIntelligenceTab('agent'); });
   on('medias', render);
-  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'sounds', 'direction', 'transcript', 'review'].includes(state.libraryTab)) render(); });
+  on('timeline', () => { if (!['intel', 'agent', 'motion', 'creative', 'graphics', 'stickers', 'sounds', 'direction', 'transcript', 'review'].includes(state.libraryTab)) render(); });
   on('selection', () => { if (['transitions', 'effects', 'audio'].includes(state.libraryTab)) render(); });
   on('library-tab', render);
   on('project', () => { capJob = null; whisper = null; motionLoadedRev = null; state.libraryTab = 'media'; });

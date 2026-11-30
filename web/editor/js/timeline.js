@@ -30,7 +30,7 @@ const RET_H = 40;
 const TL_RET_KEY = 'cs-editor-tl-retention';
 const KF_LABELS = { x: 'Posição X', y: 'Posição Y', scale: 'Escala', rotation: 'Rotação', opacity: 'Opacidade', volume: 'Volume', 'mask.x': 'Máscara X', 'mask.y': 'Máscara Y', 'mask.w': 'Máscara L', 'mask.h': 'Máscara A', 'mask.feather': 'Suavização', 'adjustment.intensity': 'Intensidade' };
 Object.assign(KF_LABELS, { 'camera.panX': 'Pan X', 'camera.panY': 'Pan Y', 'camera.zoom': 'Zoom da câmera', 'camera.roll': 'Rotação da câmera', 'camera.blur': 'Foco da câmera' });
-const TR_LETTER = { dissolve: 'D', fade: 'F', slideleft: 'S', slideright: 'S', slideup: 'S', slidedown: 'S', wipeleft: 'W', wiperight: 'W', wipeup: 'W', wipedown: 'W', zoom: 'Z', flash: 'L' };
+const TR_META = Object.fromEntries(window.CSCompositor.TRANSITIONS.map(t => [t.id, t]));
 
 let scrollEl, contentEl, headsInner, rulerCanvas, rulerEl, lanesEl, playheadEl, snapEl, rangeEl, rangeVeil, barEls = {};
 const waveCache = new Map();
@@ -692,7 +692,7 @@ function fillLanes({ keep = false } = {}) {
       if (!canTrans) continue;
       const has = clip.transitionIn?.type && clip.transitionIn.type !== 'none';
       if (!has && !clips.some(o => o !== clip && Math.abs(o.start + o.duration - clip.start) < 0.045)) continue;
-      marks.push(h('div', { class: `trans${has ? '' : ' empty'}`, dataset: { clip: clip.id }, title: has ? `Transição: ${clip.transitionIn.type} (${clip.transitionIn.duration}s)` : 'Adicionar transição', style: { left: `${x}px` } }, has ? (TR_LETTER[clip.transitionIn.type] || 'T') : '+'));
+      marks.push(h('div', { class: `trans${has ? '' : ' empty'}`, dataset: { clip: clip.id }, title: has ? `Transição: ${TR_META[clip.transitionIn.type]?.label || clip.transitionIn.type} (${clip.transitionIn.duration}s)` : 'Adicionar transição', style: { left: `${x}px` } }, has ? (TR_META[clip.transitionIn.type]?.letter || 'T') : '+'));
     }
     for (const el of old.values()) el.remove();
     frag.append(...marks);
@@ -1550,7 +1550,7 @@ function bindPointer() {
   });
 }
 
-const TR_QUICK = [['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar'], ['wipeleft', 'Cortina'], ['zoom', 'Zoom'], ['flash', 'Flash']];
+const TR_QUICK = ['dissolve', 'fade', 'slideleft', 'pushleft', 'wipeleft', 'iris', 'zoom', 'whipleft', 'flash'].map(id => [id, TR_META[id].label.replace(/ [←→↑↓]$/, '')]);
 function openTransitionMenu(el) {
   const clip = clipById(el.dataset.clip);
   if (!clip) return;

@@ -1259,55 +1259,11 @@ details.pn-help > div { margin-top: 4px; padding-left: 13px; }
 .tx-sample { position: absolute; inset: 0; display: grid; place-items: center; padding: 6px; background: radial-gradient(120% 90% at 30% 20%, #3a3f4c 0%, #1c1e26 55%, #111217 100%); text-align: center; overflow: hidden; }
 .tx-sample.low { place-items: end start; padding: 0 0 12px 10px; text-align: left; }
 
-/* Transições: A (quente) → B (frio). Parada, a miniatura mostra um quadro típico; ao passar o mouse, toca em laço. */
-.tx { position: absolute; inset: 0; }
-.tx > i { position: absolute; inset: 0; }
-.tx > .a { background: linear-gradient(135deg, #8a5a33 0%, #d9a161 100%); }
-.tx > .b { background: linear-gradient(135deg, #1d4470 0%, #58a0d8 100%); }
-.tx > .k { background: #000; }
-.tx > .w { background: radial-gradient(circle at 50% 50%, #fff 0%, rgba(255, 255, 255, .55) 38%, rgba(255, 255, 255, 0) 72%); }
-.tx[data-t=dissolve] > .b { -webkit-mask-image: linear-gradient(100deg, transparent 22%, #000 78%); mask-image: linear-gradient(100deg, transparent 22%, #000 78%); }
-.tx[data-t=fade] > .k { -webkit-mask-image: linear-gradient(90deg, transparent 12%, #000 42%, #000 58%, transparent 88%); mask-image: linear-gradient(90deg, transparent 12%, #000 42%, #000 58%, transparent 88%); }
-.tx[data-t=fade] > .b { -webkit-mask-image: linear-gradient(90deg, transparent 55%, #000 90%); mask-image: linear-gradient(90deg, transparent 55%, #000 90%); }
-.tx[data-t^=slide] > .b { box-shadow: 0 0 10px 2px rgba(0, 0, 0, .55); }
-.tx[data-t=slideleft] > .b { transform: translateX(50%); }
-.tx[data-t=slideright] > .b { transform: translateX(-50%); }
-.tx[data-t=slideup] > .b { transform: translateY(50%); }
-.tx[data-t=slidedown] > .b { transform: translateY(-50%); }
-.tx[data-t=wipeleft] > .b { clip-path: inset(0 0 0 50%); }
-.tx[data-t=wiperight] > .b { clip-path: inset(0 50% 0 0); }
-.tx[data-t=wipeup] > .b { clip-path: inset(50% 0 0 0); }
-.tx[data-t=wipedown] > .b { clip-path: inset(0 0 50% 0); }
-.tx[data-t=zoom] > .b { transform: scale(.56); border-radius: 3px; box-shadow: 0 2px 12px rgba(0, 0, 0, .6); }
-.tile:hover .tx > i, .tile:focus-visible .tx > i { -webkit-mask-image: none; mask-image: none; }
-.tile:hover .tx > .b, .tile:focus-visible .tx > .b { animation: tx-dissolve 2.2s linear infinite; }
-.tile:hover .tx > .k, .tile:focus-visible .tx > .k { animation: tx-k 2.2s linear infinite; }
-.tile:hover .tx > .w, .tile:focus-visible .tx > .w { animation: tx-w 2.2s linear infinite; }
-.tile:hover .tx[data-t=fade] > .b, .tile:focus-visible .tx[data-t=fade] > .b { animation-name: tx-fade-b; }
-.tile:hover .tx[data-t=slideleft] > .b, .tile:focus-visible .tx[data-t=slideleft] > .b { animation-name: tx-slideleft; }
-.tile:hover .tx[data-t=slideright] > .b, .tile:focus-visible .tx[data-t=slideright] > .b { animation-name: tx-slideright; }
-.tile:hover .tx[data-t=slideup] > .b, .tile:focus-visible .tx[data-t=slideup] > .b { animation-name: tx-slideup; }
-.tile:hover .tx[data-t=slidedown] > .b, .tile:focus-visible .tx[data-t=slidedown] > .b { animation-name: tx-slidedown; }
-.tile:hover .tx[data-t=wipeleft] > .b, .tile:focus-visible .tx[data-t=wipeleft] > .b { animation-name: tx-wipeleft; }
-.tile:hover .tx[data-t=wiperight] > .b, .tile:focus-visible .tx[data-t=wiperight] > .b { animation-name: tx-wiperight; }
-.tile:hover .tx[data-t=wipeup] > .b, .tile:focus-visible .tx[data-t=wipeup] > .b { animation-name: tx-wipeup; }
-.tile:hover .tx[data-t=wipedown] > .b, .tile:focus-visible .tx[data-t=wipedown] > .b { animation-name: tx-wipedown; }
-.tile:hover .tx[data-t=zoom] > .b, .tile:focus-visible .tx[data-t=zoom] > .b { animation-name: tx-zoom; }
-.tile:hover .tx[data-t=flash] > .b, .tile:focus-visible .tx[data-t=flash] > .b { animation-name: tx-flash-b; }
-@keyframes tx-dissolve { 0%, 15% { opacity: 0; } 70%, 100% { opacity: 1; } }
-@keyframes tx-fade-b { 0%, 42% { opacity: 0; } 70%, 100% { opacity: 1; } }
-@keyframes tx-k { 0%, 15% { opacity: 0; } 42%, 100% { opacity: 1; } }
-@keyframes tx-slideleft { 0%, 15% { transform: translateX(100%); } 70%, 100% { transform: none; } }
-@keyframes tx-slideright { 0%, 15% { transform: translateX(-100%); } 70%, 100% { transform: none; } }
-@keyframes tx-slideup { 0%, 15% { transform: translateY(100%); } 70%, 100% { transform: none; } }
-@keyframes tx-slidedown { 0%, 15% { transform: translateY(-100%); } 70%, 100% { transform: none; } }
-@keyframes tx-wipeleft { 0%, 15% { clip-path: inset(0 0 0 100%); } 70%, 100% { clip-path: inset(0 0 0 0); } }
-@keyframes tx-wiperight { 0%, 15% { clip-path: inset(0 100% 0 0); } 70%, 100% { clip-path: inset(0 0 0 0); } }
-@keyframes tx-wipeup { 0%, 15% { clip-path: inset(100% 0 0 0); } 70%, 100% { clip-path: inset(0 0 0 0); } }
-@keyframes tx-wipedown { 0%, 15% { clip-path: inset(0 0 100% 0); } 70%, 100% { clip-path: inset(0 0 0 0); } }
-@keyframes tx-zoom { 0%, 15% { opacity: 0; transform: scale(.55); } 70%, 100% { opacity: 1; transform: none; } }
-@keyframes tx-flash-b { 0%, 15% { opacity: 0; } 15.1%, 100% { opacity: 1; } }
-@keyframes tx-w { 0%, 15% { opacity: 0; } 15.1% { opacity: 1; } 70%, 100% { opacity: 0; } }
+/* Transições: miniatura desenhada pelo próprio compositor (A quente → B frio); ao passar o mouse, toca em laço. */
+canvas.tx { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tile-group { grid-column: 1 / -1; margin: 6px 0 -2px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--cs-text-2); opacity: .7; }
+.tile-stage.sq { aspect-ratio: 1; }
+.tile-stage.sq canvas { width: 100%; height: 100%; display: block; }
 
 /* Efeitos: a mesma imagem de exemplo com o filtro aplicado */
 .fx { position: absolute; inset: 0; background: center / cover no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 90'%3E%3Cdefs%3E%3ClinearGradient id='s' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23274b8f'/%3E%3Cstop offset='.62' stop-color='%23e9896a'/%3E%3Cstop offset='1' stop-color='%23f6c66f'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='160' height='90' fill='url(%23s)'/%3E%3Ccircle cx='112' cy='45' r='13' fill='%23ffe9a8'/%3E%3Cpath d='M0 90V62l28-20 24 16 22-26 30 30 22-14 34 22v20z' fill='%232f6a57'/%3E%3Cpath d='M0 90V74l36-14 30 12 34-16 60 22v12z' fill='%231d3b3f'/%3E%3C/svg%3E"); }

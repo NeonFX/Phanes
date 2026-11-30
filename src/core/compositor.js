@@ -20,8 +20,18 @@
   'use strict';
 
   const VISUAL_TRACK_TYPES = ['video', 'overlay', 'adjustment', 'text', 'caption'];
-  const OVERLAP_TRANSITIONS = ['dissolve', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'whipleft', 'whipright', 'blurdissolve'];
-  const TRANSITION_TYPES = ['none', 'dissolve', 'fade', ...OVERLAP_TRANSITIONS.slice(1), 'flash'];
+  // Lista única das transições: o editor (biblioteca, inspetor, timeline), o MCP e a validação leem daqui.
+  // [id, nome, grupo, letra na timeline, usa o final do clipe anterior]. O desenho de cada uma está em transitionPose.
+  const TRANSITIONS = [
+    ['dissolve', 'Dissolver', 'Suaves', 'D', 1], ['blurdissolve', 'Desfoque', 'Suaves', 'B', 1], ['fade', 'Fade (preto)', 'Suaves', 'F', 0], ['flash', 'Flash', 'Suaves', 'L', 0],
+    ['slideleft', 'Deslizar ←', 'Deslizar', 'S', 1], ['slideright', 'Deslizar →', 'Deslizar', 'S', 1], ['slideup', 'Deslizar ↑', 'Deslizar', 'S', 1], ['slidedown', 'Deslizar ↓', 'Deslizar', 'S', 1],
+    ['pushleft', 'Empurrar ←', 'Deslizar', 'P', 1], ['pushright', 'Empurrar →', 'Deslizar', 'P', 1], ['pushup', 'Empurrar ↑', 'Deslizar', 'P', 1], ['pushdown', 'Empurrar ↓', 'Deslizar', 'P', 1],
+    ['wipeleft', 'Cortina ←', 'Cortinas', 'W', 1], ['wiperight', 'Cortina →', 'Cortinas', 'W', 1], ['wipeup', 'Cortina ↑', 'Cortinas', 'W', 1], ['wipedown', 'Cortina ↓', 'Cortinas', 'W', 1],
+    ['wipediag', 'Diagonal', 'Cortinas', 'W', 1], ['barn', 'Portas', 'Cortinas', 'W', 1], ['blinds', 'Persianas', 'Cortinas', 'W', 1], ['iris', 'Íris', 'Cortinas', 'I', 1], ['clock', 'Relógio', 'Cortinas', 'R', 1],
+    ['zoom', 'Zoom', 'Movimento', 'Z', 1], ['zoomout', 'Zoom para fora', 'Movimento', 'Z', 1], ['spin', 'Girar', 'Movimento', 'G', 1], ['whipleft', 'Chicote ←', 'Movimento', 'C', 1], ['whipright', 'Chicote →', 'Movimento', 'C', 1]
+  ].map(([id, label, group, letter, overlap]) => ({ id, label, group, letter, overlap: Boolean(overlap) }));
+  const OVERLAP_TRANSITIONS = TRANSITIONS.filter(t => t.overlap).map(t => t.id);
+  const TRANSITION_TYPES = ['none', ...TRANSITIONS.map(t => t.id)];
   // words/letters/typewriter animam o texto por partes (palavra, letra) dentro do bloco: só valem em texto
   const TEXT_UNIT_ANIMS = ['words', 'letters', 'typewriter'];
   const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down', ...TEXT_UNIT_ANIMS];
@@ -60,6 +70,73 @@
       style: { fontFamily: 'Segoe UI', fontSize: 50, bold: true, color: '#ffffff', align: 'left', bgColor: '#101013', bgOpacity: 0.86, bgPadding: 22, bgRadius: 6, accentBar: true, accentColor: '#5b8cff', secondaryScale: 0.62, secondaryColor: '#c9ccd6' },
       pos: { x: -0.24, y: 0.33 },
       animation: { in: { type: 'slide-right', duration: 0.45 }, out: { type: 'fade', duration: 0.3 } }
+    },
+    // Títulos animados: só estilo e animação que o texto já tem (fontes do pacote), para sair igual em qualquer PC.
+    impact: {
+      label: 'Impacto', text: 'IMPACTO',
+      style: { fontFamily: 'Inter', fontSize: 132, bold: true, uppercase: true, letterSpacing: -2, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 10, shadowColor: '#000000', shadowBlur: 0, shadowOpacity: 0.9, shadowY: 8, maxWidth: 0.9 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'letters', duration: 0.5 }, out: { type: 'scale', duration: 0.25 } }
+    },
+    headline: {
+      label: 'Manchete', text: 'Uma manchete que chama',
+      style: { fontFamily: 'EB Garamond', fontSize: 104, bold: true, color: '#ffffff', align: 'center', shadowColor: '#000000', shadowBlur: 24, shadowOpacity: 0.7, shadowY: 4, maxWidth: 0.8 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'words', duration: 0.8 }, out: { type: 'fade', duration: 0.4 } }
+    },
+    elegant: {
+      label: 'Elegante', text: 'Com calma',
+      style: { fontFamily: 'EB Garamond', fontSize: 92, italic: true, letterSpacing: 2, color: '#f3e9d2', align: 'center', shadowColor: '#000000', shadowBlur: 30, shadowOpacity: 0.6, shadowY: 3 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'letters', duration: 1.1 }, out: { type: 'fade', duration: 0.6 } }
+    },
+    neon: {
+      label: 'Néon', text: 'NÉON',
+      style: { fontFamily: 'Inter', fontSize: 116, bold: true, uppercase: true, letterSpacing: 6, color: '#eaffff', align: 'center', strokeColor: '#19e3ff', strokeWidth: 3, shadowColor: '#19e3ff', shadowBlur: 46, shadowOpacity: 1 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'fade', duration: 0.5 }, out: { type: 'fade', duration: 0.3 } }
+    },
+    outline: {
+      label: 'Contorno', text: 'CONTORNO',
+      style: { fontFamily: 'Inter', fontSize: 128, bold: true, uppercase: true, letterSpacing: 2, color: '#101013', align: 'center', strokeColor: '#ffffff', strokeWidth: 7 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'slide-up', duration: 0.45 }, out: { type: 'fade', duration: 0.3 } }
+    },
+    callout: {
+      label: 'Chamada', text: 'OLHA ISSO',
+      style: { fontFamily: 'Inter', fontSize: 96, bold: true, uppercase: true, color: '#ffd23f', align: 'center', strokeColor: '#000000', strokeWidth: 8, shadowColor: '#000000', shadowBlur: 10, shadowOpacity: 0.6, shadowY: 4 },
+      pos: { x: 0, y: -0.28 },
+      animation: { in: { type: 'scale', duration: 0.3 }, out: { type: 'scale', duration: 0.2 } }
+    },
+    tag: {
+      label: 'Etiqueta', text: 'NOVIDADE',
+      style: { fontFamily: 'Inter', fontSize: 58, bold: true, uppercase: true, letterSpacing: 3, color: '#16181c', align: 'center', bgColor: '#ffd23f', bgOpacity: 1, bgPadding: 22, bgRadius: 8 },
+      pos: { x: 0, y: -0.3 },
+      animation: { in: { type: 'slide-down', duration: 0.4 }, out: { type: 'fade', duration: 0.25 } }
+    },
+    pill: {
+      label: 'Cápsula', text: 'Parte 1 de 3',
+      style: { fontFamily: 'Inter', fontSize: 46, bold: true, color: '#111114', align: 'center', bgColor: '#ffffff', bgOpacity: 1, bgPadding: 26, bgRadius: 80, shadowColor: '#000000', shadowBlur: 20, shadowOpacity: 0.35, shadowY: 6 },
+      pos: { x: 0, y: -0.36 },
+      animation: { in: { type: 'slide-down', duration: 0.4 }, out: { type: 'fade', duration: 0.25 } }
+    },
+    quote: {
+      label: 'Citação', text: 'Uma frase que fica na cabeça.\nQuem disse',
+      style: { fontFamily: 'EB Garamond', fontSize: 76, italic: true, color: '#ffffff', align: 'left', accentBar: true, accentColor: '#ffd23f', bgColor: '#0b0b0c', bgOpacity: 0.55, bgPadding: 30, bgRadius: 6, secondaryScale: 0.5, secondaryColor: '#d9d4c7', maxWidth: 0.62 },
+      pos: { x: 0, y: 0.05 },
+      animation: { in: { type: 'words', duration: 1 }, out: { type: 'fade', duration: 0.4 } }
+    },
+    typed: {
+      label: 'Máquina de escrever', text: '> digitando…',
+      style: { fontFamily: 'JetBrains Mono', fontSize: 58, color: '#d7ffd9', align: 'left', bgColor: '#0b0f0c', bgOpacity: 0.85, bgPadding: 24, bgRadius: 8, maxWidth: 0.8 },
+      pos: { x: 0, y: 0.1 },
+      animation: { in: { type: 'typewriter', duration: 1.2 }, out: { type: 'fade', duration: 0.2 } }
+    },
+    credit: {
+      label: 'Crédito', text: 'DIREÇÃO\nSeu Nome',
+      style: { fontFamily: 'Inter', fontSize: 30, uppercase: false, letterSpacing: 8, color: '#c9ccd6', align: 'center', secondaryScale: 2, secondaryColor: '#ffffff', shadowColor: '#000000', shadowBlur: 14, shadowOpacity: 0.6 },
+      pos: { x: 0, y: 0.3 },
+      animation: { in: { type: 'fade', duration: 0.7 }, out: { type: 'fade', duration: 0.7 } }
     },
     caption: {
       label: 'Legenda padrão',
@@ -424,6 +501,68 @@
     return [...rest.slice(0, first), ...behind, ...rest.slice(first, last + 1), ...front, ...rest.slice(last + 1)];
   }
 
+  /**
+   * Como uma transição desenha um dos dois lados no ponto p (0..1): `tail` = o clipe que sai (false = o que entra).
+   * Devolve só o desvio em relação ao clipe parado; o mesmo cálculo serve ao preview, à exportação e às miniaturas.
+   */
+  function transitionPose(type, p, W, H, tail) {
+    const o = { alpha: 1, dx: 0, dy: 0, sm: 1, rot: 0, blur: 0, wipe: null, flash: 0 };
+    const e = easeInOut(p);
+    if (tail) {
+      switch (type) {
+        case 'whipleft': case 'whipright':
+          o.dx = (type === 'whipleft' ? -1 : 1) * Math.pow(p, 2.2) * W * 0.9;
+          o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+          break;
+        case 'blurdissolve': o.blur = e * 18; break;
+        case 'zoom': o.sm = 1 + 0.5 * e; o.alpha = 1 - p; break;
+        case 'pushleft': o.dx = -e * W; break;
+        case 'pushright': o.dx = e * W; break;
+        case 'pushup': o.dy = -e * H; break;
+        case 'pushdown': o.dy = e * H; break;
+        case 'zoomout': o.sm = 1 - 0.2 * e; break;
+        case 'spin': o.rot = 50 * e; o.sm = 1 + 0.7 * e; o.alpha = 1 - p; o.blur = Math.sin(Math.PI * p) * 10; break;
+      }
+      return o;
+    }
+    switch (type) {
+      case 'dissolve': case 'fade': o.alpha = p; break;
+      case 'slideleft': case 'pushleft': o.dx = (1 - e) * W; break;
+      case 'slideright': case 'pushright': o.dx = -(1 - e) * W; break;
+      case 'slideup': case 'pushup': o.dy = (1 - e) * H; break;
+      case 'slidedown': case 'pushdown': o.dy = -(1 - e) * H; break;
+      case 'wipeleft': case 'wiperight': case 'wipeup': case 'wipedown': o.wipe = { dir: type.slice(4), p: e }; break;
+      case 'wipediag': case 'barn': case 'blinds': case 'iris': case 'clock': o.wipe = { dir: type === 'wipediag' ? 'diag' : type, p: e }; break;
+      case 'zoom': o.alpha = p; o.sm = 0.55 + 0.45 * e; break;
+      case 'zoomout': o.alpha = clamp(p * 1.6); o.sm = 1.5 - 0.5 * e; break;
+      case 'spin': o.alpha = p; o.rot = -50 * (1 - e); o.sm = 1.7 - 0.7 * e; o.blur = Math.sin(Math.PI * p) * 10; break;
+      case 'flash': o.flash = 1 - p; break;
+      case 'whipleft': case 'whipright':
+        o.dx = (type === 'whipleft' ? 1 : -1) * Math.pow(1 - p, 4) * W * 0.9;
+        o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+        break;
+      case 'blurdissolve': o.alpha = p; o.blur = (1 - e) * 18; break;
+    }
+    return o;
+  }
+
+  /** Traça no contexto (em coordenadas do quadro W×H) a área já revelada de uma cortina; quem chama faz o clip(). */
+  function wipePath(c, wipe, W, H) {
+    const p = wipe.p;
+    c.beginPath();
+    switch (wipe.dir) {
+      case 'left': c.rect(W * (1 - p), 0, W * p, H); break;
+      case 'right': c.rect(0, 0, W * p, H); break;
+      case 'up': c.rect(0, H * (1 - p), W, H * p); break;
+      case 'diag': c.moveTo(0, 0); c.lineTo(2 * p * W, 0); c.lineTo(0, 2 * p * H); c.closePath(); break;
+      case 'barn': c.rect((W / 2) * (1 - p), 0, W * p, H); break;
+      case 'blinds': { const n = 8, hh = H / n; for (let i = 0; i < n; i++) c.rect(0, i * hh, W, hh * p + (p >= 1 ? 1 : 0)); break; }
+      case 'iris': c.arc(W / 2, H / 2, p * Math.hypot(W, H) / 2, 0, Math.PI * 2); break;
+      case 'clock': c.moveTo(W / 2, H / 2); c.arc(W / 2, H / 2, Math.hypot(W, H), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); c.closePath(); break;
+      default: c.rect(0, 0, W, H * p);
+    }
+  }
+
   function collectLayers(timeline, t) {
     const tracks = (timeline.tracks || [])
       .filter(tr => VISUAL_TRACK_TYPES.includes(tr.type) && !tr.hidden)
@@ -635,40 +774,12 @@
     if (an.out && num(an.out.duration) > 0 && !layer.tail && d - lt < an.out.duration) applyAnim(an.out, (d - lt) / an.out.duration, false);
 
     const tr = layer.transition;
-    if (tr) {
-      const p = tr.p;
-      const e = easeInOut(p);
-      switch (tr.type) {
-        case 'dissolve': case 'fade': st.alpha *= p; break;
-        case 'slideleft': st.dx += (1 - e) * W; break;
-        case 'slideright': st.dx -= (1 - e) * W; break;
-        case 'slideup': st.dy += (1 - e) * H; break;
-        case 'slidedown': st.dy -= (1 - e) * H; break;
-        case 'wipeleft': case 'wiperight': case 'wipeup': case 'wipedown': st.wipe = { dir: tr.type.slice(4), p: e }; break;
-        case 'zoom': st.alpha *= p; st.sm *= 0.55 + 0.45 * e; break;
-        case 'flash': st.flash = 1 - p; break;
-        case 'whipleft': case 'whipright': {
-          const dir = tr.type === 'whipleft' ? 1 : -1;
-          const w = 1 - Math.pow(1 - p, 4);
-          st.dx += dir * (1 - w) * W * 0.9;
-          st.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
-          break;
-        }
-        case 'blurdissolve': st.alpha *= p; st.blur = (1 - easeInOut(p)) * 18; break;
-      }
-    }
-    if (layer.tail && (layer.tailType === 'whipleft' || layer.tailType === 'whipright')) {
-      const dir = layer.tailType === 'whipleft' ? -1 : 1;
-      const p = layer.tailP;
-      st.dx += dir * Math.pow(p, 2.2) * W * 0.9;
-      st.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
-    }
-    if (layer.tail && layer.tailType === 'blurdissolve') {
-      st.blur = easeInOut(layer.tailP) * 18;
-    }
-    if (layer.tail && layer.tailType === 'zoom') {
-      st.sm *= 1 + 0.5 * easeInOut(layer.tailP);
-      st.alpha *= 1 - layer.tailP;
+    const pose = tr ? transitionPose(tr.type, tr.p, W, H, false) : layer.tail ? transitionPose(layer.tailType, layer.tailP, W, H, true) : null;
+    if (pose) {
+      st.alpha *= pose.alpha; st.dx += pose.dx; st.dy += pose.dy; st.sm *= pose.sm; st.rotation += pose.rot;
+      if (pose.blur) st.blur = pose.blur;
+      if (pose.wipe) st.wipe = pose.wipe;
+      if (pose.flash) st.flash = pose.flash;
     }
     const to = c.transitionOut;
     if (!layer.tail && to && to.type && to.type !== 'none' && to.duration > 0 && d - lt < to.duration) {
@@ -1807,12 +1918,7 @@
     tc.save();
     if (st.wipe) {
       tc.setTransform(S, 0, 0, S, ox, oy);
-      tc.beginPath();
-      const p = st.wipe.p;
-      if (st.wipe.dir === 'left') tc.rect(W * (1 - p), 0, W * p, H);
-      else if (st.wipe.dir === 'right') tc.rect(0, 0, W * p, H);
-      else if (st.wipe.dir === 'up') tc.rect(0, H * (1 - p), W, H * p);
-      else tc.rect(0, 0, W, H * p);
+      wipePath(tc, st.wipe, W, H);
       tc.clip();
     }
     if (!iso) {
@@ -2075,7 +2181,7 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
+    VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
