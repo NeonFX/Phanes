@@ -36,7 +36,10 @@ function readIndex(projectId) {
     if (!id || seen.has(id)) continue;
     if (id !== MAIN && !fs.existsSync(dirOf(projectId, id))) continue; // pasta sumiu: a sequência sai da lista
     seen.add(id);
-    list.push({ id, name: cleanName(s.name, id === MAIN ? MAIN_NAME : 'Sequência'), createdAt: s.createdAt || null });
+    const item = { id, name: cleanName(s.name, id === MAIN ? MAIN_NAME : 'Sequência'), createdAt: s.createdAt || null };
+    // composto aberto para edição: de qual sequência e de qual composto esta timeline é o conteúdo
+    if (id !== MAIN && s.compound?.id && s.compound?.parent) item.compound = { id: String(s.compound.id), parent: String(s.compound.parent) };
+    list.push(item);
   }
   if (!seen.has(MAIN)) list.unshift({ id: MAIN, name: MAIN_NAME, createdAt: null });
   const active = list.some(s => s.id === raw?.active) ? raw.active : MAIN;
@@ -113,13 +116,15 @@ function create(projectId, opts = {}) {
   const index = readIndex(projectId);
   if (index.list.length >= MAX) throw new Error(`Um projeto guarda até ${MAX} sequências`);
   const from = opts.from === undefined || opts.from === null || opts.from === '' ? 'empty' : String(opts.from);
-  const sourceId = from === 'empty' ? null : from === 'active' ? index.active : from === MAIN ? MAIN : safeId(from);
+  const given = opts.timeline && Array.isArray(opts.timeline.clips) && Array.isArray(opts.timeline.tracks) ? opts.timeline : null;
+  const sourceId = given || from === 'empty' ? null : from === 'active' ? index.active : from === MAIN ? MAIN : safeId(from);
   if (sourceId && !index.list.some(s => s.id === sourceId)) throw new Error(`Sequência de origem não encontrada: ${opts.from}`);
 
   // a origem (ou a ativa, para herdar o formato) é lida antes de mexer no ponteiro
   const previous = index.active;
   let seed;
-  if (sourceId) {
+  if (given) seed = given;
+  else if (sourceId) {
     if (previous !== sourceId) { index.active = sourceId; writeIndex(projectId, index); timelineEngine._cache?.delete(safeId(projectId)); }
     seed = timelineEngine.getTimeline(projectId);
   } else {
@@ -134,7 +139,7 @@ function create(projectId, opts = {}) {
   const name = uniqueName(index, cleanName(opts.name, sourceId ? `${sourceName} (cópia)` : `Sequência ${index.list.length + 1}`));
   fs.mkdirSync(path.join(dirOf(projectId, id), 'revisions'), { recursive: true });
   const now = new Date().toISOString();
-  index.list.push({ id, name, createdAt: now });
+  index.list.push({ id, name, createdAt: now, ...(opts.compound ? { compound: opts.compound } : {}) });
   index.active = id;
   writeIndex(projectId, index);
   timelineEngine._cache?.delete(safeId(projectId));
@@ -147,7 +152,7 @@ function create(projectId, opts = {}) {
     tl.history = { undo: [], redo: [] };
     tl.updatedAt = now;
     tl.updatedBy = opts.client || 'local';
-    tl.lastSummary = sourceId ? `Sequência copiada de "${sourceName}"` : 'Sequência criada';
+    tl.lastSummary = opts.summary || (sourceId ? `Sequência copiada de "${sourceName}"` : 'Sequência criada');
     if (opts.aspectRatio || opts.resolution) {
       const aspectRatio = opts.aspectRatio || tl.settings.aspectRatio;
       const resolution = opts.resolution || tl.settings.resolution;
@@ -205,6 +210,17 @@ function remove(projectId, id) {
   return list(projectId);
 }
 
+/** O composto de origem sumiu: a sequência deixa de ser "conteúdo de composto" e fica como uma sequência comum. */
+function detachCompound(projectId, id) {
+  const index = readIndex(projectId);
+  const item = index.list.find(s => s.id === id);
+  if (!item?.compound) return list(projectId);
+  delete item.compound;
+  writeIndex(projectId, index);
+  switched(projectId, index, 'detach');
+  return list(projectId);
+}
+
 function reorder(projectId, ids = []) {
   const index = readIndex(projectId);
   const order = new Map(ids.map((id, i) => [String(id), i]));
@@ -214,4 +230,4 @@ function reorder(projectId, ids = []) {
   return list(projectId);
 }
 
-module.exports = { MAIN, list, activeId, activate, create, rename, remove, reorder };
+module.exports = { MAIN, list, activeId, activate, create, rename, remove, reorder, detachCompound };

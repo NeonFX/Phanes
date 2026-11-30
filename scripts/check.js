@@ -183,6 +183,8 @@ const STEPS = [
   ['node', 'scripts/verify-keyframe-graph.js'],
   ['node', '--check', 'scripts/verify-sequences.js'],
   ['node', 'scripts/verify-sequences.js'],
+  ['node', '--check', 'scripts/verify-compound-edit.js'],
+  ['node', 'scripts/verify-compound-edit.js'],
   ['node', '--check', 'scripts/verify-auto-versions.js'],
   ['node', 'scripts/verify-auto-versions.js'],
   ['node', '--check', 'scripts/verify-caption-styles.js'],

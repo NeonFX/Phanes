@@ -2625,6 +2625,17 @@ function createHttpServer(options = {}) {
         }
 
         // clipe composto: juntar a seleção num clipe só (grava a mixagem de som) ou desfazer
+        // editar o composto por dentro: abre o conteúdo como a timeline do editor; fechar grava de volta (ou descarta)
+        if (sub1 === 'compound' && req.method === 'POST' && (sub2 === 'open' || sub2 === 'close')) {
+          const body = await readJsonBody(req);
+          const cs = require('./src/core/compound-service');
+          if (sub2 === 'open') {
+            const r = cs.openCompound(projectId, { clipId: body.clipId ? String(body.clipId) : undefined, compoundId: body.compoundId ? String(body.compoundId) : undefined, client: 'web-ui' });
+            return sendJson(res, 200, { ...r, timeline: { ...timelineEngine.getTimeline(projectId), sequence: r.active } });
+          }
+          const r = await cs.closeCompound(projectId, { discard: body.discard === true, sequenceId: body.sequenceId ? String(body.sequenceId) : undefined }, { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: { ...r.timeline, sequence: r.active } });
+        }
         if (sub1 === 'compound' && req.method === 'POST' && (!sub2 || sub2 === 'break')) {
           const body = await readJsonBody(req);
           const cs = require('./src/core/compound-service');

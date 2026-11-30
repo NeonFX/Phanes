@@ -498,6 +498,36 @@ export function createSequence(opts = {}) { flushDebounced(); return sequenceCal
 export function renameSequence(id, name) { return sequenceCall(`/${encodeURIComponent(id)}`, { method: 'PATCH', json: { name } }); }
 export function removeSequence(id) { flushDebounced(); return sequenceCall(`/${encodeURIComponent(id)}`, { method: 'DELETE' }, () => 'Sequência excluída'); }
 
+/* Composto editado por dentro: o conteúdo abre como a timeline do editor; concluir grava de volta numa edição só. */
+export const editingCompound = () => state.sequences?.sequences?.find(s => s.active && s.compound) || null;
+export function editCompound(clipId) {
+  flushDebounced();
+  return enqueue(async () => {
+    try {
+      const r = await api(`/projects/${state.projectId}/compound/open`, { json: { clipId } });
+      enterSequence(r);
+      return r;
+    } catch (err) { toast(err.message || 'Não deu para abrir o composto', true); return null; }
+  });
+}
+export function leaveCompound({ discard = false } = {}) {
+  flushDebounced();
+  if (!discard) toast('Gravando o composto…', false, { key: 'sequence' });
+  return enqueue(async () => {
+    try {
+      const r = await api(`/projects/${state.projectId}/compound/close`, { json: { discard } });
+      if (r.saved) await refreshMedias().catch(() => {});
+      enterSequence(r);
+      toast(r.saved ? 'Composto atualizado' : r.summary, false, { key: 'sequence' });
+      return r;
+    } catch (err) {
+      toast(err.message || 'Não deu para gravar o composto', true, { key: 'sequence' });
+      await refreshSequences().catch(() => {});
+      return null;
+    }
+  });
+}
+
 /** Outra janela ou um agente trocou a sequência aberta: o editor acompanha. */
 export async function followSequence(active) {
   if (!state.projectId) return;

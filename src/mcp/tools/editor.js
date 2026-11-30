@@ -73,7 +73,10 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
         const r = await cs.createCompound(args.projectId, { clipIds: args.clipIds, name: args.name, expectedRevision: args.expectedRevision }, { client: clientName });
         return { clipId: r.clipId, compoundId: r.compoundId, clips: r.clips, start: r.start, duration: r.duration, summary: r.summary, revision: r.timeline?.revision };
       }
-      throw Object.assign(new Error('mode deve ser create, break ou list'), { code: 'INVALID_ARGUMENT' });
+      // editar por dentro: open põe o conteúdo como a timeline aberta (as ferramentas passam a agir nele); close grava de volta
+      if (mode === 'open') { const r = cs.openCompound(args.projectId, { clipId: args.clipId, compoundId: args.compoundId, client: clientName }); return { editing: r.compoundId, sequenceId: r.sequenceId, active: r.active, next: 'edite com as ferramentas de timeline e feche com mode=close' }; }
+      if (mode === 'close') { const r = await cs.closeCompound(args.projectId, { discard: args.discard === true }, { client: clientName }); return { saved: r.saved, summary: r.summary, active: r.active, revision: r.timeline?.revision }; }
+      throw Object.assign(new Error('mode deve ser create, break, list, open ou close'), { code: 'INVALID_ARGUMENT' });
     }
     case 'timeline_fit_music':
       return require('../../core/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });

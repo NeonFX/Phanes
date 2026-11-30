@@ -767,6 +767,39 @@ function executeExtendedOperation(engine, timeline, op) {
       return `${plan.clips.length} clipes juntados no composto "${name}" (${clip.id}) de ${plan.start}s a ${plan.end}s`;
     }
 
+    // conteúdo de um composto editado por dentro (compound-service.closeCompound): troca faixas e clipes, e os
+    // clipes que o usam passam a mostrar o conteúdo novo, com a mixagem de som nova
+    case 'updateCompound': {
+      const id = String(op.compoundId || '');
+      const data = timeline.compounds?.[id];
+      if (!data) throw new Error(`Composto não encontrado: ${id}`);
+      if (!Array.isArray(op.clips) || !op.clips.length || !Array.isArray(op.tracks)) throw new Error('O composto precisa de pelo menos um clipe');
+      const duration = round(Math.max(0.05, fin(op.duration)));
+      const before = data.duration;
+      const extra = {};
+      for (const [cid, d] of Object.entries(op.compounds && typeof op.compounds === 'object' ? op.compounds : {})) if (!timeline.compounds[cid] && d && Array.isArray(d.clips)) extra[cid] = clone(d);
+      timeline.compounds = { ...timeline.compounds, ...extra, [id]: { ...data, duration, tracks: clone(op.tracks), clips: clone(op.clips) } };
+      const mixdown = op.mixdown ? String(op.mixdown).replace(/[\\/]/g, '').slice(0, 200) : null;
+      let users = 0;
+      for (const c of timeline.clips) {
+        if (c.compound !== id) continue;
+        users++;
+        const whole = fin(c.inPoint) < 0.001 && Math.abs(c.duration - before) < 0.02;
+        if (mixdown) c.mediaName = mixdown;
+        c.mediaDuration = duration;
+        c.inPoint = round(Math.min(fin(c.inPoint), Math.max(0, duration - 0.05)));
+        let len = Math.min(c.duration, round(duration - c.inPoint));
+        // quem mostrava o composto inteiro acompanha o tamanho novo, até onde a faixa deixa
+        if (whole && duration > c.duration) {
+          const next = timeline.clips.filter(o => o.trackId === c.trackId && o.id !== c.id && o.start >= c.start + c.duration - 0.001).reduce((m, o) => Math.min(m, o.start), Infinity);
+          len = round(Math.min(duration, next - c.start));
+        }
+        c.duration = round(Math.max(0.05, len));
+        c.outPoint = round(c.inPoint + c.duration);
+      }
+      return `Composto "${data.name}" atualizado: ${op.clips.length} clipes, ${duration}s${users > 1 ? ` (usado em ${users} clipes)` : ''}`;
+    }
+
     case 'breakCompound': {
       const clip = findClip(timeline, op.clipId, 'desfazer composto');
       const data = clip.compound ? timeline.compounds?.[clip.compound] : null;

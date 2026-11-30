@@ -186,6 +186,7 @@ declare module 'legacy:actions' {
   export function openSource(media: MediaItem): void;
   export function closeSource(): void;
   export function breakCompound(clip?: import('legacy:store').Clip): Promise<boolean>;
+  export function editCompound(clipId: string): Promise<unknown>;
   export function compoundSelected(): Promise<boolean | unknown>;
 }
 

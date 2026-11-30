@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Section, Badge } from '../../ds/components';
 import { state, type Clip } from 'legacy:store';
-import { breakCompound } from 'legacy:actions';
+import { breakCompound, editCompound } from 'legacy:actions';
 
 type Inner = { id: string; type?: string; trackId: string; start: number; duration: number; label?: string; mediaName?: string; text?: string };
 type Compound = { id: string; name: string; duration: number; tracks: Array<{ id: string; type: string; name: string; index: number }>; clips: Inner[] };
@@ -29,8 +29,13 @@ export function CompoundSection({ clip, locked }: { clip: Clip; locked: boolean 
         {shown.length > 12 && <li className="cmp-list__more">+{shown.length - 12}</li>}
       </ul>
       <div className="vfx-chips">
+        <button type="button" className="vfx-chip" disabled={busy}
+          title="Abre o conteúdo na timeline para editar (duplo clique no clipe). Concluir grava de volta."
+          onClick={() => { void editCompound(clip.id); }}>
+          Editar por dentro
+        </button>
         <button type="button" className="vfx-chip" disabled={!canBreak}
-          title={canBreak ? 'Os clipes voltam às faixas, no lugar em que aparecem (Ctrl+Alt+G). Para editar por dentro: desfazer, editar e juntar de novo.' : 'Volte a velocidade para 1× para desfazer'}
+          title={canBreak ? 'Os clipes voltam às faixas, no lugar em que aparecem (Ctrl+Alt+G).' : 'Volte a velocidade para 1× para desfazer'}
           onClick={async () => { setBusy(true); try { await breakCompound(clip); } finally { setBusy(false); } }}>
           {busy ? 'Desfazendo…' : 'Desfazer composto'}
         </button>

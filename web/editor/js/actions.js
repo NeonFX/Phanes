@@ -1,5 +1,5 @@
 // Ações de edição compartilhadas por barra de ferramentas, atalhos e menus.
-import { state, C, commit, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind, api, refreshMedias, reloadTimeline } from './store.js';
+import { state, C, commit, editCompound as storeEditCompound, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind, api, refreshMedias, reloadTimeline } from './store.js';
 import { getActiveKeyframe, copyActiveKeyframe, pasteKeyframeAtPlayhead } from './timeline.js';
 
 const unlocked = clip => !trackById(clip.trackId)?.locked;
@@ -390,6 +390,8 @@ export async function breakCompound(c = primaryClip()) {
     return false;
   }
 }
+/** Abre o composto para editar por dentro (o conteúdo vira a timeline do editor até "Concluir"). */
+export const editCompound = clipId => storeEditCompound(clipId);
 export function toggleCompound() {
   const sel = selectedClips();
   return sel.length === 1 && sel[0].compound ? breakCompound(sel[0]) : compoundSelected();

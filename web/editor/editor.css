@@ -250,6 +250,13 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .tl-seq-name { width: 130px; height: 18px; padding: 0 4px; border: 1px solid var(--cs-accent, var(--accent)); border-radius: 3px; background: #0a0a0d; color: var(--text); font: inherit; font-size: 11px; outline: none; }
 .tl-seq-add { width: 24px; border: 0; background: none; color: var(--faint); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .tl-seq-add:hover { color: var(--text); }
+.tl-seq .ic { display: inline-flex; color: var(--cs-accent, var(--accent)); }
+.tl-seqs .sp { flex: 1; }
+.tl-seq-tabs { display: flex; align-items: stretch; gap: 1px; min-width: 0; }
+.tl-seqs.inside { background: rgba(238, 184, 121, .06); }
+.tl-seq-done { align-self: center; height: 20px; padding: 0 10px; margin-left: 4px; border-radius: 4px; border: 1px solid var(--cs-accent, var(--accent)); background: var(--cs-accent, var(--accent)); color: #17130d; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.tl-seq-done.ghost { background: none; border-color: var(--line-2); color: var(--muted); font-weight: 500; }
+.tl-seq-done.ghost:hover { color: var(--text); }
 .tl-main { flex: 1; min-height: 0; display: flex; position: relative; }
 .tl-heads { width: var(--tl-head-w, 164px); min-width: 120px; max-width: 280px; flex: none; position: relative; border-right: 1px solid var(--line); overflow: hidden; background: var(--panel); z-index: 3; }
 .tl-head-split { width: 5px; cursor: col-resize; flex: none; margin: 0 -2px; z-index: 5; transition: background .12s; }

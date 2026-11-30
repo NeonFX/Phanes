@@ -1,5 +1,5 @@
 // Timeline multitrilha: arraste, trim, snapping, marcadores, transições e edição visual de keyframes.
-import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, selectedClips, sortedTracks, mediaByName, commit, undo, redo, canUndo, canRedo, clipKind, thumbUrl, uploadFiles } from './store.js';
+import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, selectedClips, sortedTracks, mediaByName, commit, undo, redo, canUndo, canRedo, clipKind, thumbUrl, uploadFiles, editCompound } from './store.js';
 import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import * as A from './actions.js';
@@ -1433,6 +1433,9 @@ function bindPointer() {
     }
     const mk = ev.target.closest('.ruler .marker');
     if (mk) { openMarkerEditorFor(mk.dataset.marker); return; }
+    // duplo clique num composto: abre para editar por dentro
+    const cmp = ev.target.closest('.clip.cmp');
+    if (cmp && !ev.target.closest('.kfd, .env-pt')) { const c = clipById(cmp.dataset.id); if (c?.compound) { editCompound(c.id); return; } }
     const row = ev.target.closest('.kfl');
     if (row && !ev.target.closest('.kfd')) {
       const clip = clipById(row.dataset.kfclip);
@@ -1513,6 +1516,7 @@ function bindPointer() {
         { label: 'Copiar propriedades', kbd: 'Ctrl+Alt+C', action: A.copyProps },
         { label: 'Colar propriedades…', kbd: 'Ctrl+Alt+V', disabled: !state.propsClipboard, action: () => A.pasteProps({ x: ev.clientX, y: ev.clientY }) },
         { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected },
+        c.compound && state.selection.size === 1 ? { label: 'Editar por dentro', icon: 'edit', kbd: 'duplo clique', action: () => editCompound(c.id) } : null,
         c.compound && state.selection.size === 1
           ? { label: 'Desfazer composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: () => A.breakCompound(c) }
           : state.selection.size > 1 ? { label: 'Criar clipe composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: A.compoundSelected } : null, '-',
