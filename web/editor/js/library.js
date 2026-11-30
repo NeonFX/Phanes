@@ -5,7 +5,7 @@ import { icon } from './icons.js';
 import { openModal, openMenu, field, hint, chip, tile, glyph, moreButton } from './ui.js';
 import * as A from './actions.js';
 import { setDragItem } from './timeline.js';
-import { requestRender } from './player.js';
+import { requestRender, setPreviewTime } from './player.js';
 import { intelligenceTab, agentTab, mountIntelligence, refreshIntelligenceTab } from './intelligence.js';
 import { graphicsTab, soundsTab, onDirectorRender } from './director.js';
 import { creativeTab } from './creative.js';
@@ -493,6 +493,47 @@ function captionsTab() {
   return h('div', { class: 'pn' }, out);
 }
 
+/* ---------- Prévia ao passar o mouse: o efeito aparece no vídeo do usuário, no monitor, sem aplicar ---------- */
+let hoverRaf = 0, hoverOn = false;
+function endHoverPreview() {
+  if (!hoverOn) return;
+  hoverOn = false;
+  cancelAnimationFrame(hoverRaf);
+  setPreviewTime(null);
+}
+/**
+ * Passar o mouse em `el` mostra `clip` com a mudança de `make` no monitor. Sem `span` o quadro fica parado
+ * (no playhead, se ele está sobre o clipe); com `span` = [início, duração] o trecho toca em laço.
+ */
+function hoverPreview(el, clip, make, span = null) {
+  if (!clip) return el;
+  el.addEventListener('mouseenter', () => {
+    const live = state.timeline?.clips.find(c => c.id === clip.id);
+    if (!live || state.playing) return;
+    endHoverPreview();
+    const changed = make(live);
+    if (!changed) return;
+    const tl = { ...state.timeline, clips: state.timeline.clips.map(c => (c === live ? changed : c)) };
+    hoverOn = true;
+    if (!span) {
+      const inside = state.playhead >= live.start && state.playhead < live.start + live.duration;
+      return setPreviewTime(inside ? state.playhead : live.start + Math.min(live.duration / 2, 1), tl, { quiet: true });
+    }
+    const [from, len] = span(live);
+    const t0 = performance.now();
+    const tick = () => {
+      // toca o trecho e segura meio segundo no fim antes de recomeçar
+      const t = ((performance.now() - t0) / 1000) % (len + 0.5);
+      setPreviewTime(from + Math.min(t, len), tl, { quiet: true });
+      hoverRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  el.addEventListener('mouseleave', endHoverPreview);
+  el.addEventListener('click', endHoverPreview, true);
+  return el;
+}
+
 const txStage = type => h('span', { class: 'tx', dataset: { t: type } }, h('i', { class: 'a' }), type === 'fade' ? h('i', { class: 'k' }) : null, h('i', { class: 'b' }), type === 'flash' ? h('i', { class: 'w' }) : null);
 
 function transitionsTab() {
@@ -511,7 +552,11 @@ function transitionsTab() {
     h('div', { class: 'pn-slider' }, h('span', {}, 'Duração'),
       h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value: dur, 'aria-label': 'Duração da transição', oninput: e => { transDur = +e.target.value; num.value = transDur; }, onchange: apply }), num),
     h('div', { class: 'tile-grid c3' }, TRANSITIONS.map(([type, label]) => draggable(
-      tile({ stage: txStage(type), name: label, on: Boolean(canApply) && cur === type, title: 'Clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) }),
+      hoverPreview(
+        tile({ stage: txStage(type), name: label, on: Boolean(canApply) && cur === type, title: 'Passe o mouse para ver no seu vídeo · clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) }),
+        canApply ? clip : null,
+        c => ({ ...c, transitionIn: { ...(c.transitionIn || {}), type, duration: Math.min(transDur, c.duration) } }),
+        c => [c.start, Math.min(transDur, c.duration) + 0.3]),
       { kind: 'transition', type }))));
 }
 
@@ -529,14 +574,22 @@ function effectsTab() {
     commit(clips.map(c => ({ type: 'setClip', clipId: c.id, animation: { ...(c.animation || {}), [side]: { type, duration: c.animation?.[side]?.duration || 0.5 } } })), 'Animação');
   };
   const animGrid = side => h('div', { class: 'tile-grid c4' }, [['none', 'Nenhuma'], ...ANIMS].map(([type, label]) =>
-    tile({ stage: h('span', { class: 'an', dataset: { a: type, side } }, h('i')), name: label, badge: 'none', on: Boolean(clip) && (clip.animation?.[side]?.type || 'none') === type, onclick: () => setAnim(side, type) })));
+    hoverPreview(
+      tile({ stage: h('span', { class: 'an', dataset: { a: type, side } }, h('i')), name: label, badge: 'none', on: Boolean(clip) && (clip.animation?.[side]?.type || 'none') === type, onclick: () => setAnim(side, type) }),
+      clip,
+      c => ({ ...c, animation: { ...(c.animation || {}), [side]: { type, duration: Math.min(c.animation?.[side]?.duration || 0.5, c.duration) } } }),
+      c => { const d = Math.min(c.animation?.[side]?.duration || 0.5, c.duration); return side === 'in' ? [c.start, d + 0.3] : [Math.max(c.start, c.start + c.duration - d - 0.3), d + 0.3 - 0.04]; })));
   const applied = (clip?.effects || []).length;
   return h('div', { class: 'pn' },
     h('div', { class: 'pn-head' }, h('b', {}, 'Efeitos'), hint('Clique para aplicar; clique de novo para remover. Intensidade, máscara, chroma key e modos de mesclagem ficam nas propriedades do clipe.')),
     targetLine(clip, 'Selecione um clipe na timeline', applied ? chip(`${applied} efeito${applied > 1 ? 's' : ''}`, 'accent', { plain: true }) : null),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Filtros'),
       h('div', { class: 'tile-grid c3' }, EFFECTS.map(([type, label, amount]) =>
-        tile({ stage: h('span', { class: 'fx', dataset: { f: type } }), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) })))),
+        hoverPreview(
+          tile({ stage: h('span', { class: 'fx', dataset: { f: type } }), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
+          clip,
+          // já aplicado: a prévia mostra o clipe sem ele (é o que o clique faz)
+          c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }))))),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Entrada'), animGrid('in')),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Saída'), animGrid('out')));
 }
@@ -636,6 +689,7 @@ function motionTab() {
 
 function render() {
   if (!bodyEl || !state.timeline) return;
+  endHoverPreview(); // os blocos são refeitos: o mouse não avisa que saiu do antigo
   if (bodyEl.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return; // não interrompe digitação
   const group = groupOf(state.libraryTab);
   lastTab[group[0]] = state.libraryTab;

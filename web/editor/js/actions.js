@@ -3,6 +3,37 @@ import { state, C, commit, toast, select, selectedClips, primaryClip, clipById, 
 import { getActiveKeyframe, copyActiveKeyframe, pasteKeyframeAtPlayhead } from './timeline.js';
 
 const unlocked = clip => !trackById(clip.trackId)?.locked;
+const onMain = clip => trackById(clip.trackId)?.role === 'main';
+
+/* ---------- Faixa principal magnética e ferramentas da timeline ---------- */
+const MAGNET_KEY = 'cs-tl-magnet';
+try { state.magnet = localStorage.getItem(MAGNET_KEY) !== '0'; } catch { state.magnet = true; }
+state.tlTool = 'select';
+/** Faixa principal magnética: aparar e excluir nela fecham o espaço e as outras faixas acompanham. */
+export function toggleMagnet(on = !state.magnet) {
+  state.magnet = Boolean(on);
+  try { localStorage.setItem(MAGNET_KEY, state.magnet ? '1' : '0'); } catch {}
+  emit('tl-tool');
+  toast(state.magnet ? 'Faixa principal magnética' : 'Faixa principal livre (aparar deixa espaço)', false, { key: 'magnet' });
+}
+/** select | roll | slip | slide */
+const TOOL_HINT = {
+  roll: 'Rolar: arraste um corte entre dois clipes',
+  slip: 'Slip: arraste o clipe para trocar o trecho mostrado',
+  slide: 'Slide: arraste o clipe entre os vizinhos'
+};
+export function setTool(tool) {
+  const next = ['select', 'roll', 'slip', 'slide'].includes(tool) ? tool : 'select';
+  if (next === state.tlTool) return;
+  state.tlTool = next;
+  emit('tl-tool');
+  if (TOOL_HINT[next]) toast(`${TOOL_HINT[next]} (V volta à seleção)`, false, { key: 'tool' });
+}
+/** Ripple (e sync com as outras faixas) para uma edição neste clipe, conforme o ímã e a tecla Ctrl. */
+export function rippleFor(clip, { force = false } = {}) {
+  const magnetMain = Boolean(state.magnet && clip && onMain(clip));
+  return { ripple: force || magnetMain, sync: magnetMain };
+}
 const under = t => state.timeline.clips.filter(c => t > c.start + 0.04 && t < c.start + c.duration - 0.04 && unlocked(c));
 
 export function splitAtPlayhead() {
@@ -14,9 +45,12 @@ export function splitAtPlayhead() {
 }
 
 export function deleteSelected(ripple = false) {
-  const ids = selectedClips().filter(unlocked).map(c => c.id);
-  if (!ids.length) return;
-  return commit({ type: 'deleteClips', clipIds: ids, ripple }, ripple ? 'Excluir com ripple' : 'Excluir');
+  const clips = selectedClips().filter(unlocked);
+  if (!clips.length) return;
+  // na faixa principal magnética, excluir fecha o espaço e o resto do vídeo acompanha
+  const magnetMain = state.magnet && clips.every(onMain);
+  const r = ripple || magnetMain;
+  return commit({ type: 'deleteClips', clipIds: clips.map(c => c.id), ripple: r, ...(magnetMain ? { sync: true } : {}) }, r ? 'Excluir e fechar espaço' : 'Excluir');
 }
 
 export function duplicateSelected() {
@@ -52,12 +86,37 @@ export function cutSelected() { copySelected(); return deleteSelected(false); }
 // copiar/colar propriedades vivem em paste-props.js (painel para escolher o que colar)
 export { copyProps, pasteProps } from './paste-props.js';
 
-export function trimToPlayhead(edge) {
+/**
+ * Q/W: apara até o playhead fechando o espaço (ripple), como nos editores profissionais. Sem seleção, vale
+ * o clipe da faixa principal sob o playhead (ou os clipes sob ele, cada um na sua faixa). Q leva o playhead
+ * ao ponto do corte, para continuar assistindo de onde o vídeo segue.
+ */
+export async function trimToPlayhead(edge) {
   const t = snapFrame(state.playhead);
-  let targets = selectedClips().filter(c => t > c.start && t < c.start + c.duration);
-  if (!targets.length) targets = under(t);
+  let targets = selectedClips().filter(c => unlocked(c) && t > c.start && t < c.start + c.duration);
+  if (!targets.length) { const u = under(t).filter(c => c.type !== 'caption'); const main = u.find(onMain); targets = main ? [main] : u; }
   if (!targets.length) return;
-  return commit(targets.map(c => ({ type: 'trimEdge', clipId: c.id, edge, to: t })), edge === 'left' ? 'Aparar início' : 'Aparar fim');
+  const one = targets.length === 1;
+  const ops = targets.map(c => { const r = rippleFor(c, { force: true }); return { type: 'trimEdge', clipId: c.id, edge, to: t, ripple: true, ...(one && r.sync ? { sync: true } : {}) }; });
+  const startAt = edge === 'left' ? Math.min(...targets.map(c => c.start)) : null;
+  const tl = await commit(ops, edge === 'left' ? 'Aparar início' : 'Aparar fim');
+  if (tl && startAt !== null) setPlayhead(startAt);
+  return tl;
+}
+
+/** Alt+←/→: empurra os clipes selecionados alguns quadros, sem passar por cima do vizinho. */
+export function nudgeSelected(frames) {
+  const clips = selectedClips().filter(unlocked);
+  if (!clips.length) return;
+  const d = frames / (state.timeline.settings?.fps || 30);
+  const ids = new Set(clips.map(c => c.id));
+  for (const c of clips) {
+    const s = c.start + d, e = s + c.duration;
+    if (s < -1e-6) return toast('O clipe já está no começo', false, { key: 'nudge' });
+    const hit = state.timeline.clips.find(o => !ids.has(o.id) && o.trackId === c.trackId && o.start < e - 1e-6 && o.start + o.duration > s + 1e-6);
+    if (hit) return toast('Sem espaço: o clipe vizinho está colado', false, { key: 'nudge' });
+  }
+  return commit(clips.map(c => ({ type: 'moveClip', clipId: c.id, start: Math.round(Math.max(0, c.start + d) * 1e6) / 1e6 })), frames > 0 ? 'Empurrar para a direita' : 'Empurrar para a esquerda');
 }
 
 export function freezeFrame() {
@@ -132,8 +191,44 @@ export function resolveDrop(trackId, start, dur, ignoreId = null) {
   return { start, ripple: true };
 }
 
+/* ---------- Trecho da origem (entrada/saída marcadas na mídia antes de inserir) ---------- */
+// Vale para todo jeito de pôr a mídia na timeline: clique duplo, arrastar, inserir (,) e sobrescrever (.).
+const sourceRanges = new Map(); // nome da mídia → { in, out } em segundos da origem
+let sourceOpen = null;
+export const sourceRange = name => sourceRanges.get(name) || null;
+/** Marca (ou limpa, com null) o trecho da mídia. Aceita só um dos lados: o outro fica na borda da mídia. */
+export function setSourceRange(name, range) {
+  const media = mediaByName(name);
+  const total = Math.max(0, Number(media?.duration) || 0);
+  if (!range || !total) sourceRanges.delete(name);
+  else {
+    const lo = Math.max(0, Math.min(total, Number(range.in) || 0));
+    let hi = Math.max(0, Math.min(total, range.out == null ? total : Number(range.out)));
+    if (hi <= lo + 0.04) hi = Math.min(total, lo + 0.04);
+    if (lo <= 0.001 && hi >= total - 0.001) sourceRanges.delete(name); else sourceRanges.set(name, { in: Math.round(lo * 1000) / 1000, out: Math.round(hi * 1000) / 1000 });
+  }
+  emit('source-range', { name });
+}
+/** Ponto de entrada na origem para a mídia entrar na timeline (0 sem trecho marcado). */
+export const sourceIn = media => (media.kind === 'image' ? 0 : sourceRanges.get(media.name)?.in || 0);
+/** Monitor de origem: a mídia aberta para ver, ouvir e marcar o trecho antes de inserir. */
+export const sourceMedia = () => (sourceOpen ? mediaByName(sourceOpen) : null);
+export function openSource(media) {
+  if (!media || media.kind === 'image' || media.missingMedia || media.missing || media.status === 'missing') return;
+  holdMedia(media);
+  sourceOpen = media.name;
+  emit('source', { name: media.name });
+}
+export function closeSource() {
+  if (!sourceOpen) return;
+  sourceOpen = null;
+  emit('source', { name: null });
+}
+
 export function defaultDuration(media) {
-  return media.kind === 'image' ? 5 : Math.max(0.2, media.duration || 5);
+  if (media.kind === 'image') return 5;
+  const r = sourceRanges.get(media.name);
+  return Math.max(0.2, r ? r.out - r.in : media.duration || 5);
 }
 
 export function compatibleTrack(media, track) {
@@ -179,11 +274,11 @@ export async function addMedia(media, { trackId = null, start = null } = {}) {
     }
   }
   const pos = ops.length ? { start: at, ripple: false } : resolveDrop(track.id, at, dur);
-  ops.push({ type: 'addClip', trackId: track.id, mediaName: media.name, label: media.displayName || media.name, start: pos.start, duration: dur, ripple: pos.ripple });
+  ops.push({ type: 'addClip', trackId: track.id, mediaName: media.name, label: media.displayName || media.name, start: pos.start, duration: dur, inPoint: sourceIn(media), ripple: pos.ripple });
   const before = new Set(state.timeline.clips.map(c => c.id));
   const tl = await commit(ops, `Adicionar ${media.displayName || media.name}`);
   const added = tl?.clips.find(c => !before.has(c.id));
-  if (added) select(added.id);
+  if (added) { select(added.id); closeSource(); }
   return added;
 }
 
@@ -214,9 +309,9 @@ export async function placeMedia(media, mode = 'insert') {
   if (!track) return toast('Nenhuma faixa desbloqueada para essa mídia', true);
   const before = new Set(state.timeline.clips.map(c => c.id));
   const name = media.displayName || media.name;
-  const tl = await commit({ type: 'addClip', trackId: track.id, mediaName: media.name, label: name, start: at, duration: dur, edit: mode }, `${mode === 'overwrite' ? 'Sobrescrever' : 'Inserir'} ${name}`);
+  const tl = await commit({ type: 'addClip', trackId: track.id, mediaName: media.name, label: name, start: at, duration: dur, inPoint: sourceIn(media), edit: mode }, `${mode === 'overwrite' ? 'Sobrescrever' : 'Inserir'} ${name}`);
   const added = tl?.clips.find(c => !before.has(c.id));
-  if (added) { select(added.id); setPlayhead(added.start + added.duration); }
+  if (added) { select(added.id); closeSource(); setPlayhead(added.start + added.duration); }
   return added;
 }
 

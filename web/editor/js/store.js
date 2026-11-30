@@ -124,9 +124,10 @@ export function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir
 // Destino dos toasts: a interface React registra seu Toaster; sem ela, usa o contêiner legado #toasts.
 let toastSink = null;
 export function setToastSink(fn) { toastSink = typeof fn === 'function' ? fn : null; }
-export function toast(msg, isError = false) {
+/** opts.key: avisos com a mesma chave se substituem em vez de empilhar (ex.: desfazer várias vezes). */
+export function toast(msg, isError = false, opts = {}) {
   const displayMsg = isError ? cleanUiErrorMessage(msg, 'Erro inesperado na operação.') : cleanUiErrorMessage(msg, String(msg || ''));
-  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info' }); return; } catch { /* cai no legado */ } }
+  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info', key: opts.key }); return; } catch { /* cai no legado */ } }
   const el = h('div', { class: 'toast' + (isError ? ' err' : '') }, displayMsg);
   document.getElementById('toasts')?.append(el);
   setTimeout(() => el.remove(), isError ? 5200 : 2600);
@@ -192,13 +193,39 @@ export async function api(path, options = {}) {
   return data;
 }
 
-export const fmtTime = (sec, fps = 30) => {
+/** MM:SS:FF; a partir de 1 h (ou com opts.hours) HH:MM:SS:FF. */
+export const fmtTime = (sec, fps = 30, opts = {}) => {
   const s = Math.max(0, Number(sec) || 0);
-  const m = Math.floor(s / 60);
-  const ss = Math.floor(s % 60);
-  const ff = Math.floor((s - Math.floor(s)) * fps + 0.0001);
-  return `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}:${String(ff).padStart(2, '0')}`;
+  const whole = Math.floor(s);
+  const hh = Math.floor(whole / 3600);
+  const hours = opts.hours ?? hh > 0;
+  const m = hours ? Math.floor(whole / 60) % 60 : Math.floor(whole / 60);
+  const ss = whole % 60;
+  const ff = Math.floor((s - whole) * fps + 0.0001);
+  const p = n => String(n).padStart(2, '0');
+  return `${hours ? `${p(hh)}:` : ''}${p(m)}:${p(ss)}:${p(ff)}`;
 };
+/**
+ * Lê um tempo digitado: "1:30" (min:s), "00:40:12" (min:s:quadro), "1:02:03:04" (h:min:s:quadro),
+ * "90" ou "12,5" (segundos), "48f" (quadros). Com + ou - na frente, é relativo a `from`. Devolve segundos ou null.
+ */
+export function parseTime(text, fps = 30, from = 0) {
+  let raw = String(text ?? '').trim().replace(/\s+/g, '').replace(',', '.');
+  if (!raw) return null;
+  const rel = /^[+-]/.test(raw) ? raw[0] : null;
+  if (rel) raw = raw.slice(1);
+  let t = null;
+  if (/^\d+f$/i.test(raw)) t = parseInt(raw, 10) / fps;
+  else if (/^\d+(\.\d+)?s?$/i.test(raw)) t = parseFloat(raw);
+  else if (/^\d+(:\d+){1,3}$/.test(raw)) {
+    const n = raw.split(':').map(Number);
+    if (n.length === 2) t = n[0] * 60 + n[1];
+    else if (n.length === 3) t = n[0] * 60 + n[1] + n[2] / fps;
+    else t = n[0] * 3600 + n[1] * 60 + n[2] + n[3] / fps;
+  }
+  if (t === null || !Number.isFinite(t)) return null;
+  return rel === '+' ? from + t : rel === '-' ? from - t : t;
+}
 export const fmtDur = sec => {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -366,7 +393,7 @@ function history(dir) {
     try {
       const res = await api(`/projects/${state.projectId}/timeline/${dir}`, { method: 'POST' });
       applyTimeline(res.timeline);
-      toast(res.summary || (dir === 'undo' ? 'Desfeito' : 'Refeito'));
+      toast(res.summary || (dir === 'undo' ? 'Desfeito' : 'Refeito'), false, { key: 'history' });
     } catch (err) {
       toast(err.message, true);
     }

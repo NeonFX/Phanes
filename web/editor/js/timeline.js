@@ -3,7 +3,7 @@ import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead
 import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import * as A from './actions.js';
-import { pause, requestRender } from './player.js';
+import { pause, requestRender, setPreviewTime } from './player.js';
 import { toggleMixer, mixerOpen, mountMixer } from './mixer.js';
 import { openVideoInsights } from './publishing-insights.js';
 import { currentRange, setRange, markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
@@ -44,7 +44,17 @@ export const setDragItem = item => { dragItem = item; };
 
 const px = t => t * state.zoom;
 const timeAt = clientX => Math.max(0, (clientX - contentEl.getBoundingClientRect().left) / state.zoom);
-const laneHeight = track => LANE_H[track.type] || 44;
+// altura de cada faixa (arrastar a borda de baixo do cabeçalho), guardada por projeto neste computador
+const TRACK_H_KEY = 'cs-editor-track-h';
+const TRACK_H_MIN = 24, TRACK_H_MAX = 180;
+let trackHeights = (() => { try { return JSON.parse(localStorage.getItem(TRACK_H_KEY) || '{}') || {}; } catch { return {}; } })();
+const trackHKey = track => `${state.projectId || ''}:${track.id}`;
+const laneHeight = track => trackHeights[trackHKey(track)] || LANE_H[track.type] || 44;
+function saveTrackHeight(track, hgt) {
+  const k = trackHKey(track);
+  if (hgt === null) delete trackHeights[k]; else trackHeights[k] = Math.round(hgt);
+  try { localStorage.setItem(TRACK_H_KEY, JSON.stringify(trackHeights)); } catch {}
+}
 
 function kfProps(clip) {
   const base = clip.type === 'audio' ? ['volume'] : ['x', 'y', 'scale', 'rotation', 'opacity'];
@@ -237,7 +247,7 @@ function compoundMap(clip) {
   return map;
 }
 
-function clipElement(clip, track) {
+function clipElement(clip, track, glue = {}) {
   const kind = clipKind(clip);
   const el = h('div', {
     class: `clip k-${kind}${clip.compound ? ' cmp' : ''}${state.selection.has(clip.id) ? ' sel' : ''}${clip.groupId ? ' grp' : ''}${clip.disabled ? ' disabled' : ''}${clip.audio?.muted && kind !== 'text' && kind !== 'caption' && kind !== 'image' && kind !== 'adjustment' && clip.type === 'audio' ? ' muted' : ''}`,
@@ -281,9 +291,36 @@ function clipElement(clip, track) {
   for (const list of Object.values(clip.keyframes || {})) for (const k of list) times.add(k.t);
   for (const t of times) el.append(h('div', { class: 'kfm', style: { left: `${px(t)}px` } }));
   if (hasEnvelope(clip, kind, media)) el.append(envelopeEl(clip, track));
-  if (!track.locked) el.append(h('div', { class: 'edge l' }), h('div', { class: 'edge r' }));
+  if (!track.locked) {
+    const targets = fadeTargets(clip, kind, media);
+    if (targets && px(clip.duration) >= 40) {
+      const restL = fadeRest(glue.l), restR = fadeRest(glue.r);
+      el.dataset.fl = restL;
+      el.dataset.fr = restR;
+      el.append(
+        h('div', { class: 'fh l', title: 'Fade de entrada: arraste (duplo clique zera)', style: { left: `${Math.max(restL, px(fadeValue(clip, 'in')))}px` } }),
+        h('div', { class: 'fh r', title: 'Fade de saída: arraste (duplo clique zera)', style: { right: `${Math.max(restR, px(fadeValue(clip, 'out')))}px` } }));
+      el.querySelector('.lbl').style.left = `${restL + 9}px`;
+    }
+    el.append(h('div', { class: 'edge l' }), h('div', { class: 'edge r' }));
+  }
   return el;
 }
+
+/* ---------- Fades pelas alças nos cantos do clipe ----------
+ * Vídeo com som no próprio clipe: a alça faz o fade da imagem e do som juntos; áudio separado: só o som;
+ * texto, imagem e gráficos: só a imagem. Camada de ajuste não tem fade. */
+function fadeTargets(clip, kind, media) {
+  if (kind === 'adjustment') return null;
+  if (kind === 'audio' || kind === 'music') return ['audio'];
+  if (kind === 'video' && media?.audio && !clip.audio?.muted && !state.timeline.clips.some(c => c.linkedTo === clip.id)) return ['video', 'audio'];
+  return ['video'];
+}
+const fadeRest = glued => (glued ? 15 : 6);
+const fadeValue = (clip, side) => {
+  const key = side === 'in' ? 'fadeIn' : 'fadeOut';
+  return Math.max(Number(clip.video?.[key]) || 0, Number(clip.audio?.[key]) || 0);
+};
 
 /* ---------- Envelope de volume (rubber band) ----------
  * A linha sobre o clipe é o volume dele ao longo do tempo, em dB: sem pontos, arrastar muda o volume do clipe inteiro;
@@ -563,6 +600,33 @@ function toggleRetention(on = !showRetention) {
 // nomes padrão cabem na coluna estreita; os renomeados pelo usuário aparecem como estão
 const SHORT_TRACK = { 'Vídeo principal': 'Principal', 'Vídeo 2': 'B-roll', 'Sobreposição': 'Sobrepor', 'Áudio / Voz': 'Voz', 'Efeitos sonoros': 'Efeitos' };
 
+function resizeTrack(ev, track) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const grip = ev.currentTarget;
+  const head = grip.parentElement;
+  const lane = lanesEl.querySelector(`.lane[data-track="${CSS.escape(track.id)}"]:not(.kfl)`);
+  const y0 = ev.clientY, h0 = laneHeight(track);
+  let hgt = h0;
+  try { grip.setPointerCapture(ev.pointerId); } catch {}
+  grip.classList.add('drag');
+  const move = e => {
+    hgt = Math.max(TRACK_H_MIN, Math.min(TRACK_H_MAX, h0 + e.clientY - y0));
+    head.style.height = `${hgt}px`;
+    if (lane) lane.style.height = `${hgt}px`;
+  };
+  const up = () => {
+    grip.removeEventListener('pointermove', move);
+    grip.removeEventListener('pointerup', up);
+    grip.removeEventListener('pointercancel', up);
+    grip.classList.remove('drag');
+    if (Math.abs(hgt - h0) >= 1) { saveTrackHeight(track, hgt === (LANE_H[track.type] || 44) ? null : hgt); render(); }
+  };
+  grip.addEventListener('pointermove', move);
+  grip.addEventListener('pointerup', up);
+  grip.addEventListener('pointercancel', up);
+}
+
 function render() {
   const tl = state.timeline;
   if (!tl || !scrollEl) return;
@@ -583,11 +647,17 @@ function render() {
       h('span', { class: `nm${track.role === 'main' ? ' main' : ''}`, title: `${track.name} (${track.type || 'faixa'}) — clique direito para opções` }, SHORT_TRACK[track.name] || track.name),
       h('button', { class: `ib${track.locked ? ' on' : ''}`, title: track.locked ? 'Desbloquear faixa' : 'Bloquear faixa', onclick: () => upd({ locked: !track.locked }), html: icon(track.locked ? 'lock' : 'unlock') }),
       isAudio ? null : h('button', { class: `ib${track.hidden ? ' on' : ''}`, title: track.hidden ? 'Mostrar faixa' : 'Ocultar faixa', onclick: () => upd({ hidden: !track.hidden }), html: icon(track.hidden ? 'eyeoff' : 'eye') }),
-      track.type === 'text' || track.type === 'caption' ? null : h('button', { class: `ib${track.muted ? ' on' : ''}`, title: track.muted ? 'Ativar som' : 'Silenciar faixa', onclick: () => upd({ muted: !track.muted }), html: icon(track.muted ? 'mute' : 'vol') })
+      track.type === 'text' || track.type === 'caption' ? null : h('button', { class: `ib${track.muted ? ' on' : ''}`, title: track.muted ? 'Ativar som' : 'Silenciar faixa', onclick: () => upd({ muted: !track.muted }), html: icon(track.muted ? 'mute' : 'vol') }),
+      h('div', { class: 'th-grip', title: 'Arraste para mudar a altura da faixa (duplo clique volta ao padrão)', onpointerdown: ev => resizeTrack(ev, track), ondblclick: () => { saveTrackHeight(track, null); render(); } })
     ));
     const lane = h('div', { class: `lane${track.locked ? ' locked' : ''}`, style: { height: `${hgt}px` }, dataset: { track: track.id } });
     const clips = tl.clips.filter(c => c.trackId === track.id).sort((a, b) => a.start - b.start);
-    for (const clip of clips) lane.append(clipElement(clip, track));
+    clips.forEach((clip, i) => {
+      // colado no vizinho: a alça de fade fica mais para dentro e não cobre o "+" da transição no corte
+      const prev = clips[i - 1], next = clips[i + 1];
+      const glue = { l: Boolean(prev && Math.abs(prev.start + prev.duration - clip.start) < NEAR), r: Boolean(next && Math.abs(clip.start + clip.duration - next.start) < NEAR) };
+      lane.append(clipElement(clip, track, glue));
+    });
     if (!isAudio && track.type !== 'caption' && !track.locked) {
       for (const b of clips) {
         const a = clips.find(o => o !== b && Math.abs(o.start + o.duration - b.start) < 0.045);
@@ -669,9 +739,17 @@ function updateBar() {
   if (!barEls.undo) return;
   barEls.undo.disabled = !canUndo();
   barEls.redo.disabled = !canRedo();
+  // o nome da edição que o Ctrl+Z vai desfazer fica no tooltip (o aviso some rápido)
+  const last = String(state.timeline?.lastSummary || '');
+  const name = /^((Desfazer|Refazer): )+/.test(last) ? (state.timeline.originSummary || '') : last;
+  barEls.undo.title = canUndo() && name ? `Desfazer: ${name} (Ctrl+Z)` : 'Desfazer (Ctrl+Z)';
   const has = state.selection.size > 0;
   for (const k of ['del', 'ripple', 'dup']) barEls[k].disabled = !has;
   barEls.snap.classList.toggle('on', state.snap);
+  barEls.magnet?.classList.toggle('on', Boolean(state.magnet));
+  const tool = state.tlTool || 'select';
+  for (const [id, b] of Object.entries(barEls.tools || {})) { b.classList.toggle('on', id === tool); b.setAttribute('aria-pressed', String(id === tool)); }
+  if (scrollEl) for (const t of ['roll', 'slip', 'slide']) scrollEl.classList.toggle(`tool-${t}`, t === tool);
   if (barEls.ret) { barEls.ret.hidden = !retention; barEls.ret.classList.toggle('on', showRetention); }
   barEls.kf.classList.toggle('on', Boolean(state.showKf));
   barEls.env?.classList.toggle('on', Boolean(state.showEnv));
@@ -728,6 +806,91 @@ function showSnap(t) {
   snapEl.style.left = `${px(t)}px`;
 }
 
+/* ---------- Aparar: limites e prévia (espelham timeline-ops-ext no servidor) ---------- */
+
+const NEAR = 0.045; // mesma tolerância do servidor para "clipes colados"
+const frameLen = () => 1 / fps();
+const usesSource = c => Boolean(c.mediaName && c.mediaKind !== 'image' && !c.freeze);
+const mediaLen = c => +c.mediaDuration || mediaByName(c.mediaName)?.duration || 0;
+const clipSpeed = c => (c.speedRamp ? C.sourceSpan(c) / Math.max(0.001, c.duration) : (Number(c.speed) || 1));
+
+function maxDurOf(c) {
+  if (!usesSource(c) || c.audio?.loop || !(mediaLen(c) > 0)) return Infinity;
+  return Math.max(1 / 240, (mediaLen(c) - (Number(c.inPoint) || 0)) / clipSpeed(c));
+}
+/** Quanto o início pode recuar (material antes do ponto de entrada). */
+function headRoomOf(c) {
+  if (!usesSource(c)) return Infinity;
+  const speed = c.speedRamp ? C.speedAt(c, 0) : (Number(c.speed) || 1);
+  return Math.max(0, (Number(c.inPoint) || 0) / speed);
+}
+const tailRoomOf = c => Math.max(0, maxDurOf(c) - c.duration);
+
+/** Vizinhos na mesma faixa: `p`/`n` os mais próximos, `prev`/`next` só quando colados. */
+function neighborsOf(c) {
+  const end = c.start + c.duration;
+  const others = state.timeline.clips.filter(o => o.trackId === c.trackId && o.id !== c.id).sort((a, b) => a.start - b.start);
+  const before = others.filter(o => o.start + o.duration <= c.start + NEAR);
+  const p = before[before.length - 1] || null;
+  const n = others.find(o => o.start >= end - NEAR) || null;
+  return { p, n, prev: p && Math.abs(p.start + p.duration - c.start) < NEAR ? p : null, next: n && Math.abs(n.start - end) < NEAR ? n : null };
+}
+
+/** Cópia da timeline com os clipes alterados (só para o monitor; nada é enviado). */
+function previewTimeline(patches) {
+  const tl = state.timeline;
+  return { ...tl, clips: tl.clips.map(c => (patches[c.id] ? { ...c, ...patches[c.id] } : c)) };
+}
+/** Novo início de um clipe de origem aparado pela esquerda em `delta` segundos de timeline. */
+const inPointAfter = (c, delta) => (usesSource(c) && !c.speedRamp ? Math.max(0, (Number(c.inPoint) || 0) + delta * (Number(c.speed) || 1)) : c.inPoint);
+
+/** Elementos que andam junto num ripple: mesma faixa e, com sync, as outras faixas desbloqueadas (áudio vinculado segue o pai). */
+function rippleCandidates(clip, sync) {
+  const locked = new Set(state.timeline.tracks.filter(t => t.locked).map(t => t.id));
+  const kidsOf = new Map();
+  for (const k of state.timeline.clips) if (k.linkedTo) (kidsOf.get(k.linkedTo) || kidsOf.set(k.linkedTo, []).get(k.linkedTo)).push(k);
+  const els = new Map([...lanesEl.querySelectorAll('.clip')].map(e => [e.dataset.id, e]));
+  const list = [];
+  for (const c of state.timeline.clips) {
+    if (c.id === clip.id || c.linkedTo) continue;
+    if (c.trackId !== clip.trackId && (!sync || locked.has(c.trackId))) continue;
+    list.push({ c, el: els.get(c.id), start: c.start, kids: (kidsOf.get(c.id) || []).map(k => ({ c: k, el: els.get(k.id), start: k.start })) });
+  }
+  return list;
+}
+function applyRipple(list, cutPoint, d) {
+  const patches = {};
+  for (const r of list) {
+    const shift = r.start >= cutPoint - 0.0005 ? d : 0;
+    if (r.el) r.el.style.left = `${px(r.start + shift)}px`;
+    if (shift) patches[r.c.id] = { start: r.start + shift };
+    for (const k of r.kids) {
+      if (k.el) k.el.style.left = `${px(k.start + shift)}px`;
+      if (shift) patches[k.c.id] = { start: k.start + shift };
+    }
+  }
+  return patches;
+}
+
+let trimTip = null;
+const signedTc = d => `${d < -1e-6 ? '−' : '+'}${fmtTime(Math.abs(d), fps())}`;
+function showTrimTip(clientX, lines) {
+  if (!lines) { trimTip?.remove(); trimTip = null; return; }
+  if (!trimTip) { trimTip = h('div', { class: 'tl-trim-tip' }); scrollEl.parentElement.append(trimTip); }
+  trimTip.textContent = lines;
+  const host = scrollEl.parentElement.getBoundingClientRect();
+  const lanes = scrollEl.getBoundingClientRect();
+  trimTip.style.left = `${Math.max(4, Math.min(host.width - trimTip.offsetWidth - 4, clientX - host.left + 12))}px`;
+  trimTip.style.top = `${lanes.top - host.top + RULER_H + 4}px`;
+}
+
+function commitFade(clip, side, targets, v) {
+  const key = side === 'in' ? 'fadeIn' : 'fadeOut';
+  const op = { type: 'setClip', clipId: clip.id };
+  for (const sec of targets) op[sec] = { [key]: Math.round(v * 1000) / 1000 };
+  return commit(op, side === 'in' ? 'Fade de entrada' : 'Fade de saída');
+}
+
 /* ---------- Interações por ponteiro ---------- */
 
 function bindPointer() {
@@ -776,9 +939,8 @@ function bindPointer() {
 
     const trans = target.closest('.trans');
     if (trans) {
-      select(trans.dataset.clip);
-      state.libraryTab = 'transitions';
-      emit('library-tab');
+      // escolha rápida ali mesmo: o painel da esquerda só muda se o usuário pedir "Mais transições…"
+      openTransitionMenu(trans);
       return;
     }
 
@@ -793,10 +955,66 @@ function bindPointer() {
         A.addKeyframesAtPlayhead();
         return;
       }
+      const fh = target.closest('.fh');
+      if (fh) {
+        if (!state.selection.has(clip.id)) select(clip.id);
+        const side = fh.classList.contains('l') ? 'in' : 'out';
+        const targets = fadeTargets(clip, clipKind(clip), clip.mediaName ? mediaByName(clip.mediaName) : null) || ['video'];
+        drag = { type: 'fade', clip, side, targets, v0: fadeValue(clip, side), t0: tNow, v: null, moved: false, el: laneClip(clip.id) };
+        scrollEl.classList.add('trimming');
+        state.busy = true;
+        scrollEl.setPointerCapture(ev.pointerId);
+        return;
+      }
       const edge = target.closest('.edge');
+      const tool = state.tlTool || 'select';
       if (edge) {
         if (!state.selection.has(clip.id)) select(clip.id);
-        drag = { type: 'trim', edge: edge.classList.contains('l') ? 'left' : 'right', clip, el: clipEl, pts: snapPoints(new Set([clip.id])), moved: false, to: null };
+        const side = edge.classList.contains('l') ? 'left' : 'right';
+        const nb = neighborsOf(clip);
+        // Rolar: o corte entre dois clipes colados anda; um encolhe e o outro cresce
+        const pair = tool === 'roll' ? (side === 'right' ? (nb.next && [clip, nb.next]) : (nb.prev && [nb.prev, clip])) : null;
+        if (pair && !trackById(pair[0].trackId)?.locked) {
+          const [a, b] = pair;
+          const f = frameLen();
+          drag = {
+            type: 'roll', a, b, aEl: laneClip(a.id), bEl: laneClip(b.id), cut0: b.start, grab: tNow - b.start, moved: false, to: null,
+            lo: Math.max(a.start + f, b.start - headRoomOf(b)), hi: Math.min(a.start + a.duration + tailRoomOf(a), b.start + b.duration - f),
+            pts: snapPoints(new Set([a.id, b.id]))
+          };
+        } else {
+          // na faixa principal com o ímã ligado o trim fecha o espaço e as outras faixas acompanham; Ctrl inverte
+          const main = track.role === 'main';
+          const ripple = Boolean(state.magnet && main) !== Boolean(ev.ctrlKey || ev.metaKey);
+          const sync = ripple && main && Boolean(state.magnet);
+          drag = {
+            type: 'trim', edge: side, clip, el: laneClip(clip.id), pts: snapPoints(new Set([clip.id])), moved: false, to: null,
+            ripple, sync, nb, start0: clip.start, end0: clip.start + clip.duration, grab: tNow - (side === 'left' ? clip.start : clip.start + clip.duration),
+            followers: ripple ? rippleCandidates(clip, sync) : []
+          };
+        }
+        scrollEl.classList.add('trimming');
+      } else if ((tool === 'slip' && usesSource(clip)) || tool === 'slide') {
+        if (!state.selection.has(clip.id) || state.selection.size > 1) select(clip.id);
+        if (tool === 'slip') {
+          const span = C.sourceSpan(clip);
+          const len = mediaLen(clip);
+          drag = { type: 'slip', clip, startT: tNow, in0: Number(clip.inPoint) || 0, hiIn: len > 0 && !clip.audio?.loop ? Math.max(0, len - span) : Infinity, moved: false, inPoint: null };
+        } else {
+          const nb = neighborsOf(clip);
+          const f = frameLen();
+          const end = clip.start + clip.duration;
+          let lo = -clip.start, hi = Infinity;
+          if (nb.prev) { lo = Math.max(lo, -(nb.prev.duration - f)); hi = Math.min(hi, tailRoomOf(nb.prev)); }
+          else if (nb.p) lo = Math.max(lo, nb.p.start + nb.p.duration - clip.start);
+          if (nb.next) { hi = Math.min(hi, nb.next.duration - f); lo = Math.max(lo, -headRoomOf(nb.next)); }
+          else if (nb.n) hi = Math.min(hi, nb.n.start - end);
+          drag = {
+            type: 'slide', clip, startT: tNow, lo, hi, nb, moved: false, d: 0, el: laneClip(clip.id),
+            prevEl: nb.prev && laneClip(nb.prev.id), nextEl: nb.next && laneClip(nb.next.id), pts: snapPoints(new Set([clip.id]))
+          };
+        }
+        scrollEl.classList.add('trimming');
       } else {
         const wasSelected = state.selection.has(clip.id);
         if (ev.shiftKey || ev.ctrlKey || ev.metaKey) select(clip.id, { toggle: true });
@@ -849,27 +1067,122 @@ function bindPointer() {
     }
 
     if (drag.type === 'trim') {
-      const { clip, el } = drag;
-      const s = snapTime(tNow, drag.pts, ev.altKey);
+      const { clip, el, start0, end0, ripple, nb } = drag;
+      const s = snapTime(tNow - drag.grab, drag.pts, ev.altKey);
       let to = snapFrame(s.t);
-      const end = clip.start + clip.duration;
-      const isSource = clip.mediaName && clip.mediaKind !== 'image' && !clip.freeze;
-      const speed = clip.speed || 1;
+      const f = frameLen();
+      let patches = {}, at;
       if (drag.edge === 'left') {
-        let min = 0;
-        if (isSource) min = Math.max(0, clip.start - clip.inPoint / speed);
-        to = Math.max(min, Math.min(end - 0.1, to));
-        el.style.left = `${px(to)}px`;
-        el.style.width = `${px(end - to)}px`;
+        // com ripple o clipe fica no lugar e o resto anda; sem ripple ele para no vizinho de trás
+        let min = start0 - headRoomOf(clip);
+        if (!ripple) min = Math.max(min, 0, nb.p ? Math.min(start0, nb.p.start + nb.p.duration) : 0);
+        to = Math.max(min, Math.min(end0 - f, to));
+        const delta = to - start0;
+        const dur = end0 - to;
+        if (el) { el.style.left = `${px(ripple ? start0 : to)}px`; el.style.width = `${px(dur)}px`; }
+        if (ripple) patches = applyRipple(drag.followers, start0 + Math.max(0, delta), -delta);
+        patches[clip.id] = { start: ripple ? start0 : to, duration: dur, inPoint: inPointAfter(clip, delta) };
+        at = ripple ? start0 : to;
+        drag.delta = delta;
+        drag.dur = dur;
       } else {
-        let max = Infinity;
-        if (isSource && clip.mediaDuration) max = clip.start + (clip.mediaDuration - clip.inPoint) / speed;
-        to = Math.max(clip.start + 0.1, Math.min(max, to));
-        el.style.width = `${px(to - clip.start)}px`;
+        let max = start0 + maxDurOf(clip);
+        if (!ripple && nb.n) max = Math.min(max, Math.max(end0, nb.n.start));
+        to = Math.max(start0 + f, Math.min(max, to));
+        const dur = to - start0;
+        if (el) el.style.width = `${px(dur)}px`;
+        if (ripple) patches = applyRipple(drag.followers, end0, to - end0);
+        patches[clip.id] = { duration: dur };
+        at = Math.max(start0, to - f);
+        drag.delta = to - end0;
+        drag.dur = dur;
       }
       drag.to = to;
       drag.moved = true;
       showSnap(s.hit !== null && Math.abs(s.hit - to) < 0.02 ? s.hit : null);
+      // o monitor mostra o quadro novo da borda (speed ramp: só o instante, sem recalcular a origem)
+      setPreviewTime(at, clip.speedRamp ? null : previewTimeline(patches));
+      showTrimTip(ev.clientX, `${signedTc(drag.delta)}  ·  ${fmtTime(drag.dur, fps())}${ripple ? (drag.sync ? '  ·  todas as faixas' : '  ·  ripple') : ''}`);
+      return;
+    }
+
+    if (drag.type === 'fade') {
+      const { clip, side, el } = drag;
+      const raw = drag.v0 + (side === 'in' ? 1 : -1) * (tNow - drag.t0); // segue o deslocamento do mouse (a alça em repouso fica um pouco para dentro)
+      let v = Math.max(0, Math.min(clip.duration, 10, Math.round(raw * fps()) / fps()));
+      if (px(v) < 4) v = 0;
+      drag.v = v;
+      drag.moved = true;
+      if (el) {
+        const handle = el.querySelector(side === 'in' ? '.fh.l' : '.fh.r');
+        if (handle) handle.style[side === 'in' ? 'left' : 'right'] = `${Math.max(+el.dataset[side === 'in' ? 'fl' : 'fr'] || 6, px(v))}px`;
+        let shade = el.querySelector(side === 'in' ? '.fade:not(.out)' : '.fade.out');
+        if (!shade) { shade = h('div', { class: side === 'in' ? 'fade' : 'fade out', style: side === 'in' ? { left: 0 } : {} }); el.append(shade); }
+        shade.style.width = `${px(v)}px`;
+      }
+      showTrimTip(ev.clientX, `${side === 'in' ? 'Fade de entrada' : 'Fade de saída'}  ·  ${v ? fmtTime(v, fps()) : 'sem fade'}`);
+      return;
+    }
+
+    if (drag.type === 'roll') {
+      const { a, b, lo, hi, cut0 } = drag;
+      if (lo > hi) return;
+      const s = snapTime(tNow - drag.grab, drag.pts, ev.altKey);
+      const t = Math.max(lo, Math.min(hi, snapFrame(s.t)));
+      const bEnd = b.start + b.duration;
+      if (drag.aEl) drag.aEl.style.width = `${px(t - a.start)}px`;
+      if (drag.bEl) { drag.bEl.style.left = `${px(t)}px`; drag.bEl.style.width = `${px(bEnd - t)}px`; }
+      drag.to = t;
+      drag.moved = true;
+      showSnap(s.hit !== null && Math.abs(s.hit - t) < 0.02 ? s.hit : null);
+      const patches = { [a.id]: { duration: t - a.start }, [b.id]: { start: t, duration: bEnd - t, inPoint: inPointAfter(b, t - cut0) } };
+      setPreviewTime(t, a.speedRamp || b.speedRamp ? null : previewTimeline(patches));
+      showTrimTip(ev.clientX, `${signedTc(t - cut0)}  ·  ${fmtTime(t - a.start, fps())} | ${fmtTime(bEnd - t, fps())}`);
+      return;
+    }
+
+    if (drag.type === 'slip') {
+      const { clip, in0, hiIn } = drag;
+      const dt = tNow - drag.startT;
+      if (!drag.moved && Math.abs(dt) * state.zoom < 3) return;
+      drag.moved = true;
+      // o conteúdo acompanha o mouse: arrastar para a direita mostra material de antes
+      const step = 1 / fps();
+      const raw = in0 - dt * clipSpeed(clip);
+      const inPoint = Math.round(Math.max(0, Math.min(hiIn, raw)) / step) * step;
+      drag.inPoint = Math.min(hiIn, Math.max(0, inPoint));
+      setPreviewTime(clip.start, previewTimeline({ [clip.id]: { inPoint: drag.inPoint } }));
+      showTrimTip(ev.clientX, `Entrada ${fmtTime(drag.inPoint, fps())}  ·  ${signedTc(drag.inPoint - in0)}`);
+      return;
+    }
+
+    if (drag.type === 'slide') {
+      const { clip, lo, hi, nb } = drag;
+      if (lo > hi) return;
+      let dt = tNow - drag.startT;
+      if (!drag.moved && Math.abs(dt) * state.zoom < 3) return;
+      drag.moved = true;
+      const sA = snapTime(clip.start + dt, drag.pts, ev.altKey);
+      const sB = snapTime(clip.start + clip.duration + dt, drag.pts, ev.altKey);
+      if (sA.hit !== null) dt = sA.t - clip.start;
+      else if (sB.hit !== null) dt = sB.t - clip.start - clip.duration;
+      const d = Math.max(lo, Math.min(hi, snapFrame(clip.start + dt) - clip.start));
+      const ns = clip.start + d;
+      if (drag.el) drag.el.style.left = `${px(ns)}px`;
+      const patches = { [clip.id]: { start: ns } };
+      if (nb.prev) {
+        if (drag.prevEl) drag.prevEl.style.width = `${px(nb.prev.duration + d)}px`;
+        patches[nb.prev.id] = { duration: nb.prev.duration + d };
+      }
+      if (nb.next) {
+        const nEnd = nb.next.start + nb.next.duration;
+        if (drag.nextEl) { drag.nextEl.style.left = `${px(ns + clip.duration)}px`; drag.nextEl.style.width = `${px(nEnd - ns - clip.duration)}px`; }
+        patches[nb.next.id] = { start: ns + clip.duration, duration: nEnd - ns - clip.duration, inPoint: inPointAfter(nb.next, d) };
+      }
+      drag.d = d;
+      showSnap(sA.hit ?? sB.hit ?? null);
+      setPreviewTime(ns, clip.speedRamp || nb.next?.speedRamp ? null : previewTimeline(patches));
+      showTrimTip(ev.clientX, `${signedTc(d)}  ·  início ${fmtTime(ns, fps())}`);
       return;
     }
 
@@ -957,8 +1270,38 @@ function bindPointer() {
       }
       return;
     }
+    if (d.type === 'trim' || d.type === 'roll' || d.type === 'slip' || d.type === 'slide' || d.type === 'fade') {
+      scrollEl.classList.remove('trimming');
+      showTrimTip(null);
+      setPreviewTime(null);
+    }
     if (d.type === 'trim') {
-      if (d.moved && d.to !== null) commit({ type: 'trimEdge', clipId: d.clip.id, edge: d.edge, to: d.to }, d.edge === 'left' ? 'Aparar início' : 'Aparar fim');
+      if (!d.moved || d.to === null) return;
+      const unchanged = Math.abs(d.to - (d.edge === 'left' ? d.start0 : d.end0)) < 0.0005;
+      if (unchanged) { render(); return; }
+      const op = { type: 'trimEdge', clipId: d.clip.id, edge: d.edge, to: Math.round(d.to * 1e6) / 1e6 };
+      if (d.ripple) Object.assign(op, { ripple: true, sync: d.sync });
+      commit(op, d.edge === 'left' ? 'Aparar início' : 'Aparar fim');
+      return;
+    }
+    if (d.type === 'fade') {
+      if (!d.moved || d.v === null || Math.abs(d.v - d.v0) < 0.001) { render(); return; }
+      commitFade(d.clip, d.side, d.targets, d.v);
+      return;
+    }
+    if (d.type === 'roll') {
+      if (!d.moved || d.to === null || Math.abs(d.to - d.cut0) < 0.0005) { render(); return; }
+      commit({ type: 'rollEdit', clipId: d.a.id, to: Math.round(d.to * 1e6) / 1e6 }, 'Rolar corte');
+      return;
+    }
+    if (d.type === 'slip') {
+      if (!d.moved || d.inPoint === null || Math.abs(d.inPoint - d.in0) < 0.0005) return;
+      commit({ type: 'slipClip', clipId: d.clip.id, inPoint: Math.round(d.inPoint * 1e6) / 1e6 }, 'Deslizar conteúdo');
+      return;
+    }
+    if (d.type === 'slide') {
+      if (!d.moved || Math.abs(d.d) < 0.0005) { render(); return; }
+      commit({ type: 'slideClip', clipId: d.clip.id, delta: Math.round(d.d * 1e6) / 1e6 }, 'Deslizar clipe');
       return;
     }
     if (d.type === 'move') {
@@ -994,6 +1337,13 @@ function bindPointer() {
   scrollEl.addEventListener('pointercancel', finish);
 
   scrollEl.addEventListener('dblclick', ev => {
+    const fh = ev.target.closest('.fh');
+    if (fh) {
+      const c = clipById(fh.closest('.clip')?.dataset.id);
+      const side = fh.classList.contains('l') ? 'in' : 'out';
+      if (c && fadeValue(c, side) > 0) commitFade(c, side, fadeTargets(c, clipKind(c), c.mediaName ? mediaByName(c.mediaName) : null) || ['video'], 0);
+      return;
+    }
     const mk = ev.target.closest('.ruler .marker');
     if (mk) { openMarkerEditorFor(mk.dataset.marker); return; }
     const row = ev.target.closest('.kfl');
@@ -1116,6 +1466,24 @@ function bindPointer() {
       scheduleDrawWaves();
     }
   });
+}
+
+const TR_QUICK = [['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar'], ['wipeleft', 'Cortina'], ['zoom', 'Zoom'], ['flash', 'Flash']];
+function openTransitionMenu(el) {
+  const clip = clipById(el.dataset.clip);
+  if (!clip) return;
+  const cur = clip.transitionIn?.type && clip.transitionIn.type !== 'none' ? clip.transitionIn : null;
+  const r = el.getBoundingClientRect();
+  const dur = cur?.duration || 0.5;
+  const fmtD = d => `${String(d).replace('.', ',')} s`;
+  openMenu(r.left, r.bottom + 4, [
+    ...TR_QUICK.map(([type, label]) => ({ label: cur?.type === type ? `${label} ✓` : label, action: () => A.applyTransition(type, dur, clip.id) })),
+    cur ? '-' : null,
+    ...(cur ? [0.25, 0.5, 1].map(d => ({ label: `Duração ${fmtD(d)}${Math.abs(d - dur) < 0.01 ? ' ✓' : ''}`, action: () => A.applyTransition(cur.type, d, clip.id) })) : []),
+    cur ? { label: 'Remover transição', icon: 'trash', action: () => A.applyTransition('none', 0, clip.id) } : null,
+    '-',
+    { label: 'Mais transições…', action: () => { select(clip.id); state.libraryTab = 'transitions'; emit('library-tab'); } }
+  ]);
 }
 
 const laneClip = id => lanesEl.querySelector(`.clip[data-id="${CSS.escape(id)}"]`);
@@ -1270,6 +1638,11 @@ export function mountTimeline(root) {
   });
   barEls.mixer = h('button', { class: 'ib-txt tl-mixer-btn', title: 'Mixer: volume, mudo e solo por faixa, com medidores e loudness (Shift+M)', onclick: () => { toggleMixer(); updateBar(); } }, 'Mixer');
   barEls.snap = ib('magnet', 'Snapping magnético (N)', () => { state.snap = !state.snap; updateBar(); });
+  barEls.magnet = ib('mainmagnet', 'Faixa principal magnética: aparar e excluir na principal fecham o espaço e as outras faixas acompanham (Shift+N; Ctrl ao aparar inverte)', () => A.toggleMagnet());
+  barEls.tools = {};
+  const tools = h('div', { class: 'tl-tools', role: 'group', 'aria-label': 'Ferramenta' },
+    ...[['select', 'cursor', 'Seleção (V)'], ['roll', 'roll', 'Rolar corte (R): move o corte entre dois clipes colados'], ['slip', 'slip', 'Slip (Y): troca o trecho do vídeo sem mover o clipe'], ['slide', 'slide', 'Slide (U): move o clipe entre os vizinhos, que se ajustam']]
+      .map(([id, ic, title]) => (barEls.tools[id] = ib(ic, title, () => A.setTool(id)))));
   barEls.beats = h('button', { class: 'ib-txt tl-beats-btn', title: 'Batidas da música: marcar, encaixar cortes e acertar a grade (Shift+B encaixa a seleção)', onclick: e => openBeatMenu(e.currentTarget) }, 'Batidas');
   barEls.marker = ib('marker', 'Adicionar marcador (M) · M de novo edita', A.addMarker);
   barEls.markerList = ib('checklist', 'Marcadores e capítulos', () => openMarkerList(barEls.markerList));
@@ -1278,9 +1651,9 @@ export function mountTimeline(root) {
   barEls.ret.hidden = true;
   barEls.zoom = h('input', { type: 'range', class: 'zoom', min: Math.log(4), max: Math.log(600), step: 0.01, title: 'Zoom da timeline (Ctrl+roda do mouse)', oninput: e => setZoom(Math.exp(+e.target.value)) });
   const bar = h('div', { class: 'tl-bar' },
-    barEls.undo, barEls.redo, h('span', { class: 'sep' }),
+    barEls.undo, barEls.redo, h('span', { class: 'sep' }), tools, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
-    barEls.kf, barEls.env, barEls.marker, barEls.markerList, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
+    barEls.kf, barEls.env, barEls.marker, barEls.markerList, barEls.magnet, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
     h('span', { class: 'sp' }), barEls.beats, barEls.mixer, h('span', { class: 'sep' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
@@ -1350,6 +1723,7 @@ export function mountTimeline(root) {
 
   on('timeline', render);
   on('range', drawRange);
+  on('tl-tool', updateBar);
   on('medias', render);
   on('selection', () => {
     const c = primaryClip();

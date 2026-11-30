@@ -169,6 +169,8 @@ const STEPS = [
   ['node', 'scripts/verify-markers.js'],
   ['node', '--check', 'scripts/verify-insert-overwrite.js'],
   ['node', 'scripts/verify-insert-overwrite.js'],
+  ['node', '--check', 'scripts/verify-timeline-trim.js'],
+  ['node', 'scripts/verify-timeline-trim.js'],
   ['node', '--check', 'scripts/verify-auto-versions.js'],
   ['node', 'scripts/verify-auto-versions.js'],
   ['node', '--check', 'scripts/verify-caption-styles.js'],

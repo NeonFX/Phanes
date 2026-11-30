@@ -134,6 +134,15 @@
         "server.js"
       ],
       "port": 4214
+    },
+    {
+      "name": "phanes-editor-gap",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/editor-gap/qa.env",
+        "server.js"
+      ],
+      "port": 4231
     }
   ]
 }

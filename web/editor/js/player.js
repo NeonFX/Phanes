@@ -1,7 +1,7 @@
 // Player: preview em tempo real composto com o MESMO compositor da exportação.
 // Nenhum MP4 é renderizado para pré-visualizar: vídeos/áudios tocam em elementos de mídia
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
-import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
+import { state, C, on, emit, h, toast, fmtTime, parseTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, commitSoon, flushDebounced, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
 import { cleanSource, audioBypassed } from './clean-audio.js';
@@ -13,7 +13,7 @@ const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 const pool = new Map(); // clipId -> { el, mediaName, node, srcGain, fxInput, denoisedEl, denoisedNode, denoisedGain, gain, pan, lastUsed, freezeSnap }
 const images = new Map(); // mediaName -> HTMLImageElement
 const lutCache = new Map(); // lutId -> ParsedLut | 'loading' | 'error'
-let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, playBtn, zoomSel;
+let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, tcCur, tcDur, playBtn, zoomSel;
 let dirty = true;
 let boxes = [];
 let audioCtx = null;
@@ -391,6 +391,11 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
     el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
     el.addEventListener('loadeddata', requestRender);
     el.addEventListener('canplay', requestRender);
+    // vídeo que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
+    if (!isAudio && typeof el.requestVideoFrameCallback === 'function') {
+      const onFrame = () => { if (pool.get(key) !== entry) return; if (pendingAtRender) dirty = true; el.requestVideoFrameCallback(onFrame); };
+      el.requestVideoFrameCallback(onFrame);
+    }
     entry = {
       el, mediaName: clip.mediaName, srcOverride: want, url, node: null, srcGain: null, fxInput: null,
       denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
@@ -475,8 +480,7 @@ function setGain(entry, gain, pan) {
 }
 
 /** Mantém os elementos de mídia alinhados com o playhead. */
-function syncMedia(t) {
-  const tl = state.timeline;
+function syncMedia(t, tl = state.timeline) {
   if (!tl) return;
   const needed = new Map();
   for (const L of C.collectDecodeLayers(tl, t)) {
@@ -601,10 +605,42 @@ function syncMedia(t) {
 }
 
 export function requestRender() { dirty = true; }
+
+/**
+ * Prévia ao aparar: o monitor mostra este instante sem mover o playhead (null volta ao playhead).
+ * `tl` é uma cópia da timeline com o corte ainda não enviado (o quadro novo aparece antes de soltar).
+ */
+let previewTime = null, previewTl = null, previewQuiet = false;
+/** `quiet`: prévia de efeito ao passar o mouse; o timecode continua mostrando o playhead. */
+export function setPreviewTime(t, tl = null, { quiet = false } = {}) {
+  const v = Number.isFinite(t) ? Math.max(0, t) : null;
+  const nextTl = v === null ? null : tl;
+  if (v === previewTime && nextTl === previewTl) return;
+  previewTime = v;
+  previewTl = nextTl;
+  previewQuiet = v !== null && quiet;
+  dirty = true;
+}
+
+/**
+ * Parado no 1º quadro de um texto selecionado com animação de entrada, o monitor mostra o texto pronto
+ * (senão um texto novo aparece como caixa vazia e não dá para editá-lo no monitor). Tocando ou
+ * exportando, a animação vale normalmente.
+ */
+function settleSelectedText(tl) {
+  if (state.playing || state.busy || state.selection.size !== 1) return tl;
+  const c = primaryClip();
+  const anim = c?.animation?.in;
+  if (!c || (c.type !== 'text' && c.type !== 'caption') || !anim?.type || anim.type === 'none') return tl;
+  if (Math.abs(state.playhead - c.start) >= frameDur() / 2) return tl;
+  return { ...tl, clips: tl.clips.map(x => (x === c ? { ...x, animation: { ...x.animation, in: null } } : x)) };
+}
 /** Alguma mídia em uso no quadro atual ainda buscando/sem quadro decodificado (o canvas pode estar incompleto). */
 export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && (e.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
 
 let lastTick = 0;
+let lastPlayFrame = -1;
+let pendingAtRender = false;
 function loop() {
   requestAnimationFrame(loop);
   tick();
@@ -626,12 +662,18 @@ function tick() {
       state.playhead = t;
       emit('playhead', { fromPlayer: true, playing: true });
     }
-    dirty = true;
+    // Compõe só quando o quadro da timeline muda (antes: a cada rAF, ~165 composições/s para 30 quadros).
+    // Se no último desenho algum vídeo ainda não tinha o quadro, tenta de novo até ele chegar.
+    const f = Math.floor(state.playhead * fps() + 1e-6);
+    if (f !== lastPlayFrame || pendingAtRender) { lastPlayFrame = f; dirty = true; }
   }
   if (!dirty) return;
   if (resizePreview) { resizePreview = false; layoutStage(); }
   dirty = false;
-  syncMedia(state.playhead);
+  const previewing = !state.playing && previewTime !== null;
+  const at = previewing ? previewTime : state.playhead;
+  const view = previewing && previewTl ? previewTl : tl;
+  syncMedia(at, view);
   env.interactive = Boolean(state.busy || (state.playing && state.quality !== 'high'));
   env.qualityReport = { reduced: false };
   env.bypassColorClipId = colorCompare.mode === 'bypass' ? colorCompare.clipId : null;
@@ -640,7 +682,9 @@ function tick() {
   const begin = performance.now();
   // desfoque de movimento: poucas amostras tocando (mantém a fluidez), todas no quadro parado (igual à exportação)
   env.motionBlurSamples = state.playing ? (state.quality === 'low' ? 4 : 8) : 32;
-  boxes = C.renderFrame(ctx, tl, state.playhead, env);
+  boxes = C.renderFrame(ctx, settleSelectedText(view), at, env);
+  pendingAtRender = state.playing && mediaPending();
+  if (!state.playing) lastPlayFrame = -1;
   if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
     frameCost += performance.now() - begin;
     if (++playbackSamples === 6) {
@@ -660,7 +704,46 @@ function tick() {
   if (qualityStatus.textContent !== status) qualityStatus.textContent = status;
   drawOverlay();
   emit('rendered');
-  if (tcEl) tcEl.innerHTML = `<b>${fmtTime(state.playhead, fps())}</b> / ${fmtTime(tl.duration, fps())}`;
+  if (tcEl) updateTimecode(tl);
+}
+
+/** Timecode do monitor: com hora quando o vídeo passa de 1 h (as duas partes no mesmo formato). */
+function updateTimecode(tl) {
+  const hours = tl.duration >= 3600;
+  const cur = fmtTime(!state.playing && previewTime !== null && !previewQuiet ? previewTime : state.playhead, fps(), { hours });
+  const dur = fmtTime(tl.duration, fps(), { hours });
+  if (tcCur.textContent !== cur) tcCur.textContent = cur;
+  if (tcDur.textContent !== dur) tcDur.textContent = dur;
+}
+
+/** Clique no timecode: campo para digitar o tempo; Enter vai, Esc ou clicar fora cancela. */
+function editTimecode() {
+  if (!state.timeline || tcEl.querySelector('input')) return;
+  pause();
+  const input = h('input', { class: 'tc-input', value: tcCur.textContent, spellcheck: false, autocomplete: 'off', 'aria-label': 'Ir para o tempo' });
+  tcCur.hidden = true;
+  tcEl.prepend(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const close = apply => {
+    if (done) return;
+    done = true;
+    if (apply) {
+      const t = parseTime(input.value, fps(), state.playhead);
+      if (t === null) toast('Tempo inválido. Exemplos: 1:30, 00:40:12, 90, +2', true);
+      else setPlayhead(snapFrame(Math.max(0, Math.min(state.timeline.duration, t))));
+    }
+    input.remove();
+    tcCur.hidden = false;
+    requestRender();
+  };
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); close(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(false); }
+  });
+  input.addEventListener('blur', () => close(false));
 }
 
 export function setMonitorMute(muted) {
@@ -973,6 +1056,62 @@ function drawTrackingOverlay(clip, W, H, inv) {
   trackSvg.replaceChildren(...nodes);
 }
 
+/* ---------- Texto digitado no monitor ----------
+ * Clique duplo num texto (ou criar um texto novo) abre um campo preso ao próprio texto, no monitor: o que se
+ * digita aparece no quadro na hora, com a fonte e o estilo de verdade. Esc ou clicar fora fecha.
+ */
+let textEd = null;        // { clipId, el }
+let pendingTextEd = null; // clipe esperando o primeiro quadro em que aparece no monitor
+function closeTextEditor() {
+  pendingTextEd = null;
+  if (!textEd) return;
+  const el = textEd.el;
+  textEd = null;
+  el.remove();
+  flushDebounced();
+}
+function openTextEditor(clipId) {
+  if (textEd?.clipId === clipId) return textEd.el.focus();
+  closeTextEditor();
+  const clip = clipById(clipId);
+  if (!clip || trackById(clip.trackId)?.locked) return;
+  const el = h('textarea', { class: 'text-ed', rows: 1, spellcheck: false, placeholder: 'Digite o texto', 'aria-label': 'Texto do clipe', title: 'Esc ou clique fora para terminar', value: clip.text || '' });
+  const grow = () => { el.rows = Math.max(1, Math.min(6, el.value.split('\n').length)); };
+  el.addEventListener('input', () => {
+    const c = clipById(clipId);
+    if (!c) return closeTextEditor();
+    c.text = el.value;
+    grow();
+    requestRender();
+    emit('livechange', { clipId });
+    commitSoon(`${clipId}:text`, { type: 'setClip', clipId, text: el.value }, 'Editar texto', 500);
+  });
+  el.addEventListener('keydown', ev => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey))) { ev.preventDefault(); closeTextEditor(); }
+  });
+  for (const type of ['pointerdown', 'mousedown', 'dblclick', 'wheel']) el.addEventListener(type, ev => ev.stopPropagation());
+  el.addEventListener('blur', () => setTimeout(() => { if (textEd?.el === el && document.activeElement !== el) closeTextEditor(); }, 0));
+  overlay.append(el);
+  textEd = { clipId, el };
+  grow();
+  el.focus();
+  el.select();
+  requestRender();
+}
+/** Mantém o campo logo abaixo do texto (acima, quando não cabe embaixo), dentro do quadro. */
+function placeTextEditor(box, s, W, H) {
+  const el = textEd.el;
+  const fw = W * s, fh = H * s;
+  const w = Math.max(180, Math.min(420, fw - 16, box.w * s + 24));
+  el.style.width = `${w}px`;
+  const eh = el.offsetHeight || 30;
+  const below = (box.cy + box.h / 2) * s + 10;
+  const top = below + eh <= fh - 6 ? below : Math.max(6, (box.cy - box.h / 2) * s - 10 - eh);
+  el.style.left = `${Math.max(6, Math.min(fw - w - 6, box.cx * s - w / 2))}px`;
+  el.style.top = `${top}px`;
+}
+
 function drawOverlay() {
   if (!overlay || !state.timeline) return;
   const W = state.timeline.settings.width;
@@ -984,6 +1123,10 @@ function drawOverlay() {
   drawTrackingOverlay(clip, W, H, inv);
   drawPolygonOverlay(clip, box, W, H, inv);
   const nodeShown = box && !pickMode && MS.isMotion(clip) ? MS.drawNodeOverlay(motionSvg, clip, box, s) : MS.drawNodeOverlay(motionSvg, null, null, s);
+  if (pendingTextEd && (clip?.id !== pendingTextEd || state.playing)) pendingTextEd = null;
+  if (pendingTextEd && box) { const id = pendingTextEd; pendingTextEd = null; openTextEditor(id); }
+  if (textEd && (!box || clip?.id !== textEd.clipId || state.playing)) closeTextEditor();
+  if (textEd) placeTextEditor(box, s, W, H);
   if (!box || state.playing || pickMode || nodeShown || MS.isMotion(clip)) { selBox.style.display = 'none'; return; }
   selBox.style.display = 'block';
   selBox.style.width = `${box.w * s}px`;
@@ -1256,7 +1399,10 @@ function bindOverlay() {
       if (MS.nodeById(mclip, id)?.type === 'text') setTimeout(() => { const ta = document.getElementById('mn-text'); if (ta) { ta.focus(); ta.select(); } }, 60);
       return;
     }
-    if (hit && hit.isText) emit('focus-text', { clipId: hit.clipId });
+    if (hit && hit.isText) {
+      if (!state.selection.has(hit.clipId) || state.selection.size !== 1) select(hit.clipId);
+      openTextEditor(hit.clipId);
+    }
   });
 }
 
@@ -1347,7 +1493,9 @@ export function mountPlayer(root) {
 
   playBtn = h('button', { class: 'play-btn', title: 'Reproduzir / pausar (Espaço) · J, K e L tocam para trás, pausam e aceleram', onclick: togglePlay, html: icon('play') });
   const rateEl = h('span', { class: 'shuttle-rate', hidden: true, title: 'Velocidade (J/K/L)' });
-  tcEl = h('div', { class: 'tc' });
+  tcCur = h('button', { class: 'tc-cur', title: 'Clique para digitar um tempo: 1:30, 00:40:12, 90, +2 ou 48f', onclick: editTimecode });
+  tcDur = h('span', { class: 'tc-dur' });
+  tcEl = h('div', { class: 'tc' }, tcCur, ' / ', tcDur);
   qualityStatus = h('span', { class: 'muted', title: 'Qualidade da prévia durante a edição e a reprodução' });
   const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
     ['16:9', '9:16', '1:1', '4:5'].map(v => h('option', { value: v }, v)));
@@ -1395,6 +1543,15 @@ export function mountPlayer(root) {
     resizePreview = true;
   });
   on('livechange', requestRender);
+  // texto novo ou clique duplo na timeline: se o texto está no quadro, edita-se no monitor (e não no painel)
+  on('focus-text', d => {
+    const c = clipById(d?.clipId);
+    if (!c || state.playing || trackById(c.trackId)?.locked) return;
+    if (state.playhead < c.start - 1e-6 || state.playhead >= c.start + c.duration) return;
+    d.handled = true;
+    pendingTextEd = c.id;
+    requestRender();
+  });
   on('clean-audio', requestRender);
   on('stabilize', requestRender);
   on('audio-bypass', requestRender);

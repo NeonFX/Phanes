@@ -518,6 +518,28 @@ function volumeExpr(list, scale) {
   return `if(lt(t,${list[0].t.toFixed(4)}),${f(list[0].v)},${expr})`;
 }
 
+const MICROFADE = 0.006;
+/**
+ * Fade mínimo (6 ms) em cada borda de clipe com som, para o corte não estalar. Borda colada num
+ * vizinho que continua a mesma origem sem salto (uma divisão não aparada) fica sem fade: ali o som
+ * é contínuo e um fade abriria um buraco audível. `settings.audioMicrofades: false` desliga.
+ */
+function edgeMicrofades(timeline, clip) {
+  if (timeline.settings?.audioMicrofades === false) return { in: 0, out: 0 };
+  const plain = c => !c.speedRamp && !c.freeze && !c.reversedFrom;
+  const speed = c => Number(c.speed) || 1;
+  const seamless = (a, b) => a.mediaName === b.mediaName && plain(a) && plain(b) && speed(a) === speed(b)
+    && Math.abs(a.start + a.duration - b.start) < 0.002
+    && Math.abs((Number(a.inPoint) || 0) + a.duration * speed(a) - (Number(b.inPoint) || 0)) < 0.002;
+  let seamIn = false, seamOut = false;
+  for (const o of timeline.clips) {
+    if (o.id === clip.id || o.trackId !== clip.trackId || !o.mediaName) continue;
+    if (!seamIn && seamless(o, clip)) seamIn = true;
+    if (!seamOut && seamless(clip, o)) seamOut = true;
+  }
+  return { in: seamIn ? 0 : MICROFADE, out: seamOut ? 0 : MICROFADE };
+}
+
 function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {}) {
   const sampleRate = Number(opts.sampleRate) === 44100 ? 44100 : 48000;
   const inputs = [];
@@ -642,8 +664,10 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     if (clip.audio?.voice?.enabled) chain.push(...require('./voice-processing').filters(clip.audio.voice));
     if (kf?.length) chain.push(`volume='${volumeExpr(kf, trackVol)}':eval=frame`);
     else chain.push(`volume=${(baseVol * trackVol).toFixed(4)}`);
-    const fi = Math.min(dur, Number(clip.audio?.fadeIn) || 0);
-    const fo = Math.min(dur, Number(clip.audio?.fadeOut) || 0);
+    // microfade nos cortes: sem ele, um corte no meio da onda vira estalo
+    const micro = edgeMicrofades(timeline, clip);
+    const fi = Math.min(dur / 2, Math.max(micro.in, Number(clip.audio?.fadeIn) || 0));
+    const fo = Math.min(dur / 2, Math.max(micro.out, Number(clip.audio?.fadeOut) || 0));
     if (fi > 0.005) chain.push(`afade=t=in:st=0:d=${fi.toFixed(3)}`);
     if (fo > 0.005) chain.push(`afade=t=out:st=${Math.max(0, dur - fo).toFixed(3)}:d=${fo.toFixed(3)}`);
     const pan = Math.max(-1, Math.min(1, Number(clip.audio?.pan) || 0));
@@ -1238,4 +1262,4 @@ async function renderStill(projectId, timeline, time, opts = {}) {
   }
 }
 
-module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers };
+module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers, edgeMicrofades };

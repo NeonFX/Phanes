@@ -1,7 +1,7 @@
 // Componentes base do design system do Phanes.
 // Densos (controles de 24–28 px), acessíveis (foco visível, rótulos, teclado) e sem estado próprio de domínio.
 import {
-  forwardRef, useCallback, useEffect, useId, useRef, useState,
+  createContext, forwardRef, useCallback, useContext, useEffect, useId, useRef, useState,
   type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes
 } from 'react';
 import * as Tip from '@radix-ui/react-tooltip';
@@ -281,23 +281,27 @@ export function Thumbnail({ src, alt, ratio = '16 / 10', fallbackIcon = 'film', 
 }
 
 /* ---------- Propriedades ---------- */
+/** Verdadeiro dentro de um resultado de busca: as seções aparecem abertas. */
+export const ForceOpen = createContext(false);
 export function Section({ title, defaultOpen = true, actions, children, id, badge }: { title: string; defaultOpen?: boolean; actions?: ReactNode; children: ReactNode; id?: string; badge?: ReactNode }) {
   const storeKey = id ? `cs-section:${id}` : null;
   const [open, setOpen] = useState(() => {
     if (!storeKey) return defaultOpen;
     try { const v = localStorage.getItem(storeKey); return v === null ? defaultOpen : v === '1'; } catch { return defaultOpen; }
   });
+  // busca do inspetor: a seção encontrada aparece aberta, sem mexer na preferência guardada
+  const shown = useContext(ForceOpen) || open;
   const bodyId = useId();
   const toggle = useCallback(() => setOpen(o => { const n = !o; if (storeKey) { try { localStorage.setItem(storeKey, n ? '1' : '0'); } catch { /* opcional */ } } return n; }), [storeKey]);
   return (
-    <section className={cx('cs-section', open && 'is-open')}>
+    <section className={cx('cs-section', shown && 'is-open')}>
       <header>
-        <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
+        <button type="button" aria-expanded={shown} aria-controls={bodyId} onClick={toggle}>
           <Icon name="chevron" size={12} className="cs-section__chevron" /><span>{title}</span>{badge != null && <span className="cs-section__badge">{badge}</span>}
         </button>
         {actions && <span className="cs-section__actions">{actions}</span>}
       </header>
-      {open && <div id={bodyId} className="cs-section__body">{children}</div>}
+      {shown && <div id={bodyId} className="cs-section__body">{children}</div>}
     </section>
   );
 }

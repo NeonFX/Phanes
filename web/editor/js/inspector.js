@@ -831,7 +831,7 @@ export function mountInspector(root) {
   on('livechange', () => { if (!interacting) for (const fn of refreshers) fn(); });
   on('focus-text', d => {
     if (d?.clipId && !state.selection.has(d.clipId)) select(d.clipId);
-    setTimeout(() => { const ta = document.getElementById('insp-text'); if (ta) { ta.focus(); ta.select(); } }, 30);
+    setTimeout(() => { if (d?.handled) return; const ta = document.getElementById('insp-text'); if (ta) { ta.focus(); ta.select(); } }, 30);
   });
 }
 

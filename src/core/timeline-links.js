@@ -13,6 +13,68 @@ function bindCaptions(timeline) {
   }
 }
 
+const STASH_EPS = 0.02, STASH_MAX = 400;
+/** A origem do clipe ainda contém a fala inteira da âncora? */
+function covers(source, anchor) {
+  const a = Number(source.inPoint) || 0;
+  return anchor.start >= a - STASH_EPS && anchor.end <= a + C.sourceSpan(source) + STASH_EPS;
+}
+
+/** Posiciona a legenda (e as palavras) pelo tempo de origem da âncora. Falso quando não sobra nada dela. */
+function placeCaption(cap, source, anchor) {
+  const start = source.start + C.localTimeForSource(source, anchor.start);
+  const end = source.start + C.localTimeForSource(source, anchor.end);
+  if (end <= start + 1e-8) return false;
+  cap.start = start; cap.duration = end - start;
+  if (cap.words && anchor.words) cap.words = cap.words.map((w, i) => anchor.words[i] ? { ...w, t: Math.max(0, source.start + C.localTimeForSource(source, anchor.words[i].start) - start), d: Math.max(0.001, C.localTimeForSource(source, anchor.words[i].end) - C.localTimeForSource(source, anchor.words[i].start)) } : w).filter(w => w.t < cap.duration);
+  return true;
+}
+
+/**
+ * Guarda em timeline.captionStash a legenda inteira (como estava antes do corte) quando aparar o clipe
+ * de origem a encurta ou a remove. Uma entrada por legenda: a primeira guardada é a mais completa.
+ */
+function stashCaption(timeline, prev, wasDropped) {
+  const stash = timeline.captionStash ||= [];
+  const found = stash.find(s => s.id === prev.id);
+  if (found) { if (wasDropped) found.stashDropped = true; return; }
+  stash.push({ ...copy(prev), stashDropped: wasDropped });
+  if (stash.length > STASH_MAX) stash.splice(0, stash.length - STASH_MAX);
+}
+
+/**
+ * Devolve as legendas guardadas cuja fala voltou a caber num clipe da mesma mídia. Não devolve o que o
+ * usuário editou (a âncora sai na edição) ou apagou, nem por cima de outra legenda já no lugar.
+ */
+function restoreStashedCaptions(timeline, goneCapTracks) {
+  const stash = timeline.captionStash;
+  if (!stash?.length) { delete timeline.captionStash; return; }
+  const byId = new Map(timeline.clips.map(c => [c.id, c]));
+  const keep = [];
+  for (const s of stash) {
+    if (goneCapTracks.has(s.trackId)) continue;
+    const anchor = s.sourceAnchor, existing = byId.get(s.id);
+    if (existing ? !existing.sourceAnchor : !s.stashDropped) continue;
+    let source = byId.get(existing?.sourceAnchor.clipId || anchor.clipId);
+    if (!source || !covers(source, anchor)) {
+      const candidates = timeline.clips.filter(c => c.mediaName === anchor.mediaName && !c.linkedTo && c.type !== 'caption');
+      if (!candidates.length) continue;
+      source = candidates.find(c => covers(c, anchor));
+      if (!source) { keep.push(s); continue; }
+    }
+    const cap = existing || copy(s);
+    const full = { ...copy(anchor), clipId: source.id };
+    const probe = { words: copy(s.words) };
+    if (!placeCaption(probe, source, full)) { keep.push(s); continue; }
+    const taken = timeline.clips.some(c => c.type === 'caption' && c.trackId === s.trackId && c.id !== s.id && c.start < probe.start + probe.duration - 0.05 && c.start + c.duration > probe.start + 0.05);
+    if (taken) { keep.push(s); continue; }
+    delete cap.stashDropped;
+    Object.assign(cap, { start: probe.start, duration: probe.duration, words: probe.words, sourceAnchor: full });
+    if (!existing) { timeline.clips.push(cap); byId.set(cap.id, cap); }
+  }
+  if (keep.length) timeline.captionStash = keep; else delete timeline.captionStash;
+}
+
 function syncLinks(before, timeline, op) {
   const old = new Map(before.clips.map(c => [c.id, c]));
   // Video moves, trims and ripple edits carry their detached audio. Direct audio
@@ -46,6 +108,8 @@ function syncLinks(before, timeline, op) {
   timeline.clips = timeline.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
   byId = new Map(timeline.clips.map(c => [c.id, c]));
   const dropped = new Set();
+  // legendas que o próprio usuário tirou nesta operação: o que estava guardado dessas faixas não volta
+  const goneCapTracks = new Set(before.clips.filter(c => c.type === 'caption' && !byId.has(c.id)).map(c => c.trackId));
   for (const cap of timeline.clips) {
     const anchor = cap.sourceAnchor, prev = old.get(cap.id);
     if (!anchor || !prev || op.clipId === cap.id) continue;
@@ -54,13 +118,12 @@ function syncLinks(before, timeline, op) {
     if (!source) { dropped.add(cap.id); continue; }
     // pedaço novo (divisão reancorou a legenda nele): reposiciona pela origem, nunca descarta
     if (prevSource && same(source.start, prevSource.start) && same(source.inPoint, prevSource.inPoint) && same(source.duration, prevSource.duration) && source.speed === prevSource.speed && JSON.stringify(source.speedRamp) === JSON.stringify(prevSource.speedRamp)) continue;
-    const start = source.start + C.localTimeForSource(source, anchor.start);
-    const end = source.start + C.localTimeForSource(source, anchor.end);
-    if (end <= start + 1e-8) { dropped.add(cap.id); continue; }
-    cap.start = start; cap.duration = end - start;
-    if (cap.words && anchor.words) cap.words = cap.words.map((w, i) => anchor.words[i] ? { ...w, t: Math.max(0, source.start + C.localTimeForSource(source, anchor.words[i].start) - start), d: Math.max(0.001, C.localTimeForSource(source, anchor.words[i].end) - C.localTimeForSource(source, anchor.words[i].start)) } : w).filter(w => w.t < cap.duration);
+    // aparar cortou a fala desta legenda: guarda a versão inteira para devolver se o clipe for reestendido
+    if (!covers(source, anchor)) stashCaption(timeline, prev, false);
+    if (!placeCaption(cap, source, anchor)) { stashCaption(timeline, prev, true); dropped.add(cap.id); }
   }
   if (dropped.size) timeline.clips = timeline.clips.filter(c => !dropped.has(c.id));
+  restoreStashedCaptions(timeline, goneCapTracks);
   bindCaptions(timeline);
   syncDepthGroups(old, timeline, op);
 }

@@ -21,6 +21,17 @@ function scheduleAutoVersion(projectId) {
   autoVersionTimers.set(projectId, timer);
 }
 
+/**
+ * Nome da edição que produziu o conteúdo de um estado da timeline. Estados criados por desfazer/refazer
+ * levam "Desfazer: …" em lastSummary; o nome da edição original fica em originSummary.
+ */
+const HISTORY_STEP_RE = /^((Desfazer|Refazer): )+/;
+function editLabel(timeline, fallback = '') {
+  const last = String(timeline?.lastSummary || fallback || '');
+  if (!HISTORY_STEP_RE.test(last)) return last;
+  return String(timeline?.originSummary || last.replace(HISTORY_STEP_RE, ''));
+}
+
 const ASPECT_DIMENSIONS = {
   '16:9': { '1080p': [1920, 1080], '720p': [1280, 720], '4k': [3840, 2160] },
   '9:16': { '1080p': [1080, 1920], '720p': [720, 1280], '4k': [2160, 3840] },
@@ -486,6 +497,7 @@ class TimelineEngine {
       add_text: 'addText', set_clip: 'setClip', set_volume: 'setVolume', set_speed: 'setSpeed', set_speed_ramp: 'setSpeedRamp',
       set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects', set_color: 'setColor',
       duplicate_clip: 'duplicateClip', delete_clips: 'deleteClips', trim_edge: 'trimEdge', freeze_frame: 'freezeFrame',
+      roll_edit: 'rollEdit', slip_clip: 'slipClip', slide_clip: 'slideClip',
       detach_audio: 'detachAudio', add_transition: 'addTransition', remove_transition: 'removeTransition',
       set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
@@ -1018,6 +1030,7 @@ class TimelineEngine {
     working.updatedAt = new Date().toISOString();
     working.updatedBy = options.client || 'mcp-client';
     working.lastSummary = options.summary || appliedSummaries.slice(0, 3).join(' · ');
+    delete working.originSummary;
     const hist = current.history || { undo: [], redo: [] };
     working.history = { undo: [...(hist.undo || []), Number(current.revisionNumber) || 1].slice(-150), redo: [] };
 
@@ -1079,7 +1092,11 @@ class TimelineEngine {
     restored.revision = `revision-${restored.revisionNumber}`;
     restored.updatedAt = new Date().toISOString();
     restored.updatedBy = options.client || 'local';
-    restored.lastSummary = `${direction < 0 ? 'Desfazer' : 'Refazer'}: ${direction < 0 ? (current.lastSummary || '') : (snapshot.summary || '')}`.slice(0, 200);
+    // O rótulo nomeia a edição desfeita/refeita, não o último passo de histórico ("Desfazer: Desfazer: X").
+    // originSummary guarda o nome da edição que produziu o conteúdo de um estado restaurado.
+    const label = direction < 0 ? editLabel(current) : editLabel(snapshot.timeline, snapshot.summary);
+    restored.originSummary = editLabel(snapshot.timeline, snapshot.summary);
+    restored.lastSummary = `${direction < 0 ? 'Desfazer' : 'Refazer'}: ${label}`.slice(0, 200);
     this.saveTimelineToDisk(projectId, restored, { saveRevisionSnapshot: true });
     storage.recordAudit({
       client: options.client || 'local', transport: options.transport || 'core', tool: direction < 0 ? 'timeline_undo' : 'timeline_redo',

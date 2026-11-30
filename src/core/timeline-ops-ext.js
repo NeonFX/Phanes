@@ -571,6 +571,72 @@ function maxDurationFor(clip) {
   return Math.max(1/240, (clip.mediaDuration - clip.inPoint) / speed);
 }
 
+/* ---------- Aparar: ripple, rolar, slip e slide ---------- */
+
+const frameOf = timeline => 1 / (Number(timeline.settings?.fps) || 30);
+const signedRound = v => Math.round((Number(v) || 0) * 1e9) / 1e9;
+
+/** Quanto o início do clipe pode recuar na timeline (material da origem antes do ponto de entrada). */
+function headRoom(clip) {
+  if (!clip.mediaName || clip.mediaKind === 'image' || clip.freeze) return Infinity;
+  const speed = clip.speedRamp ? compositor.speedAt(clip, 0) : (Number(clip.speed) || 1);
+  return Math.max(0, (Number(clip.inPoint) || 0) / speed);
+}
+/** Quanto o fim do clipe pode avançar (material da origem depois do ponto de saída). */
+const tailRoom = clip => Math.max(0, maxDurationFor(clip) - clip.duration);
+
+/**
+ * Desloca em `d` segundos o que começa a partir de `cutPoint`: os clipes da mesma faixa e, com sync,
+ * os das outras faixas desbloqueadas e os marcadores. Áudio vinculado e legendas ancoradas seguem
+ * o clipe de origem pelo syncLinks do engine.
+ */
+function rippleShift(timeline, clip, cutPoint, d, sync) {
+  if (Math.abs(d) < 1e-9) return 0;
+  const locked = new Set(timeline.tracks.filter(t => t.locked).map(t => t.id));
+  let n = 0;
+  for (const c of timeline.clips) {
+    if (c.id === clip.id || c.linkedTo) continue;
+    if (c.trackId !== clip.trackId && (!sync || locked.has(c.trackId))) continue;
+    if (c.start >= cutPoint - 0.0005) { c.start = round(c.start + d); n++; }
+  }
+  if (sync && Array.isArray(timeline.markers)) for (const m of timeline.markers) if (m.time >= cutPoint - 0.0005) m.time = round(m.time + d);
+  return n;
+}
+
+/** Intervalo [lo, hi] em que o corte entre `a` e o seguinte colado `b` pode rolar. */
+function rollLimits(timeline, a, b) {
+  const f = frameOf(timeline);
+  return [Math.max(a.start + f, b.start - headRoom(b)), Math.min(a.start + a.duration + tailRoom(a), b.start + b.duration - f)];
+}
+
+/** Intervalo [lo, hi] do ponto de entrada no slip (a duração na timeline não muda). */
+function slipLimits(clip) {
+  const md = Number(clip.mediaDuration);
+  const hi = Number.isFinite(md) && md > 0 && !clip.audio?.loop ? Math.max(0, md - compositor.sourceSpan(clip)) : Infinity;
+  return [0, hi];
+}
+
+/**
+ * Vizinhos colados e o deslocamento [lo, hi] permitido no slide. Lado sem vizinho colado: o clipe pode
+ * andar até o clipe mais próximo (ou o zero), sem sobrepor.
+ */
+function slideLimits(timeline, clip) {
+  const f = frameOf(timeline);
+  const end = clip.start + clip.duration;
+  const others = trackClips(timeline, clip.trackId, clip.id);
+  const before = others.filter(o => o.start + o.duration <= clip.start + 0.045);
+  const p = before[before.length - 1] || null;
+  const n = others.find(o => o.start >= end - 0.045) || null;
+  const prev = p && Math.abs(p.start + p.duration - clip.start) < 0.045 ? p : null;
+  const next = n && Math.abs(n.start - end) < 0.045 ? n : null;
+  let lo = -clip.start, hi = Infinity;
+  if (prev) { lo = Math.max(lo, -(prev.duration - f)); hi = Math.min(hi, tailRoom(prev)); }
+  else if (p) lo = Math.max(lo, p.start + p.duration - clip.start);
+  if (next) { hi = Math.min(hi, next.duration - f); lo = Math.max(lo, -headRoom(next)); }
+  else if (n) hi = Math.min(hi, n.start - end);
+  return { prev, next, lo, hi };
+}
+
 /**
  * Executa uma operação estendida. Retorna a mensagem-resumo ou `undefined` quando o
  * tipo não é tratado aqui (o engine então reporta operação desconhecida).
@@ -1085,9 +1151,15 @@ function executeExtendedOperation(engine, timeline, op) {
       for (const r of removed) assertUnlocked(timeline, r);
       timeline.clips = timeline.clips.filter(c => !ids.has(c.id));
       if (op.ripple) {
+        // sync (faixa principal magnética): o que começa depois do clipe removido anda nas outras faixas também
+        const lockedTracks = new Set(timeline.tracks.filter(t => t.locked).map(t => t.id));
         for (const r of removed) {
           for (const c of timeline.clips) {
             if (c.trackId === r.trackId && c.start >= r.start - 0.0005) c.start = round(c.start - r.duration);
+            else if (op.sync && c.trackId !== r.trackId && !c.linkedTo && !lockedTracks.has(c.trackId) && c.start >= r.start + r.duration - 0.0005) c.start = round(c.start - r.duration);
+          }
+          if (op.sync && Array.isArray(timeline.markers)) {
+            for (const m of timeline.markers) if (m.time >= r.start + r.duration - 0.0005) m.time = round(m.time - r.duration);
           }
         }
       }
@@ -1099,13 +1171,16 @@ function executeExtendedOperation(engine, timeline, op) {
       assertUnlocked(timeline, clip);
       const to = fin(op.to ?? op.time, NaN);
       if (!Number.isFinite(to)) throw new Error('Parâmetro "to" (instante na timeline) é obrigatório para trimEdge');
+      const oldStart = clip.start;
       const oldEnd = clip.start + clip.duration;
+      // ripple: fecha (ou abre) o espaço — o que vem depois do corte anda junto; sync leva as outras faixas e os marcadores
+      const ripple = Boolean(op.ripple);
       if (op.edge === 'left') {
         const speed = clip.speedRamp ? compositor.speedAt(clip, 0) : (Number(clip.speed) || 1);
         const usesSource = clip.mediaName && clip.mediaKind !== 'image' && !clip.freeze;
         let delta = to - clip.start;
         delta = Math.min(delta, clip.duration - 1 / timeline.settings.fps);
-        delta = Math.max(delta, -clip.start);
+        if (!ripple) delta = Math.max(delta, -clip.start); // com ripple o clipe não sai do lugar: o resto é empurrado
         if (usesSource) delta = Math.max(delta, -clip.inPoint / speed);
         const oldDuration = clip.duration;
         const sourceDelta = clip.speedRamp ? compositor.sourceOffset(clip, delta) : delta * speed;
@@ -1121,19 +1196,65 @@ function executeExtendedOperation(engine, timeline, op) {
             if (!clip.keyframes[k].length) delete clip.keyframes[k];
           }
         }
+        if (ripple) {
+          clip.start = round(oldStart);
+          rippleShift(timeline, clip, oldStart + Math.max(0, delta), -delta, op.sync);
+        }
       } else {
         const before = clip.duration;
         let dur = Math.max(1 / timeline.settings.fps, to - clip.start);
         dur = Math.min(dur, maxDurationFor(clip));
         if (clip.speedRamp) clip.speedRamp = sliceRamp(clip, 0, dur / before);
         clip.duration = round(dur);
-        if (op.ripple) {
-          const diff = clip.duration - before;
-          for (const c of trackClips(timeline, clip.trackId, clip.id)) if (c.start >= oldEnd - 0.0005) c.start = round(c.start + diff);
-        }
+        if (ripple) rippleShift(timeline, clip, oldEnd, clip.duration - before, op.sync);
         applyClipPatch(clip, {});
       }
-      return `Trim (${op.edge === 'left' ? 'início' : 'fim'}) em "${clip.id}" → start=${clip.start}s, dur=${clip.duration}s`;
+      return `Trim${ripple ? ' ripple' : ''} (${op.edge === 'left' ? 'início' : 'fim'}) em "${clip.id}" → start=${clip.start}s, dur=${clip.duration}s`;
+    }
+
+    case 'rollEdit': {
+      // Rolar: move o ponto de corte entre dois clipes colados; um encolhe, o outro cresce, nada mais anda.
+      const a = findClip(timeline, op.clipId, 'rolar');
+      assertUnlocked(timeline, a);
+      const aEnd = a.start + a.duration;
+      const b = timeline.clips.find(o => o.trackId === a.trackId && o.id !== a.id && Math.abs(o.start - aEnd) < 0.045);
+      if (!b) throw new Error('Rolar exige um clipe colado logo depois deste, na mesma faixa');
+      const to = fin(op.to ?? op.time, NaN);
+      if (!Number.isFinite(to)) throw new Error('Parâmetro "to" (novo instante do corte) é obrigatório para rollEdit');
+      const [lo, hi] = rollLimits(timeline, a, b);
+      if (lo > hi) throw new Error('Não há material de sobra para rolar este corte');
+      const t = round(Math.min(hi, Math.max(lo, to)));
+      executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: a.id, edge: 'right', to: t });
+      executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: b.id, edge: 'left', to: t });
+      return `Corte rolado entre "${a.id}" e "${b.id}" para ${t}s`;
+    }
+
+    case 'slipClip': {
+      // Slip: o clipe fica no lugar e com a mesma duração; muda o trecho da origem que aparece nele.
+      const clip = findClip(timeline, op.clipId, 'slip');
+      assertUnlocked(timeline, clip);
+      if (!clip.mediaName || clip.mediaKind === 'image' || clip.freeze) throw new Error('Slip vale só para clipes de vídeo ou áudio');
+      const target = Number.isFinite(+op.inPoint) ? +op.inPoint : clip.inPoint + fin(op.delta, NaN);
+      if (!Number.isFinite(target)) throw new Error('Informe "delta" (segundos da origem) ou "inPoint" para slipClip');
+      const [lo, hi] = slipLimits(clip);
+      clip.inPoint = round(Math.min(hi, Math.max(lo, target)));
+      return `Slip em "${clip.id}": origem a partir de ${clip.inPoint}s`;
+    }
+
+    case 'slideClip': {
+      // Slide: o clipe anda entre os vizinhos; o anterior ajusta o fim e o seguinte o início, o total não muda.
+      const clip = findClip(timeline, op.clipId, 'slide');
+      assertUnlocked(timeline, clip);
+      const want = Number.isFinite(+op.start) ? +op.start - clip.start : fin(op.delta, NaN);
+      if (!Number.isFinite(want)) throw new Error('Informe "delta" ou "start" para slideClip');
+      const { prev, next, lo, hi } = slideLimits(timeline, clip);
+      const d = signedRound(Math.min(hi, Math.max(lo, want)));
+      if (Math.abs(d) < 1e-6) return `Slide em "${clip.id}": sem espaço para deslizar`;
+      const newStart = round(clip.start + d);
+      if (prev) executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: prev.id, edge: 'right', to: newStart });
+      if (next) executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: next.id, edge: 'left', to: round(newStart + clip.duration) });
+      clip.start = newStart;
+      return `Slide em "${clip.id}" → ${clip.start}s`;
     }
 
     case 'freezeFrame': {
@@ -1868,5 +1989,10 @@ module.exports = {
   ensureTrack,
   maxDurationFor,
   sliceRamp,
-  trackClips
+  trackClips,
+  headRoom,
+  tailRoom,
+  rollLimits,
+  slipLimits,
+  slideLimits
 };

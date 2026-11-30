@@ -7,9 +7,9 @@ const { storage, timelineEngine, renderService, captionService, trackingService 
 /** Mapeia cada tool de edição para operações do modelo canônico de timeline. */
 const OPS = {
   timeline_add_text: a => [{ type: 'addText', text: a.text, preset: a.preset, start: a.start, duration: a.duration, trackId: a.trackId, style: a.style, transform: a.transform, asCaption: a.asCaption }],
-  timeline_delete_clips: a => [{ type: 'deleteClips', clipIds: a.clipIds, ripple: Boolean(a.ripple) }],
+  timeline_delete_clips: a => [{ type: 'deleteClips', clipIds: a.clipIds, ripple: Boolean(a.ripple), sync: Boolean(a.sync) }],
   timeline_duplicate_clip: a => [{ type: 'duplicateClip', clipId: a.clipId, start: a.start, trackId: a.trackId }],
-  timeline_trim_edge: a => [{ type: 'trimEdge', clipId: a.clipId, edge: a.edge, to: a.to, ripple: Boolean(a.ripple) }],
+  timeline_trim_edge: a => [{ type: 'trimEdge', clipId: a.clipId, edge: a.edge, to: a.to, ripple: Boolean(a.ripple), sync: Boolean(a.sync) }],
   timeline_set_clip_properties: a => [{ type: 'setClip', clipId: a.clipId, props: a.properties || {} }],
   timeline_set_volume: a => {
     const audio = {};

@@ -31,14 +31,14 @@ const EDITOR_TOOL_DEFINITIONS = [
     asCaption: { type: 'boolean', description: 'Cria na faixa de legendas' },
     expectedRevision: REV
   }, ['text']),
-  def('timeline_delete_clips', 'Remove um ou mais clipes; com ripple=true fecha o espaço deixado (ripple delete).', {
-    clipIds: { type: 'array', items: { type: 'string' } }, ripple: { type: 'boolean' }, expectedRevision: REV
+  def('timeline_delete_clips', 'Remove um ou mais clipes; com ripple=true fecha o espaço deixado (ripple delete); com sync as outras faixas e os marcadores também andam.', {
+    clipIds: { type: 'array', items: { type: 'string' } }, ripple: { type: 'boolean' }, sync: { type: 'boolean', description: 'com ripple: leva as outras faixas e os marcadores' }, expectedRevision: REV
   }, ['clipIds']),
   def('timeline_duplicate_clip', 'Duplica um clipe (por padrão logo após o original).', {
     clipId: CLIP, start: { type: 'number' }, trackId: { type: 'string' }, expectedRevision: REV
   }, ['clipId']),
-  def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline.', {
-    clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, expectedRevision: REV
+  def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline. ripple fecha (ou abre) o espaço: o que vem depois anda junto; com sync as outras faixas desbloqueadas e os marcadores também andam.', {
+    clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, sync: { type: 'boolean', description: 'com ripple: leva as outras faixas e os marcadores' }, expectedRevision: REV
   }, ['clipId', 'edge', 'to']),
   def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {enabled,lookId,exposure,brightness,contrast,temperature,tint,saturation,vibrance,highlights,shadows,whites,blacks,gamma,lift,gammaWheel,gain,lut}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
     clipId: CLIP, properties: { type: 'object' }, expectedRevision: REV

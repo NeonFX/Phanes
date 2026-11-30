@@ -6,7 +6,8 @@ import {
   state, api, toast, thumbUrl, fmtDur, refreshMedias, reloadTimeline, desktopOpenPath, desktopPickPath,
   selectedClips, clipKind, desktopOpenExternal, type MediaItem, type ApiError
 } from 'legacy:store';
-import { addMedia, detachAudio, placeMedia, holdMedia } from 'legacy:actions';
+import { addMedia, detachAudio, placeMedia, holdMedia, openSource, sourceRange, setSourceRange } from 'legacy:actions';
+import { Skim } from './SourceMonitor';
 import { setDragItem } from 'legacy:timeline';
 import { useEditorState } from '../bridge/store';
 import { Badge, Button, EmptyState, IconButton, Input, ProgressBar, SegmentedTabs, Thumbnail, Tooltip } from '../ds/components';
@@ -86,6 +87,8 @@ function menuFor(m: MediaItem, folders: string[]): MenuItem[] {
   const moveTo: MenuItem[] = folders.filter(f => f !== m.folder).slice(0, 6).map(f => ({ label: `Mover para “${f}”`, icon: 'folder', onSelect: () => void organize([m.name], { folder: f }) }));
   return [
     { label: 'Adicionar no playhead', icon: 'plus', disabled: missing, onSelect: () => addMedia(m) },
+    ...(m.kind !== 'image' ? [{ label: 'Ver e marcar o trecho', icon: 'play', disabled: missing, onSelect: () => openSource(m) }] : []),
+    ...(sourceRange(m.name) ? [{ label: 'Usar a mídia inteira', icon: 'reset', onSelect: () => setSourceRange(m.name, null) }] : []),
     { label: 'Inserir no playhead', icon: 'insert', kbd: ',', disabled: missing, onSelect: () => placeMedia(m, 'insert') },
     { label: 'Sobrescrever no playhead', icon: 'overwrite', kbd: '.', disabled: missing, onSelect: () => placeMedia(m, 'overwrite') },
     { label: 'Revelar no Explorador', icon: 'folder', disabled: missing && !m.resolvedPath && !m.path, onSelect: () => revealMedia(m) },
@@ -125,10 +128,11 @@ function MediaCard({ m, folders }: { m: MediaItem; folders: string[] }) {
     <ContextMenu items={menuFor(m, folders)}>
       <div className={`cs-asset${missing ? ' is-missing' : ''}`} role="listitem" tabIndex={0} {...dragProps(m)}
         aria-label={`${label(m)}${missing ? ', arquivo ausente' : `, ${m.kind === 'image' ? 'imagem' : fmtDur(m.duration)}`}`}
-        title={missing ? `${label(m)}\nArquivo ausente — use Relinkar` : `${label(m)}\nClique duplo ou Enter adiciona · , insere e . sobrescreve no playhead · arraste para a timeline`}
-        onDoubleClick={primary} onFocus={() => { if (!missing) holdMedia(m); }}
+        title={missing ? `${label(m)}\nArquivo ausente — use Relinkar` : m.kind === 'image' ? `${label(m)}\nClique duplo ou Enter adiciona · arraste para a timeline` : `${label(m)}\nClique abre para ver · I e O marcam o trecho · clique duplo adiciona`}
+        onClick={() => { if (!missing) openSource(m); }} onDoubleClick={primary} onFocus={() => { if (!missing) holdMedia(m); }}
         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); primary(); } }}>
         <Thumbnail src={missing ? null : thumbUrl(m.name)} alt="" fallbackIcon={missing ? 'warn' : m.kind === 'image' ? 'image' : 'film'}>
+          {!missing && m.kind === 'video' && <Skim m={m} />}
           <span className="cs-asset__corner">{m.kind === 'image' ? 'IMG' : missing ? '' : fmtDur(m.duration)}</span>
           {m.proxy?.status === 'running' && <span className="cs-asset__progress"><ProgressBar value={m.proxy.progress} label="Proxy" /></span>}
           {m.starred && <span className="cs-asset__star" aria-label="Favorita"><Icon name="star-fill" size={11} /></span>}
@@ -137,7 +141,7 @@ function MediaCard({ m, folders }: { m: MediaItem; folders: string[] }) {
           <span className="cs-asset__name">{label(m)}</span>
           <span className="cs-asset__badges"><MediaBadges m={m} /></span>
         </div>
-        <div className="cs-asset__actions" onDoubleClick={e => e.stopPropagation()}>
+        <div className="cs-asset__actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
           {missing
             ? <Button size="sm" variant="danger" icon="link" onClick={() => relinkMedia(m)}>Relinkar</Button>
             : <>
@@ -157,15 +161,15 @@ function MediaRow({ m, folders }: { m: MediaItem; folders: string[] }) {
   return (
     <ContextMenu items={menuFor(m, folders)}>
       <div className={`cs-asset-row${missing ? ' is-missing' : ''}`} role="listitem" tabIndex={0} {...dragProps(m)}
-        title={missing ? 'Arquivo ausente — clique em Relinkar' : 'Arraste para uma faixa · clique duplo ou Enter adiciona · , insere e . sobrescreve no playhead'}
-        onDoubleClick={primary} onFocus={() => { if (!missing) holdMedia(m); }}
+        title={missing ? 'Arquivo ausente — clique em Relinkar' : m.kind === 'image' ? 'Arraste para uma faixa · clique duplo ou Enter adiciona' : 'Clique abre para ouvir e marcar o trecho · clique duplo adiciona · arraste para uma faixa'}
+        onClick={() => { if (!missing) openSource(m); }} onDoubleClick={primary} onFocus={() => { if (!missing) holdMedia(m); }}
         onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); primary(); } }}>
         {m.kind === 'audio'
           ? <span className="cs-asset-row__icon"><Icon name="audio" size={15} /></span>
           : <span className="cs-asset-row__thumb"><Thumbnail src={missing ? null : thumbUrl(m.name)} alt="" fallbackIcon={m.kind === 'image' ? 'image' : 'film'} /></span>}
         <span className="cs-asset-row__name">{m.starred && <span className="cs-asset-row__star" aria-label="Favorita"><Icon name="star-fill" size={11} /></span>}<span className="cs-asset-row__text">{label(m)}</span><span className="cs-asset__badges"><MediaBadges m={m} /></span></span>
         <span className="cs-asset-row__dur">{missing ? '' : m.kind === 'image' ? 'IMG' : fmtDur(m.duration)}</span>
-        <span className="cs-asset-row__actions">
+        <span className="cs-asset-row__actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
           {missing
             ? <Button size="sm" variant="danger" onClick={() => relinkMedia(m)}>Relinkar</Button>
             : <>

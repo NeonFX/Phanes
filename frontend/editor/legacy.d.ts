@@ -9,7 +9,7 @@ declare module 'legacy:store' {
     | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout' | 'faces'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
     | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node'
-    | 'open-tab' | 'range';
+    | 'open-tab' | 'range' | 'source' | 'source-range';
 
   export interface MediaItem {
     id?: string;
@@ -137,7 +137,7 @@ declare module 'legacy:store' {
   export function tauriInvoke<T = any>(command: string, args?: Record<string, unknown>): Promise<T>;
   export function resolveApiOrigin(): Promise<string>;
   export function toast(msg: unknown, isError?: boolean): void;
-  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error' }) => void) | null): void;
+  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error'; key?: string }) => void) | null): void;
   export function undo(): Promise<void>;
   export function redo(): Promise<void>;
   export function canUndo(): boolean;
@@ -150,6 +150,7 @@ declare module 'legacy:store' {
   export function uploadFiles(files: FileList | File[], onProgress?: (msg: string | null) => void): Promise<unknown[]>;
   export function thumbUrl(name: string): string;
   export function fmtDur(sec: number): string;
+  export function mediaUrl(name: string, proxy?: boolean): string;
   export function desktopIcon(name: string, size?: number): string;
   export function desktopOpenExternal(url: string): Promise<void>;
   export function desktopOpenPath(opts: { projectId?: string | null; mediaName?: string; targetPath?: string; reveal?: boolean }): Promise<unknown>;
@@ -179,6 +180,11 @@ declare module 'legacy:actions' {
   export function detachAudio(): unknown;
   export function placeMedia(media: MediaItem | null, mode?: 'insert' | 'overwrite'): Promise<unknown>;
   export function holdMedia(media: MediaItem | null): void;
+  export function sourceRange(name: string): { in: number; out: number } | null;
+  export function setSourceRange(name: string, range: { in?: number; out?: number | null } | null): void;
+  export function sourceMedia(): MediaItem | null;
+  export function openSource(media: MediaItem): void;
+  export function closeSource(): void;
   export function breakCompound(clip?: import('legacy:store').Clip): Promise<boolean>;
   export function compoundSelected(): Promise<boolean | unknown>;
 }
