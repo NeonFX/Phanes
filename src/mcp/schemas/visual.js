@@ -63,7 +63,7 @@ const VISUAL_TOOL_DEFINITIONS = [
         look: { type: 'string', description: 'ID de look cinematográfico editável (ex.: documentary-clean, film-warm, nocturne…)' },
         color: {
           type: 'object',
-          description: 'Parâmetros de cor: enabled, exposure, brightness, contrast, temperature, tint, saturation, vibrance, highlights, shadows, whites, blacks (-100..100), gamma (0.2..3), lift/gammaWheel/gain {r,g,b,y}'
+          description: 'Parâmetros de cor: enabled, exposure, brightness, contrast, temperature, tint, saturation, vibrance, highlights, shadows, whites, blacks (-100..100), gamma (0.2..3), lift/gammaWheel/gain {r,g,b,y}, curves {master|r|g|b: [[x,y],…] de 0 a 1; null volta à reta}, hsl {red|orange|yellow|green|aqua|blue|purple|magenta: {h,s,l} -100..100}'
         },
         lut: {
           type: ['object', 'string', 'null'],

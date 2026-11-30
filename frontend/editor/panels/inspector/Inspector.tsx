@@ -110,7 +110,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
   const transition = e('anim', 'transição de entrada dissolver deslizar cortina zoom flash', <TransitionSection {...common} />);
   const animation = e('anim', 'animação entrada saída palavra letra máquina de escrever', <AnimationSection {...common} />);
   const keyframes = e('anim', 'keyframes quadros-chave animar', <KeyframesSection {...common} />);
-  const color = e('color', 'cor exposição contraste saturação temperatura lift gamma gain LUT igualar scopes', <ColorPanel {...common} />);
+  const color = e('color', 'cor exposição contraste saturação temperatura lift gamma gain LUT igualar scopes curvas RGB HSL matiz luminância', <ColorPanel {...common} />);
   const optical = e('fx', 'efeitos desfoque blur brilho glow granulação vinheta aberração mesclagem', <OpticalFxSection {...common} />);
   const mask = e('fx', 'máscara forma recorte suavização polígono', <MaskSection {...common} />);
   const origin = e('main', 'origem arquivo mídia trocar substituir', <OriginSection clip={clip} kind={kind} />);

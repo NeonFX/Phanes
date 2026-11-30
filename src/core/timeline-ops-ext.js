@@ -992,7 +992,7 @@ function executeExtendedOperation(engine, timeline, op) {
       }
       const patch = {};
       if (op.color && typeof op.color === 'object') Object.assign(patch, op.color);
-      for (const k of ['enabled', 'lookId', 'gamma', 'lift', 'gammaWheel', 'gain', ...colorPipeline.COLOR_SLIDERS_100]) {
+      for (const k of ['enabled', 'lookId', 'gamma', 'lift', 'gammaWheel', 'gain', 'curves', 'hsl', ...colorPipeline.COLOR_SLIDERS_100]) {
         if (op[k] !== undefined) patch[k] = op[k];
       }
       const rawLut = op.lut !== undefined ? op.lut : patch.lut;

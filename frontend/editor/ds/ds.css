@@ -701,3 +701,17 @@ html[data-ph-theme="nyx"] .cs-topbar__mark { box-shadow: var(--cs-shadow-accent)
 .cs-skim__time { position: absolute; left: 4px; top: 4px; padding: 0 4px; border-radius: 3px; font: 500 10px var(--cs-font); color: #fff; background: rgba(0, 0, 0, .6); font-variant-numeric: tabular-nums; pointer-events: none; }
 .cs-skim__range { position: absolute; bottom: 0; height: 3px; background: var(--cs-accent); pointer-events: none; }
 .cs-asset .cs-thumb > .cs-asset__corner, .cs-asset .cs-thumb > .cs-asset__star, .cs-asset .cs-thumb > .cs-asset__progress { z-index: 2; }
+
+/* Curvas de cor e HSL por cor (painel Cor) */
+.cs-curve { display: block; width: 100%; aspect-ratio: 1; margin: 6px 0 2px; border-radius: 6px; border: 1px solid var(--cs-border); background: linear-gradient(to top right, rgba(0, 0, 0, .35), rgba(255, 255, 255, .05)); cursor: crosshair; touch-action: none; overflow: visible; }
+.cs-curve.is-off { opacity: .45; pointer-events: none; }
+.cs-curve__grid { stroke: var(--cs-border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.cs-curve__ref { stroke: var(--cs-border-strong, var(--cs-border)); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.cs-curve__pt { fill: var(--cs-surface-1, #17181c); stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
+.cs-curve__pt:hover { fill: currentColor; }
+.cs-hsl-bands { display: flex; gap: 6px; padding: 6px 0 4px; }
+.cs-hsl-band { all: unset; box-sizing: border-box; flex: 1; height: 18px; border-radius: 9px; cursor: pointer; opacity: .55; position: relative; transition: opacity var(--cs-dur-fast) var(--cs-ease); }
+.cs-hsl-band:hover, .cs-hsl-band.is-on { opacity: 1; }
+.cs-hsl-band.is-on { box-shadow: 0 0 0 2px var(--cs-surface-1, #17181c), 0 0 0 3px var(--cs-text, #fff); }
+.cs-hsl-band.is-set::after { content: ""; position: absolute; left: 50%; top: -5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--cs-text, #fff); }
+.cs-hsl-band:focus-visible { box-shadow: var(--cs-focus-ring); opacity: 1; }

@@ -6,7 +6,8 @@
  *
  * Processing order:
  *   Exposure -> Brightness -> White Balance (Temp / Tint) -> Tonal Ranges (Blacks / Shadows /
- *   Highlights / Whites) -> Contrast -> Lift / Gamma / Gain -> Saturation / Vibrance -> 3D/1D LUT.
+ *   Highlights / Whites) -> Contrast -> Lift / Gamma / Gain -> Saturation / Vibrance -> HSL por cor ->
+ *   Curvas (R, G, B, depois mestre) -> 3D/1D LUT.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -352,6 +353,129 @@
     };
   }
 
+  /* ---------- Curvas (mestre, R, G, B) e HSL por cor ---------- */
+
+  const CURVE_CHANNELS = ['master', 'r', 'g', 'b'];
+  const HSL_BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
+  const HSL_CENTERS = [0, 30, 60, 120, 180, 240, 280, 320, 360];
+  const MAX_CURVE_POINTS = 16;
+
+  /** Pontos [x, y] de 0 a 1, em ordem de x. Devolve null quando a curva é a reta (não muda nada) ou é inválida. */
+  function normCurve(pts) {
+    if (!Array.isArray(pts)) return null;
+    const list = pts
+      .map(p => (Array.isArray(p) ? [fin(p[0], NaN), fin(p[1], NaN)] : p && typeof p === 'object' ? [fin(p.x, NaN), fin(p.y, NaN)] : [NaN, NaN]))
+      .filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))
+      .map(p => [round3(clamp(p[0], 0, 1)), round3(clamp(p[1], 0, 1))])
+      .sort((a, b) => a[0] - b[0]);
+    const out = [];
+    for (const p of list) {
+      if (out.length && p[0] - out[out.length - 1][0] < 0.004) continue;
+      out.push(p);
+      if (out.length >= MAX_CURVE_POINTS) break;
+    }
+    if (out.length < 2) return null;
+    if (out[0][0] === 0 && out[out.length - 1][0] === 1 && out.every(p => Math.abs(p[1] - p[0]) < 1.5e-3)) return null;
+    return out;
+  }
+
+  function normCurves(src, base) {
+    if (src === null) return undefined;
+    const out = {};
+    for (const ch of CURVE_CHANNELS) {
+      const c = src && typeof src === 'object' && src[ch] !== undefined ? normCurve(src[ch]) : normCurve(base && base[ch]);
+      if (c) out[ch] = c;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  function normHsl(src, base) {
+    if (src === null) return undefined;
+    const out = {};
+    for (const band of HSL_BANDS) {
+      const a = src && typeof src === 'object' && src[band] !== undefined ? src[band] : undefined;
+      const b = (base && base[band]) || {};
+      if (a === null) continue;
+      const v = {};
+      for (const k of ['h', 's', 'l']) v[k] = round1(clamp(fin(a && a[k] !== undefined ? a[k] : b[k], 0), -100, 100));
+      if (v.h || v.s || v.l) out[band] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  // Tabela de 1024 posições da curva: cúbica monótona (Fritsch–Carlson), que passa pelos pontos sem ondular.
+  const curveCache = new Map();
+  function curveTable(pts) {
+    const key = JSON.stringify(pts);
+    let t = curveCache.get(key);
+    if (t) return t;
+    const n = pts.length;
+    const xs = pts.map(p => +p[0]), ys = pts.map(p => +p[1]);
+    const d = [], m = new Array(n);
+    for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / Math.max(1e-6, xs[i + 1] - xs[i]));
+    m[0] = d[0]; m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (Math.abs(d[i]) < 1e-9) { m[i] = 0; m[i + 1] = 0; continue; }
+      const a = m[i] / d[i], b = m[i + 1] / d[i], s = a * a + b * b;
+      if (s > 9) { const k = 3 / Math.sqrt(s); m[i] = k * a * d[i]; m[i + 1] = k * b * d[i]; }
+    }
+    t = new Float32Array(1024);
+    let seg = 0;
+    for (let i = 0; i < 1024; i++) {
+      const x = i / 1023;
+      if (x <= xs[0]) { t[i] = ys[0]; continue; }
+      if (x >= xs[n - 1]) { t[i] = ys[n - 1]; continue; }
+      while (seg < n - 2 && x > xs[seg + 1]) seg++;
+      const h = xs[seg + 1] - xs[seg], u = (x - xs[seg]) / h, u2 = u * u, u3 = u2 * u;
+      t[i] = clamp((2 * u3 - 3 * u2 + 1) * ys[seg] + (u3 - 2 * u2 + u) * h * m[seg] + (-2 * u3 + 3 * u2) * ys[seg + 1] + (u3 - u2) * h * m[seg + 1], 0, 1);
+    }
+    if (curveCache.size >= 96) curveCache.delete(curveCache.keys().next().value);
+    curveCache.set(key, t);
+    return t;
+  }
+  function curveAt(pts, v) {
+    if (!Array.isArray(pts) || pts.length < 2) return v;
+    const t = curveTable(pts), f = clamp(v, 0, 1) * 1023, i = f | 0;
+    return i >= 1023 ? t[1023] : t[i] + (t[i + 1] - t[i]) * (f - i);
+  }
+  /** Valor da curva de um canal em x (0..1): para desenhar a curva no editor com a mesma conta do quadro. */
+  function sampleCurve(pts, x) { const c = normCurve(pts); return c ? curveAt(c, x) : clamp(x, 0, 1); }
+
+  const hue2rgb = (p, q, t) => {
+    if (t < 0) t += 1; else if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  /** HSL por cor: cada faixa de matiz (vermelho, laranja…) muda matiz, saturação e luminância só dos pixels dela. */
+  function applyHslBands(r, g, b, hsl, out) {
+    out[0] = r; out[1] = g; out[2] = b;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    if (d < 1e-4) return out;
+    let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60; if (h < 0) h += 360;
+    let i = 0;
+    while (i < 7 && h >= HSL_CENTERS[i + 1]) i++;
+    const t = (h - HSL_CENTERS[i]) / (HSL_CENTERS[i + 1] - HSL_CENTERS[i]);
+    const A = hsl[HSL_BANDS[i]], B = hsl[HSL_BANDS[(i + 1) % 8]];
+    if (!A && !B) return out;
+    const mix = k => (A ? fin(A[k]) * (1 - t) : 0) + (B ? fin(B[k]) * t : 0);
+    const dh = mix('h'), ds = mix('s'), dl = mix('l');
+    if (!dh && !ds && !dl) return out;
+    // cinzas e quase-cinzas ficam de fora: sem isso a pele sombreada e o branco ganhariam cor
+    const w = smoothstep(0.02, 0.16, d);
+    const l = (mx + mn) / 2;
+    const s = d / Math.max(1e-5, 1 - Math.abs(2 * l - 1));
+    const h2 = (((h + (dh / 100) * 30 * w) % 360) + 360) % 360 / 360;
+    const s2 = clamp(s * (1 + (ds / 100) * w), 0, 1);
+    const l2 = clamp(l + (dl / 100) * 0.25 * w, 0, 1);
+    const q = l2 < 0.5 ? l2 * (1 + s2) : l2 + s2 - l2 * s2, p = 2 * l2 - q;
+    out[0] = clamp(hue2rgb(p, q, h2 + 1 / 3), 0, 1); out[1] = clamp(hue2rgb(p, q, h2), 0, 1); out[2] = clamp(hue2rgb(p, q, h2 - 1 / 3), 0, 1);
+    return out;
+  }
+
   function defaultColor() {
     return {
       enabled: true,
@@ -404,6 +528,11 @@
     const switchesLut = (lutPatch?.id && lutPatch.id !== base.lut?.id) || (lutPatch?.name && !lutPatch.id && Boolean(base.lut?.id));
     const previousLut = switchesLut ? null : base.lut;
     out.lut = src.lut === null ? null : normLutRef(src.lut !== undefined ? { ...previousLut, ...lutPatch } : base.lut);
+    // curvas e HSL só existem no objeto quando mudam alguma coisa (cor sem elas continua igual à de antes)
+    const curves = normCurves(src.curves, base.curves);
+    if (curves) out.curves = curves;
+    const hsl = normHsl(src.hsl, base.hsl);
+    if (hsl) out.hsl = hsl;
     return out;
   }
 
@@ -419,6 +548,8 @@
     }
     if (Math.abs(fin(color.gamma, 1) - 1) > 1e-3) return false;
     if (!isWheelZero(color.lift) || !isWheelZero(color.gammaWheel) || !isWheelZero(color.gain)) return false;
+    if (color.curves && CURVE_CHANNELS.some(ch => normCurve(color.curves[ch]))) return false;
+    if (color.hsl && HSL_BANDS.some(band => { const v = color.hsl[band]; return v && (fin(v.h) || fin(v.s) || fin(v.l)); })) return false;
     if (color.lut && color.lut.id && color.lut.enabled !== false && fin(color.lut.intensity, 100) > 1e-3) return false;
     return true;
   }
@@ -554,6 +685,19 @@
       r = clamp(y + (r - y) * mult, 0, 1);
       g = clamp(y + (g - y) * mult, 0, 1);
       b = clamp(y + (b - y) * mult, 0, 1);
+    }
+
+    // 7b. HSL por cor, depois curvas por canal e a curva mestre
+    if (c.hsl) {
+      applyHslBands(r, g, b, c.hsl, out);
+      r = out[0]; g = out[1]; b = out[2];
+    }
+    if (c.curves) {
+      const cv = c.curves;
+      if (cv.r) r = curveAt(cv.r, r);
+      if (cv.g) g = curveAt(cv.g, g);
+      if (cv.b) b = curveAt(cv.b, b);
+      if (cv.master) { r = curveAt(cv.master, r); g = curveAt(cv.master, g); b = curveAt(cv.master, b); }
     }
 
     // 8. 3D / 1D LUT application (with optional Rec.709 / video range handling)
@@ -991,6 +1135,7 @@
     MIN_LUT_1D_SIZE,
     MAX_LUT_1D_SIZE,
     COLOR_SLIDERS_100,
+    CURVE_CHANNELS, HSL_BANDS, HSL_CENTERS, normCurve, sampleCurve,
     BUILT_IN_LOOKS,
     parseCube,
     serializeCube,
