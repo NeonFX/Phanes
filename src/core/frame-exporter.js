@@ -1,9 +1,9 @@
 'use strict';
 const timebase = require('./timebase');
-const BT709_VIDEO_ARGS = [
-  '-vf', 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p',
-  '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'
-];
+// RGBA do quadro composto → 4:2:0 BT.709 de vídeo; o caminho direto (planDirect) aplica o mesmo filtro e as mesmas marcas
+const BT709_VF = 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p';
+const BT709_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
+const BT709_VIDEO_ARGS = ['-vf', BT709_VF, ...BT709_TAGS];
 // fundo transparente (ProRes 4444): mesma conversão de cor, mantendo o canal alfa
 const BT709_ALPHA_ARGS = [
   '-vf', 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuva444p10le',
@@ -52,6 +52,13 @@ let DECODE_THREADS = Math.max(0, Math.min(16, Number(process.env.CREATIVE_STUDIO
 const READ_AHEAD = Math.max(2, Math.min(16, Number(process.env.CREATIVE_STUDIO_EXPORT_READAHEAD) || 3));
 
 /** Lê quadros RGBA crus de um processo FFmpeg com contrapressão. */
+/** Filtro do decodificador: quadros no ritmo da exportação, já no tamanho de tela (usado também pelo caminho direto). */
+function decodeFilter({ fps, width, height, crop = null, lut = null }) {
+  return (crop
+    ? `fps=${fps},crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}:exact=1,scale=${width}:${height}:flags=bicubic:param0=0.3333:param1=0.3333`
+    : `fps=${fps},scale=${width}:${height}:flags=lanczos`) + (lut ? `,format=rgba,${lut.filter}` : '') + ',setsar=1';
+}
+
 class RawVideoDecoder {
   constructor({ file, startSource, fps, width, height, crop = null, lut = null }) {
     this.file = file;
@@ -83,9 +90,7 @@ class RawVideoDecoder {
       // de repetido. Converter para RGB planar antes dava ~50 dB, mas 2,5× a CPU do decodificador (fora do SIMD).
       // LUT de cor (color.lut): lut3d trilinear depois do scale, a mesma interpolação da textura 3D do preview; o .cube
       // assado é lido pelo nome com cwd na pasta dele (nenhum caminho do usuário entra no filtro)
-      '-vf', (crop
-        ? `fps=${fps},crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}:exact=1,scale=${width}:${height}:flags=bicubic:param0=0.3333:param1=0.3333`
-        : `fps=${fps},scale=${width}:${height}:flags=lanczos`) + (lut ? `,format=rgba,${lut.filter}` : '') + ',setsar=1',
+      '-vf', decodeFilter({ fps, width, height, crop, lut }),
       '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
     ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...(lut?.cwd ? { cwd: lut.cwd } : {}) });
     this.proc.stdout.on('data', chunk => {
@@ -964,6 +969,147 @@ function progressReporter(opts, totalFrames, started, encoder) {
   };
 }
 
+/* ---------- Caminho direto ----------
+ * Onde o quadro é um vídeo só, inteiro na tela e sem nenhum ajuste (o caso de quase toda gravação de fala entre um
+ * título e outro), compor no canvas não muda um pixel: o FFmpeg decodifica, converte e codifica sozinho, sem passar
+ * os quadros pelo Node. A cadeia é a mesma do caminho normal (mesmo filtro de decodificação para RGBA, mesma
+ * conversão para BT.709), então o trecho direto e o composto ao lado dele saem iguais. Na dúvida o trecho é
+ * composto: qualquer propriedade do clipe que este código não conhece desliga o caminho direto para ele.
+ * CREATIVE_STUDIO_EXPORT_DIRECT=0 (ou opts.direct === false) desliga tudo.
+ */
+const DIRECT_MIN_FRAMES_SECONDS = 1.5; // um trecho direto mais curto não paga a partida do FFmpeg
+const DIRECT_MAX_INPUTS = 12;          // clipes seguidos num mesmo processo (cortes rápidos)
+const DIRECT_PIECE_SECONDS = 20;       // tamanho dos pedaços de um trecho direto longo
+const DIRECT_CLIP_KEYS = new Set(['id', 'trackId', 'type', 'mediaName', 'mediaKind', 'mediaDuration', 'sourceFpsRate', 'mediaWidth', 'mediaHeight', 'label', 'start', 'duration', 'inPoint', 'outPoint', 'speed', 'transform', 'transitionIn', 'transitionOut', 'audio', 'keyframes', 'notes', 'groupId', 'video']);
+const DIRECT_TRACK_KEYS = new Set(['id', 'name', 'type', 'role', 'index', 'muted', 'hidden', 'locked', 'volume']);
+/** Valor que não muda nada: vazio, zero, falso, ou objeto/lista só com valores assim. */
+function neutral(v) {
+  if (v === null || v === undefined || v === false || v === 0 || v === '') return true;
+  if (Array.isArray(v)) return v.every(neutral);
+  if (typeof v === 'object') return Object.values(v).every(neutral);
+  return false;
+}
+function directClip(clip, track) {
+  if (!clip || !track || track.type !== 'video' || clip.type !== 'media' || clip.mediaKind !== 'video' || !clip.mediaName) return false;
+  for (const [k, v] of Object.entries(track)) if (!DIRECT_TRACK_KEYS.has(k) && !neutral(v)) return false;
+  for (const [k, v] of Object.entries(clip)) if (!DIRECT_CLIP_KEYS.has(k) && !neutral(v)) return false;
+  if (clip.speed !== undefined && Number(clip.speed) !== 1) return false;
+  for (const [k, v] of Object.entries(clip.transform || {})) {
+    if (k === 'scale' || k === 'opacity') { if (Number(v) !== 1) return false; }
+    else if (k === 'fit') { if (v && v !== 'contain' && v !== 'cover') return false; }
+    else if (!neutral(v)) return false;
+  }
+  // a transição de entrada só ocupa o começo do clipe (planDirect deixa esse pedaço composto); a de saída mexe no fim
+  const out = clip.transitionOut;
+  if (out && out.type && out.type !== 'none' && Number(out.duration) > 0) return false;
+  // clip.video: fades, borda, cantos e sombra zerados (a cor da borda sozinha não desenha nada)
+  for (const [k, v] of Object.entries(clip.video || {})) if (k !== 'borderColor' && !neutral(v)) return false;
+  // o envelope de volume é do som (tratado à parte); qualquer outro keyframe mexe na imagem
+  for (const [k, list] of Object.entries(clip.keyframes || {})) if (k !== 'volume' && !neutral(list)) return false;
+  return true;
+}
+
+/**
+ * Trechos de quadros [from, to) que podem ir direto, em ordem: { from, to, clipId, file, ss }.
+ * `media` é a tabela de mediaTable (dimensões de exibição, rotação, codec).
+ */
+function planDirect(projectId, timeline, job, media) {
+  const { opts, width, height, fps, t0, totalFrames } = job;
+  if (opts.alpha || opts.direct === false || process.env.CREATIVE_STUDIO_EXPORT_DIRECT === '0') return [];
+  const S = timeline.settings || {};
+  // a tela de exportação tem de ser o quadro do projeto inteiro (sem tarja)
+  if (!(S.width > 0 && S.height > 0) || Math.abs(width * S.height - height * S.width) > 2) return [];
+  const source = new FrameSource(projectId, timeline, { width, height, fps, media, region: true, stabilized: job.stabilized });
+  const frameT = i => t0 + i / fps;
+  const only = i => { // o clipe que é a tela inteira no quadro i (ou null)
+    const layers = compositor.collectLayers(timeline, frameT(i));
+    if (layers.length !== 1) return null;
+    const l = layers[0];
+    return !l.tail && !l.transition && l.track ? l : null;
+  };
+  const ok = new Map(); // clipe → { file } | false
+  const usable = (clip, track) => {
+    if (ok.has(clip.id)) return ok.get(clip.id);
+    let res = false;
+    try {
+      const info = media[clip.mediaName] || {};
+      const file = source.resolve(clip.mediaName);
+      const mw = Number(info.width), mh = Number(info.height);
+      if (directClip(clip, track) && file && mw > 0 && mh > 0 && !info.sar && !info.rotation && info.codedWidth > 0
+        && info.videoCodec && OPAQUE_CODECS.test(info.videoCodec) && !ALPHA_FILE_RE.test(path.basename(file))
+        && Math.abs(mw * height - mh * width) <= 2) {
+        const spec = source.decodeSpec(clip);
+        if (spec.width === width && spec.height === height && !spec.region && !spec.crop && !spec.lut && !spec.stab) res = { file };
+      }
+    } catch { res = false; }
+    ok.set(clip.id, res);
+    return res;
+  };
+  // onde a lista de clipes na tela pode mudar: início e fim de cada clipe visual
+  const cuts = new Set([0, totalFrames]);
+  for (const c of timeline.clips || []) {
+    if (c.type === 'audio' || c.disabled || !source.visualTracks.has(c.trackId)) continue;
+    const ti = c.transitionIn;
+    for (const t of [c.start, c.start + c.duration, ...(ti && ti.type && ti.type !== 'none' && Number(ti.duration) > 0 ? [c.start + Number(ti.duration)] : [])]) {
+      const i = Math.ceil((t - t0) * fps - 1e-6);
+      for (const j of [i - 1, i, i + 1]) if (j > 0 && j < totalFrames) cuts.add(j);
+    }
+  }
+  const marks = [...cuts].sort((a, b) => a - b);
+  const out = [];
+  for (let k = 0; k + 1 < marks.length; k++) {
+    const from = marks[k], to = marks[k + 1];
+    const first = only(from), last = only(to - 1), mid = only(Math.floor((from + to - 1) / 2));
+    if (!first || !last || !mid || first.clip.id !== last.clip.id || first.clip.id !== mid.clip.id) continue;
+    const use = usable(first.clip, first.track);
+    if (!use) continue;
+    const prev = out[out.length - 1];
+    if (prev && prev.to === from && prev.clipId === first.clip.id) { prev.to = to; continue; }
+    out.push({ from, to, clipId: first.clip.id, file: use.file, ss: Math.max(0, compositor.sourceTime(first.clip, first.localT)) });
+  }
+  return out;
+}
+
+/** Junta trechos diretos seguidos em tarefas (um FFmpeg cada) e descarta as curtas demais. */
+function directRuns(ranges, fps) {
+  const runs = [];
+  for (const r of ranges) {
+    const last = runs[runs.length - 1];
+    if (last && last.to === r.from && last.parts.length < DIRECT_MAX_INPUTS) { last.parts.push(r); last.to = r.to; }
+    else runs.push({ from: r.from, to: r.to, parts: [r] });
+  }
+  // vizinhas no tempo (separadas só pelo limite de entradas) contam juntas para o mínimo
+  const keep = [];
+  for (let i = 0; i < runs.length; i++) {
+    let a = i, b = i;
+    while (a > 0 && runs[a - 1].to === runs[a].from) a--;
+    while (b + 1 < runs.length && runs[b].to === runs[b + 1].from) b++;
+    if (runs[b].to - runs[a].from >= DIRECT_MIN_FRAMES_SECONDS * fps) keep.push(runs[i]);
+  }
+  // um clipe longo vira pedaços de ~20 s, cada um num FFmpeg: rodam ao mesmo tempo
+  const piece = Math.round(DIRECT_PIECE_SECONDS * fps);
+  return keep.flatMap(run => {
+    const len = run.to - run.from;
+    if (run.parts.length > 1 || len < piece * 1.5) return [run];
+    const p = run.parts[0], n = Math.ceil(len / piece);
+    return Array.from({ length: n }, (_, k) => {
+      const from = run.from + Math.round((k * len) / n), to = run.from + Math.round(((k + 1) * len) / n);
+      return { from, to, parts: [{ ...p, from, to, ss: p.ss + (from - p.from) / fps }] };
+    });
+  });
+}
+
+/** Argumentos do FFmpeg de uma tarefa direta: cada parte é uma entrada buscada no ponto certo, emendadas e codificadas. */
+function directArgs(run, { width, height, fps, fpsArg, videoArgs, outPath }) {
+  const args = ['-hide_banner', '-loglevel', 'error', '-y'];
+  for (const p of run.parts) args.push(...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), '-ss', p.ss.toFixed(9), '-i', p.file);
+  // tpad segura o último quadro se a mídia acabar antes (o decodificador do caminho normal faz o mesmo)
+  const chains = run.parts.map((p, i) => `[${i}:v]${decodeFilter({ fps, width, height })},format=rgba,tpad=stop_mode=clone:stop=-1,trim=end_frame=${p.to - p.from},setpts=PTS-STARTPTS[v${i}]`);
+  const joined = run.parts.length > 1 ? `${run.parts.map((_, i) => `[v${i}]`).join('')}concat=n=${run.parts.length}:v=1:a=0,` : '[v0]';
+  args.push('-filter_complex', `${chains.join(';')};${joined}${BT709_VF}[v]`, '-map', '[v]', '-an', '-sn', ...BT709_TAGS, ...videoArgs, '-r', fpsArg, '-frames:v', String(run.to - run.from), '-f', 'mp4', outPath);
+  return args;
+}
+
 /**
  * Quantos trechos em paralelo. A composição de cada quadro (Skia na CPU) e a leitura dos pixels rodam numa linha
  * só; trechos em processos separados usam os outros núcleos (cada um com seus decodificadores e seu codificador).
@@ -1016,11 +1162,15 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   const job = { opts, caps, width, height, fpsRate, fps, fpsArg, t0, t1, total, totalFrames, video, includeAudio: opts.includeAudio !== false, stabilized: stab.map };
   // com alfa sai em sequência (os trechos em paralelo são MP4 H.264, sem canal alfa)
   const workers = opts.alpha ? 1 : exportWorkers({ ...opts, width, height }, totalFrames);
-  if (workers > 1) {
-    try { return await exportParallel(projectId, timeline, outPath, { ...job, workers }); }
+  // trechos que são um vídeo só, sem ajustes: direto no FFmpeg (ver planDirect)
+  let direct = [];
+  try { direct = directRuns(planDirect(projectId, timeline, job, mediaTable(projectId, timeline)), fps); }
+  catch (err) { opts.log?.(`Caminho direto indisponível (${String(err?.message || err).slice(0, 200)}); compondo tudo.`); }
+  if (workers > 1 || direct.length) {
+    try { return await exportParallel(projectId, timeline, outPath, { ...job, workers, direct }); }
     catch (err) {
       if (opts.signal?.aborted || /cancelad/i.test(String(err?.message))) throw err;
-      opts.log?.(`Exportação em ${workers} trechos falhou (${String(err?.message || err).slice(0, 300)}); refazendo em sequência.`);
+      opts.log?.(`Exportação em trechos falhou (${String(err?.message || err).slice(0, 300)}); refazendo em sequência.`);
     }
   }
   return exportSequential(projectId, timeline, outPath, job);
@@ -1129,25 +1279,67 @@ async function exportParallel(projectId, timeline, outPath, job) {
         .then(() => { timings.audio = (Date.now() - started) / 1000; });
       audioDone.catch(() => {});
     }
-    const segs = [];
-    for (let k = 0; k < workers; k++) {
-      const from = Math.round((k * totalFrames) / workers), to = Math.round(((k + 1) * totalFrames) / workers);
-      if (to > from) segs.push({ k, from, to, file: path.join(dir, `seg-${k}.mp4`), rendered: 0 });
+    // tarefas em ordem de quadro: as diretas (um FFmpeg cada) e, no que sobra, os trechos compostos (um processo cada)
+    let runs = (job.direct || []).slice();
+    const gapsOf = list => { const g = []; let at = 0; for (const r of list) { if (r.from > at) g.push([at, r.from]); at = r.to; } if (at < totalFrames) g.push([at, totalFrames]); return g; };
+    // cada trecho composto paga ~2 s de partida: se os diretos picotam demais o resto, os mais curtos voltam a ser compostos
+    while (runs.length && gapsOf(runs).length > Math.max(6, workers * 3)) { const short = runs.reduce((a, b) => (b.to - b.from < a.to - a.from ? b : a)); runs = runs.filter(r => r !== short); }
+    const gaps = gapsOf(runs);
+    const composedFrames = gaps.reduce((s, [a, b]) => s + (b - a), 0);
+    const chunk = Math.max(30, Math.ceil(composedFrames / workers));
+    const segs = runs.map(r => ({ from: r.from, to: r.to, run: r }));
+    for (const [a, b] of gaps) {
+      const n = Math.max(1, Math.round((b - a) / chunk));
+      for (let i = 0; i < n; i++) { const from = a + Math.round((i * (b - a)) / n), to = a + Math.round(((i + 1) * (b - a)) / n); if (to > from) segs.push({ from, to }); }
     }
-    opts.log?.(`Codificador: ${video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros em ${segs.length} trechos paralelos · áudio=${audioLabel}`);
-    opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: segs.length });
+    segs.sort((x, y) => x.from - y.from);
+    segs.forEach((s, k) => { s.k = k; s.file = path.join(dir, `seg-${k}.mp4`); s.rendered = 0; });
+    const directFrames = runs.reduce((s, r) => s + (r.to - r.from), 0);
+    const composed = segs.filter(s => !s.run).length;
+    opts.log?.(`Codificador: ${video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros em ${segs.length} trechos${runs.length ? ` (${directFrames} quadros direto no FFmpeg em ${runs.length}, ${composed} compostos)` : ' paralelos'} · áudio=${audioLabel}`);
+    opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: Math.min(workers, segs.length) });
     const report = progressReporter(opts, totalFrames, started, video.encoder);
-    const req = { projectId, timelineFile, width, height, fpsRate, t0, videoArgs: video.args, ffmpegPath: caps.ffmpeg.path, prefetch: opts.prefetch, media: mediaTable(projectId, timeline), stabilized: job.stabilized || {} };
-    const results = await Promise.all(segs.map(seg => runSegmentWorker(req, seg, kids, () => {
+    const tick = () => {
       if (timings.firstFrame === null) timings.firstFrame = (Date.now() - started) / 1000;
       report(segs.reduce((s, x) => s + x.rendered, 0));
-    })));
+    };
+    const req = { projectId, timelineFile, width, height, fpsRate, t0, videoArgs: video.args, ffmpegPath: caps.ffmpeg.path, prefetch: opts.prefetch, media: mediaTable(projectId, timeline), stabilized: job.stabilized || {} };
+    const runOne = async seg => {
+      if (!seg.run) return runSegmentWorker(req, seg, kids, tick);
+      try {
+        // gancho do verificador (verify-export-direct): um trecho direto que falha tem de sair composto
+        if (process.env.CREATIVE_STUDIO_EXPORT_TEST_FAIL_DIRECT) throw new Error('falha simulada do trecho direto');
+        await runFfmpeg(caps.ffmpeg.path, directArgs(seg.run, { width, height, fps, fpsArg: job.fpsArg, videoArgs: video.args, outPath: seg.file }), procs);
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        // arquivo que o FFmpeg não leu assim, ou sessões do codificador da GPU esgotadas: este trecho é composto
+        opts.log?.(`Trecho direto ${seg.k + 1} falhou (${String(err?.message || err).slice(0, 200)}); compondo esse trecho.`);
+        seg.fellBack = true;
+        return runSegmentWorker(req, seg, kids, tick);
+      }
+      seg.rendered = seg.to - seg.from;
+      tick();
+      return { direct: true };
+    };
+    // fila com `workers` vagas, mais uma quando há trechos diretos (eles não usam a linha do Node); os compostos primeiro, que demoram mais
+    const queue = [...segs].sort((x, y) => Number(Boolean(x.run)) - Number(Boolean(y.run)) || (y.to - y.from) - (x.to - x.from));
+    const results = new Array(segs.length);
+    let failed = null;
+    const slot = async () => {
+      for (let seg = queue.shift(); seg && !failed; seg = queue.shift()) {
+        if (signal?.aborted) throw new Error('Exportação cancelada');
+        try { results[seg.k] = await runOne(seg); } catch (err) { failed = failed || err; throw err; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(segs.length, workers + (runs.length ? 1 : 0)) }, slot));
     timings.segments = (Date.now() - started) / 1000;
     if (signal?.aborted) throw new Error('Exportação cancelada');
     await audioDone;
     // junta os trechos (e o áudio) sem recodificar
     const list = path.join(dir, 'list.txt');
-    fs.writeFileSync(list, segs.map(s => `file '${path.basename(s.file)}'`).join('\n') + '\n');
+    // a duração de cada trecho vai escrita (quadros ÷ fps): a do arquivo pode vir uma fração de ms diferente, e a
+    // diferença somada a cada emenda atrasaria a imagem em relação ao som num vídeo longo
+    fs.writeFileSync(list, segs.map(s => `file '${path.basename(s.file)}'\nduration ${((s.to - s.from) / fps).toFixed(6)}`).join('\n') + '\n');
     opts.onStage?.('merge', 0);
     await runFfmpeg(caps.ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list,
       ...(audioFile ? ['-i', audioFile, '-map', '0:v', '-map', '1:a'] : ['-map', '0:v']), '-c', 'copy', '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath], procs);
@@ -1157,10 +1349,11 @@ async function exportParallel(projectId, timeline, outPath, job) {
     // tempo por etapa somado nos trechos (cada trecho num núcleo)
     const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 }, decoders = { started: 0, prefetched: 0 };
     for (const r of results) {
-      for (const key of Object.keys(phases)) phases[key] += Number(r.phaseMs?.[key]) || 0;
-      decoders.started += r.decoders?.started || 0; decoders.prefetched += r.decoders?.prefetched || 0;
+      for (const key of Object.keys(phases)) phases[key] += Number(r?.phaseMs?.[key]) || 0;
+      decoders.started += r?.decoders?.started || 0; decoders.prefetched += r?.decoders?.prefetched || 0;
     }
-    return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: video.encoder, seconds: (Date.now() - started) / 1000, phaseMs: roundPhases(phases), decoders, workers: segs.length, timings };
+    return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: video.encoder, seconds: (Date.now() - started) / 1000, phaseMs: roundPhases(phases), decoders, workers: Math.min(workers, segs.length) || 1, timings,
+      direct: { frames: segs.reduce((s, x) => s + (x.run && !x.fellBack ? x.to - x.from : 0), 0), segments: segs.filter(x => x.run && !x.fellBack).length, composedSegments: composed + segs.filter(x => x.fellBack).length } };
   } catch (err) {
     killAll();
     await settle(); // os outros trechos ainda podem estar escrevendo na pasta
@@ -1262,4 +1455,4 @@ async function renderStill(projectId, timeline, time, opts = {}) {
   }
 }
 
-module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers, edgeMicrofades };
+module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers, edgeMicrofades, planDirect, directRuns, directClip };

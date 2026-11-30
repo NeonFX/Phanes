@@ -40,8 +40,11 @@ function reconcile(remoteN, reason) {
   if (reconciling) return;
   reconciling = (async () => {
     try {
-      if (hasPending() || state.busy) await waitIdle();
+      const waited = hasPending() || state.busy;
+      if (waited) await waitIdle();
       if (remoteN === knownRevision() || !state.projectId) return;
+      // aviso de uma edição nossa que chegou enquanto outra ainda ia: a revisão local já passou dela, nada a reler
+      if (waited && remoteN < knownRevision()) return;
       await reloadTimeline();
       syncStats.reloads++;
       if (reason === 'heartbeat') syncStats.recoveredByHeartbeat++;

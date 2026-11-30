@@ -51,7 +51,8 @@ const tempLeft = pid => { const d = storage.projectPaths(pid).temp; return fs.ex
     ], { client: 'teste' });
     const tl = te.getTimeline(pid);
     const exportsDir = storage.projectPaths(pid).exports; fs.mkdirSync(exportsDir, { recursive: true });
-    const base = { width: 640, height: 360, quality: 'high', encoder: 'libx264' };
+    // direct: false — aqui se confere a composição em trechos; o caminho direto tem o verify-export-direct
+    const base = { width: 640, height: 360, quality: 'high', encoder: 'libx264', direct: false };
     const seqFile = path.join(exportsDir, 'seq.mp4'), parFile = path.join(exportsDir, 'par.mp4');
     let seq, par;
 

@@ -251,7 +251,15 @@ export const mediaUrl = (name, proxy = true) => {
 };
 export const thumbUrl = name => apiUrl(`/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`);
 
-export const clipById = id => state.timeline?.clips.find(c => c.id === id) || null;
+// índice por id, refeito quando a lista de clipes troca (toda edição cria uma lista nova): a timeline e o
+// monitor procuram clipes por id centenas de vezes por redesenho
+let clipIndex = null, clipIndexOf = null;
+export const clipById = id => {
+  const clips = state.timeline?.clips;
+  if (!clips) return null;
+  if (clipIndexOf !== clips || clipIndex.size !== clips.length) { clipIndex = new Map(clips.map(c => [c.id, c])); clipIndexOf = clips; }
+  return clipIndex.get(id) || null;
+};
 export const trackById = id => state.timeline?.tracks.find(t => t.id === id) || null;
 export const mediaByName = name => state.medias.find(m => m.name === name) || null;
 export const selectedClips = () => [...state.selection].map(clipById).filter(Boolean);
@@ -307,6 +315,38 @@ function applyTimeline(tl, { keepSelection = true } = {}) {
   emit('timeline');
 }
 
+/* O servidor responde a cada edição só com os clipes que mudaram (`delta`); o resto da timeline o editor já tem.
+ * Os clipes intocados continuam sendo os mesmos objetos. Uma resposta de edição contínua que não foi aplicada
+ * (slider ainda andando) fica guardada em `carry` e entra junto na próxima.
+ */
+const carry = { removed: new Set(), clips: new Map() };
+const clearCarry = () => { carry.removed.clear(); carry.clips.clear(); };
+function holdDelta(res) {
+  const d = res.delta;
+  if (!d || Array.isArray(res.timeline?.clips)) return;
+  for (const id of d.removed) { carry.removed.add(id); carry.clips.delete(id); }
+  for (const c of d.clips) { carry.clips.set(c.id, c); carry.removed.delete(c.id); }
+}
+/** Timeline completa a partir da resposta; null quando o editor não está na revisão em que o delta se apoia. */
+function timelineFrom(res) {
+  const d = res.delta, cur = state.timeline;
+  if (!d || Array.isArray(res.timeline?.clips)) { clearCarry(); return res.timeline; }
+  if (!cur || cur.revision !== d.base) { clearCarry(); return null; }
+  holdDelta(res);
+  const clips = [];
+  for (const c of cur.clips) {
+    if (carry.removed.has(c.id)) continue;
+    const next = carry.clips.get(c.id);
+    if (next) carry.clips.delete(c.id);
+    clips.push(next || c);
+  }
+  for (const c of carry.clips.values()) clips.push(c);
+  clearCarry();
+  if (clips.length !== d.count) return null;
+  clips.sort((a, b) => a.start - b.start || String(a.id).localeCompare(String(b.id)));
+  return { ...res.timeline, clips };
+}
+
 function enqueue(fn) {
   pendingCount++;
   setSave('saving');
@@ -321,11 +361,17 @@ function enqueue(fn) {
 async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
   try {
     const res = await api(`/projects/${state.projectId}/timeline/operations`, {
-      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision }
+      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision, delta: true }
     });
-    if (!isContinuous || (pendingCount <= 1 && !debounced.size)) applyTimeline(res.timeline);
-    else { state.timeline.revision = res.timeline.revision; state.timeline.revisionNumber = res.timeline.revisionNumber; state.timeline.history = res.timeline.history; }
-    return res.timeline;
+    if (!isContinuous || (pendingCount <= 1 && !debounced.size)) {
+      const tl = timelineFrom(res);
+      if (!tl) { await reloadTimeline(true); return state.timeline; }
+      applyTimeline(tl);
+      return tl;
+    }
+    holdDelta(res);
+    state.timeline.revision = res.timeline.revision; state.timeline.revisionNumber = res.timeline.revisionNumber; state.timeline.history = res.timeline.history;
+    return state.timeline;
   } catch (err) {
     if (err.status === 409 || err.data?.code === 'REVISION_CONFLICT') {
       await loadProject(state.projectId, { resetView: false }).catch(() => reloadTimeline(true));
@@ -382,6 +428,7 @@ export const hasPending =() => pendingCount > 0 || debounced.size > 0;
 export async function reloadTimeline(force = false) {
   if (!state.projectId) return;
   const tl = await api(`/projects/${state.projectId}/timeline`);
+  clearCarry();
   if (force || tl.revision !== state.timeline?.revision) applyTimeline(tl);
 }
 
@@ -391,8 +438,9 @@ function history(dir) {
   flushDebounced();
   return enqueue(async () => {
     try {
-      const res = await api(`/projects/${state.projectId}/timeline/${dir}`, { method: 'POST' });
-      applyTimeline(res.timeline);
+      const res = await api(`/projects/${state.projectId}/timeline/${dir}?delta=1`, { method: 'POST' });
+      const tl = timelineFrom(res);
+      if (tl) applyTimeline(tl); else await reloadTimeline(true);
       toast(res.summary || (dir === 'undo' ? 'Desfeito' : 'Refeito'), false, { key: 'history' });
     } catch (err) {
       toast(err.message, true);
@@ -414,6 +462,7 @@ export async function loadProject(id, { resetView = true } = {}) {
   state.project = bundle.project;
   state.medias = (bundle.medias || []).map(normalizeMedia);
   state.compositions = bundle.compositions || [];
+  clearCarry();
   if (resetView) {
     state.selection = new Set();
     state.playhead = 0;

@@ -2037,7 +2037,8 @@ function createHttpServer(options = {}) {
             const result = sub2 === 'undo'
               ? timelineEngine.undo(projectId, { client: 'web-ui', transport: 'rest-api' })
               : timelineEngine.redo(projectId, { client: 'web-ui', transport: 'rest-api' });
-            return sendJson(res, 200, result);
+            // ?delta=1: só os clipes que mudaram (o editor emenda no que já tem)
+            return sendJson(res, 200, url.searchParams.get('delta') === '1' ? timelineEngine.deltaResponse(result) : result);
           }
           if ((sub2 === 'operations' || sub2 === 'ops') && req.method === 'POST') {
             const body = await readJsonBody(req);
@@ -2049,7 +2050,7 @@ function createHttpServer(options = {}) {
                 transport: 'rest-api',
                 tool: 'timeline_apply_operations'
               });
-              return sendJson(res, 200, result);
+              return sendJson(res, 200, body.delta === true ? timelineEngine.deltaResponse(result) : result);
             } catch (err) {
               if (err.code === 'REVISION_CONFLICT') {
                 return sendError(res, 409, err.message, {

@@ -83,7 +83,8 @@ function atomicRenameSync(tmpPath, targetPath) {
 }
 
 function atomicWriteFileSync(targetPath, data, { encoding = 'utf8', backup = false } = {}) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const tmpFile = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
   fs.writeFileSync(tmpFile, data, encoding);
   if (backup && fs.existsSync(targetPath)) {
@@ -641,6 +642,8 @@ class StorageManager {
   }
 
   saveDesktopSettings(patch) {
+    this._projectsDirMemo = null;
+    this._pathsEnsured = null;
     return saveDesktopSettings(patch);
   }
 
@@ -654,8 +657,14 @@ class StorageManager {
     if (explicitStorage && !isolatedAppData) {
       return PROJECTS_DIR;
     }
-    const configured = getDesktopSettings().projectsDir;
-    return configured || PROJECTS_DIR;
+    // lido várias vezes por edição da timeline: relê o arquivo só quando ele muda (mtime + tamanho),
+    // e confere isso no máximo a cada 250 ms
+    const now = Date.now();
+    if (this._projectsDirMemo && now - this._projectsDirMemo.at < 250 && now >= this._projectsDirMemo.at) return this._projectsDirMemo.dir;
+    let key = '';
+    try { const st = fs.statSync(getDesktopSettingsPath()); key = `${st.mtimeMs}:${st.size}`; } catch { /* sem arquivo: padrão */ }
+    this._projectsDirMemo = { key, at: now, dir: this._projectsDirMemo?.key === key ? this._projectsDirMemo.dir : (getDesktopSettings().projectsDir || PROJECTS_DIR) };
+    return this._projectsDirMemo.dir;
   }
 
   ensureDirectories() {
@@ -685,9 +694,13 @@ class StorageManager {
       luts: path.join(base, 'luts'),
       legacyOutputs: path.join(base, 'outputs')
     };
+    // roda várias vezes por edição da timeline: as pastas conferidas há menos de 250 ms não são conferidas de novo
+    const now = Date.now();
+    if (this._pathsEnsured?.base === base && now - this._pathsEnsured.at < 250 && now >= this._pathsEnsured.at) return paths;
     for (const d of [paths.base, paths.raw, paths.proxies, paths.analysis, paths.timeline, paths.revisions, paths.snapshots, paths.compositions, paths.temp, paths.exports]) {
-      fs.mkdirSync(d, { recursive: true });
+      if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
     }
+    this._pathsEnsured = { base, at: now };
     return paths;
   }
 
@@ -1412,8 +1425,22 @@ class StorageManager {
     };
     state.auditLog.unshift(item);
     state.auditLog = state.auditLog.slice(0, 250);
+    if (entry.defer === true) {
+      // edição da timeline: o registro entra na memória agora e vai ao disco logo depois da resposta
+      if (!this._auditTimer) {
+        this._auditTimer = setTimeout(() => { this._auditTimer = null; try { this.saveStateSync(); } catch { /* a próxima gravação leva */ } }, 120);
+        if (!this._auditExitHook) { this._auditExitHook = true; process.once('exit', () => { if (this._auditTimer) { try { this.saveStateSync(); } catch { /* saindo */ } } }); }
+      }
+      return item;
+    }
+    if (this._auditTimer) { clearTimeout(this._auditTimer); this._auditTimer = null; }
     this.saveStateSync();
     return item;
+  }
+
+  /** Como recordAudit, sem segurar a resposta da edição: grava o estado ~120 ms depois (ou na próxima gravação). */
+  recordAuditSoon(entry) {
+    return this.recordAudit({ ...entry, defer: true });
   }
 
   importLegacyBrowserData(browserPayload, options = { merge: true }) {
@@ -1819,6 +1846,7 @@ class StorageManager {
   }
 
   deleteProject(projectId, { deleteFiles = true, createBackup = true } = {}) {
+    this._pathsEnsured = null;
     const state = this.getState();
     const id = safeId(projectId);
     const idx = state.projects.findIndex(p => p.id === id);

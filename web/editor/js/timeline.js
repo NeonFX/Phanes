@@ -34,6 +34,7 @@ const TR_LETTER = { dissolve: 'D', fade: 'F', slideleft: 'S', slideright: 'S', s
 
 let scrollEl, contentEl, headsInner, rulerCanvas, rulerEl, lanesEl, playheadEl, snapEl, rangeEl, rangeVeil, barEls = {};
 const waveCache = new Map();
+const waveEls = new Map(); // canvas da forma de onda por clipe: sobrevive ao redesenho, só é repintado quando o clipe muda
 const stripCache = new Map();
 let activeKf = null; // { clipId, prop, index }
 // retenção real do vídeo publicado a partir deste projeto (YouTube Analytics), quando a conta permite
@@ -94,6 +95,9 @@ function applyStrips() {
     const strip = el.querySelector('.strip');
     if (!clip || !meta || !strip) continue;
     const speed = clip.speedRamp ? C.sourceSpan(clip) / clip.duration : (clip.speed || 1);
+    const done = `${clip.mediaName}|${state.zoom}|${clip.inPoint}|${speed}|${Boolean(clip.freeze)}|${meta.duration}|${meta.count}`;
+    if (strip._done === done) continue;
+    strip._done = done;
     strip.style.backgroundImage = `url(/api/media/filmstrip?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(clip.mediaName)})`;
     if (clip.freeze) {
       strip.style.backgroundSize = `${(meta.count * 100).toFixed(0)}% 100%`;
@@ -130,7 +134,7 @@ function drawWaves() {
     if (leftPx + durPx < viewLeft || leftPx > viewRight) continue;
     const w = Math.max(2, Math.min(4096, Math.round(durPx)));
     const hgt = cv.parentElement.clientHeight || 40;
-    const drawKey = `${w}x${hgt}:${clip.inPoint}:${clip.duration}:${clip.speed || 1}:${Boolean(clip.speedRamp)}:${wave.peaks.length}`;
+    const drawKey = `${clip.mediaName}:${w}x${hgt}:${clip.inPoint}:${clip.duration}:${clip.speed || 1}:${Boolean(clip.speedRamp)}:${Boolean(clip.freeze)}:${wave.peaks.length}`;
     if (cv.dataset.drawn === drawKey) continue;
     cv.dataset.drawn = drawKey;
     cv.width = w;
@@ -254,12 +258,16 @@ function clipElement(clip, track, glue = {}) {
     dataset: { id: clip.id },
     style: { left: `${px(clip.start)}px`, width: `${Math.max(2, px(clip.duration))}px` }
   });
+  // zoom afastado: um clipe de poucos pixels é só o bloco colorido (nada dentro dele caberia)
+  if (px(clip.duration) < 6) return el;
   if (clip.compound) el.append(compoundMap(clip));
   else if (kind === 'video') { el.append(h('div', { class: 'strip' })); getStrip(clip.mediaName); }
   if (kind === 'image') el.append(h('div', { class: 'strip', style: { backgroundImage: `url(${thumbUrl(clip.mediaName)})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } }));
   const media = clip.mediaName ? mediaByName(clip.mediaName) : null;
   if ((kind === 'audio' || kind === 'music' || (kind === 'video' && media?.audio && !clip.audio?.muted)) && (!clip.freeze || clip.audio?.playDuringFreeze)) {
-    el.append(h('canvas', { class: 'wave' }));
+    let cv = waveEls.get(clip.id);
+    if (!cv) { cv = h('canvas', { class: 'wave' }); waveEls.set(clip.id, cv); }
+    el.append(cv);
     getWave(clip.mediaName);
   }
   el.append(h('div', { class: 'lbl' }, clip.label || clip.mediaName || 'Clipe'));
@@ -310,10 +318,16 @@ function clipElement(clip, track, glue = {}) {
 /* ---------- Fades pelas alças nos cantos do clipe ----------
  * Vídeo com som no próprio clipe: a alça faz o fade da imagem e do som juntos; áudio separado: só o som;
  * texto, imagem e gráficos: só a imagem. Camada de ajuste não tem fade. */
+let linkedOf = null, linkedParents = null; // clipes com áudio separado (J/L-cut), por lista de clipes
+function hasDetachedAudio(id) {
+  const clips = state.timeline.clips;
+  if (linkedOf !== clips) { linkedParents = new Set(); for (const c of clips) if (c.linkedTo) linkedParents.add(c.linkedTo); linkedOf = clips; }
+  return linkedParents.has(id);
+}
 function fadeTargets(clip, kind, media) {
   if (kind === 'adjustment') return null;
   if (kind === 'audio' || kind === 'music') return ['audio'];
-  if (kind === 'video' && media?.audio && !clip.audio?.muted && !state.timeline.clips.some(c => c.linkedTo === clip.id)) return ['video', 'audio'];
+  if (kind === 'video' && media?.audio && !clip.audio?.muted && !hasDetachedAudio(clip.id)) return ['video', 'audio'];
   return ['video'];
 }
 const fadeRest = glued => (glued ? 15 : 6);
@@ -627,15 +641,89 @@ function resizeTrack(ev, track) {
   grip.addEventListener('pointercancel', up);
 }
 
-function render() {
+/* ---------- Janela de clipes ----------
+ * Só os clipes perto da área visível viram elementos (a área visível mais uma tela de folga de cada lado). Num
+ * projeto de 2.000 clipes isso é a diferença entre montar ~100 elementos e montar todos a cada edição. Ao rolar
+ * para fora da folga a janela é refeita; durante um arraste ela só cresce, para não trocar o elemento arrastado.
+ *
+ * Depois de uma edição (evento 'timeline') o elemento de um clipe que não mudou é reaproveitado: o servidor devolve
+ * só os clipes alterados e os outros continuam sendo os mesmos objetos. `domEpoch` sobe em todo redesenho pedido
+ * à mão (zoom, altura de faixa, fim de arraste...) e invalida tudo de uma vez.
+ */
+let laneRows = []; // { lane, key, track, clips (ordenados por início) } de cada faixa, na ordem da tela
+let win = { l: 0, r: 0, pad: 0 };
+let domEpoch = 0;
+function fillLanes({ keep = false } = {}) {
+  const view = scrollEl.clientWidth || 1200;
+  const pad = Math.max(600, view * 0.6);
+  const l = scrollEl.scrollLeft - pad, r = scrollEl.scrollLeft + view + pad;
+  win = { l, r, pad };
+  const have = keep ? new Set([...lanesEl.querySelectorAll('.clip')].map(e => e.dataset.id)) : null;
+  for (const { lane, track, clips } of laneRows) {
+    const old = new Map();
+    for (const el of [...lane.children]) {
+      if (el.classList.contains('trans')) el.remove();
+      else if (!keep && el.classList.contains('clip')) old.set(el.dataset.id, el);
+    }
+    const canTrans = track.type !== 'audio' && track.type !== 'caption' && !track.locked;
+    const frag = document.createDocumentFragment(), marks = [];
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      const x = px(clip.start);
+      if (x > r) break;
+      if (x + Math.max(2, px(clip.duration)) < l) continue;
+      const prev = clips[i - 1], next = clips[i + 1];
+      if (!have?.has(clip.id)) {
+        // colado no vizinho: a alça de fade fica mais para dentro e não cobre o "+" da transição no corte
+        const glue = { l: Boolean(prev && Math.abs(prev.start + prev.duration - clip.start) < NEAR), r: Boolean(next && Math.abs(clip.start + clip.duration - next.start) < NEAR) };
+        // tudo de que o elemento depende além do próprio clipe; composto mostra clipes de dentro: sempre refeito
+        const media = clip.mediaName ? mediaByName(clip.mediaName) : null;
+        const key = clip.compound ? null : `${domEpoch}|${state.zoom}|${glue.l ? 1 : 0}${glue.r ? 1 : 0}|${track.locked ? 1 : 0}|${track.role || ''}|${media?.audio ? 1 : 0}|${hasDetachedAudio(clip.id) ? 1 : 0}|${state.showEnv && hasEnvelope(clip, clipKind(clip), media) ? 1 : 0}`;
+        const was = old.get(clip.id);
+        if (was && key && was._clip === clip && was._key === key) {
+          old.delete(clip.id);
+          was.classList.toggle('sel', state.selection.has(clip.id));
+        } else {
+          const el = clipElement(clip, track, glue);
+          el._clip = clip; el._key = key;
+          frag.append(el);
+        }
+      }
+      if (!canTrans) continue;
+      const has = clip.transitionIn?.type && clip.transitionIn.type !== 'none';
+      if (!has && !clips.some(o => o !== clip && Math.abs(o.start + o.duration - clip.start) < 0.045)) continue;
+      marks.push(h('div', { class: `trans${has ? '' : ' empty'}`, dataset: { clip: clip.id }, title: has ? `Transição: ${clip.transitionIn.type} (${clip.transitionIn.duration}s)` : 'Adicionar transição', style: { left: `${x}px` } }, has ? (TR_LETTER[clip.transitionIn.type] || 'T') : '+'));
+    }
+    for (const el of old.values()) el.remove();
+    frag.append(...marks);
+    lane.append(frag);
+  }
+  if (!keep) for (const [id, cv] of waveEls) if (!cv.isConnected) waveEls.delete(id);
+}
+/** Refaz a janela quando a área visível chega perto da borda do que está montado. */
+function checkWindow(dragging = false) {
+  if (!laneRows.length) return;
+  const sl = scrollEl.scrollLeft, edge = win.pad / 3;
+  if (sl >= win.l + edge && sl + (scrollEl.clientWidth || 1200) <= win.r - edge) return;
+  fillLanes({ keep: dragging });
+  applyStrips();
+  scheduleDrawWaves();
+}
+
+function render({ reuse = false } = {}) {
   const tl = state.timeline;
   if (!tl || !scrollEl) return;
+  if (!reuse) domEpoch++;
   const tracks = sortedTracks();
   contentEl.style.width = `${totalWidth()}px`;
   headsInner.replaceChildren();
-  lanesEl.replaceChildren();
+  const oldLanes = new Map(laneRows.map(r => [r.key, r.lane]));
+  const rows = []; // filhos de lanesEl, na ordem
+  laneRows = [];
+  const byTrack = new Map();
+  for (const c of tl.clips) (byTrack.get(c.trackId) || byTrack.set(c.trackId, []).get(c.trackId)).push(c);
   retCanvas = null;
-  if (retention && showRetention) { const [head, lane] = retentionRow(); headsInner.append(head); lanesEl.append(lane); }
+  if (retention && showRetention) { const [head, lane] = retentionRow(); headsInner.append(head); rows.push(lane); }
 
   for (const track of tracks) {
     const hgt = laneHeight(track);
@@ -650,23 +738,10 @@ function render() {
       track.type === 'text' || track.type === 'caption' ? null : h('button', { class: `ib${track.muted ? ' on' : ''}`, title: track.muted ? 'Ativar som' : 'Silenciar faixa', onclick: () => upd({ muted: !track.muted }), html: icon(track.muted ? 'mute' : 'vol') }),
       h('div', { class: 'th-grip', title: 'Arraste para mudar a altura da faixa (duplo clique volta ao padrão)', onpointerdown: ev => resizeTrack(ev, track), ondblclick: () => { saveTrackHeight(track, null); render(); } })
     ));
-    const lane = h('div', { class: `lane${track.locked ? ' locked' : ''}`, style: { height: `${hgt}px` }, dataset: { track: track.id } });
-    const clips = tl.clips.filter(c => c.trackId === track.id).sort((a, b) => a.start - b.start);
-    clips.forEach((clip, i) => {
-      // colado no vizinho: a alça de fade fica mais para dentro e não cobre o "+" da transição no corte
-      const prev = clips[i - 1], next = clips[i + 1];
-      const glue = { l: Boolean(prev && Math.abs(prev.start + prev.duration - clip.start) < NEAR), r: Boolean(next && Math.abs(clip.start + clip.duration - next.start) < NEAR) };
-      lane.append(clipElement(clip, track, glue));
-    });
-    if (!isAudio && track.type !== 'caption' && !track.locked) {
-      for (const b of clips) {
-        const a = clips.find(o => o !== b && Math.abs(o.start + o.duration - b.start) < 0.045);
-        const has = b.transitionIn?.type && b.transitionIn.type !== 'none';
-        if (!a && !has) continue;
-        lane.append(h('div', { class: `trans${has ? '' : ' empty'}`, dataset: { clip: b.id }, title: has ? `Transição: ${b.transitionIn.type} (${b.transitionIn.duration}s)` : 'Adicionar transição', style: { left: `${px(b.start)}px` } }, has ? (TR_LETTER[b.transitionIn.type] || 'T') : '+'));
-      }
-    }
-    lanesEl.append(lane);
+    const laneKey = `${domEpoch}|${track.id}|${hgt}|${track.locked ? 1 : 0}`;
+    const lane = oldLanes.get(laneKey) || h('div', { class: `lane${track.locked ? ' locked' : ''}`, style: { height: `${hgt}px` }, dataset: { track: track.id } });
+    laneRows.push({ lane, key: laneKey, track, clips: (byTrack.get(track.id) || []).sort((a, b) => a.start - b.start) });
+    rows.push(lane);
 
     const kc = showKfFor(track);
     if (kc) {
@@ -678,10 +753,12 @@ function render() {
           const on2 = activeKf && activeKf.clipId === kc.id && activeKf.prop === prop && activeKf.index === i;
           row.append(h('div', { class: `kfd${on2 ? ' on' : ''}`, dataset: { index: i }, title: `${KF_LABELS[prop] || prop}: ${k.v} @ ${k.t.toFixed(2)}s (${k.e || 'linear'})`, style: { left: `${px(kc.start + k.t)}px` } }));
         });
-        lanesEl.append(row);
+        rows.push(row);
       }
     }
   }
+  // as faixas só são recolocadas quando a sequência muda (recolocar refaz o layout de tudo dentro delas)
+  if (rows.length !== lanesEl.children.length || rows.some((n, i) => lanesEl.children[i] !== n)) lanesEl.replaceChildren(...rows);
 
   // marcadores
   rulerEl.querySelectorAll('.marker, .prot-range').forEach(m => m.remove());
@@ -704,6 +781,7 @@ function render() {
     if (!empty) contentEl.append(h('div', { class: 'tl-empty' }, 'Arraste vídeos, imagens, áudios ou textos da biblioteca para cá'));
   } else empty?.remove();
 
+  fillLanes();
   drawRuler();
   drawRange();
   updatePlayhead();
@@ -765,8 +843,10 @@ function setZoom(z, anchorClientX = null) {
   const ax = anchorClientX === null ? px(state.playhead) - scrollEl.scrollLeft : anchorClientX - rect.left;
   const t = (scrollEl.scrollLeft + ax) / prev;
   state.zoom = next;
-  render();
+  // a rolagem vai para o lugar antes de desenhar: a janela de clipes é montada em torno dela
+  contentEl.style.width = `${totalWidth()}px`;
   scrollEl.scrollLeft = Math.max(0, t * next - ax);
+  render();
   drawRuler();
 }
 
@@ -1244,6 +1324,7 @@ function bindPointer() {
     if (!drag) return;
     const d = drag;
     drag = null;
+    if (d.moved) domEpoch++; // o arraste mexeu no estilo de elementos na mão: o próximo redesenho refaz todos
     state.busy = false;
     showSnap(null);
     lanesEl.querySelectorAll('.lane.droptarget').forEach(l => l.classList.remove('droptarget'));
@@ -1463,6 +1544,7 @@ function bindPointer() {
     drawRuler();
     if (scrollEl.scrollLeft !== lastScrollLeft) {
       lastScrollLeft = scrollEl.scrollLeft;
+      checkWindow(Boolean(drag));
       scheduleDrawWaves();
     }
   });
@@ -1719,23 +1801,27 @@ export function mountTimeline(root) {
 
   bindPointer();
   bindDrop();
-  new ResizeObserver(() => { if (state.timeline) { contentEl.style.width = `${totalWidth()}px`; drawRuler(); } }).observe(scrollEl);
+  new ResizeObserver(() => { if (state.timeline) { contentEl.style.width = `${totalWidth()}px`; drawRuler(); checkWindow(); } }).observe(scrollEl);
 
-  on('timeline', render);
+  on('timeline', () => render({ reuse: true }));
   on('range', drawRange);
   on('tl-tool', updateBar);
-  on('medias', render);
+  on('medias', () => render());
   on('selection', () => {
     const c = primaryClip();
     if (c && Object.values(c.keyframes || {}).some(l => l.length) && state.showKf === undefined) state.showKf = true;
     activeKf = null;
-    render();
+    // sem trilhas de keyframes nem envelope na tela, mudar a seleção só troca o contorno dos clipes
+    const kfRows = state.showKf && c && state.selection.size === 1;
+    if (kfRows || state.showEnv || lanesEl.querySelector('.kfl')) return render();
+    for (const el of lanesEl.querySelectorAll('.clip')) el.classList.toggle('sel', state.selection.has(el.dataset.id));
+    updateBar();
   });
   on('playhead', d => { updatePlayhead(Boolean(d?.playing)); if (px(state.playhead) > contentEl.clientWidth - 40) contentEl.style.width = `${totalWidth()}px`; });
   on('livechange', () => {});
   // ajusta o zoom ao abrir o projeto e quando a primeira mídia entra na timeline
   let hadMedia = false;
-  on('project', () => { waveCache.clear(); stripCache.clear(); state.zoom = 60; scrollEl.scrollLeft = 0; hadMedia = false; retention = null; retentionProject = null; });
+  on('project', () => { waveCache.clear(); waveEls.clear(); stripCache.clear(); state.zoom = 60; scrollEl.scrollLeft = 0; hadMedia = false; retention = null; retentionProject = null; });
   // a curva muda devagar (a rede fecha os dias com atraso): busca ao abrir o projeto e ao voltar ao app depois de um tempo
   on('timeline', () => { if (state.projectId && retentionProject !== state.projectId) loadRetention(); });
   window.addEventListener('focus', () => { if (state.projectId && Date.now() - retentionAt > 20 * 60 * 1000) loadRetention(); });
