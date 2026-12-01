@@ -691,6 +691,11 @@
       const source = subjectSourceLayer(timeline, layer);
       if (source && !active.has(source.clip.id)) { layers.push(source); active.add(source.clip.id); }
     }
+    for (const layer of layers.slice()) {
+      if (!layer.clip.objectMask) continue;
+      const m = objectMatteAt(layer.clip, layer.localT);
+      if (m && !active.has(m.clip.id)) { layers.push({ ...layer, clip: m.clip, matte: true }); active.add(m.clip.id); }
+    }
     return layers;
   }
 
@@ -1790,6 +1795,44 @@
   }
 
   /** Desenha a camada (já com quadro, layout e estado) em ctx. */
+  /* ---------- Máscara de objeto (clip.objectMask) ---------- */
+
+  const OBJECT_MASK_MODES = ['isolate', 'remove', 'object', 'background'];
+
+  /** A máscara vale enquanto o clipe mostra a mídia em que ela foi feita (trocar a origem ou estabilizar a desliga). */
+  function objectMaskOf(clip) {
+    const om = clip && clip.objectMask;
+    if (!om || om.enabled === false || !om.matte) return null;
+    if (om.mediaName && clip.mediaName && om.mediaName !== clip.mediaName) return null;
+    if (clip.video && clip.video.stabilize) return null;
+    if (clip.type === 'audio' || clip.compound || clip.subject) return null;
+    return om;
+  }
+
+  /**
+   * Pseudo-clipe estável "<clip>~om" que toca o matte no mesmo instante da mídia: o matte começa em srcStart da
+   * origem, então basta deslocar o inPoint; velocidade, rampa e quadro congelado seguem os do clipe.
+   */
+  function objectMatteClip(clip) {
+    const om = objectMaskOf(clip);
+    if (!om) return null;
+    const base = { id: `${clip.id}~om`, objectMatte: clip.id, type: 'media', mediaName: om.matte, trackId: clip.trackId, start: clip.start, duration: clip.duration, mediaWidth: om.width, mediaHeight: om.height };
+    if (om.still) return { ...base, mediaKind: 'image', inPoint: 0 };
+    const s = num(om.srcStart);
+    return { ...base, mediaKind: 'video', inPoint: num(clip.inPoint) - s, mediaDuration: Math.max(0.04, num(om.srcEnd) - s), speed: clip.speed, speedRamp: clip.speedRamp, freeze: clip.freeze };
+  }
+
+  /** Máscara ativa no instante lt do clipe: { mask, clip (o pseudo-clipe do matte) } ou null fora do trecho analisado. */
+  function objectMatteAt(clip, lt) {
+    const om = objectMaskOf(clip);
+    if (!om) return null;
+    if (!om.still) {
+      const t = sourceTime(clip, lt);
+      if (t < num(om.srcStart) - 0.021 || t > num(om.srcEnd) + 0.021) return null;
+    }
+    return { mask: om, clip: objectMatteClip(clip) };
+  }
+
   /* ---------- Rostos desfocados (clip.faceBlur) ---------- */
 
   const FACE_STYLES = ['blur', 'pixelate', 'solid'];
@@ -1893,7 +1936,10 @@
     const vig = env.bypassAllVisual ? 0 : vignetteAmount(evaluatedEffects);
     // privacidade vale também no rascunho (bypassAllVisual): rosto desfocado nunca aparece nítido
     const faces = !isText && !isGraphic && frame ? faceBoxesAt(clip, sourceTime(clip, lt)) : null;
-    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces) && env.createCanvas;
+    // máscara de objeto: o matte (branco com alfa) vem como um pseudo-clipe; sem quadro pronto vale como máscara vazia
+    const om = !isText && !isGraphic && frame && env.createCanvas ? objectMatteAt(clip, lt) : null;
+    const omFrame = om && env.getFrame ? env.getFrame(om.clip, sourceTime(om.clip, lt), { ...layer, clip: om.clip }) : null;
+    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces || om) && env.createCanvas;
     const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
 
     let tc = ctx;
@@ -1913,6 +1959,49 @@
       c2.translate(cx, cy);
       c2.rotate((st.rotation * Math.PI) / 180);
       c2.scale(sc, sc);
+    };
+
+    // a mídia do clipe (recorte, cantos, sombra, inclinação) em qualquer contexto já posicionado
+    const paintMedia = dc => {
+      const tr = clip.transform || {};
+      const cl = clamp(num(tr.cropLeft), 0, 0.95);
+      const cr = clamp(num(tr.cropRight), 0, 0.95 - cl);
+      const ct = clamp(num(tr.cropTop), 0, 0.95);
+      const cb = clamp(num(tr.cropBottom), 0, 0.95 - ct);
+      const fw = frame.width;
+      const fh = frame.height;
+      dc.imageSmoothingEnabled = true;
+      dc.imageSmoothingQuality = env.smoothing || 'high';
+      const rx = -bw / 2 + cl * bw, ry = -bh / 2 + ct * bh, rw = bw * (1-cl-cr), rh = bh * (1-ct-cb);
+      const deco = clip.video || {};
+      const outline = () => { dc.beginPath(); dc.roundRect(rx, ry, rw, rh, Math.min(num(deco.radius) / sc, rw / 2, rh / 2)); };
+      if (deco.shadow > 0) {
+        dc.save(); dc.shadowColor = '#000000aa'; dc.shadowBlur = deco.shadow * S; dc.shadowOffsetY = 4 * S;
+        outline(); dc.fillStyle = '#000000'; dc.fill(); dc.restore();
+      }
+      dc.save(); outline(); dc.clip();
+      const tiltX = prop(clip, 'tiltX', lt), tiltY = prop(clip, 'tiltY', lt);
+      if (Math.abs(tiltX) > 0.05 || Math.abs(tiltY) > 0.05) {
+        drawTilted(dc, frame.image, cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb), tiltX, tiltY);
+      } else if (frame.region) {
+        // janela da mídia já recortada e escalada pelo decodificador; o recorte do clipe vem do outline acima
+        const rg = frame.region, iw = frame.image.width, ih = frame.image.height;
+        const kx = S * sc * bw * rg.w / iw, ky = S * sc * bh * rg.h / ih;
+        if (Math.abs(st.rotation) < 0.01 && Math.abs(kx - 1) < 0.002 && Math.abs(ky - 1) < 0.002) {
+          // 1:1 com a tela: cópia sem reamostrar; parada, cai no pixel inteiro (desloca < 0,5 px, fica nítida)
+          let X = ox + S * cx + S * sc * (rg.x - 0.5) * bw, Y = oy + S * cy + S * sc * (rg.y - 0.5) * bh;
+          if (frame.snap) { X = Math.round(X); Y = Math.round(Y); }
+          dc.setTransform(1, 0, 0, 1, 0, 0);
+          dc.imageSmoothingQuality = 'low';
+          dc.drawImage(frame.image, X, Y);
+        } else dc.drawImage(frame.image, 0, 0, iw, ih, (rg.x - 0.5) * bw, (rg.y - 0.5) * bh, rg.w * bw, rg.h * bh);
+      } else dc.drawImage(
+        frame.image,
+        cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)),
+        -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb)
+      );
+      dc.restore();
+      if (deco.borderWidth > 0) { outline(); dc.strokeStyle = deco.borderColor || "#ffffff"; dc.lineWidth = deco.borderWidth / sc; dc.stroke(); }
     };
 
     tc.save();
@@ -1939,55 +2028,15 @@
       if (textLayout.kinetic) drawKinetic(tc, clip, textLayout, lt);
       else drawTextBlock(tc, clip, textLayout, lt);
     } else {
-      const tr = clip.transform || {};
-      const cl = clamp(num(tr.cropLeft), 0, 0.95);
-      const cr = clamp(num(tr.cropRight), 0, 0.95 - cl);
-      const ct = clamp(num(tr.cropTop), 0, 0.95);
-      const cb = clamp(num(tr.cropBottom), 0, 0.95 - ct);
-      const fw = frame.width;
-      const fh = frame.height;
-      tc.imageSmoothingEnabled = true;
-      tc.imageSmoothingQuality = env.smoothing || 'high';
-      const rx = -bw / 2 + cl * bw, ry = -bh / 2 + ct * bh, rw = bw * (1-cl-cr), rh = bh * (1-ct-cb);
-      const deco = clip.video || {};
-      const outline = () => { tc.beginPath(); tc.roundRect(rx, ry, rw, rh, Math.min(num(deco.radius) / sc, rw / 2, rh / 2)); };
-      if (deco.shadow > 0) {
-        tc.save(); tc.shadowColor = '#000000aa'; tc.shadowBlur = deco.shadow * S; tc.shadowOffsetY = 4 * S;
-        outline(); tc.fillStyle = '#000000'; tc.fill(); tc.restore();
-      }
-      tc.save(); outline(); tc.clip();
-      const tiltX = prop(clip, 'tiltX', lt), tiltY = prop(clip, 'tiltY', lt);
-      if (Math.abs(tiltX) > 0.05 || Math.abs(tiltY) > 0.05) {
-        drawTilted(tc, frame.image, cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb), tiltX, tiltY);
-      } else if (frame.region) {
-        // janela da mídia já recortada e escalada pelo decodificador; o recorte do clipe vem do outline acima
-        const rg = frame.region, iw = frame.image.width, ih = frame.image.height;
-        const kx = S * sc * bw * rg.w / iw, ky = S * sc * bh * rg.h / ih;
-        if (Math.abs(st.rotation) < 0.01 && Math.abs(kx - 1) < 0.002 && Math.abs(ky - 1) < 0.002) {
-          // 1:1 com a tela: cópia sem reamostrar; parada, cai no pixel inteiro (desloca < 0,5 px, fica nítida)
-          let X = ox + S * cx + S * sc * (rg.x - 0.5) * bw, Y = oy + S * cy + S * sc * (rg.y - 0.5) * bh;
-          if (frame.snap) { X = Math.round(X); Y = Math.round(Y); }
-          tc.setTransform(1, 0, 0, 1, 0, 0);
-          tc.imageSmoothingQuality = 'low';
-          tc.drawImage(frame.image, X, Y);
-        } else tc.drawImage(frame.image, 0, 0, iw, ih, (rg.x - 0.5) * bw, (rg.y - 0.5) * bh, rg.w * bw, rg.h * bh);
-      } else tc.drawImage(
-        frame.image,
-        cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)),
-        -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb)
-      );
-      tc.restore();
-      if (deco.borderWidth > 0) { outline(); tc.strokeStyle = deco.borderColor || "#ffffff"; tc.lineWidth = deco.borderWidth / sc; tc.stroke(); }
+      paintMedia(tc);
     }
     tc.filter = 'none';
     tc.restore();
 
     if (iso) {
-      if (faces) {
-        const th = (st.rotation * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
-        const toScreen = (x, y) => ({ x: ox + S * (cx + sc * (x * cs - y * sn)), y: oy + S * (cy + sc * (x * sn + y * cs)) });
-        applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
-      }
+      const th = (st.rotation * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
+      const toScreen = (x, y) => ({ x: ox + S * (cx + sc * (x * cs - y * sn)), y: oy + S * (cy + sc * (x * sn + y * cs)) });
+      if (faces) applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
       if (hasColorGrade) {
         applyColorPass(tc, clip, effectiveColor, env, vp);
       }
@@ -2013,6 +2062,62 @@
         tc.fillStyle = g;
         tc.fillRect(-bw / 2, -bh / 2, bw, bh);
         tc.restore();
+      }
+      if (om) {
+        const oCanvas = env.scratch ? env.scratch('objMatte') : env.createCanvas(env.width, env.height);
+        const oc = oCanvas.getContext('2d');
+        oc.setTransform(1, 0, 0, 1, 0, 0);
+        oc.filter = 'none';
+        oc.globalAlpha = 1;
+        oc.globalCompositeOperation = 'source-over';
+        oc.clearRect(0, 0, env.width, env.height);
+        if (omFrame) {
+          oc.save();
+          const soft = Math.max(0, num(om.mask.feather)) * S * sc;
+          oc.filter = soft > 0.2 ? `blur(${soft.toFixed(2)}px)` : 'none';
+          setLayerTransform(oc);
+          oc.imageSmoothingEnabled = true;
+          oc.imageSmoothingQuality = env.smoothing || 'high';
+          oc.drawImage(omFrame.image, -bw / 2, -bh / 2, bw, bh);
+          oc.restore();
+          oc.filter = 'none';
+        }
+        const mode = om.mask.mode;
+        tc.save();
+        tc.setTransform(1, 0, 0, 1, 0, 0);
+        tc.globalCompositeOperation = mode === 'isolate' || mode === 'object' ? 'destination-in' : 'destination-out';
+        tc.drawImage(oCanvas, 0, 0);
+        tc.restore();
+        if (mode === 'object' || mode === 'background') {
+          // efeitos e cor só de um lado: por baixo vai o clipe sem tratamento, por cima a parte tratada
+          const bCanvas = env.scratch ? env.scratch('objBase') : env.createCanvas(env.width, env.height);
+          const bc = bCanvas.getContext('2d');
+          bc.setTransform(1, 0, 0, 1, 0, 0);
+          bc.filter = 'none';
+          bc.globalAlpha = 1;
+          bc.globalCompositeOperation = 'source-over';
+          bc.clearRect(0, 0, env.width, env.height);
+          bc.save();
+          if (st.wipe) {
+            bc.setTransform(S, 0, 0, S, ox, oy);
+            wipePath(bc, st.wipe, W, H);
+            bc.clip();
+          }
+          setLayerTransform(bc);
+          paintMedia(bc);
+          bc.restore();
+          if (faces) applyFaceBlur(bc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
+          bc.setTransform(1, 0, 0, 1, 0, 0);
+          bc.globalAlpha = 1;
+          bc.globalCompositeOperation = 'source-over';
+          bc.drawImage(isoCanvas, 0, 0);
+          tc.save();
+          tc.setTransform(1, 0, 0, 1, 0, 0);
+          tc.globalCompositeOperation = 'source-over';
+          tc.clearRect(0, 0, env.width, env.height);
+          tc.drawImage(bCanvas, 0, 0);
+          tc.restore();
+        }
       }
       if (mask) {
         const mCanvas = env.scratch ? env.scratch('mask') : env.createCanvas(env.width, env.height);
@@ -2185,6 +2290,6 @@
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
-    voiceChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, compoundTimeline, allClips
+    voiceChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
   };
 });

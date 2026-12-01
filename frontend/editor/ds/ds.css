@@ -138,7 +138,8 @@
 /* Seções e propriedades */
 .cs-section { border-bottom: 1px solid var(--cs-border); }
 .cs-section header { display: flex; align-items: center; padding-right: 8px; }
-.cs-section header button { flex: 1; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; background: transparent; color: var(--cs-text); font: 600 var(--cs-fs-sm) var(--cs-font); cursor: pointer; text-align: left; }
+.cs-section__actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.cs-section header > button { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; background: transparent; color: var(--cs-text); font: 600 var(--cs-fs-sm) var(--cs-font); cursor: pointer; text-align: left; }
 .cs-section__chevron { color: var(--cs-text-3); transition: transform var(--cs-dur-fast) var(--cs-ease); }
 .cs-section.is-open .cs-section__chevron { transform: rotate(90deg); }
 .cs-section__body { padding: 2px 12px 12px; display: flex; flex-direction: column; gap: 7px; }

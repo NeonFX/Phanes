@@ -33,6 +33,15 @@ const CATALOG = [
     about: 'Acha rostos, até pequenos no fundo, para desfocar.',
     license: 'MIT (YuNet, OpenCV Zoo)',
     files: [{ name: 'face_detection_yunet_2023mar.onnx', url: 'https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx', bytes: 232589, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' }]
+  },
+  {
+    id: 'objects', version: 1, label: 'Máscara de objeto', icon: 'target',
+    about: 'Clique num objeto do vídeo e a máscara o segue.',
+    license: 'Apache-2.0 (MobileSAM)',
+    files: [
+      { name: 'mobile_sam_image_encoder.onnx', url: 'https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx', bytes: 28157093, sha256: '580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749' },
+      { name: 'sam_mask_decoder_multi.onnx', url: 'https://huggingface.co/Acly/MobileSAM/resolve/main/sam_mask_decoder_multi.onnx', bytes: 16496559, sha256: '8976b90a87ba50a6a72217a5ff994f7d25ce16f2229fcc1ed259e1294c622ffe' }
+    ]
   }
 ].map(a => ({ ...a, bytes: a.files.reduce((s, f) => s + f.bytes, 0) }));
 const BY_ID = new Map(CATALOG.map(a => [a.id, a]));

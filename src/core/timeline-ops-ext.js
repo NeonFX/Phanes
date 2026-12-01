@@ -40,6 +40,39 @@ function normMusicFit(v) {
  * { id, label, on, from, to, score, keys: [[t, cx, cy, w, h]] } com posição e tamanho em fração da mídia.
  */
 const FACE_STYLES = ['blur', 'pixelate', 'solid'];
+const OBJECT_MASK_MODES = ['isolate', 'remove', 'object', 'background'];
+/** clip.objectMask: aponta para o matte do projeto e guarda como aplicá-lo (o matte em si é uma mídia matte_obj_*). */
+function normObjectMask(v, prev = null) {
+  if (!v || typeof v !== 'object') return null;
+  const src = { ...(prev || {}), ...v };
+  const matte = String(src.matte || '');
+  if (!/^matte_obj_[a-f0-9]{12}\.(webm|png)$/.test(matte)) return null;
+  const r4 = x => Math.round(x * 10000) / 10000;
+  const points = (Array.isArray(src.points) ? src.points : []).slice(0, 12)
+    .filter(p => p && Number.isFinite(+p.x) && Number.isFinite(+p.y))
+    .map(p => ({ x: r4(clamp(+p.x, 0, 1)), y: r4(clamp(+p.y, 0, 1)), add: p.add !== false }));
+  const lost = (Array.isArray(src.lost) ? src.lost : []).slice(0, 40)
+    .filter(g => Array.isArray(g) && g.length === 2 && g.every(x => Number.isFinite(+x))).map(g => [round(+g[0]), round(+g[1])]);
+  return {
+    enabled: src.enabled !== false,
+    mode: OBJECT_MASK_MODES.includes(src.mode) ? src.mode : 'isolate',
+    feather: Math.round(clamp(fin(src.feather, 0), 0, 100)),
+    mediaName: src.mediaName ? String(src.mediaName).replace(/[\\/]/g, '').slice(0, 200) : null,
+    matte,
+    still: src.still === true || matte.endsWith('.png'),
+    srcStart: round(fin(src.srcStart, 0)),
+    srcEnd: round(Math.max(fin(src.srcStart, 0), fin(src.srcEnd, 0))),
+    width: Math.round(clamp(fin(src.width, 0), 0, 8192)),
+    height: Math.round(clamp(fin(src.height, 0), 0, 8192)),
+    at: round(fin(src.at, 0)),
+    points,
+    ...(Number.isInteger(src.size) ? { size: clamp(src.size, 0, 2) } : {}),
+    coverage: r4(clamp(fin(src.coverage, 0), 0, 1)),
+    lost,
+    ...(src.analysis && typeof src.analysis === 'object' ? { analysis: { keys: Math.round(fin(src.analysis.keys, 0)), frames: Math.round(fin(src.analysis.frames, 0)), at: String(src.analysis.at || '').slice(0, 40) } } : {})
+  };
+}
+
 function normFaceBlur(v, prev = null) {
   if (!v || typeof v !== 'object') return null;
   const src = { ...(prev || {}), ...v };
@@ -911,6 +944,7 @@ function executeExtendedOperation(engine, timeline, op) {
       piece.label = mcLabel(mc, target);
       // análises feitas na imagem da outra câmera não valem para esta
       delete piece.faceBlur;
+      delete piece.objectMask;
       if (piece.video?.stabilize) { piece.video = { ...piece.video }; delete piece.video.stabilize; }
       const linked = piece.linkedAudioId ? timeline.clips.find(c => c.id === piece.linkedAudioId) : null;
       if (mc.audio === 'follow') {
@@ -1333,6 +1367,22 @@ function executeExtendedOperation(engine, timeline, op) {
       clip.musicFit = normMusicFit(op.musicFit);
       if (!clip.musicFit) delete clip.musicFit;
       return `"${clip.id}" ${clip.musicFit ? 'faz parte da música ajustada' : 'sem marca de ajuste'}`;
+    }
+
+    case 'setObjectMask': {
+      // objectMask: objeto completo (análise nova) ou null (remove). Ajustes: enabled, mode, feather.
+      const clip = findClip(timeline, op.clipId, 'máscara de objeto');
+      assertUnlocked(timeline, clip);
+      if (op.objectMask === null || op.remove) { delete clip.objectMask; return `Máscara de objeto removida de "${clip.id}"`; }
+      if (clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || !clip.mediaName) throw new Error('Máscara de objeto só se aplica a vídeo ou imagem');
+      const patch = {};
+      for (const k of ['enabled', 'mode', 'feather']) if (op[k] !== undefined) patch[k] = op[k];
+      if (patch.mode !== undefined && !OBJECT_MASK_MODES.includes(patch.mode)) throw new Error(`Modo de máscara inválido: ${patch.mode} (use ${OBJECT_MASK_MODES.join(', ')})`);
+      const next = op.objectMask && typeof op.objectMask === 'object' ? normObjectMask({ ...op.objectMask, ...patch }) : clip.objectMask ? normObjectMask(patch, clip.objectMask) : null;
+      if (!next) throw new Error('Este clipe ainda não tem um objeto escolhido');
+      clip.objectMask = next;
+      const names = { isolate: 'só o objeto', remove: 'sem o objeto', object: 'efeitos no objeto', background: 'efeitos no fundo' };
+      return next.enabled === false ? `Máscara de objeto desligada em "${clip.id}"` : `Máscara de objeto em "${clip.id}": ${names[next.mode]}`;
     }
 
     case 'setFaceBlur': {
@@ -2245,6 +2295,7 @@ module.exports = {
   executeExtendedOperation,
   normMusicFit,
   normFaceBlur,
+  normObjectMask,
   planCompound,
   mcAngleOf,
   MULTICAM_ANGLES,

@@ -2668,6 +2668,21 @@ function createHttpServer(options = {}) {
           }
         }
 
+        // máscara de objeto: escolher no quadro (resposta na hora) e seguir pelo clipe em segundo plano (recurso "objects")
+        if (sub1 === 'object-mask') {
+          const { objectMask } = require('./src/core/object-mask');
+          if (sub2 === 'preview' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, await objectMask.preview(projectId, String(body.clipId || ''), { time: Number(body.time), points: body.points, size: Number.isInteger(body.size) ? body.size : null }));
+          }
+          if (sub2 === 'cancel' && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 200, objectMask.cancelPick(projectId, String(body.clipId || ''))); }
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 202, objectMask.start(projectId, String(body.clipId || ''), { time: Number(body.time), points: body.points, size: Number.isInteger(body.size) ? body.size : null, mode: body.mode ? String(body.mode) : undefined, client: 'web-ui' }));
+          }
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, objectMask.status(projectId, String(url.searchParams.get('clipId') || '')));
+        }
+
         if (sub1 === 'cutout' && !sub2) {
           const { cutoutService } = require('./src/core/cutout-service');
           if (req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, cutoutService.start(projectId, String(body.clipId || ''), { client: 'web-ui' })); }

@@ -11,13 +11,14 @@ const VISUAL_ACTIONS = [
   'adjustment-add', 'camera-apply', 'camera-presets', 'camera-preset-save',
   'scopes', 'direction-context', 'direction-audition', 'direction-list', 'direction-get', 'direction-review',
   'reframe-analyze', 'reframe-preview', 'reframe-apply', 'screen-list', 'screen-events', 'screen-zoom', 'cutout', 'cutout-status',
-  'color-match', 'faces-detect', 'faces-status', 'faces-set'
+  'color-match', 'faces-detect', 'faces-status', 'faces-set',
+  'object-pick', 'object-track', 'object-status', 'object-set'
 ];
 
 const VISUAL_TOOL_DEFINITIONS = [
   {
     name: 'visual_pipeline',
-    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. cutout remove o fundo de um clipe de vídeo ou imagem (qualquer objeto; recurso opcional cutout, local): roda em segundo plano (wait=true espera; cutout-status acompanha), troca a mídia do clipe por uma com transparência e o que está embaixo aparece; chamar de novo devolve o fundo original. Sem o recurso: ADDON_MISSING (peça ao usuário para instalar). color-match iguala a cor de clipIds (ou all=true) à de referenceClipId ajustando os controles editáveis de cada um (exposição, balanço, contraste, saturação, tons) e herdando o look/LUT da referência (keepLook mantém o do clipe); strength 0–100; dryRun só mede (before/after = distância de aparência). faces-detect acha e acompanha os rostos de um clipe (recurso opcional faces, local; wait=true espera) e já os desfoca; faces-status acompanha; faces-set muda style (blur, pixelate, solid), amount, grow, enabled, liga/desliga um rosto (faceId + on, ex.: manter o apresentador visível) ou todos (on sem faceId); remove=true tira. A captura começa exclusivamente no desktop com consentimento do Windows.',
+    description: 'Cor, LUT, efeitos, escopos, camadas de ajuste e câmera. Para reenquadramento contínuo use reframe-analyze por clipe, reframe-preview para comparar e reframe-apply com reframeId e expectedRevision. Corrija os keyframes canônicos com timeline_set_keyframe. Screen Studio: screen-list, screen-events e screen-zoom aplicam o Camera Rig em gravações já importadas. cutout remove o fundo de um clipe de vídeo ou imagem (qualquer objeto; recurso opcional cutout, local): roda em segundo plano (wait=true espera; cutout-status acompanha), troca a mídia do clipe por uma com transparência e o que está embaixo aparece; chamar de novo devolve o fundo original. Sem o recurso: ADDON_MISSING (peça ao usuário para instalar). color-match iguala a cor de clipIds (ou all=true) à de referenceClipId ajustando os controles editáveis de cada um (exposição, balanço, contraste, saturação, tons) e herdando o look/LUT da referência (keepLook mantém o do clipe); strength 0–100; dryRun só mede (before/after = distância de aparência). faces-detect acha e acompanha os rostos de um clipe (recurso opcional faces, local; wait=true espera) e já os desfoca; faces-status acompanha; faces-set muda style (blur, pixelate, solid), amount, grow, enabled, liga/desliga um rosto (faceId + on, ex.: manter o apresentador visível) ou todos (on sem faceId); remove=true tira. Máscara de objeto (recurso opcional objects, local): object-pick testa pontos num quadro (clipId, time em segundos do clipe, points [{x,y,add}] em fração da mídia; um ponto só aceita size 0..n-1 entre os tamanhos devolvidos) e devolve box, area e score sem mudar nada; object-track segue o objeto pelo clipe (até 60 s; wait=true espera, object-status acompanha) e grava a máscara; object-set muda objectMode (isolate = só o objeto, remove = tudo menos ele, object/background = cor e efeitos do clipe só de um lado), feather, enabled ou remove=true. A captura começa exclusivamente no desktop com consentimento do Windows.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'action'],
@@ -27,7 +28,11 @@ const VISUAL_TOOL_DEFINITIONS = [
         expectedRevision: { type: 'string', description: 'Revisão base esperada (concorrência otimista)' },
         clipId: { type: 'string', description: 'ID do clipe ou camada de ajuste alvo' },
         reframeId: { type: 'string', description: 'Plano retornado por reframe-analyze.' },
-        wait: { type: 'boolean', description: 'cutout e faces-detect: espera terminar.' },
+        wait: { type: 'boolean', description: 'cutout, faces-detect e object-track: espera terminar.' },
+        points: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'object', required: ['x', 'y'], properties: { x: { type: 'number', minimum: 0, maximum: 1 }, y: { type: 'number', minimum: 0, maximum: 1 }, add: { type: 'boolean' } } }, description: 'object-pick/object-track: pontos no objeto em fração da mídia do clipe; add=false tira uma parte.' },
+        size: { type: 'integer', minimum: 0, maximum: 2, description: 'object-pick/object-track com um ponto: qual tamanho usar (0 = menor).' },
+        objectMode: { type: 'string', enum: ['isolate', 'remove', 'object', 'background'], description: 'object-track/object-set: o que a máscara faz.' },
+        feather: { type: 'number', minimum: 0, maximum: 100, description: 'object-set: suavização da borda em px.' },
         referenceClipId: { type: 'string', description: 'color-match: clipe cuja aparência os outros devem ter.' },
         clipIds: { type: 'array', maxItems: 60, items: { type: 'string' }, description: 'color-match: clipes a igualar.' },
         all: { type: 'boolean', description: 'color-match: iguala todos os clipes de vídeo/imagem à referência.' },
@@ -94,7 +99,7 @@ const VISUAL_TOOL_DEFINITIONS = [
         blendMode: { type: 'string', description: 'Modo de mesclagem (normal, screen, multiply, overlay…)' },
         mask: { type: ['object', 'null'], description: 'Máscara opcional na camada de ajuste' },
         label: { type: 'string', description: 'Rótulo amigável (adjustment-add)' },
-        time: { type: 'number', description: 'Instante em segundos na timeline para medir escopos (scopes)' },
+        time: { type: 'number', description: 'scopes: instante na timeline. object-pick/object-track: segundos a partir do início do clipe.' },
         width: { type: 'number', description: 'Largura máxima da renderização para scopes (padrão 320)' },
         bypassAllVisual: { type: 'boolean', description: 'Medir escopos antes da correção/FX (scopes)' },
         enabled: { type: 'boolean', description: 'Habilitar/desabilitar correção de cor, efeito ou camada de ajuste' },

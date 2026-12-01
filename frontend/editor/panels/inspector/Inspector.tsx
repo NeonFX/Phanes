@@ -4,6 +4,7 @@
 // a reprodução parada e SÓ se o clipe tem keyframes (valores interpolados) — nunca a cada quadro de playback.
 import { PinSection } from './PinSection';
 import { FaceSection } from './FaceSection';
+import { ObjectMaskSection } from './ObjectMaskSection';
 import { CompoundSection } from './CompoundSection';
 import { MulticamSection } from './MulticamSection';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -161,6 +162,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     fade, transition, animation, optical,
     file ? e('fx', 'recorte de fundo remover fundo', <CutoutSection {...common} />) : null,
     file ? e('fx', 'rostos desfocar rosto privacidade', <FaceSection key={`faces-${clip.id}`} {...common} />) : null,
+    file ? e('fx', 'objeto máscara de objeto seguir isolar separar fundo desfocar fundo', <ObjectMaskSection key={`object-${clip.id}`} {...common} />) : null,
     mask,
     e('fx', 'chroma key fundo verde', <ChromaSection {...common} />),
     keyframes, tracking, origin

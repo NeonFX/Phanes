@@ -24,7 +24,7 @@ let monitorVolume = 1;
 let monitorMuted = false;
 let clock = { wall: 0, at: 0 };
 let shuttleRate = 1; // J/K/L: 1 = normal; 2/4/8 acelera; negativo toca para trás
-let pickMode = null; // { type: 'color'|'region', cb, hint }
+let pickMode = null; // { type: 'color'|'region'|'points', cb, hint, clipId }
 let panX = 0, panY = 0;
 let colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
 let scopeSampleCanvas = null;
@@ -499,7 +499,12 @@ function syncMedia(t, tl = state.timeline) {
   for (const c of tl.clips) {
     if (needed.has(c.id) || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     const ahead = c.start - t;
-    if (ahead > 0 && ahead < 1.5) needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
+    if (ahead > 0 && ahead < 1.5) {
+      needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
+      // o matte da máscara de objeto entra junto, senão o clipe abre alguns quadros sem máscara
+      const m = c.objectMask ? C.objectMatteClip(c) : null;
+      if (m && !IMAGE_RE.test(m.mediaName)) needed.set(m.id, { clip: m, lt: 0, gain: 0, preroll: true });
+    }
   }
   // áudio limpo pronto: o som sai do arquivo derivado (mesmas amostras, mesmo início); a imagem continua no vídeo
   for (const [id, n] of [...needed]) {
@@ -531,6 +536,29 @@ function syncMedia(t, tl = state.timeline) {
         ? C.speedAt(n.clip, n.clip.duration ? n.lt / n.clip.duration : 0)
         : (n.clip.freeze && !n.clip.audio?.playDuringFreeze ? 0 : (Number(n.clip.speed) || 1)));
     const rate = clampRate((spd || 1) * (rolling ? shuttleRate : 1), 0.25, 16);
+    if (n.clip.objectMatte) {
+      // matte da máscara de objeto: segue o quadro que a imagem do clipe está mostrando (não o relógio da timeline),
+      // senão a máscara anda um ou dois quadros atrás do objeto
+      setGain(entry, 0, 0);
+      const main = pool.get(n.clip.objectMatte), mainClip = needed.get(n.clip.objectMatte)?.clip;
+      if (!rolling || n.preroll || n.clip.freeze || !main || !mainClip || main.el.paused) {
+        if (!el.paused) el.pause();
+        seek(entry, desired);
+      } else {
+        const want = Math.max(0, Math.min(main.el.currentTime - (mainClip.inPoint - n.clip.inPoint), maxT));
+        const drift = el.currentTime - want, ad = Math.abs(drift);
+        if (el.paused) {
+          try { el.currentTime = want; } catch {}
+          el.playbackRate = rate;
+          if (!el.ended) el.play().catch(() => {});
+        } else if (ad > 0.12 * Math.max(1, rate)) {
+          try { el.currentTime = want; } catch {}
+          el.playbackRate = rate;
+        } else if (ad > 0.012) el.playbackRate = rate * (drift > 0 ? 0.9 : 1.1);
+        else if (el.playbackRate !== rate) el.playbackRate = rate;
+      }
+      continue;
+    }
     const allowAudio = (!n.clip.freeze || n.clip.audio?.playDuringFreeze)
       && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
       && spd >= 0.25 && spd <= 4;
@@ -1205,6 +1233,17 @@ function bindOverlay() {
     if (ev.button !== 0 || !state.timeline) return;
     const pt = toProject(ev);
     if (pickMode) {
+      if (pickMode.type === 'points') {
+        // clique dentro da mídia do clipe, em fração da mídia (a caixa já tem posição, escala e giro)
+        const b = boxes.find(x => x.clipId === pickMode.clipId);
+        if (b) {
+          const a = (-b.rotation * Math.PI) / 180, dx = pt.x - b.cx, dy = pt.y - b.cy;
+          const u = (dx * Math.cos(a) - dy * Math.sin(a)) / b.w + 0.5, v = (dx * Math.sin(a) + dy * Math.cos(a)) / b.h + 0.5;
+          if (u >= 0 && u <= 1 && v >= 0 && v <= 1) pickMode.cb({ x: u, y: v, alt: ev.altKey });
+        }
+        ev.preventDefault();
+        return;
+      }
       if (pickMode.type === 'color') {
         const r = canvas.getBoundingClientRect();
         const px = ctx.getImageData(Math.floor(((ev.clientX - r.left) / r.width) * canvas.width), Math.floor(((ev.clientY - r.top) / r.height) * canvas.height), 1, 1).data;
@@ -1422,6 +1461,29 @@ export function startPick(type, hint, cb) {
   stageEl.append(h('div', { class: 'pick-hint' }, hint, ' ', h('button', { class: 'btn sm ghost', onclick: endPick }, 'Cancelar')));
   requestRender();
 }
+
+/**
+ * Modo de cliques no monitor (máscara de objeto): cada clique dentro da mídia do clipe chama cb({ x, y, alt }) em
+ * fração da mídia, até a função devolvida ser chamada. `bar` é a barra de ações que fica sobre o monitor.
+ */
+export function startPointPick(clipId, bar, cb) {
+  pause();
+  pickMode = { type: 'points', cb, clipId };
+  overlay.classList.add('pick');
+  stageEl.querySelector('.pick-hint')?.remove();
+  stageEl.append(bar);
+  requestRender();
+  return () => { if (pickMode?.type === 'points' && pickMode.clipId === clipId) endPick(); };
+}
+
+/** Caixa do clipe no monitor, em px do quadro (para sobrepor algo à mídia dele); null se ele não está no quadro. */
+export function clipBoxOnMonitor(clipId) {
+  const b = boxes.find(x => x.clipId === clipId);
+  if (!b || !frameEl || !state.timeline) return null;
+  const s = projScale();
+  return { left: (b.cx - b.w / 2) * s, top: (b.cy - b.h / 2) * s, width: b.w * s, height: b.h * s, rotation: b.rotation };
+}
+export const monitorOverlay = () => overlay;
 
 /** Converte uma região em coordenadas do projeto para coordenadas normalizadas do quadro de um clipe. */
 export function regionToClip(region, clip) {

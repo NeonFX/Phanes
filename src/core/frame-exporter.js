@@ -1212,7 +1212,7 @@ async function exportSequential(projectId, timeline, outPath, job) {
 }
 
 // inclui a mídia dos nós de imagem/vídeo das cenas motion (clip.graph)
-const clipMediaNames = c => [c.mediaName, ...(c.type === 'motion' && Array.isArray(c.graph?.nodes) ? c.graph.nodes.map(n => (n.type === 'image' || n.type === 'video') && n.mediaName) : [])].filter(Boolean);
+const clipMediaNames = c => [c.mediaName, c.objectMask?.matte, ...(c.type === 'motion' && Array.isArray(c.graph?.nodes) ? c.graph.nodes.map(n => (n.type === 'image' || n.type === 'video') && n.mediaName) : [])].filter(Boolean);
 const mediaNamesOf = timeline => [...new Set(compositor.allClips(timeline).flatMap(clipMediaNames))];
 
 /** Caminhos e tamanhos das mídias da timeline, resolvidos aqui: o processo de cada trecho não abre o banco. */

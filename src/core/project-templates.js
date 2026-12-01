@@ -114,7 +114,7 @@ function save(projectId, { name, description = '', contentMedia = null, id = nul
     else if (c.start <= slot.start + 0.5 && end(c) >= slot.end - 0.5) parts.span.push({ ...copy(c), startOffset: r3(c.start - slot.start), endOffset: r3(end(c) - slot.end) });
     else parts.inside.push({ ...copy(c), offset: r3(c.start - slot.start) });
   }
-  const media = [...new Set([...keep.map(c => c.mediaName), tl.brand?.logo?.mediaName].filter(Boolean))];
+  const media = [...new Set([...keep.map(c => c.mediaName), ...keep.map(c => c.objectMask?.matte), tl.brand?.logo?.mediaName].filter(Boolean))];
   const comps = [...new Set(keep.map(c => c.compositionId).filter(Boolean))];
   const tid = id ? safeId(id) : uid('tpl');
   const old = id ? readJson(path.join(dir(tid), 'template.json'), null) : null;

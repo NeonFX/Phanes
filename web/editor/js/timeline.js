@@ -297,6 +297,7 @@ function clipElement(clip, track, glue = {}) {
   if (mc && !clip.multicam.audio) tags.push('multicam');
   if (clip.freeze) tags.push('congelado');
   if (clip.mask) tags.push('máscara');
+  if (clip.objectMask && clip.objectMask.enabled !== false) tags.push('objeto');
   if (clip.chromaKey?.enabled) tags.push('chroma');
   if (clip.effects?.length) tags.push('fx');
   if (kind === 'adjustment') {

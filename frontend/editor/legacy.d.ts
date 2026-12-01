@@ -6,7 +6,7 @@ declare module 'legacy:store' {
   export type StoreEvent =
     | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate' | 'rendered'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
-    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout' | 'faces'
+    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout' | 'faces' | 'object-mask'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
     | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node'
     | 'open-tab' | 'range' | 'source' | 'source-range';
@@ -274,6 +274,13 @@ declare module 'legacy:stems' {
 declare module 'legacy:cutout' {
   export function cutoutJob(clipId: string): { progress: number; estimate: number } | null;
   export function toggleCutout(clip: import('legacy:store').Clip): Promise<void>;
+}
+
+declare module 'legacy:object-mask' {
+  export function objectJob(clipId: string): { progress: number; estimate: number } | null;
+  export function pickingObject(): string | null;
+  export function pickObject(clip: import('legacy:store').Clip): Promise<void>;
+  export function retrackObject(clip: import('legacy:store').Clip): Promise<void>;
 }
 
 declare module 'legacy:faces' {
