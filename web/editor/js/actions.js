@@ -390,6 +390,34 @@ export async function breakCompound(c = primaryClip()) {
     return false;
   }
 }
+/**
+ * Multicam: os clipes selecionados (uma câmera por clipe, mais o som externo) viram um grupo sincronizado pelo som.
+ * Fica um clipe só na timeline; trocar de câmera é no visor embaixo do monitor (multicam.js).
+ */
+let syncing = false;
+export async function multicamSelected() {
+  const clips = selectedClips().filter(c => c.type !== 'caption' && !c.linkedTo);
+  if (clips.length < 2) return toast('Selecione os clipes das câmeras (dois ou mais) para criar o multicam');
+  if (syncing) return false;
+  syncing = true;
+  toast('Sincronizando as câmeras pelo som…', false, { key: 'multicam' });
+  try {
+    const r = await api(`/projects/${state.projectId}/multicam`, { json: { clipIds: clips.map(c => c.id) } });
+    await reloadTimeline(true);
+    select(r.clipId);
+    const cams = r.angles.filter(a => a.video).length;
+    toast(r.unsynced.length ? `Multicam criado, mas o som de ${r.unsynced.join(' e ')} não bateu: ficou pela posição na timeline (dá para acertar no painel)` : `Multicam com ${cams} câmera${cams === 1 ? '' : 's'}, sincronizado pelo som`, false, { key: 'multicam' });
+    return true;
+  } catch (err) {
+    toast(err.message || 'Não deu para criar o multicam', true, { key: 'multicam' });
+    return false;
+  } finally { syncing = false; }
+}
+export const breakMulticam = (c = primaryClip()) => (c?.multicam ? commit([{ type: 'breakMulticam', clipId: c.id }], 'Desfazer multicam') : null);
+/** Troca a câmera do trecho inteiro (o corte no playhead é pelo visor de câmeras ou pelas teclas 1 a 9). */
+export const switchAngle = (c, angle) => (c?.multicam ? commit([{ type: 'switchAngle', clipId: c.id, angle }], 'Trocar de câmera') : null);
+export const setMulticam = (multicamId, patch) => commit([{ type: 'setMulticam', multicamId, ...patch }], 'Ajustar multicam');
+
 /** Abre o composto para editar por dentro (o conteúdo vira a timeline do editor até "Concluir"). */
 export const editCompound = clipId => storeEditCompound(clipId);
 export function toggleCompound() {

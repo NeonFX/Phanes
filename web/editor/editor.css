@@ -3395,6 +3395,38 @@ body.writer-zen .shell-rail { display: none !important; }
 .cmp-list__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .cmp-list__more { color: var(--muted); font-size: 11px; padding-left: 56px; }
 .cmp-note { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
+/* Multicam: visor de câmeras embaixo do monitor e a cor da câmera nos trechos da timeline */
+.mc-view { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--panel); }
+.mc-view[hidden] { display: none; }
+.mc-row { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 6px; overflow-x: auto; }
+.mc-tile { position: relative; flex: none; height: 78px; aspect-ratio: 16 / 9; padding: 0; border-radius: 5px; border: 2px solid transparent; background: #000; overflow: hidden; cursor: pointer; outline: 1px solid var(--line-2); }
+.mc-tile video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.mc-tile:hover { outline-color: var(--mc); }
+.mc-tile.on { border-color: var(--mc); outline-color: var(--mc); }
+.mc-tile.off { cursor: not-allowed; }
+.mc-tile.off video { opacity: .12; }
+.mc-n { position: absolute; left: 4px; top: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 3px; background: var(--mc); color: #17130d; font: 600 11px/16px var(--mono); text-align: center; }
+.mc-nm { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 6px 3px; font-size: 10.5px; color: #fff; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(transparent, rgba(0, 0, 0, .7)); }
+.mc-snd { position: absolute; right: 4px; top: 4px; display: none; color: #fff; filter: drop-shadow(0 0 2px #000); }
+.mc-tile.snd .mc-snd { display: inline-flex; }
+.mc-ext { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); padding-left: 4px; }
+.mc-x { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; }
+.mc-x:hover { color: var(--text); background: var(--cs-surface-2); }
+.clip.mc::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--mc); pointer-events: none; z-index: 2; }
+.mc-angles { display: grid; gap: 4px; margin: 2px 0 8px; }
+.mc-angle { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 6px 0 0; border-radius: 5px; border: 1px solid var(--line-2); background: none; color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; overflow: hidden; }
+.mc-angle:hover { border-color: var(--mc); }
+.mc-angle.on { border-color: var(--mc); background: color-mix(in srgb, var(--mc) 12%, transparent); }
+.mc-angle:disabled { cursor: default; opacity: .6; }
+.mc-angle i { flex: none; width: 22px; align-self: stretch; display: grid; place-items: center; background: var(--mc); color: #17130d; font: 600 11px var(--mono); font-style: normal; }
+.mc-angle span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc-angle small { flex: none; color: var(--muted); font-size: 10.5px; }
+.mc-line { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 12px; }
+.mc-line label { flex: none; color: var(--muted); }
+.mc-line select { flex: 1; min-width: 0; height: 24px; background: var(--panel-3); border: 1px solid var(--line-2); border-radius: 5px; padding: 0 4px; color: var(--text); }
+.mc-line .mc-off { flex: 1; font-family: var(--mono); font-size: 11.5px; }
+.mc-line button { height: 22px; min-width: 24px; padding: 0 6px; border-radius: 4px; border: 1px solid var(--line-2); background: none; color: var(--text); cursor: pointer; font: inherit; font-size: 11px; }
+.mc-line button:hover { border-color: var(--accent); }
 /* Rostos: uma miniatura por pessoa; acesa = desfocada, apagada = fica visível */
 .face-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 6px; margin: 6px 0 4px; }
 .face-tile { position: relative; aspect-ratio: 1; padding: 0; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: var(--panel-2, #1a1a1a); cursor: pointer; transition: border-color .15s, opacity .15s, transform .15s; }

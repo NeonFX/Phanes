@@ -2,6 +2,7 @@
 import { state, on, emit, h, toast, api, select, openProject, loadProject, reloadTimeline, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon } from './store.js';
 import { icon } from './icons.js';
 import { mountPlayer, pause } from './player.js';
+import { mountMulticam } from './multicam.js';
 import { mountTimeline } from './timeline.js';
 import { mountLibrary } from './library.js';
 import { mountInspector } from './inspector.js';
@@ -225,6 +226,7 @@ function buildEditor() {
 
   mountLibrary(library);
   mountPlayer(center);
+  mountMulticam(center);
   ensureFonts(); // fontes do pacote (Inter, EB Garamond, JetBrains Mono) usadas por legendas e componentes
   loadBrandFonts().then(fonts => { if (fonts.length) requestRender(); }); // fontes enviadas no kit de marca
   // Inspetor: ilha React quando disponível (dona exclusiva do hospedeiro); senão o inspetor legado.

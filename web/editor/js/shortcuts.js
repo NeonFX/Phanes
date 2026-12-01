@@ -8,6 +8,7 @@ import { toggleMixer } from './mixer.js';
 import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { snapToBeat } from './beats.js';
+import { cutToAngle } from './multicam.js';
 
 const ACTIONS = {
   play: ['Reproduzir / pausar', 'Space', togglePlay],
@@ -103,6 +104,8 @@ export function initShortcuts() {
     if (!c) return;
     if (c === 'K') { if (ev.repeat) { ev.preventDefault(); return; } kHeld = true; }
     if (ev.repeat && c === 'Space') { ev.preventDefault(); return; }
+    // multicam: 1 a 9 cortam para a câmera (só com o playhead num trecho de multicam)
+    if (/^[1-9]$/.test(c) && !ev.repeat && cutToAngle(Number(c))) { ev.preventDefault(); return; }
     const id = Object.keys(ACTIONS).find(k => binding(k) === c);
     if (!id) return;
     ev.preventDefault();

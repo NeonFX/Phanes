@@ -5,6 +5,7 @@
 import { PinSection } from './PinSection';
 import { FaceSection } from './FaceSection';
 import { CompoundSection } from './CompoundSection';
+import { MulticamSection } from './MulticamSection';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { TabbedSections, type Entry, type TabId } from './InspectorTabs';
 import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
@@ -146,6 +147,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
   return <TabbedSections kind={kind} entries={[
     depthLayer,
     cmp ? e('main', 'composto clipes dentro desfazer', <CompoundSection key={`cmp-${clip.id}`} {...common} />) : null,
+    (clip as any).multicam ? e('main', 'multicam câmera ângulo som sincronia trocar', <MulticamSection key={`mc-${clip.id}`} {...common} />) : null,
     clip.compositionId ? e('main', 'composição cena', <CompositionSection clip={clip} />) : null,
     transform, camera, motion,
     e('main', 'recorte cortar bordas crop', <CropSection {...common} />),

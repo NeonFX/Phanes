@@ -84,7 +84,7 @@ function syncLinks(before, timeline, op) {
   let byId = new Map(timeline.clips.map(c => [c.id, c]));
   for (const c of timeline.clips.filter(c => c.linkedAudioId)) {
     const prev = old.get(c.id), audio = byId.get(c.linkedAudioId);
-    if (!prev || !audio || op.clipId === audio.id || op.type === 'jlCut') continue;
+    if (!prev || !audio || op.clipId === audio.id || op.type === 'jlCut' || op.type === 'switchAngle' || op.type === 'setMulticam') continue;
     const prevAudio = old.get(audio.id); if (!prevAudio) continue;
     if (audio.jlHandles && (c.start !== prev.start || c.duration !== prev.duration || c.inPoint !== prev.inPoint || c.speed !== prev.speed || JSON.stringify(c.speedRamp) !== JSON.stringify(prev.speedRamp))) {
       const firstSpeed = C.speedAt(c, 0), lastSpeed = C.speedAt(c, 1);

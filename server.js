@@ -2624,6 +2624,17 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
         }
 
+        // multicam: sincroniza as câmeras pelo som e cria o grupo (trocar de câmera é uma operação comum de timeline)
+        if (sub1 === 'multicam' && req.method === 'POST' && !sub2) {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/multicam-service').createMulticam(projectId, {
+            clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], medias: Array.isArray(body.medias) ? body.medias.map(String) : [],
+            sync: body.sync ? String(body.sync) : undefined, audio: body.audio === undefined ? undefined : String(body.audio), name: body.name ? String(body.name) : undefined,
+            at: body.at, trackId: body.trackId ? String(body.trackId) : undefined, expectedRevision: body.expectedRevision
+          }, { client: 'web-ui' });
+          return sendJson(res, 200, r);
+        }
+
         // clipe composto: juntar a seleção num clipe só (grava a mixagem de som) ou desfazer
         // editar o composto por dentro: abre o conteúdo como a timeline do editor; fechar grava de volta (ou descarta)
         if (sub1 === 'compound' && req.method === 'POST' && (sub2 === 'open' || sub2 === 'close')) {

@@ -3,6 +3,7 @@ import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead
 import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import * as A from './actions.js';
+import { ANGLE_COLORS, groupOf, angleIndex, showAngles } from './multicam.js';
 import { pause, requestRender, setPreviewTime } from './player.js';
 import { toggleMixer, mixerOpen, mountMixer } from './mixer.js';
 import { openVideoInsights } from './publishing-insights.js';
@@ -235,6 +236,18 @@ function drawRuler() {
   drawRetention();
 }
 
+/** Menu do trecho de multicam: trocar o trecho inteiro de câmera, mostrar o visor, desfazer o grupo. */
+function multicamItems(c) {
+  const mc = groupOf(c);
+  if (!mc || c.multicam.audio || state.selection.size !== 1) return [];
+  return [
+    '-',
+    ...mc.angles.filter(a => a.video && a.id !== c.multicam.angle).map(a => ({ label: `Trocar o trecho para ${a.name}`, icon: 'film', action: () => A.switchAngle(c, a.id) })),
+    { label: 'Mostrar as câmeras', icon: 'eye', action: showAngles },
+    { label: 'Desfazer multicam', action: () => A.breakMulticam(c) }
+  ];
+}
+
 /** Miniatura do conteúdo de um clipe composto: uma linha por faixa de dentro, os clipes na janela que ele mostra. */
 function compoundMap(clip) {
   const data = state.timeline.compounds?.[clip.compound];
@@ -262,6 +275,9 @@ function clipElement(clip, track, glue = {}) {
   });
   // zoom afastado: um clipe de poucos pixels é só o bloco colorido (nada dentro dele caberia)
   if (px(clip.duration) < 6) return el;
+  // multicam: a cor da câmera numa faixa no alto do clipe (o corte entre câmeras se lê de longe)
+  const mc = groupOf(clip);
+  if (mc) { el.classList.add('mc'); el.style.setProperty('--mc', ANGLE_COLORS[Math.max(0, angleIndex(mc, clip.multicam.angle)) % ANGLE_COLORS.length]); }
   if (clip.compound) el.append(compoundMap(clip));
   else if (kind === 'video') { el.append(h('div', { class: 'strip' })); getStrip(clip.mediaName); }
   if (kind === 'image') el.append(h('div', { class: 'strip', style: { backgroundImage: `url(${thumbUrl(clip.mediaName)})`, backgroundSize: 'auto 100%', backgroundRepeat: 'repeat-x' } }));
@@ -278,6 +294,7 @@ function clipElement(clip, track, glue = {}) {
   if (clip.speedRamp) tags.push('rampa');
   else if (Math.abs(speed - 1) > 0.01) tags.push(`${speed.toFixed(2).replace(/\.?0+$/, '')}x`);
   if (clip.compound) tags.push('composto');
+  if (mc && !clip.multicam.audio) tags.push('multicam');
   if (clip.freeze) tags.push('congelado');
   if (clip.mask) tags.push('máscara');
   if (clip.chromaKey?.enabled) tags.push('chroma');
@@ -1519,7 +1536,9 @@ function bindPointer() {
         c.compound && state.selection.size === 1 ? { label: 'Editar por dentro', icon: 'edit', kbd: 'duplo clique', action: () => editCompound(c.id) } : null,
         c.compound && state.selection.size === 1
           ? { label: 'Desfazer composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: () => A.breakCompound(c) }
-          : state.selection.size > 1 ? { label: 'Criar clipe composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: A.compoundSelected } : null, '-',
+          : state.selection.size > 1 ? { label: 'Criar clipe composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: A.compoundSelected } : null,
+        state.selection.size > 1 && !c.multicam ? { label: 'Criar multicam (sincroniza pelo som)', icon: 'film', action: A.multicamSelected } : null,
+        ...multicamItems(c), '-',
         { label: 'Copiar para o agente', icon: 'agent', kbd: 'Ctrl+Shift+C', action: () => copyForAgent({ clipIds: [...state.selection] }) }
       ]);
     }

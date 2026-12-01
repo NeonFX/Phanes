@@ -187,6 +187,9 @@ declare module 'legacy:actions' {
   export function closeSource(): void;
   export function breakCompound(clip?: import('legacy:store').Clip): Promise<boolean>;
   export function editCompound(clipId: string): Promise<unknown>;
+  export function breakMulticam(clip?: import('legacy:store').Clip): Promise<unknown> | null;
+  export function switchAngle(clip: import('legacy:store').Clip, angle: string): Promise<unknown> | null;
+  export function setMulticam(multicamId: string, patch: Record<string, unknown>): Promise<unknown>;
   export function compoundSelected(): Promise<boolean | unknown>;
 }
 
