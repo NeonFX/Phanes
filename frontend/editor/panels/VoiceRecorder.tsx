@@ -1,8 +1,9 @@
 // Gravador de voz (Stage A3): captura PCM local no navegador (WAV 48 kHz 16-bit, com fallback seguro para MediaRecorder)
 // e importa direto para raw/ + opcionalmente insere na faixa a1 no playhead com calibração Studio Sound.
+// Quando o vídeo tem um roteiro ligado (tela Textos), o texto aparece aqui para ler e rola no ritmo da fala.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  state, apiUrl, resolveApiOrigin, refreshMedias, reloadTimeline, select, toast, fmtTime, fps
+  state, api, apiUrl, resolveApiOrigin, refreshMedias, reloadTimeline, select, toast, fmtTime, fps
 } from 'legacy:store';
 import { play as playTimeline, pause as pauseTimeline, setMonitorMute } from 'legacy:player';
 import { Badge, Button, IconButton, Input, Select, StatusDot, Toggle } from '../ds/components';
@@ -77,6 +78,22 @@ function fmtRecTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${rem.toFixed(1).padStart(4, '0')}`;
 }
 
+interface ScriptBlock { kind: 'section' | 'line'; text: string }
+/** O que se lê em voz alta: seções viram rótulos, marcações de cena [entre colchetes] e sinais de formatação saem. */
+export function readableScript(body: string): ScriptBlock[] {
+  const out: ScriptBlock[] = [];
+  for (const raw of String(body || '').split(/\r?\n/)) {
+    const head = /^\s{0,3}#{1,6}\s+(.*)$/.exec(raw);
+    if (head) { if (head[1].trim()) out.push({ kind: 'section', text: head[1].trim() }); continue; }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(raw)) continue;
+    const text = raw.replace(/^\s{0,3}(>\s?)+/, '').replace(/^(\s*)([-*+]|\d{1,3}[.)])\s+(\[[ xX]\]\s+)?/, '')
+      .replace(/\[[^\]\n]*\](?!\()/g, ' ').replace(/(\*\*|__|\*|_|`)/g, '').replace(/\s{2,}/g, ' ').trim();
+    if (text) out.push({ kind: 'line', text });
+  }
+  return out;
+}
+const lsNum = (key: string, fallback: number) => { try { return Number(localStorage.getItem(key)) || fallback; } catch { return fallback; } };
+
 function dbToMeterPct(db: number): number {
   return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
 }
@@ -97,6 +114,10 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
   const [recordedExt, setRecordedExt] = useState<'wav' | 'webm'>('wav');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState<boolean>(false);
+  const [script, setScript] = useState<{ id: string; title: string; blocks: ScriptBlock[]; words: number } | null>(null);
+  const [autoScroll, setAutoScroll] = useState<boolean>(true);
+  const [wpm, setWpm] = useState<number>(() => lsNum('cs.prompter.wpm', 150));
+  const scriptBoxRef = useRef<HTMLDivElement>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -118,7 +139,6 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
   // medidor atualizado direto no DOM: setState a cada quadro re-renderizava o modal inteiro 60x/s
   const vuFillRef = useRef<HTMLDivElement>(null);
   const vuPeakRef = useRef<HTMLDivElement>(null);
-  const vuRmsTextRef = useRef<HTMLSpanElement>(null);
   const vuPeakTextRef = useRef<HTMLSpanElement>(null);
 
   phaseRef.current = phase;
@@ -251,15 +271,17 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
         const hold = peakHoldRef.current.value;
         if (vuFillRef.current) vuFillRef.current.style.width = `${dbToMeterPct(rmsDb)}%`;
         if (vuPeakRef.current) vuPeakRef.current.style.left = `calc(${dbToMeterPct(hold)}% - 1px)`;
-        if (vuRmsTextRef.current) vuRmsTextRef.current.textContent = `RMS ${rmsDb.toFixed(1)} dBFS`;
-        if (vuPeakTextRef.current) vuPeakTextRef.current.textContent = `Pico ${hold.toFixed(1)} dBFS${hold >= -1 ? ' · CLIP' : ''}`;
+        if (vuPeakTextRef.current) {
+          const level = hold >= -1 ? 'Alto demais: afaste o microfone' : rmsDb < -45 ? 'Baixo' : '';
+          if (vuPeakTextRef.current.textContent !== level) { vuPeakTextRef.current.textContent = level; vuPeakTextRef.current.dataset.tone = hold >= -1 ? 'danger' : ''; }
+        }
         rafRef.current = requestAnimationFrame(pumpMeter);
       };
       rafRef.current = requestAnimationFrame(pumpMeter);
     } catch (err) {
       const e = err as DOMException;
       if (e?.name === 'NotAllowedError' || e?.name === 'PermissionDeniedError') {
-        setMicError('Permissão do microfone negada. Libere o microfone nas configurações do navegador ou sistema e tente novamente.');
+        setMicError('O microfone está bloqueado. Libere o acesso nas configurações do sistema.');
       } else if (e?.name === 'NotFoundError' || e?.name === 'DevicesNotFoundError') {
         setMicError('Nenhum microfone conectado foi encontrado neste computador.');
       } else {
@@ -286,6 +308,49 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
     };
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // roteiro ligado a este vídeo: vem junto para ser lido durante a gravação
+  useEffect(() => {
+    if (!open || !state.projectId) return;
+    let live = true;
+    const call = <T,>(action: string, args: Record<string, unknown>) => api<T>('/organizer', { json: { tool: 'script_documents', action, ...args } });
+    void (async () => {
+      try {
+        const list = (await call<{ scripts: Array<{ id: string; kind?: string }> }>('list', { projectId: state.projectId })).scripts;
+        const linked = list.find(s => s.kind !== 'note') || null;
+        if (!linked) { if (live) setScript(null); return; }
+        const doc = await call<{ id: string; title: string; body: string }>('get', { script: linked.id });
+        const blocks = readableScript(doc.body);
+        const words = blocks.filter(b => b.kind === 'line').reduce((n, b) => n + b.text.split(/\s+/).length, 0);
+        if (live) setScript(words ? { id: doc.id, title: doc.title, blocks, words } : null);
+      } catch { if (live) setScript(null); }
+    })();
+    return () => { live = false; };
+  }, [open]);
+
+  // enquanto grava, o texto rola no ritmo escolhido (rolar à mão continua valendo: a rolagem segue de onde ficou)
+  useEffect(() => {
+    const box = scriptBoxRef.current;
+    if (!box || !script || !autoScroll || phase !== 'recording') return;
+    let raf = 0, last = performance.now(), pos = box.scrollTop;
+    const total = script.words / (wpm / 60);
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last) / 1000); last = now;
+      const max = Math.max(0, box.scrollHeight - box.clientHeight);
+      if (Math.abs(box.scrollTop - pos) > 2) pos = box.scrollTop;
+      pos = Math.min(max, pos + (total > 0 ? (max / total) * dt : 0));
+      box.scrollTop = pos;
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [phase, autoScroll, wpm, script]);
+
+  const changeWpm = (delta: number) => setWpm(prev => {
+    const next = Math.max(80, Math.min(240, prev + delta));
+    try { localStorage.setItem('cs.prompter.wpm', String(next)); } catch {}
+    return next;
+  });
+
   useEffect(() => {
     if (!open || !navigator.mediaDevices?.addEventListener) return;
     const onChange = () => { void refreshDevices(); };
@@ -302,6 +367,7 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
     recStartedAtRef.current = performance.now();
     recStartPlayheadRef.current = Math.max(0, Number(state.playhead) || 0);
     setElapsedSec(0);
+    if (scriptBoxRef.current) scriptBoxRef.current.scrollTop = 0;
 
     // Fallback seguro caso ScriptProcessor não esteja disponível
     if (!processorRef.current && typeof MediaRecorder !== 'undefined') {
@@ -455,15 +521,14 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
     <Modal
       open={open}
       onOpenChange={next => { if (!uploading) onOpenChange(next); }}
-      title="Gravar voz (Locução)"
-      description="Captura local sem perdas (WAV 48 kHz) direto para o projeto."
-      width={480}
+      title="Gravar narração"
+      width={script ? 620 : 480}
       footer={
         <>
           <Button variant="ghost" disabled={uploading} onClick={() => onOpenChange(false)}>Cancelar</Button>
           {recordedBlob && (
             <Button variant="primary" icon="check" loading={uploading} onClick={() => void handleImport()}>
-              {autoPlace ? 'Importar e inserir' : 'Importar na biblioteca'}
+              {autoPlace ? 'Usar esta tomada' : 'Guardar na biblioteca'}
             </Button>
           )}
         </>
@@ -475,6 +540,23 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
             <Icon name="warn" size={14} />
             <span>{micError}</span>
             <Button size="sm" onClick={() => void startMonitor()}>Tentar novamente</Button>
+          </div>
+        )}
+
+        {script && (
+          <div className="cs-recorder__script">
+            <div className="cs-recorder__script-head">
+              <b title={script.title}>{script.title}</b>
+              <span className="cs-recorder__script-tools">
+                <IconButton icon="zoomout" size="sm" label="Rolar mais devagar" onClick={() => changeWpm(-10)} />
+                <span className="cs-recorder__wpm" title="Ritmo da rolagem, em palavras por minuto">{wpm}</span>
+                <IconButton icon="zoomin" size="sm" label="Rolar mais rápido" onClick={() => changeWpm(10)} />
+                <Toggle label="Rolar" hint="O texto rola sozinho enquanto você grava" checked={autoScroll} onChange={setAutoScroll} />
+              </span>
+            </div>
+            <div ref={scriptBoxRef} className="cs-recorder__script-text" tabIndex={0} aria-label={`Roteiro: ${script.title}`}>
+              {script.blocks.map((b, i) => b.kind === 'section' ? <h4 key={i}>{b.text}</h4> : <p key={i}>{b.text}</p>)}
+            </div>
           </div>
         )}
 
@@ -519,8 +601,7 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
                 <div ref={vuPeakRef} className="cs-vu__peak" style={{ left: 'calc(0% - 1px)' }} />
               </div>
               <div className="cs-vu__meta">
-                <span ref={vuRmsTextRef}>RMS -60.0 dBFS</span>
-                <span ref={vuPeakTextRef}>Pico -60.0 dBFS</span>
+                <span ref={vuPeakTextRef} className="cs-vu__level" />
               </div>
             </div>
           )}
@@ -551,39 +632,41 @@ export function VoiceRecorder({ open, onOpenChange }: VoiceRecorderProps) {
         {previewUrl && (
           <div className="cs-recorder__preview">
             <div className="cs-recorder__preview-head">
-              <b>Pré-escuta da tomada</b>
-              <Badge tone="ok">{recordedExt.toUpperCase()} 48 kHz · {fmtRecTime(elapsedSec)}</Badge>
+              <b>Ouvir a tomada</b>
+              <Badge tone="ok">{fmtRecTime(elapsedSec)}</Badge>
             </div>
             <audio controls src={previewUrl} />
           </div>
         )}
 
         <div className="cs-recorder__field">
-          <label htmlFor="cs-vo-name">Nome da gravação</label>
+          <label htmlFor="cs-vo-name">Nome</label>
           <Input id="cs-vo-name" value={name} onChange={e => setName(e.target.value)} placeholder="Ex.: Gancho inicial" disabled={uploading} />
         </div>
 
         <div className="cs-recorder__options">
           <Toggle
-            label="Contagem regressiva (3-2-1)"
+            label="Contagem 3, 2, 1"
             checked={useCountdown}
             disabled={busyRecording}
             onChange={setUseCountdown}
           />
           <Toggle
-            label="Reproduzir vídeo durante gravação (mudo para evitar eco)"
+            label="Tocar o vídeo enquanto grava"
+            hint="Sem som, para não vazar no microfone"
             checked={playVideoDuringRec}
             disabled={busyRecording}
             onChange={setPlayVideoDuringRec}
           />
           <Toggle
-            label={`Inserir no playhead (${fmtTime(recStartPlayheadRef.current ?? state.playhead, fps())})`}
+            label={`Colocar na timeline em ${fmtTime(recStartPlayheadRef.current ?? state.playhead, fps())}`}
             checked={autoPlace}
             disabled={uploading}
             onChange={setAutoPlace}
           />
           <Toggle
-            label="Calibrar Studio Sound após inserir"
+            label="Tratar a voz"
+            hint="Studio Sound: tira ruído e nivela"
             checked={treatVoice}
             disabled={uploading || !autoPlace}
             onChange={setTreatVoice}

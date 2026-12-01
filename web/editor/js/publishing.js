@@ -329,7 +329,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       madeForKids: p.metadata.madeForKids, syntheticMedia: p.metadata.syntheticMedia, notifySubscribers: p.metadata.notifySubscribers, thumbnail: p.metadata.thumbnail, thumbnailPath: undefined,
       playlistIds: [...(p.metadata.playlistIds || [])], captions: p.metadata.captions?.enabled === true, captionLanguage: p.metadata.captions?.language || null, captionsPath: undefined };
   }
-  const defaultsArgs = (pid = form?.projectId, aid = form?.accountId) => ({ ...(pid ? { projectId: pid } : {}), ...(aid ? { accountId: aid } : {}) });
+  const defaultsArgs = (pid = form?.projectId, aid = form?.accountId, net = form?.provider) => ({ ...(pid ? { projectId: pid } : {}), ...(aid ? { accountId: aid } : {}), ...(net ? { provider: net } : {}) });
   /** Hora sugerida: a última que o usuário usou; sem histórico, a próxima hora cheia. */
   function defaultTime() {
     const last = lsGet('cs.publish.time', '');
@@ -393,7 +393,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
         const picked = sources.find(s => s.jobId === jobId) || (jobId ? null : sources[0]) || null;
         const pid = picked?.projectId || projectId || null;
         // textos do projeto com os padrões do canal por cima (rodapé, tags fixas, categoria, visibilidade, horário, playlists, legendas)
-        defaults = pid || accountId ? await call('defaults', defaultsArgs(pid, accountId)).catch(() => null) : null;
+        defaults = pid || accountId ? await call('defaults', defaultsArgs(pid, accountId, net.id)).catch(() => null) : null;
         const day = date || defaults?.card?.due || '', future = day && day >= dayKey(new Date());
         form = { provider: net.id, accountId, source: picked || (jobId ? { jobId, fileName: 'Exportação concluída', bytes: 0 } : null), jobId: picked?.jobId || jobId || null, filePath: null, projectId: pid, cardId: cardId || defaults?.card?.id || null,
           title: defaults?.title || '', description: defaults?.description || '', tags: (defaults?.tags || []).join(', '), categoryId: defaults?.categoryId || '',
@@ -700,7 +700,18 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
             return h('button', { type: 'button', class: `pb-ts-cand${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), title: `${c.layoutLabel || c.layout} · ${c.time.toFixed(1)} s`, onclick: () => chooseCandidate(c) },
               h('img', { src: tsSrc(c), alt: c.layoutLabel || 'Candidata', loading: 'lazy' }), on ? h('span', { class: 'pb-ts-check', html: icon('check', 12) }) : null);
           }) : null);
-      studioEl.replaceChildren(...[h('div', { class: 'pb-ts-bar' }, text, go), grid,
+      // ajuste fino da candidata escolhida: quadro vizinho e estilo, sem perder as outras
+      const picked = set?.candidates.find(c => thumbName === `${c.id}.jpg`) || null, adj = ts.busy === 'adj';
+      const base = picked ? (picked.layout === 'cutout' ? 'close' : picked.layout) : null;
+      const tune = picked && !gen ? h('div', { class: 'pb-ts-tune' },
+        h('span', { class: 'pb-ts-tune-label' }, 'Quadro'),
+        h('button', { type: 'button', class: 'ib', disabled: Boolean(ts.busy), title: 'Quadro anterior', 'aria-label': 'Quadro anterior', html: icon('prev', 14), onclick: () => void adjustCandidate(picked, { step: -1 }) }),
+        h('span', { class: 'pb-ts-time' }, adj ? h('span', { class: 'spin sm' }) : `${Math.floor(picked.time / 60)}:${String(Math.floor(picked.time % 60)).padStart(2, '0')}`),
+        h('button', { type: 'button', class: 'ib', disabled: Boolean(ts.busy), title: 'Próximo quadro', 'aria-label': 'Próximo quadro', html: icon('next', 14), onclick: () => void adjustCandidate(picked, { step: 1 }) }),
+        h('span', { class: 'sp' }),
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'Estilo da miniatura' }, [['split', 'Lado a lado'], ['full', 'Quadro cheio'], ['close', 'Recorte']].map(([id, label]) =>
+          h('button', { type: 'button', class: `seg-btn${base === id ? ' on' : ''}`, 'aria-pressed': String(base === id), disabled: Boolean(ts.busy), onclick: () => { if (base !== id) void adjustCandidate(picked, { layout: id }); } }, label)))) : null;
+      studioEl.replaceChildren(...[h('div', { class: 'pb-ts-bar' }, text, go), grid, tune,
         ts.err ? h('div', { class: 'pb-ts-err' }, ts.err) : gen ? h('div', { class: 'pb-ts-hint' }, 'Escolhendo quadros e compondo…') : null].filter(Boolean));
     };
     async function loadStudio(generate = false) {
@@ -712,6 +723,25 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
         // o campo mostra o texto das candidatas na tela; sem nenhuma, a sugestão (título)
         if (ts.text == null) ts.text = ts.data.sets?.[0]?.text || ts.data.suggestion || '';
         if (!generate && !ts.data.sets.length && String(ts.text || '').trim()) { ts.busy = ''; return loadStudio(true); }
+      } catch (err) { ts.err = cleanUiErrorMessage(err); }
+      ts.busy = ''; if (!closed) paintStudio();
+    }
+    /** Refaz a candidata escolhida no lugar; a miniatura do rascunho acompanha. */
+    async function adjustCandidate(c, change) {
+      if (ts.busy) return;
+      ts.busy = 'adj'; ts.err = null; paintStudio();
+      try {
+        const typed = String(ts.text || '').trim();
+        const r = await tsCall('adjust', { candidateId: c.id, ...change, ...(typed && typed !== c.text ? { text: typed } : {}) });
+        const set = ts.data?.sets?.[0], at = set ? set.candidates.findIndex(x => x.id === c.id) : -1;
+        if (at >= 0) set.candidates[at] = r.candidate;
+        if (change.step && !r.moved) toast('Não há mais quadros nesse sentido');
+        form.thumbnailPath = r.candidate.file;
+        ts.busy = '';
+        await persist();
+        tsCall('keep', { candidateId: r.candidate.id }).catch(() => {});
+        if (!closed) render();
+        return;
       } catch (err) { ts.err = cleanUiErrorMessage(err); }
       ts.busy = ''; if (!closed) paintStudio();
     }

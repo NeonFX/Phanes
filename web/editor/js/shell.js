@@ -812,7 +812,7 @@ function storageView() {
         })),
         h('div', { class: 'row wrap' },
           rows.length > 1 ? h('select', { class: 'field auto', 'aria-label': 'Onde limpar', disabled: Boolean(working), onchange: e => { scope = e.target.value; preview = null; render(); } },
-            h('option', { value: '', selected: !scope }, 'Todos os projetos'), rows.map(p => h('option', { value: p.id, selected: scope === p.id }, p.title))) : null,
+            h('option', { value: '', selected: !scope }, 'Todos os projetos'), rows.map(p => h('option', { value: p.id, selected: scope === p.id }, p.title && p.title !== p.id ? p.title : 'Sem título'))) : null,
           h('span', { class: 'sp' }),
           preview ? h('span', { class: 'muted' }, `${preview.totalFilesToDelete || 0} arquivo${preview.totalFilesToDelete === 1 ? '' : 's'} · ${fmtBytes(preview.totalBytesToFree || 0)}`) : null,
           btn(working === 'preview' ? 'Calculando…' : 'Calcular', simulate, { disabled: !selected.length || Boolean(working) }),
@@ -820,7 +820,7 @@ function storageView() {
         preview && (preview.skippedActiveProjects || []).length ? h('div', { class: 'pn-banner warn inline' }, `Em uso agora, ficaram de fora: ${preview.skippedActiveProjects.join(', ')}`) : null),
       rows.length ? section('Por projeto', null,
         h('div', { class: 'row-list' }, rows.map(p => h('button', { type: 'button', class: `row-item click${scope === p.id ? ' on' : ''}`, title: 'Limpar só este projeto', onclick: () => { scope = scope === p.id ? '' : p.id; preview = null; render(); } },
-          h('div', { class: 'grow' }, h('b', {}, p.title || p.id, p.missingMediaCount > 0 ? chipEl(`${p.missingMediaCount} ausente${p.missingMediaCount > 1 ? 's' : ''}`, 'warn') : null),
+          h('div', { class: 'grow' }, h('b', {}, p.title && p.title !== p.id ? p.title : 'Sem título', p.missingMediaCount > 0 ? chipEl(`${p.missingMediaCount} ausente${p.missingMediaCount > 1 ? 's' : ''}`, 'warn') : null),
             h('span', {}, [['Mídias', p.mediaBytes], ['Prévia', (p.proxiesBytes || 0) + (p.thumbnailsBytes || 0)], ['Cache', (p.analysisBytes || 0) + (p.tempBytes || 0)], ['Exportações', (p.exportsBytes || 0) + (p.backupsBytes || 0)]].filter(([, b]) => b > 0).map(([l, b]) => `${l} ${fmtBytes(b)}`).join(' · ') || 'Vazio')),
           h('span', { class: 'mono' }, fmtBytes(p.totalBytes || 0)))))) : null);
   };

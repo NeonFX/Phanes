@@ -518,7 +518,8 @@ class DependencyManager {
       case 'mcp_server': {
         const launcher = resolveMcpLauncherBinary();
         const stdioScript = launcher.stdioScriptPath;
-        const { TOOL_DEFINITIONS } = require('../mcp/tools');
+        let TOOL_DEFINITIONS = null;
+        try { TOOL_DEFINITIONS = require('../mcp/surface').PUBLIC_TOOL_DEFINITIONS; } catch { TOOL_DEFINITIONS = require('../mcp/tools').TOOL_DEFINITIONS; }
         const toolCount = Array.isArray(TOOL_DEFINITIONS) ? TOOL_DEFINITIONS.length : 0;
         const hasExe = Boolean(launcher.path);
         const hasStdioJs = fs.existsSync(stdioScript);

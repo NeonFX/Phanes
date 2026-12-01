@@ -36,6 +36,7 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
     const ts = require('../../core/thumbnail-studio');
     if (args.action === 'frames') { const r = await ts.frames(pid, args); delete r._frames; return r; }
     if (args.action === 'propose') return ts.propose(pid, args, who);
+    if (args.action === 'adjust') return ts.adjust(pid, args);
     if (args.action === 'list') return ts.list(pid, args);
     if (args.action === 'keep') return ts.keep(pid, args);
     if (args.action === 'remove') return ts.remove(pid, args);

@@ -232,3 +232,18 @@
   font-size: var(--cs-fs-sm);
   color: var(--cs-text-2);
 }
+
+/* Narração: o roteiro do vídeo, para ler enquanto grava */
+.cs-recorder__script { display: flex; flex-direction: column; border-radius: var(--cs-radius); background: var(--cs-surface-2); border: 1px solid var(--cs-border); overflow: hidden; }
+.cs-recorder__script-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--cs-border); font-size: var(--cs-fs-sm); }
+.cs-recorder__script-head > b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.cs-recorder__script-tools { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.cs-recorder__script-tools .cs-toggle { margin-left: 8px; }
+.cs-recorder__wpm { min-width: 28px; text-align: center; font-family: var(--cs-mono); font-size: var(--cs-fs-xs); color: var(--cs-text-2); font-variant-numeric: tabular-nums; }
+.cs-recorder__script-text { height: 210px; overflow-y: auto; padding: 14px 18px 110px; font-size: 19px; line-height: 1.5; color: var(--cs-text); scroll-behavior: auto; outline: none; }
+.cs-recorder__script-text:focus-visible { box-shadow: inset var(--cs-focus-ring); }
+.cs-recorder__script-text p { margin: 0 0 12px; }
+.cs-recorder__script-text h4 { margin: 14px 0 6px; font-size: var(--cs-fs-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--cs-accent); }
+.cs-recorder__script-text h4:first-child { margin-top: 0; }
+.cs-vu__level { min-height: 1em; font-family: inherit; }
+.cs-vu__level[data-tone="danger"] { color: var(--cs-danger); }

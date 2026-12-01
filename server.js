@@ -240,7 +240,7 @@ async function handlePublishingAction(body) {
     case 'connect-cancel': return publishing.cancelConnect(args.connectId, who);
     case 'disconnect': return publishing.disconnect(args.accountId, who);
     case 'sources': return publishing.listSources({ projectId: args.projectId, limit: args.limit });
-    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId, accountId: args.accountId });
+    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId, accountId: args.accountId, provider: args.provider });
     case 'account-defaults': return publishing.setAccountDefaults(args.accountId, args, who);
     case 'playlists': return publishing.listPlaylists(args.accountId, { refresh: args.refresh === true });
     case 'settings': return publishing.setSettings(args, who);
@@ -1435,6 +1435,8 @@ function createHttpServer(options = {}) {
       if (pathname === '/api/editor/fonts' && req.method === 'GET') {
         let families = ['Segoe UI', 'Arial', 'Georgia', 'Impact', 'Verdana', 'Times New Roman', 'Courier New', 'Trebuchet MS'];
         try { families = require('@napi-rs/canvas').GlobalFonts.families.map(x => x.family).sort(); } catch {}
+        const symbols = /font ?awesome|material (design )?icons|^marlett$|webdings|wingdings|symbol|^mt extra$|^ms outlook$|ms reference specialty|^phosphor$|segoe mdl2|segoe fluent icons|holomdl2|^codicon/i;
+        families = families.filter(f => !symbols.test(f));
         return sendJson(res, 200, { families });
       }
 

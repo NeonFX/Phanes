@@ -2428,6 +2428,10 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .pb-ts-cand.is-skel { cursor: default; background: linear-gradient(100deg, rgba(255, 255, 255, .03) 30%, rgba(255, 255, 255, .08) 50%, rgba(255, 255, 255, .03) 70%) 0 0 / 300% 100%; animation: pb-ts-shimmer 1.3s linear infinite; }
 .pb-ts-cand.is-skel:hover { transform: none; }
 @keyframes pb-ts-shimmer { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+.pb-ts-tune { display: flex; align-items: center; gap: 4px; }
+.pb-ts-tune > .sp { flex: 1; }
+.pb-ts-tune-label { font-size: 11.5px; color: var(--cs-text-3); margin-right: 4px; }
+.pb-ts-time { min-width: 34px; text-align: center; font-family: var(--cs-mono); font-size: 11.5px; color: var(--cs-text-2); font-variant-numeric: tabular-nums; }
 .pb-ts-hint { font-size: 11.5px; color: var(--cs-text-3); }
 .pb-ts-err { font-size: 11.5px; color: var(--cs-danger); }
 .pb-thumb .btn.on { background: var(--cs-accent-subtle); color: var(--cs-text); }

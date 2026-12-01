@@ -10,6 +10,8 @@
  * propose — compõe 2–3 candidatas 1280×720 com quadros e o kit gráfico do projeto (look da direção, marca do
  *           workspace ou o look padrão do catálogo): layouts distintos (lado a lado, quadro cheio, recorte com
  *           contorno quando há segmentação; sem ela, plano fechado com painel). O texto vem do agente ou do título.
+ * adjust  — refaz UMA candidata no lugar: outro quadro (time, ou step ±1 para o quadro vizinho), outro layout, outro
+ *           texto ou destaque. É o ajuste fino de quem gostou de uma candidata mas quer trocar um detalhe.
  * list / keep / remove — o diálogo Publicar mostra as candidatas e a PESSOA escolhe; escolher só preenche o
  *           rascunho. Nada sai do computador sem a aprovação da publicação.
  *
@@ -543,6 +545,45 @@ async function propose(pid, args = {}, who = {}) {
   return res;
 }
 
+/** Refaz uma candidata no lugar (mesmo conjunto, mesma posição): quadro, layout, texto ou destaque. */
+async function adjust(pid, args = {}) {
+  const idx = readIndex(pid), hit = findCandidate(idx, String(args.candidateId || ''));
+  if (!hit) fail('NOT_FOUND', 'Candidata não encontrada.', 404);
+  await require('./media-service').mediaService.ensureGeometry(pid);
+  const { clips } = mainClips(pid);
+  if (!clips.length) fail('NO_VIDEO', 'A timeline não tem gravação de vídeo para tirar quadros.');
+  const comp = require('./compositor'), old = hit.c;
+  const first = Math.min(...clips.map(c => c.start)), last = Math.max(...clips.map(c => c.start + c.duration));
+  // step: o quadro vizinho, a um passo que cobre a gravação em ~16 saltos (no mínimo meio segundo)
+  const hop = Math.max(0.5, (last - first) / 16);
+  const want = Number.isFinite(+args.time) ? +args.time : old.time + Math.sign(+args.step || 0) * hop;
+  const t = clamp(want, first, last - 0.05);
+  const clip = clips.find(x => t >= x.start && t < x.start + x.duration) || clips.reduce((a, b) => Math.abs(b.start - t) < Math.abs(a.start - t) ? b : a);
+  const tt = clamp(t, clip.start, clip.start + clip.duration - 0.05);
+  const desc = await describe(pid, [{ t: r3(tt), clipId: clip.id, mediaName: clip.mediaName, src: r3(comp.sourceTime(clip, tt - clip.start)), pause: false }]);
+  score(desc.frames);
+  const f = desc.frames[0];
+  if (!f) fail('FRAMES_FAILED', 'Não consegui ler esse quadro da gravação.');
+  const layout = LAYOUTS.includes(args.layout) ? args.layout : old.layout === 'cutout' ? 'close' : old.layout;
+  const info = mediaInfo(pid, f.mediaName);
+  const jpeg = await grabJPEG(info.file, f.src);
+  let mask = null;
+  if (layout === 'close') { try { mask = await cutoutMask(pid, f, info); } catch { mask = null; } }
+  const text = String(args.text ?? old.text ?? hit.s.text ?? '').trim().slice(0, 60);
+  if (!text) fail('INVALID_ARGUMENTS', 'Falta o texto da miniatura (text).');
+  const highlight = args.highlight !== undefined ? args.highlight : old.highlight;
+  const k = kit(pid);
+  const buf = await compose({ jpeg, focus: f.focus, layout, text, highlight, k, side: args.side, mask });
+  const id = `th-${crypto.randomBytes(5).toString('hex')}`, dir = dirOf(pid);
+  fs.writeFileSync(path.join(dir, `${id}.jpg`), buf);
+  const shown = mask ? 'cutout' : layout;
+  const next = { id, layout: shown, layoutLabel: LAYOUT_LABEL[shown], time: f.t, mediaName: f.mediaName, sourceTime: f.src, text, highlight: highlight ?? null, score: f.score, focus: { x: f.focus.x, y: f.focus.y, source: f.focus.source }, bytes: buf.length };
+  hit.s.candidates[hit.s.candidates.indexOf(old)] = next;
+  writeIndex(pid, idx);
+  try { fs.unlinkSync(path.join(dir, `${old.id}.jpg`)); } catch {}
+  return { ok: true, replaced: old.id, moved: Math.abs(f.t - old.time) > 0.01, candidate: { ...next, file: path.join(dir, `${id}.jpg`) } };
+}
+
 /** conjuntos além dos MAX_SETS mais recentes saem; de um conjunto antigo fica só a candidata escolhida (kept) */
 function prune(pid, idx) {
   const out = [];
@@ -578,4 +619,4 @@ function remove(pid, { candidateId }) {
   return { ok: true, removed: hit.c.id };
 }
 
-module.exports = { frames, propose, list, keep, remove, fileFor, kit, hookFrom, skinFocus, LAYOUTS, VERSION };
+module.exports = { frames, propose, adjust, list, keep, remove, fileFor, kit, hookFrom, skinFocus, LAYOUTS, VERSION };

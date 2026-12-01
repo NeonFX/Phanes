@@ -834,8 +834,30 @@ const revision = () => readState().revision;
 
 /* ══════════════ Preparar e alterar ══════════════ */
 
+/**
+ * Textos do projeto para uma rede. Parte do pacote do projeto (título, capítulos dos marcadores); o que a pessoa escreveu
+ * no pacote de textos do editor (título, abertura, tags) passa por cima, e Instagram e TikTok recebem a legenda com
+ * hashtags no lugar da descrição do YouTube.
+ */
+function projectTexts(projectId, providerId = 'youtube') {
+  const adapter = require('../integrations/publish-adapter');
+  const pkg = adapter.buildPackage(projectId);
+  const out = { title: pkg.title, description: pkg.description, tags: pkg.tags, chapters: pkg.chapters, chaptersValid: pkg.chaptersValid };
+  try {
+    const written = storage.getProject(projectId)?.publishText, copy = adapter.copyPackage(projectId);
+    const social = providerId === 'instagram' || providerId === 'tiktok';
+    if (written) {
+      if (copy.input.title) out.title = copy.input.title;
+      if (copy.input.tags.length) out.tags = copy.input.tags;
+      if (!social) out.description = copy.youtube.description;
+    }
+    if (social && copy[providerId]?.caption) out.description = copy[providerId].caption;
+  } catch { /* sem o pacote de textos: fica o do projeto */ }
+  return out;
+}
+
 /** Ponto de partida do diálogo "Publicar": os textos do projeto e o cartão do quadro ligado a ele (a data do cartão é a sugestão). */
-function defaultsFor({ projectId, accountId } = {}) {
+function defaultsFor({ projectId, accountId, provider: providerId } = {}) {
   const pid = projectId ? safeId(projectId) : null;
   const account = accountId ? findAccount(readState(), String(accountId)) : null;
   const d = account ? defaultsView(account) : null;
@@ -843,7 +865,7 @@ function defaultsFor({ projectId, accountId } = {}) {
     categoryId: d?.categoryId || null, privacy: d?.privacy || null, time: d?.time || null, playlistIds: d?.playlistIds || [], notifySubscribers: d ? d.notifySubscribers : true,
     captions: { available: false, cues: 0, burned: false, enabled: false, language: d?.captionLanguage || null } };
   if (pid && storage.getProject(pid)) {
-    try { const pkg = require('../integrations/publish-adapter').buildPackage(pid); Object.assign(out, { title: pkg.title, description: pkg.description, tags: pkg.tags, chapters: pkg.chapters, chaptersValid: pkg.chaptersValid }); } catch {}
+    try { Object.assign(out, projectTexts(pid, PROVIDERS.has(providerId) ? providerId : account?.provider || 'youtube')); } catch {}
     const cardId = linkCard(null, pid), card = cardId ? lookups().card(cardId) : null;
     if (card) out.card = { id: card.id, title: card.title, due: card.due || null };
     const found = projectCaptions(pid);
@@ -912,7 +934,7 @@ async function prepare(input = {}, actor) {
 
   // ponto de partida: o pacote do projeto (capítulos dos marcadores); o que veio em `input` passa por cima
   let base = { title: '', description: '', tags: [] };
-  if (projectId) { try { const pkg = require('../integrations/publish-adapter').buildPackage(projectId); base = { title: pkg.title, description: pkg.description, tags: pkg.tags }; } catch {} }
+  if (projectId) { try { const t = projectTexts(projectId, p.id); base = { title: t.title, description: t.description, tags: t.tags }; } catch {} }
   // os padrões do canal preenchem o que não veio; no texto do agente, o rodapé e as tags fixas entram sempre (o usuário revisa antes de aprovar)
   const d = account ? defaultsView(account) : null, agent = !isHuman(actor);
   const canManage = Boolean(account && p.capabilitiesOf?.(account.scopes).manage);

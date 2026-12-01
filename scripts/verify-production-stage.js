@@ -43,7 +43,23 @@ try {
   check('publicação manda: agendado e publicado passam na frente', () => {
     assert.equal(stage.stageOf({ id: 'p', mediaCount: 1, clipCount: 1 }, ctx({}, { p: { scheduled: true } })).id, 'scheduled');
     assert.equal(stage.stageOf({ id: 'p', mediaCount: 1, clipCount: 1 }, ctx({}, { p: { scheduled: true, published: true } })).id, 'published');
-    assert.deepEqual(stage.STAGES.map(s => s.id), ['idea', 'recorded', 'editing', 'exported', 'scheduled', 'published']);
+    assert.deepEqual(stage.STAGES.map(s => s.id), ['idea', 'script', 'recorded', 'editing', 'exported', 'scheduled', 'published']);
+  });
+
+  check('vídeo vazio com roteiro escrito está na etapa Roteiro, e o cartão já vem com o texto', () => {
+    const project = storage.createProject({ title: 'Do roteiro' });
+    const doc = organizer.createScript({ title: 'Do roteiro', body: '# Gancho\nUma fala de verdade.', projectId: project.id }, 'teste').script;
+    assert.equal(stage.stageForProject(project.id).id, 'script');
+    const card = organizer.addCard({ title: 'Do roteiro', projectId: project.id }, 'teste').card;
+    assert.equal(card.scriptId, doc.id);
+    assert.equal(card.projectStage.id, 'script');
+    // roteiro sem texto não muda a etapa
+    const empty = storage.createProject({ title: 'Vazio' });
+    organizer.createScript({ title: 'Vazio', body: '', projectId: empty.id }, 'teste');
+    assert.equal(stage.stageForProject(empty.id).id, 'idea');
+    // com mídia, a etapa do vídeo manda
+    fs.writeFileSync(path.join(storage.projectPaths(project.id).raw, 'take1.mp4'), 'x');
+    assert.equal(stage.stageForProject(project.id).id, 'recorded');
   });
 
   check('o cartão do quadro traz a etapa real do vídeo ligado', () => {

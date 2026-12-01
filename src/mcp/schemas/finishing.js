@@ -65,13 +65,17 @@ const FINISHING_TOOL_DEFINITIONS = [{
     'frames amostra a gravação da timeline (puxando cada amostra para uma pausa da fala), mede nitidez, exposição, cor, tela × câmera e rostos, e devolve os melhores quadros distantes entre si com uma FOLHA DE CONTATO para você olhar — expressão, olhar e gesto não são medidos. ' +
     'propose compõe 2–3 candidatas 1280×720 (JPG < 2 MB) em layouts distintos: split (sujeito de um lado, texto do outro), full (quadro cheio, texto embaixo), close (plano fechado com painel do kit; com segmentação instalada vira recorte com contorno). ' +
     'Escreva o texto (2–5 palavras, a promessa do vídeo, não o título inteiro) e escolha os tempos olhando a folha: candidates [{ time, text, highlight, layout, focus {x,y,h} no quadro, side }]. Sem candidates, usa os melhores quadros medidos e o texto/título. Devolve as imagens para você conferir. ' +
+    'adjust refaz UMA candidata no lugar (candidateId): outro quadro (time, ou step -1/1 para o quadro vizinho), layout, text ou highlight. ' +
     'A PESSOA escolhe no diálogo Publicar (campo Miniatura); para pré-preencher um rascunho, passe o file em publishing thumbnailPath. list mostra as candidatas recentes; remove apaga uma.',
   inputSchema: {
     type: 'object', required: ['action', 'projectId'], additionalProperties: false,
     properties: {
-      action: { type: 'string', enum: ['frames', 'propose', 'list', 'keep', 'remove'] },
+      action: { type: 'string', enum: ['frames', 'propose', 'adjust', 'list', 'keep', 'remove'] },
+      time: { ...N, description: 'adjust: tempo na timeline (s) do novo quadro' },
+      step: { type: 'integer', minimum: -1, maximum: 1, description: 'adjust: -1 ou 1 troca pelo quadro vizinho' },
+      layout: { type: 'string', enum: ['split', 'full', 'close'], description: 'adjust: novo layout' },
       projectId: S,
-      text: { ...S, description: 'propose: texto da miniatura (curto; o mesmo para todas, salvo candidates[].text)' },
+      text: { ...S, description: 'propose: texto da miniatura (curto; o mesmo para todas, salvo candidates[].text). adjust: novo texto da candidata' },
       highlight: { ...S, description: 'propose: palavra(s) em cor de destaque' },
       count: { type: 'integer', minimum: 1, maximum: 12, description: 'frames: quantos quadros (padrão 8); propose: quantas candidatas (1–3, padrão 3)' },
       samples: { type: 'integer', minimum: 6, maximum: 48, description: 'frames: amostras medidas (padrão 24)' },
@@ -88,7 +92,7 @@ const FINISHING_TOOL_DEFINITIONS = [{
       publicationId: { ...S, description: 'propose: usa o título desta publicação quando não há text' },
       title: { ...S, description: 'list: título de onde sai o texto sugerido' },
       limit: { type: 'integer', minimum: 1, maximum: 8, description: 'list: quantos conjuntos (padrão 4)' },
-      candidateId: { ...S, description: 'keep/remove' },
+      candidateId: { ...S, description: 'adjust/keep/remove' },
       evidence: { ...B, description: 'frames/propose: devolver imagens (padrão true)' }
     }
   }

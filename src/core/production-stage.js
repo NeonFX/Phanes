@@ -3,6 +3,7 @@
 /**
  * Em que etapa da produção está cada vídeo, deduzido do próprio projeto (nada para cadastrar à mão):
  *   ideia      → projeto sem mídia e sem clipes
+ *   roteiro    → ainda sem mídia, mas com um roteiro escrito ligado a ele (tela Textos)
  *   gravado    → tem mídia importada ou gravada, timeline vazia
  *   editando   → tem clipes na timeline (e a última exportação, se houver, é de uma versão anterior)
  *   exportado  → a última exportação concluída é desta versão da timeline
@@ -15,6 +16,7 @@ const fs = require('node:fs');
 
 const STAGES = [
   { id: 'idea', label: 'Ideia' },
+  { id: 'script', label: 'Roteiro' },
   { id: 'recorded', label: 'Gravado' },
   { id: 'editing', label: 'Editando' },
   { id: 'exported', label: 'Exportado' },
@@ -37,7 +39,12 @@ function context() {
   } catch { /* sem histórico de renders: ninguém aparece como exportado */ }
   let pubs = {};
   try { pubs = require('./publishing').projectProgress(); } catch { /* sem a área de publicação */ }
-  return { exportsBy, pubs };
+  // projetos que têm um roteiro com texto ligado a eles: o vídeo vazio já saiu da ideia
+  const scripted = new Set();
+  try {
+    for (const s of require('./organizer').listScripts()) if (s.projectId && s.kind !== 'note' && (s.words > 0 || s.excerpt)) scripted.add(s.projectId);
+  } catch { /* sem a área de textos */ }
+  return { exportsBy, pubs, scripted };
 }
 
 /**
@@ -59,6 +66,7 @@ function stageOf(facts, ctx = context()) {
   }
   if (clips) return pick('editing');
   if (Number(facts?.mediaCount) > 0) return pick('recorded');
+  if (id && ctx.scripted?.has(id)) return pick('script');
   return pick('idea');
 }
 

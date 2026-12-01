@@ -280,6 +280,15 @@ function openAtFromHub(projectId, seq) {
   }, 0);
 }
 
+/** Vídeo sem mídia e sem clipes, com roteiro ligado: o painel abre no Roteiro (ler, teleprompter, gravar). */
+async function openScriptIfFresh(projectId, seq) {
+  if ((state.timeline?.clips || []).length || (state.medias || []).length) return;
+  try {
+    const r = await api('/organizer', { json: { tool: 'script_documents', action: 'list', projectId } });
+    if (seq === routeSeq && state.projectId === projectId && (r.scripts || []).some(s => s.kind !== 'note')) emit('open-tab', 'script');
+  } catch { /* sem a área de textos: fica na mídia */ }
+}
+
 let routeSeq = 0;
 async function route() {
   const seq = ++routeSeq;
@@ -311,6 +320,7 @@ async function route() {
     await placeDropped(id, seq);
     notifyView();
     openAtFromHub(id, seq);
+    openScriptIfFresh(id, seq);
   } catch (err) {
     if (seq !== routeSeq) return;
     toast(`Não foi possível abrir o projeto: ${err.message}`, true);

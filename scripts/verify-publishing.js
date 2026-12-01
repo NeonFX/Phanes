@@ -838,6 +838,16 @@ if (MAIN) (async () => {
       assert.deepStrictEqual([d.categoryId, d.privacy, d.time, d.playlistIds, d.notifySubscribers], ['27', 'unlisted', '18:30', [PL_TUTORIAIS], false]);
       assert.deepStrictEqual(d.captions, { available: false, cues: 0, burned: false, enabled: false, language: 'pt-BR' });
       assert.strictEqual(publishing.defaultsFor({ projectId: project.id }).time, null, 'sem conta escolhida não há padrão');
+      // o que a pessoa escreveu no pacote de textos do editor é o ponto de partida; Instagram e TikTok recebem a legenda com hashtags
+      const before = storage.getProject(project.id).publishText;
+      require(path.join(__dirname, '..', 'src/integrations/publish-adapter')).saveCopyInput(project.id, { title: 'Título do pacote', intro: 'Abertura escrita no editor.', tags: ['edição', 'corte rápido'] });
+      const yt = publishing.defaultsFor({ projectId: project.id });
+      assert.strictEqual(yt.title, 'Título do pacote');
+      assert.ok(yt.description.startsWith('Abertura escrita no editor.'));
+      assert.deepStrictEqual(yt.tags, ['edição', 'corte rápido']);
+      const ig = publishing.defaultsFor({ projectId: project.id, provider: 'instagram' });
+      assert.ok(ig.description.startsWith('Abertura escrita no editor.') && ig.description.includes('#edição') && ig.description.includes('#corterápido'));
+      storage.updateProject(project.id, { publishText: before || null, title: project.title });
       for (const pub of [made, over, mine, auto]) publishing.remove(pub.id, HUMAN);
     });
     await checkAsync('legendas e playlists: entram na aprovação, vão junto com o vídeo, e a falha de um extra não derruba o envio', async () => {
