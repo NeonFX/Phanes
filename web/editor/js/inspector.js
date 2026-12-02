@@ -3,7 +3,7 @@ import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, sel
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
-import { reverseClip, cleanImage, smoothSlow } from './actions.js';
+import { reverseClip, cleanImage, smoothSlow, deriveJob, cancelDerive } from './actions.js';
 import { VOICE_FX, cleanState, derivedSpec } from './clean-audio.js';
 import { graphicSections } from './director.js';
 import { compositionSection } from './creative.js';
@@ -290,25 +290,41 @@ function rampPresets(clip, ramp) {
     ...(current === 'Personalizada' ? [card('Personalizada', ramp.points, 'Sua curva')] : []));
 }
 
+const derivePaints = new Set(); // barras na tela; as que saíram do DOM são esquecidas
+on('derive', id => { for (const b of derivePaints) { if (!b.el.isConnected) derivePaints.delete(b); else if (b.id === id) b.paint(); } });
+/** Barra de progresso de um tratamento em andamento (limpeza de imagem, câmera lenta suave), com cancelar. */
+function deriveBar(clip, text, onEnd) {
+  const fill = h('i'), left = h('span', { class: 'drv-left' });
+  const el = h('div', { class: 'drv' },
+    h('div', { class: 'drv-top' }, h('span', {}, text), left, h('button', { class: 'ib', title: 'Cancelar', html: icon('x', 12), onclick: e => { e.currentTarget.disabled = true; cancelDerive(clip.id); } })),
+    h('div', { class: 'progress' }, fill));
+  const paint = () => {
+    const job = deriveJob(clip.id);
+    if (!job) return onEnd?.();
+    fill.style.width = `${Math.round((job.progress || 0) * 100)}%`;
+    const s = job.remaining;
+    left.textContent = s === null || s === undefined ? '' : s >= 60 ? `falta ${Math.ceil(s / 60)} min` : `falta ${Math.max(1, s)} s`;
+  };
+  derivePaints.add({ el, id: clip.id, paint });
+  paint();
+  return el;
+}
+
 /** Câmera lenta suave: os quadros do meio são calculados pelo movimento, em vez de repetidos. */
 function smoothButton(clip) {
   const on = Boolean(clip.smoothFrom);
-  const label = on ? `Movimento suave · ${clip.smoothFrom.speed}x` : 'Movimento suave';
-  const btn = h('button', {
-    class: 'btn sm rev-btn smooth-btn' + (on ? ' on' : ''), html: `${icon('sparkle', 13)}<span>${label}</span>`,
-    title: on ? 'Voltar aos quadros originais' : 'Calcula os quadros que faltam na câmera lenta, para o movimento não engasgar. Leva um tempo.'
-  });
-  btn.onclick = async () => {
-    btn.disabled = true;
-    btn.classList.add('busy');
-    btn.querySelector('span').textContent = on ? 'Voltando…' : 'Calculando os quadros…';
-    if (!(await smoothSlow(clip))) {
-      btn.disabled = false;
-      btn.classList.remove('busy');
-      btn.querySelector('span').textContent = label;
-    }
+  const box = h('div', { class: 'drv-box' });
+  const draw = () => {
+    if (deriveJob(clip.id)?.kind === 'smooth') return box.replaceChildren(deriveBar(clip, on ? 'Voltando…' : 'Calculando os quadros…', draw));
+    box.replaceChildren(h('button', {
+      class: 'btn sm rev-btn smooth-btn' + (on ? ' on' : ''), html: `${icon('sparkle', 13)}<span>${on ? `Movimento suave · ${clip.smoothFrom.speed}x` : 'Movimento suave'}</span>`,
+      disabled: Boolean(deriveJob(clip.id)),
+      title: on ? 'Voltar aos quadros originais' : 'Calcula os quadros que faltam na câmera lenta, para o movimento não engasgar. Leva um tempo.',
+      onclick: () => { const p = smoothSlow(clip); draw(); p.then(ok => { if (!ok && box.isConnected) draw(); }); }
+    }));
   };
-  return btn;
+  draw();
+  return box;
 }
 
 /** Limpeza de imagem: ruído, tremulação de luz e faixas de cor. Cada mudança refaz a mídia tratada do trecho. */
@@ -316,21 +332,26 @@ function imageCleanSection(clip, section = sectionDetails) {
   const cur = clip.cleanedFrom || {};
   const blocked = clip.smoothFrom ? 'o movimento suave' : clip.reversedFrom ? 'tocar ao contrário' : clip.cutoutOf ? 'remover fundo' : clip.stemOf ? 'separar voz e música' : '';
   const box = h('div', { class: 'img-clean' });
-  const apply = async patch => {
-    box.classList.add('busy');
-    box.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
-    const next = { denoise: cur.denoise || 0, deflicker: Boolean(cur.deflicker), deband: Boolean(cur.deband), ...patch };
-    if (!(await cleanImage(clip, next))) { box.classList.remove('busy'); box.querySelectorAll('button, input').forEach(el => { el.disabled = false; }); }
+  const draw = () => {
+    const busy = Boolean(deriveJob(clip.id));
+    const off = Boolean(blocked) || busy;
+    const apply = patch => {
+      const p = cleanImage(clip, { denoise: cur.denoise || 0, deflicker: Boolean(cur.deflicker), deband: Boolean(cur.deband), ...patch });
+      draw();
+      p.then(ok => { if (!ok && box.isConnected) draw(); });
+    };
+    const toggle = (key, label, title) => h('label', { class: 'row', title }, h('input', { type: 'checkbox', checked: Boolean(cur[key]), disabled: off, onchange: e => apply({ [key]: e.target.checked }) }), label);
+    const noise = seg([[0, 'Não'], [1, 'Leve', 'Rápido'], [2, 'Médio', 'Mais lento, limpa bem mais'], [3, 'Forte', 'Para imagem escura com muito grão; pode amaciar detalhes']], cur.denoise || 0, v => { if (!off && v !== (cur.denoise || 0)) apply({ denoise: v }); });
+    box.classList.toggle('busy', busy);
+    box.replaceChildren(
+      h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Ruído'), noise),
+      toggle('deflicker', 'Tremulação de luz', 'Lâmpadas e time-lapse que piscam de um quadro para o outro'),
+      toggle('deband', 'Faixas de cor', 'Degraus visíveis em céus e fundos em degradê'));
+    if (deriveJob(clip.id)?.kind === 'clean') box.append(deriveBar(clip, 'Tratando a imagem…', draw));
+    if (blocked) box.append(h('div', { class: 'note' }, `Desligue ${blocked} para mexer aqui.`));
   };
-  const toggle = (key, label, title) => h('label', { class: 'row', title }, h('input', { type: 'checkbox', checked: Boolean(cur[key]), disabled: Boolean(blocked), onchange: e => apply({ [key]: e.target.checked }) }), label);
-  const noise = seg([[0, 'Não'], [1, 'Leve', 'Rápido'], [2, 'Médio', 'Mais lento, limpa bem mais'], [3, 'Forte', 'Para imagem escura com muito grão; pode amaciar detalhes']], cur.denoise || 0, v => { if (!blocked && v !== (cur.denoise || 0)) apply({ denoise: v }); });
-  box.append(
-    h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Ruído'), noise),
-    toggle('deflicker', 'Tremulação de luz', 'Lâmpadas e time-lapse que piscam de um quadro para o outro'),
-    toggle('deband', 'Faixas de cor', 'Degraus visíveis em céus e fundos em degradê'),
-    h('div', { class: 'img-clean-busy' }, 'Tratando a imagem…'));
-  if (blocked) box.append(h('div', { class: 'note' }, `Desligue ${blocked} para mexer aqui.`));
-  return section('image-clean', 'Limpeza de imagem', [box], { open: Boolean(clip.cleanedFrom) });
+  draw();
+  return section('image-clean', 'Limpeza de imagem', [box], { open: Boolean(clip.cleanedFrom) || Boolean(deriveJob(clip.id)) });
 }
 
 /** Tocar ao contrário: gera a mídia invertida do trecho no servidor e troca no clipe. */

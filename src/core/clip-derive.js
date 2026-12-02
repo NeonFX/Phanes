@@ -31,6 +31,7 @@ const AUDIO_RE = /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i;
 const DENOISE = { 1: 'hqdn3d=4:3:6:4.5', 2: 'nlmeans=s=5:p=5:r=5', 3: 'hqdn3d=10:8:20:14,nlmeans=s=6:p=5:r=7' };
 const r3 = v => Math.round(v * 1000) / 1000;
 const fail = (code, message) => Object.assign(new Error(message), { code, status: 400 });
+const cancelled = () => Object.assign(new Error('Cancelado'), { code: 'CANCELLED', status: 409 });
 
 function ffmpeg() {
   const r = require('../integrations/tool-locator').resolveFfmpegBinary();
@@ -40,17 +41,23 @@ function ffmpeg() {
 }
 
 /** Roda o FFmpeg; onProgress recebe 0..1 pelo tempo de saída já escrito (total em segundos). */
-function run(args, { total, onProgress } = {}) {
+function run(args, { total, onProgress, ctl } = {}) {
   return new Promise((resolve, reject) => {
+    if (ctl?.cancelled) return reject(cancelled());
     const child = spawn(ffmpeg(), ['-hide_banner', '-nostats', '-loglevel', 'error', '-y', ...(onProgress && total ? ['-progress', 'pipe:1'] : []), ...args], { windowsHide: true });
     let err = '';
+    if (ctl) ctl.child = child;
     child.stdout.on('data', d => {
       const m = /out_time_us=(\d+)/.exec(String(d));
       if (m && onProgress && total) onProgress(Math.max(0, Math.min(1, Number(m[1]) / 1e6 / total)));
     });
     child.stderr.on('data', d => { err += d; if (err.length > 8000) err = err.slice(-8000); });
     child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve() : reject(new Error(`FFmpeg falhou (${code}): ${err.trim().split('\n').slice(-3).join(' ')}`)));
+    child.on('close', code => {
+      if (ctl) ctl.child = null;
+      if (ctl?.cancelled) return reject(cancelled());
+      code === 0 ? resolve() : reject(new Error(`FFmpeg falhou (${code}): ${err.trim().split('\n').slice(-3).join(' ')}`));
+    });
   });
 }
 
@@ -114,7 +121,7 @@ async function render(dest, args, progress) {
  * Liga, troca ou desliga a limpeza de imagem do clipe. opts: { denoise 0–3, deflicker, deband } (tudo desligado
  * = voltar à mídia original). Uma operação na timeline, desfazível.
  */
-async function cleanImage(projectId, clipId, opts = {}, { client = 'editor', onProgress } = {}) {
+async function cleanImage(projectId, clipId, opts = {}, { client = 'editor', onProgress, ctl } = {}) {
   const { timelineEngine, mediaService, clip, raw } = context(projectId, clipId);
   assertVideo(clip, 'Limpeza de imagem');
   if (clip.smoothFrom) throw fail('DERIVE_ORDER', 'Desligue o movimento suave deste clipe antes de mexer na limpeza de imagem (a limpeza vem primeiro).');
@@ -144,7 +151,7 @@ async function cleanImage(projectId, clipId, opts = {}, { client = 'editor', onP
     cached = false;
     const args = ['-ss', String(h0), '-t', String(r3(h1 - h0)), '-i', src, '-map', '0:v:0', '-vf', cleanFilters(spec), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-pix_fmt', 'yuv420p'];
     if (info.audio !== false) args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '256k');
-    await render(dest, args, { total: h1 - h0, onProgress });
+    await render(dest, args, { total: h1 - h0, onProgress, ctl });
   }
   await register(mediaService, projectId, dest, name);
   const made = mediaService.lookupMediaSync(projectId, name) || {};
@@ -168,7 +175,7 @@ function tempoChain(speed) {
 /**
  * Liga ou desliga a câmera lenta suave. Ligar exige velocidade constante menor que 1. opts.on (padrão: alterna).
  */
-async function smoothSlow(projectId, clipId, opts = {}, { client = 'editor', onProgress } = {}) {
+async function smoothSlow(projectId, clipId, opts = {}, { client = 'editor', onProgress, ctl } = {}) {
   const { timelineEngine, mediaService, tl, clip, raw } = context(projectId, clipId);
   assertVideo(clip, 'Movimento suave');
   const cur = clip.smoothFrom || null;
@@ -199,7 +206,7 @@ async function smoothSlow(projectId, clipId, opts = {}, { client = 'editor', onP
     const vf = `setpts=PTS/${r3(speed)},minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`;
     const args = ['-ss', String(r3(inPoint)), '-t', String(span), '-i', src, '-map', '0:v:0', '-vf', vf, '-t', String(r3(duration)), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-pix_fmt', 'yuv420p'];
     if (info.audio !== false) args.push('-map', '0:a:0?', '-af', tempoChain(speed), '-c:a', 'aac', '-b:a', '256k');
-    await render(dest, args, { total: duration, onProgress });
+    await render(dest, args, { total: duration, onProgress, ctl });
   }
   await register(mediaService, projectId, dest, name);
   const made = mediaService.lookupMediaSync(projectId, name) || {};
@@ -210,4 +217,42 @@ async function smoothSlow(projectId, clipId, opts = {}, { client = 'editor', onP
   return { smooth: true, changed: true, cached, mediaName: name, speed: r3(speed), fps };
 }
 
-module.exports = { cleanImage, smoothSlow, cleanSpec, cleanFilters, tempoChain, HANDLE, MAX_CLEAN, MAX_SMOOTH };
+/* ---- em segundo plano, com progresso e cancelar (interface). Uma tarefa por clipe. ---- */
+const jobs = new Map(); // `${pid}|${clipId}` → tarefa
+
+/** kind: 'clean' | 'smooth'. Erros de validação aparecem no estado 'failed' da tarefa. */
+function start(projectId, clipId, kind, opts = {}, { client = 'editor' } = {}) {
+  const key = `${projectId}|${clipId}`;
+  const cur = jobs.get(key);
+  if (cur?.state === 'running') return status(projectId, clipId);
+  const ctl = { cancelled: false, child: null };
+  const job = { state: 'running', kind, progress: 0, result: null, error: null, startedAt: Date.now(), ctl };
+  jobs.set(key, job);
+  const ctx = { client, ctl, onProgress: p => { job.progress = p; } };
+  job.promise = Promise.resolve().then(() => kind === 'smooth' ? smoothSlow(projectId, clipId, opts, ctx) : cleanImage(projectId, clipId, opts, ctx))
+    .then(r => { job.state = 'done'; job.progress = 1; job.result = r; })
+    .catch(e => { job.state = e.code === 'CANCELLED' ? 'cancelled' : 'failed'; job.error = { code: e.code || 'DERIVE_FAILED', message: e.message }; });
+  return status(projectId, clipId);
+}
+
+function status(projectId, clipId) {
+  const j = jobs.get(`${projectId}|${clipId}`);
+  if (!j) return { state: 'idle', clipId };
+  const elapsed = (Date.now() - j.startedAt) / 1000;
+  // tempo restante pelo ritmo até aqui; só depois de um começo mensurável
+  const remaining = j.state === 'running' && j.progress > 0.03 && elapsed > 1.5 ? Math.round(elapsed * (1 - j.progress) / j.progress) : null;
+  return { state: j.state, kind: j.kind, clipId, progress: Math.round(j.progress * 1000) / 1000, elapsedSeconds: Math.round(elapsed), remainingSeconds: remaining, result: j.result, error: j.error };
+}
+
+/** Para a tarefa do clipe: o FFmpeg é encerrado, o arquivo pela metade é descartado e a timeline não muda. */
+function cancel(projectId, clipId) {
+  const j = jobs.get(`${projectId}|${clipId}`);
+  if (!j || j.state !== 'running') return status(projectId, clipId);
+  j.ctl.cancelled = true;
+  try { j.ctl.child?.kill(); } catch {}
+  return status(projectId, clipId);
+}
+
+async function wait(projectId, clipId) { await jobs.get(`${projectId}|${clipId}`)?.promise; return status(projectId, clipId); }
+
+module.exports = { cleanImage, smoothSlow, start, status, cancel, wait, cleanSpec, cleanFilters, tempoChain, HANDLE, MAX_CLEAN, MAX_SMOOTH };

@@ -9,7 +9,8 @@
  *   certo mesmo depois de um corte, e as mesmas opções reaproveitam o arquivo;
  * - câmera lenta suave: a 0,5x cada quadro mostra uma posição nova (sem ela, os quadros se repetem), a duração na
  *   timeline não muda, o som acompanha, e desligar devolve a velocidade e o trecho;
- * - a ordem entre os tratamentos é respeitada e os erros dizem o que fazer.
+ * - a ordem entre os tratamentos é respeitada e os erros dizem o que fazer;
+ * - em segundo plano: progresso, cancelar sem efeito na timeline e refazer.
  * Storage temporário; não toca a instalação.
  */
 const fs = require('node:fs');
@@ -195,6 +196,34 @@ const W = 320, H = 180;
     te.applyOperations(pid, [{ type: 'addMedia', clipId: 'a', mediaName: 'tom.wav', trackId: 'a1', duration: 2 }], { client: 'verify' });
     await assert.rejects(derive.cleanImage(pid, 'a', { denoise: 1 }), /só para clipes de vídeo/);
     assert.equal(derive.tempoChain(0.2), 'atempo=0.5,atempo=0.5,atempo=0.8');
+  });
+
+  await check('em segundo plano: o progresso anda, cancelar não muda o clipe nem deixa arquivo, e depois dá para refazer', async () => {
+    const pid = await project('tarefa', rampa, { duration: 4, inPoint: 1 });
+    te.applyOperations(pid, [{ type: 'setSpeed', clipId: 'v', speed: 0.5 }], { client: 'verify' });
+    const rev = te.getTimeline(pid).revision;
+    const files = () => fs.readdirSync(storage.projectPaths(pid).raw).filter(n => /-suave-/.test(n));
+    assert.equal(derive.status(pid, 'v').state, 'idle');
+    const first = derive.start(pid, 'v', 'smooth', { on: true });
+    assert.equal(first.state, 'running');
+    assert.equal(derive.start(pid, 'v', 'smooth', { on: true }).state, 'running', 'uma tarefa por clipe');
+    let seen = 0;
+    for (let i = 0; i < 200 && seen < 0.05; i++) { await new Promise(r => setTimeout(r, 100)); const st = derive.status(pid, 'v'); if (st.state !== 'running') break; seen = st.progress; }
+    assert.ok(seen >= 0.05, `progresso visto: ${seen}`);
+    derive.cancel(pid, 'v');
+    const end = await derive.wait(pid, 'v');
+    assert.equal(end.state, 'cancelled');
+    assert.equal(te.getTimeline(pid).revision, rev, 'a timeline não mudou');
+    assert.ok(!clipOf(pid).smoothFrom);
+    assert.deepEqual(files(), [], 'nenhum arquivo pela metade');
+    derive.start(pid, 'v', 'smooth', { on: true });
+    const done = await derive.wait(pid, 'v');
+    assert.equal(done.state, 'done'); assert.equal(done.progress, 1); assert.equal(done.result.smooth, true);
+    assert.ok(clipOf(pid).smoothFrom);
+    // erro de validação aparece no estado da tarefa
+    derive.start(pid, 'nao-existe', 'clean', { denoise: 1 });
+    const bad = await derive.wait(pid, 'nao-existe');
+    assert.equal(bad.state, 'failed'); assert.match(bad.error.message, /Clipe não encontrado/);
   });
 
   console.log(`verify-clip-derive: ${passed} verificações ok`);

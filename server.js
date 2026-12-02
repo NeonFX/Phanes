@@ -2603,15 +2603,13 @@ function createHttpServer(options = {}) {
         if (sub1 === 'clips' && (sub2 === 'clean-image' || sub2 === 'smooth-slow') && req.method === 'POST') {
           const body = await readJsonBody(req);
           const derive = require('./src/core/clip-derive');
-          try {
-            const r = sub2 === 'clean-image'
-              ? await derive.cleanImage(projectId, String(body.clipId || ''), { denoise: body.denoise, deflicker: body.deflicker === true, deband: body.deband === true }, { client: 'web-ui' })
-              : await derive.smoothSlow(projectId, String(body.clipId || ''), { on: typeof body.on === 'boolean' ? body.on : undefined }, { client: 'web-ui' });
-            return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
-          } catch (err) {
-            if (!err.code) throw err;
-            return sendError(res, err.status || 400, err.message);
-          }
+          const opts = sub2 === 'clean-image' ? { denoise: body.denoise, deflicker: body.deflicker === true, deband: body.deband === true } : { on: typeof body.on === 'boolean' ? body.on : undefined };
+          return sendJson(res, 202, derive.start(projectId, String(body.clipId || ''), sub2 === 'clean-image' ? 'clean' : 'smooth', opts, { client: 'web-ui' }));
+        }
+        if (sub1 === 'clips' && sub2 === 'derive') {
+          const derive = require('./src/core/clip-derive');
+          if (req.method === 'GET') return sendJson(res, 200, derive.status(projectId, String(url.searchParams.get('clipId') || '')));
+          if (req.method === 'DELETE') return sendJson(res, 200, derive.cancel(projectId, String(url.searchParams.get('clipId') || '')));
         }
 
         // versões em outros formatos (9:16, 1:1, 4:5…), cada uma reenquadrada

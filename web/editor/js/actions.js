@@ -436,12 +436,44 @@ export function toggleCompound() {
   return sel.length === 1 && sel[0].compound ? breakCompound(sel[0]) : compoundSelected();
 }
 
+/* Tratamentos que geram mídia nova (limpeza de imagem, câmera lenta suave): rodam em segundo plano no servidor. */
+const deriving = new Map(); // clipId → { kind, progress, remaining }
+export const deriveJob = clipId => deriving.get(clipId) || null;
+/** Cancela o tratamento em andamento do clipe; a timeline fica como estava. */
+export const cancelDerive = clipId => api(`/projects/${state.projectId}/clips/derive?clipId=${encodeURIComponent(clipId)}`, { method: 'DELETE' }).catch(() => null);
+async function runDerive(c, kind, route, body) {
+  if (deriving.has(c.id)) return null;
+  const pid = state.projectId;
+  const job = { kind, progress: 0, remaining: null };
+  deriving.set(c.id, job);
+  emit('derive', c.id);
+  try {
+    let st = await api(`/projects/${pid}/clips/${route}`, { json: { clipId: c.id, ...body } });
+    while (st.state === 'running') {
+      job.progress = st.progress || 0; job.remaining = st.remainingSeconds ?? null;
+      emit('derive', c.id);
+      await new Promise(r => setTimeout(r, 500));
+      st = await api(`/projects/${pid}/clips/derive?clipId=${encodeURIComponent(c.id)}`);
+    }
+    if (st.state === 'cancelled') { toast('Cancelado · o clipe ficou como estava'); return null; }
+    if (st.state !== 'done') throw new Error(st.error?.message || 'O tratamento falhou');
+    if (pid !== state.projectId) return null;
+    // a tarefa acabou antes de a timeline recarregar: o inspetor reconstruído já mostra o estado final
+    deriving.delete(c.id);
+    await refreshMedias();
+    await reloadTimeline(true);
+    return st.result || {};
+  } finally {
+    deriving.delete(c.id);
+    emit('derive', c.id);
+  }
+}
+
 /** Limpeza de imagem do clipe (ruído 0–3, tremulação, faixas de cor); tudo desligado volta à mídia original. */
 export async function cleanImage(c, opts) {
   try {
-    const r = await api(`/projects/${state.projectId}/clips/clean-image`, { json: { clipId: c.id, ...opts } });
-    await refreshMedias();
-    await reloadTimeline(true);
+    const r = await runDerive(c, 'clean', 'clean-image', opts);
+    if (!r) return false;
     if (r.changed) toast(r.cleaned ? 'Imagem limpa' : 'O clipe voltou à imagem original');
     return true;
   } catch (err) {
@@ -453,9 +485,8 @@ export async function cleanImage(c, opts) {
 export async function smoothSlow(c = primaryClip()) {
   if (!c?.mediaName) return false;
   try {
-    const r = await api(`/projects/${state.projectId}/clips/smooth-slow`, { json: { clipId: c.id, on: !c.smoothFrom } });
-    await refreshMedias();
-    await reloadTimeline(true);
+    const r = await runDerive(c, 'smooth', 'smooth-slow', { on: !c.smoothFrom });
+    if (!r) return false;
     toast(r.smooth ? 'Câmera lenta com movimento suave' : 'O clipe voltou aos quadros originais');
     return true;
   } catch (err) {

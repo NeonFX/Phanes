@@ -3389,8 +3389,10 @@ body.writer-zen .shell-rail { display: none !important; }
 .img-clean { display: flex; flex-direction: column; gap: 6px; }
 .img-clean .row { font-size: 12px; gap: 8px; }
 .img-clean .lbl { min-width: 44px; color: var(--muted); }
-.img-clean-busy { display: none; font-size: 11px; color: var(--muted); }
-.img-clean.busy .img-clean-busy { display: block; }
+.drv { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 4px; }
+.drv-top { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.drv-left { margin-left: auto; font-variant-numeric: tabular-nums; }
+.drv-top .ib { width: 20px; height: 20px; }
 .img-clean.busy .seg, .img-clean.busy label { opacity: 0.55; }
 .rev-btn.busy span::after { content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 6px; border: 1.5px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: rev-spin .8s linear infinite; vertical-align: -1px; }
 @keyframes rev-spin { to { transform: rotate(360deg); } }
