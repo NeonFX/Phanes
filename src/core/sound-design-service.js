@@ -585,7 +585,7 @@ class SoundDesignService {
       (busy[trackId] ||= []).push([p.start, p.start + p.duration]);
       if (!trackIds.has(trackId)) { ops.push({ type: 'addTrack', trackId, kind: 'audio', role: 'sfx', name: `SFX ${trackId.slice(2).toUpperCase()}`.trim() }); trackIds.add(trackId); }
       const clipId = `sfx-${Math.round(p.hitAt * 1000)}-${i}`;
-      ops.push({ type: 'addMedia', clipId, mediaName, trackId, start: p.start, duration: p.duration, inPoint: r3(p.inPoint + ((s.sliceStartMs || 0) / 1000)), audio: { volume: p.volume }, label: `SFX · ${p.kind} · ${s.name}`.slice(0, 100), pass: 'audio', sfx: { auto: true, group: p.group || null, event: p.kind, eventClipId: p.eventClipId, hitAt: p.hitAt, hitOffset: p.hitOffset, soundId: s.id, source: s.source, role: p.role, levelDb: p.levelDb } });
+      ops.push({ type: 'addMedia', clipId, mediaName, trackId, start: p.start, duration: p.duration, inPoint: r3(p.inPoint + ((s.sliceStartMs || 0) / 1000)), audio: { volume: p.volume }, label: `SFX · ${p.kind} · ${s.name}`.slice(0, 100), pass: 'audio', sfx: { auto: true, group: p.group || null, event: p.kind, eventClipId: p.eventClipId, hitAt: p.hitAt, hitOffset: r3(p.hitOffset + ((s.sliceStartMs || 0) / 1000)), soundId: s.id, source: s.source, role: p.role, levelDb: p.levelDb } });
       p.clipId = clipId; p.mediaName = mediaName; p.trackId = trackId;
     }
     if (music?.status === 'planned') {
