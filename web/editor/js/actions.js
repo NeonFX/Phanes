@@ -405,6 +405,7 @@ export async function multicamSelected() {
     const r = await api(`/projects/${state.projectId}/multicam`, { json: { clipIds: clips.map(c => c.id) } });
     await reloadTimeline(true);
     select(r.clipId);
+    refreshMedias().catch(() => {}); // as câmeras começam a gerar o arquivo leve: a biblioteca passa a acompanhar
     const cams = r.angles.filter(a => a.video).length;
     toast(r.unsynced.length ? `Multicam criado, mas o som de ${r.unsynced.join(' e ')} não bateu: ficou pela posição na timeline (dá para acertar no painel)` : `Multicam com ${cams} câmera${cams === 1 ? '' : 's'}, sincronizado pelo som`, false, { key: 'multicam' });
     return true;

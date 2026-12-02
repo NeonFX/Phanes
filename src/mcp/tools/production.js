@@ -36,7 +36,7 @@ async function waitRender(completionPromise, job, args) {
 }
 
 function renderResult({ job, finished }) {
-  const out = { ok: true, finished, job: { id: job.id, kind: job.kind, status: job.status, progress: job.progress, step: job.step, revision: job.revision, range: job.range, resolution: job.resolution, width: job.width, height: job.height, fps: job.fps, outputName: job.outputName, outputPath: job.outputPath, outputBytes: job.outputBytes, outputDuration: job.outputDuration, encoder: job.encoder, renderSeconds: job.renderSeconds, error: job.error } };
+  const out = { ok: true, finished, job: { id: job.id, kind: job.kind, status: job.status, progress: job.progress, step: job.step, sequence: job.sequence, revision: job.revision, range: job.range, resolution: job.resolution, width: job.width, height: job.height, fps: job.fps, outputName: job.outputName, outputPath: job.outputPath, outputBytes: job.outputBytes, outputDuration: job.outputDuration, encoder: job.encoder, renderSeconds: job.renderSeconds, error: job.error } };
   if (finished && job.status === 'completed') {
     out.downloadUrl = `/api/outputs/file?job=${encodeURIComponent(job.id)}`;
     out.next = 'Inspecione o arquivo com qa_analyze_export (jobId).';

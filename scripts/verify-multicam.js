@@ -224,5 +224,34 @@ function heard(src, from, seconds, gain, noise) {
     assert.ok(read('frontend/editor/panels/inspector/MulticamSection.tsx').includes('setMulticam'), 'som e nomes no inspector');
   });
 
+  await check('arquivo leve das câmeras: criar o multicam põe todas na fila, duas por vez, e a câmera em edição não espera', async () => {
+    // as duas câmeras do grupo criado lá em cima já foram pedidas (ou já estão prontas)
+    for (const name of ['camA.mp4', 'camB.mp4']) assert.match(media.proxyState(pid, media.lookupMediaSync(pid, name)), /^(running|ready)/, `${name} com arquivo leve pedido`);
+    const names = ['camC.mp4', 'camD.mp4', 'camE.mp4', 'camF.mp4'];
+    for (const name of names) await media.importLocalMedia(pid, camA, { targetName: name, proxy: false });
+    const wait = async list => {
+      for (const end = Date.now() + 120000; list.some(name => !fs.existsSync(media.proxyPath(pid, name)));) {
+        assert.ok(Date.now() < end, 'os arquivos leves devem terminar');
+        for (const name of list) assert.notEqual(media._proxyJobs?.get(`${pid}/${name}`)?.status, 'failed', `${name} falhou`);
+        await new Promise(r => setTimeout(r, 100));
+      }
+    };
+    await wait(['camA.mp4', 'camB.mp4']);
+    const jobs = names.map(name => media.ensureAngleProxy(pid, name));
+    assert.deepEqual(jobs.map(j => [j.status, j.queued]), [['running', false], ['running', false], ['running', true], ['running', true]], 'duas codificando, duas esperando');
+    assert.deepEqual(media._proxyQueue.map(item => item.mediaName), ['camE.mp4', 'camF.mp4']);
+    assert.equal(media.ensureAngleProxy(pid, 'camF.mp4', { priority: true }), jobs[3], 'pedir de novo devolve o mesmo job');
+    assert.equal(jobs[3].queued, false, 'a câmera em edição começa já, numa vaga a mais');
+    assert.deepEqual(media._proxyQueue.map(item => item.mediaName), ['camE.mp4'], 'as outras continuam esperando');
+    assert.equal(media._proxyRunning, 3);
+    assert.equal(media.proxyState(pid, media.lookupMediaSync(pid, 'camE.mp4')), 'running:0', 'na fila aparece como em preparo');
+    await wait(names);
+    assert.equal(media._proxyRunning, 0);
+    assert.equal(media._proxyQueue.length, 0);
+    assert.equal(media.ensureAngleProxy(pid, 'camC.mp4').status, 'ready');
+    const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
+    assert.ok(read('web/editor/js/multicam.js').includes('multicam: true, priority: first'), 'o visor pede o arquivo leve do ângulo em edição primeiro');
+  });
+
   console.log(`\nverify-multicam: ${passed} verificações ok`);
 })().catch(err => { console.error(err); process.exitCode = 1; }).finally(() => { try { fs.rmSync(OUT, { recursive: true, force: true }); } catch {} });

@@ -164,7 +164,7 @@ function editorProjectSummary(project, stageCtx = null) {
     updatedAt: tl?.updatedAt || project.updatedAt,
     created: project.created,
     // etapa da produção (gravado, editando, exportado, publicado…): o Quadro e a tela de Projetos mostram a mesma
-    stage: (() => { try { const ps = require('./src/core/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null }, stageCtx || ps.context()); } catch { return null; } })()
+    stage: (() => { try { const ps = require('./src/core/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null, sequence: paths?.sequence }, stageCtx || ps.context()); } catch { return null; } })()
   };
 }
 
@@ -516,7 +516,7 @@ function getActiveDesktopJobs() {
   for (const [key, job] of mediaService._proxyJobs || []) {
     if (job.status !== 'running') continue;
     const [projectId, ...rest] = key.split('/');
-    active.push({ id: `proxy-${Buffer.from(key).toString('base64url').slice(0, 40)}`, projectId, kind: 'proxy', status: 'running', progress: job.progress || 0, step: `Gerando proxy de ${rest.join('/')}` });
+    active.push({ id: `proxy-${Buffer.from(key).toString('base64url').slice(0, 40)}`, projectId, kind: 'proxy', status: 'running', progress: job.progress || 0, step: job.queued ? `Proxy de ${rest.join('/')} na fila` : `Gerando proxy de ${rest.join('/')}` });
   }
   for (const job of active) job.cancellable = ACTIVE_JOB_CANCEL_KINDS.has(job.kind);
   return active;
@@ -2998,8 +2998,10 @@ function createHttpServer(options = {}) {
         const body = await readJsonBody(req);
         const pid = safeId(body.projectId);
         if (!pid || !body.name) return sendError(res, 400, 'Parâmetros inválidos');
-        const st = mediaService.ensureProxy(pid, body.name, { force: true });
-        return sendJson(res, 200, { status: st.status, progress: st.progress || 0 });
+        const st = body.multicam === true
+          ? mediaService.ensureAngleProxy(pid, body.name, { priority: body.priority === true })
+          : mediaService.ensureProxy(pid, body.name, { force: true, priority: body.priority === true });
+        return sendJson(res, 200, { status: st.status, progress: st.progress || 0, queued: st.queued === true });
       }
 
       if (pathname === '/api/media/delete' && req.method === 'POST') {

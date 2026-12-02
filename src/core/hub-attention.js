@@ -64,7 +64,7 @@ function attention() {
     const { renderService } = require('./render-service');
     const lastByProject = new Set();
     for (const j of renderService.listJobs()) {
-      if (!j.projectId || !byProject[j.projectId] || lastByProject.has(j.projectId)) continue;
+      if (j.kind !== 'export' || !j.projectId || !byProject[j.projectId] || lastByProject.has(j.projectId)) continue;
       const at = ms(j.completedAt || j.updatedAt);
       if (!['completed', 'failed'].includes(j.status) || now - at > RECENT_MS) continue;
       const seen = ms(projects.find(p => p.id === j.projectId)?.lastOpenedAt);

@@ -203,6 +203,13 @@ async function createMulticam(pid, opts = {}, { client = 'editor' } = {}) {
   const res = timelineEngine.applyOperations(pid, ops, { client, summary: 'Criar multicam', expectedRevision: opts.expectedRevision });
   const timeline = res.timeline || timelineEngine.getTimeline(pid);
   const mc = timeline.multicams?.[multicamId];
+  // O visor mostra todas as câmeras ao mesmo tempo: com os originais, cada busca decodifica vários arquivos pesados
+  // e o monitor espera junto (medido: 95 ms contra 30 ms com proxy nas três). Todo ângulo ganha o arquivo leve,
+  // menos o que já é pequeno e tem quadro-chave a cada segundo. A câmera que abre o trecho vai para a frente da fila.
+  for (const e of entries) {
+    if (!e.video) continue;
+    try { mediaService.ensureAngleProxy(pid, e.mediaName, { priority: e === entries[0] }); } catch {}
+  }
   return {
     multicamId, clipId, audio: mc?.audio,
     angles: (mc?.angles || []).map((a, i) => ({ id: a.id, name: a.name, mediaName: a.mediaName, video: a.video, offset: a.offset, synced: a.synced, score: entries[i]?.score ?? null })),

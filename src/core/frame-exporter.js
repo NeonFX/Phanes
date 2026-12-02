@@ -4,6 +4,7 @@ const timebase = require('./timebase');
 const BT709_VF = 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p';
 const BT709_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
 const BT709_VIDEO_ARGS = ['-vf', BT709_VF, ...BT709_TAGS];
+const BT709_PRORES_ARGS = ['-vf', BT709_VF.replace('yuv420p', 'yuv422p10le'), ...BT709_TAGS];
 // fundo transparente (ProRes 4444): mesma conversão de cor, mantendo o canal alfa
 const BT709_ALPHA_ARGS = [
   '-vf', 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuva444p10le',
@@ -809,7 +810,8 @@ function removeFileWithRetries(filePath) {
 
 /** Argumentos do codificador de vídeo pela qualidade e pelo bitrate pedidos. */
 function videoEncoderArgs(opts, caps, width, height) {
-  if (opts.alpha) return { encoder: 'prores_ks', args: ['-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0', '-alpha_bits', '16'], alpha: true };
+  if (opts.alpha) return { encoder: 'prores_ks', args: ['-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0', '-alpha_bits', '16'], alpha: true, mov: true };
+  if (opts.prores) return { encoder: 'prores_ks', args: ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0'], mov: true };
   const quality = normalizeQuality(opts.quality);
   const vBitrate = parseVideoBitrate(opts.videoBitrate);
   const encoder = resolveVideoEncoder(opts.encoder, caps, width, height);
@@ -1015,7 +1017,7 @@ function directClip(clip, track) {
  */
 function planDirect(projectId, timeline, job, media) {
   const { opts, width, height, fps, t0, totalFrames } = job;
-  if (opts.alpha || opts.direct === false || process.env.CREATIVE_STUDIO_EXPORT_DIRECT === '0') return [];
+  if (opts.alpha || opts.prores || opts.direct === false || process.env.CREATIVE_STUDIO_EXPORT_DIRECT === '0') return [];
   const S = timeline.settings || {};
   // a tela de exportação tem de ser o quadro do projeto inteiro (sem tarja)
   if (!(S.width > 0 && S.height > 0) || Math.abs(width * S.height - height * S.width) > 2) return [];
@@ -1160,8 +1162,8 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   await require('./audio-spectrum').ensureForTimeline(projectId, timeline);
   if (stab.failed.length) opts.log?.(`Estabilização indisponível em ${stab.failed.length} clipe(s); saem sem estabilizar: ${stab.failed.map(f => `${f.mediaName} (${f.error})`).join('; ').slice(0, 400)}`);
   const job = { opts, caps, width, height, fpsRate, fps, fpsArg, t0, t1, total, totalFrames, video, includeAudio: opts.includeAudio !== false, stabilized: stab.map };
-  // com alfa sai em sequência (os trechos em paralelo são MP4 H.264, sem canal alfa)
-  const workers = opts.alpha ? 1 : exportWorkers({ ...opts, width, height }, totalFrames);
+  // Os trechos em paralelo usam MP4 H.264. Os mestres ProRes saem em sequência.
+  const workers = video.mov ? 1 : exportWorkers({ ...opts, width, height }, totalFrames);
   // trechos que são um vídeo só, sem ajustes: direto no FFmpeg (ver planDirect)
   let direct = [];
   try { direct = directRuns(planDirect(projectId, timeline, job, mediaTable(projectId, timeline)), fps); }
@@ -1180,16 +1182,19 @@ async function exportSequential(projectId, timeline, outPath, job) {
   const { opts, caps, width, height, fps, fpsArg, t0, t1, total, totalFrames, video, stabilized } = job;
   const signal = opts.signal;
   const args = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0'];
+  const format = video.mov ? 'mov' : 'mp4';
+  const colorArgs = video.alpha ? BT709_ALPHA_ARGS : video.mov ? BT709_PRORES_ARGS : BT709_VIDEO_ARGS;
   let audioLabel = 'desativado';
   if (job.includeAudio) {
     const a = await audioPlan(projectId, timeline, t0, t1, opts, 1);
     audioLabel = a.label;
-    args.push(...a.inputs, '-filter_complex', a.filter, '-map', '0:v', '-map', '[aout]', ...(video.alpha ? BT709_ALPHA_ARGS : BT709_VIDEO_ARGS), ...video.args, '-r', fpsArg,
-      ...(video.alpha ? ['-c:a', 'pcm_s24le'] : a.codec), '-movflags', '+faststart', '-t', total.toFixed(3), '-f', video.alpha ? 'mov' : 'mp4', outPath);
+    args.push(...a.inputs, '-filter_complex', a.filter, '-map', '0:v', '-map', '[aout]', ...colorArgs, ...video.args, '-r', fpsArg,
+      ...(video.mov ? ['-c:a', 'pcm_s24le'] : a.codec), '-movflags', '+faststart', '-t', total.toFixed(3), '-f', format, outPath);
   } else {
-    args.push('-map', '0:v', '-an', ...(video.alpha ? BT709_ALPHA_ARGS : BT709_VIDEO_ARGS), ...video.args, '-r', fpsArg, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', video.alpha ? 'mov' : 'mp4', outPath);
+    args.push('-map', '0:v', '-an', ...colorArgs, ...video.args, '-r', fpsArg, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', format, outPath);
   }
-  opts.log?.(`Codificador: ${video.alpha ? 'prores_ks 4444 com alfa (CPU)' : video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
+  const encoderLabel = video.alpha ? 'prores_ks 4444 com alfa' : video.mov ? 'prores_ks 422 HQ' : video.encoder;
+  opts.log?.(`Codificador: ${encoderLabel} (${video.encoder === 'h264_nvenc' ? 'GPU' : 'CPU'}) · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
   opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: 1 });
   if (signal?.aborted) throw new Error('Exportação cancelada');
   const enc = openEncoder(caps.ffmpeg.path, args);

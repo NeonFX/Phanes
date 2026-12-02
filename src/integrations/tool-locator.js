@@ -1014,6 +1014,10 @@ function runExecutable(executable, args = [], opts = {}) {
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe']
     });
+    // trabalho de fundo (proxies): prioridade abaixo do normal, para o editor e o preview ganharem a disputa pela CPU
+    if (opts.background && proc.pid) {
+      try { require('node:os').setPriority(proc.pid, require('node:os').constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* o processo já saiu */ }
+    }
 
     if (typeof opts.onSpawn === 'function') {
       opts.onSpawn(proc);

@@ -244,10 +244,12 @@ class RenderService {
       job.step = 'Cancelado na fila';
       job.updatedAt = new Date().toISOString();
       job.completedAt = job.updatedAt;
-      this.queue = this.queue.filter(q => q.job.id !== jobId);
+      const index = this.queue.findIndex(q => q.job.id === jobId);
+      const queued = index < 0 ? null : this.queue.splice(index, 1)[0];
       this.cleanupJobFiles(job);
       this._syncJobToState(job);
       storage.saveStateSync();
+      queued?.resolvePromise(job);
       return job;
     }
 
@@ -270,6 +272,7 @@ class RenderService {
   enqueueRenderJob(projectId, options = {}) {
     const id = safeId(projectId);
     if (!id) throw Object.assign(new Error(`projectId inválido: ${projectId}`), { statusCode: 400 });
+    const paths = storage.projectPaths(id);
     const timeline = timelineEngine.getTimeline(id);
     if (!timeline.clips.length) {
       throw Object.assign(
@@ -279,6 +282,8 @@ class RenderService {
     }
 
     const mode = options.mode === 'preview' ? 'preview' : 'export';
+    const format = mode === 'export' ? exportFormats.normalizeFormat(options.format) : 'mp4';
+    const fmt = exportFormats.formatInfo(format);
     const aspectRatio = ['16:9', '9:16', '1:1', '4:5'].includes(options.aspectRatio)
       ? options.aspectRatio
       : (timeline.settings.aspectRatio || '16:9');
@@ -287,7 +292,7 @@ class RenderService {
     const [width, height] = resolveDimensions(aspectRatio, resolution);
     const fps = timebase.value(options.fpsRate ?? options.fps ?? timeline.settings.fpsRate ?? timeline.settings.fps ?? 30);
     // "canvas" = compositor compartilhado com o preview (padrão). "ffmpeg-legacy" = grafo de filtros antigo.
-    const engine = options.engine === 'ffmpeg-legacy' ? 'ffmpeg-legacy' : 'canvas';
+    const engine = options.engine === 'ffmpeg-legacy' && format !== 'prores' ? 'ffmpeg-legacy' : 'canvas';
 
     const reqQuality = String(options.quality || '').trim().toLowerCase();
     const quality = ['draft', 'standard', 'high', 'max', 'low', 'medium'].includes(reqQuality)
@@ -300,7 +305,7 @@ class RenderService {
 
     const reqEncoder = String(options.encoder || 'auto').trim().toLowerCase();
     const encoder = ['auto', 'h264_nvenc', 'libx264'].includes(reqEncoder) ? reqEncoder : 'auto';
-    if (encoder === 'h264_nvenc') {
+    if (encoder === 'h264_nvenc' && format !== 'prores') {
       const caps = getToolCapabilities();
       if (!caps.ffmpeg?.available) {
         throw Object.assign(new Error('FFmpeg não encontrado no sistema local.'), {
@@ -333,16 +338,12 @@ class RenderService {
       ? { start: Math.max(0, Number(options.range.start)), end: Number(options.range.end) }
       : null;
 
-    // formato de saída (só a exportação; o preview segue em MP4)
-    const format = mode === 'export' ? exportFormats.normalizeFormat(options.format) : 'mp4';
-    const fmt = exportFormats.formatInfo(format);
     const stillTime = fmt.kind === 'still'
       ? Math.max(0, Math.min(Math.max(0, timeline.duration - 0.001), Number(options.time ?? range?.start ?? 0) || 0))
       : null;
 
     const overwrite = Boolean(options.overwrite);
     const jobId = uid('job');
-    const paths = storage.projectPaths(id);
     const rawOutDir = typeof options.outputDir === 'string' ? options.outputDir.trim() : '';
     const rawOutFileName = typeof options.outputFileName === 'string' ? options.outputFileName.trim() : '';
     const isCustomOutputTarget = Boolean(rawOutDir || rawOutFileName);
@@ -413,6 +414,7 @@ class RenderService {
       targetOutputPath,
       tempOutputPath,
       outputOwnedByJob: false,
+      sequence: paths.sequence,
       revision: timeline.revision,
       status: 'queued',
       progress: 0,
@@ -443,7 +445,8 @@ class RenderService {
       rejectPromise = reject;
     });
 
-    this.queue.push({ job, options, resolvePromise, rejectPromise });
+    // A timeline lida já é um snapshot. Outra edição ou troca de sequência não muda o conteúdo deste job.
+    this.queue.push({ job, timeline, client: options.client, resolvePromise, rejectPromise });
     setImmediate(() => this.processQueue());
 
     return { job, completionPromise };
@@ -457,7 +460,7 @@ class RenderService {
     const nextItem = this.queue.shift();
     if (!nextItem) { release(); return; }
 
-    const { job, options, resolvePromise, rejectPromise } = nextItem;
+    const { job, timeline, client, resolvePromise, rejectPromise } = nextItem;
     if (job.status === 'cancelled') {
       release();
       resolvePromise(job);
@@ -472,7 +475,7 @@ class RenderService {
     this.liveJobs.set(job.id, job);
 
     try {
-      await this.executeRenderJob(job, options, controller.signal);
+      await this.executeRenderJob(job, timeline, client, controller.signal);
       resolvePromise(job);
     } catch (err) {
       rejectPromise(err);
@@ -538,10 +541,9 @@ class RenderService {
     return dir;
   }
 
-  async executeRenderJob(job, options = {}, signal) {
+  async executeRenderJob(job, timeline, client, signal) {
     const projectId = job.projectId;
     const paths = storage.projectPaths(projectId);
-    const timeline = timelineEngine.getTimeline(projectId);
     const medias = await mediaService.listMedia(projectId);
     const mediaMap = new Map(medias.map(m => [m.name, m]));
 
@@ -596,7 +598,7 @@ class RenderService {
         await fsp.mkdir(paths.legacyOutputs, { recursive: true });
       }
 
-      // HEVC, ProRes e GIF: o exportador grava um mestre H.264 de qualidade máxima e a etapa final converte
+      // HEVC e GIF passam por uma conversão final. ProRes recebe os quadros compostos diretamente.
       const masterPath = fmt.transcode ? path.join(outDir, `.${baseNoExt}.${job.id}.master.part.mp4`) : tempOutPath;
       const renderShare = fmt.transcode ? 0.8 : 1;
       const saveJob = () => { job.updatedAt = new Date().toISOString(); this._syncJobToState(job); storage.saveStateSync(); };
@@ -648,6 +650,7 @@ class RenderService {
           videoBitrate: fmt.transcode ? null : job.videoBitrate,
           encoder: job.requestedEncoder || 'auto',
           alpha: Boolean(fmt.alpha),
+          prores: job.format === 'prores',
           includeAudio: fmt.kind === 'gif' ? false : job.includeAudio !== false,
           audioNormalize: job.audioNormalize,
           clippingProtection: job.clippingProtection,
@@ -702,8 +705,8 @@ class RenderService {
           if (signal?.aborted) throw Object.assign(new Error('Render cancelado'), { name: 'AbortError' });
           const caps = getToolCapabilities();
           const nvencHevc = job.requestedEncoder === 'h264_nvenc' && Boolean(caps.ffmpeg?.encoders?.hevc_nvenc ?? caps.ffmpeg?.encoders?.h264_nvenc_functional);
-          const encoder = job.format === 'hevc' ? (nvencHevc ? 'hevc_nvenc' : 'libx265') : job.format === 'prores' ? 'prores_ks' : 'gif';
-          job.step = { hevc: 'Convertendo para HEVC', prores: 'Convertendo para ProRes', gif: 'Criando o GIF' }[job.format];
+          const encoder = job.format === 'hevc' ? (nvencHevc ? 'hevc_nvenc' : 'libx265') : 'gif';
+          job.step = { hevc: 'Convertendo para HEVC', gif: 'Criando o GIF' }[job.format];
           job.encoder = encoder;
           saveJob();
           const started = Date.now();
@@ -808,7 +811,7 @@ class RenderService {
       storage.saveStateSync();
 
       storage.recordAudit({
-        client: options.client || 'render-service',
+        client: client || 'render-service',
         tool: job.kind === 'preview' ? 'render_preview' : 'render_export',
         projectId,
         status: 'ok',

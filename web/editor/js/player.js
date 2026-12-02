@@ -30,6 +30,8 @@ let colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
 let scopeSampleCanvas = null;
 let scopeSampleCtx = null;
 let qualityStatus;
+let picture = null;
+let previewWidth = 2, previewHeight = 2;
 let playbackScale = 1;
 let frameCost = 0;
 let playbackSamples = 0;
@@ -98,7 +100,7 @@ function rawFrame(clip) {
       return { image: entry.freezeSnap.canvas, width: entry.freezeSnap.width, height: entry.freezeSnap.height };
     }
     const el = entry?.el;
-    return el && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
+    return el && !el.seeking && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
 }
 setLutReadyHandler(() => requestRender());
 
@@ -106,7 +108,7 @@ function getImage(name) {
   let img = images.get(name);
   if (!img) {
     img = new Image();
-    img.onload = requestRender;
+    img.onload = img.onerror = requestRender;
     img.src = mediaUrl(name, false);
     images.set(name, img);
   }
@@ -388,9 +390,7 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
     el.preload = 'auto';
     el.playsInline = true;
     el.src = url;
-    el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
-    el.addEventListener('loadeddata', requestRender);
-    el.addEventListener('canplay', requestRender);
+    for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'error']) el.addEventListener(event, requestRender);
     // vídeo que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
     if (!isAudio && typeof el.requestVideoFrameCallback === 'function') {
       const onFrame = () => { if (pool.get(key) !== entry) return; if (pendingAtRender) dirty = true; el.requestVideoFrameCallback(onFrame); };
@@ -399,7 +399,7 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
     entry = {
       el, mediaName: clip.mediaName, srcOverride: want, url, node: null, srcGain: null, fxInput: null,
       denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
-      gain: null, pan: null, lastUsed: 0, seeking: false, denoisedSeeking: false, pendingSeek: null, freezeSnap: null
+      gain: null, pan: null, lastUsed: 0, denoisedSeeking: false, freezeSnap: null
     };
     pool.set(key, entry);
     connectAudio(entry);
@@ -408,11 +408,11 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
   return entry;
 }
 
-function seek(entry, t) {
-  if (entry.seeking) { entry.pendingSeek = t; return; }
-  if (Math.abs(entry.el.currentTime - t) < 0.012) return;
-  entry.seeking = true;
-  try { entry.el.currentTime = t; } catch { entry.seeking = false; }
+function seek(entry, t, tolerance = 0.012) {
+  const el = entry.el;
+  // loadedmetadata e seeked pedem outro desenho. Nele, a timeline fornece o alvo mais recente.
+  if (!el.readyState || el.seeking || Math.abs(el.currentTime - t) < tolerance) return;
+  try { el.currentTime = t; } catch {}
 }
 
 function syncAudioElement(el, playing, targetTime, rate, loop) {
@@ -447,7 +447,7 @@ function syncAudioElement(el, playing, targetTime, rate, loop) {
 /** Tempo de mídia que a imagem está mostrando (o elemento principal), ou o alvo calculado se ele está parado/buscando. */
 function pictureTime(entry, fallback) {
   const el = entry.el;
-  return el && !el.paused && !entry.seeking && el.readyState >= 2 ? el.currentTime : fallback;
+  return el && !el.paused && !el.seeking && el.readyState >= 2 ? el.currentTime : fallback;
 }
 
 function disposeEntry(id) {
@@ -480,10 +480,9 @@ function setGain(entry, gain, pan) {
 }
 
 /** Mantém os elementos de mídia alinhados com o playhead. */
-function syncMedia(t, tl = state.timeline) {
-  if (!tl) return;
+function syncMedia(t, tl, layers) {
   const needed = new Map();
-  for (const L of C.collectDecodeLayers(tl, t)) {
+  for (const L of layers) {
     const c = L.clip;
     // composto: a imagem vem dos clipes de dentro (camadas "nested", mudas); o som do conjunto é a mixagem (collectAudible)
     if (c.compound || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
@@ -548,11 +547,11 @@ function syncMedia(t, tl = state.timeline) {
         const want = Math.max(0, Math.min(main.el.currentTime - (mainClip.inPoint - n.clip.inPoint), maxT));
         const drift = el.currentTime - want, ad = Math.abs(drift);
         if (el.paused) {
-          try { el.currentTime = want; } catch {}
+          seek(entry, want);
           el.playbackRate = rate;
           if (!el.ended) el.play().catch(() => {});
         } else if (ad > 0.12 * Math.max(1, rate)) {
-          try { el.currentTime = want; } catch {}
+          seek(entry, want);
           el.playbackRate = rate;
         } else if (ad > 0.012) el.playbackRate = rate * (drift > 0 ? 0.9 : 1.1);
         else if (el.playbackRate !== rate) el.playbackRate = rate;
@@ -577,7 +576,7 @@ function syncMedia(t, tl = state.timeline) {
     setGain(entry, shuttleGain && allowAudio && !soloBlocks(n.clip.trackId) ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
-      if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
+      if (!el.seeking && el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
         const fc = env.createCanvas(el.videoWidth, el.videoHeight);
         fc.getContext('2d').drawImage(el, 0, 0, el.videoWidth, el.videoHeight);
         entry.freezeSnap = { inPoint: n.clip.inPoint, canvas: fc, width: el.videoWidth, height: el.videoHeight };
@@ -590,11 +589,11 @@ function syncMedia(t, tl = state.timeline) {
         const audioDesired = Math.max(0, Math.min(n.clip.inPoint + n.lt * rate, maxT) - off);
         if (el.playbackRate !== rate) el.playbackRate = rate;
         if (el.paused) {
-          if (Math.abs(el.currentTime - audioDesired) > 0.06) { try { el.currentTime = audioDesired; } catch {} }
-          if (el.ended && n.clip.audio?.loop) el.currentTime = desired;
-        if (!el.ended) el.play().catch(() => {});
+          if (el.ended && n.clip.audio?.loop) seek(entry, desired);
+          else seek(entry, audioDesired, 0.06);
+          if (!el.ended) el.play().catch(() => {});
         } else if (Math.abs(el.currentTime - audioDesired) > 0.28 * Math.max(1, rate)) {
-          try { el.currentTime = audioDesired; } catch {}
+          seek(entry, audioDesired);
         }
         if (entry.denoisedEl) {
           entry.denoisedEl.preservesPitch = el.preservesPitch;
@@ -608,11 +607,10 @@ function syncMedia(t, tl = state.timeline) {
     } else {
       if (el.playbackRate !== rate) el.playbackRate = rate;
       if (el.paused) {
-        if (Math.abs(el.currentTime - desired) > 0.06) { try { el.currentTime = desired; } catch {} }
-        if (el.ended && n.clip.audio?.loop) el.currentTime = desired;
+        seek(entry, desired, el.ended && n.clip.audio?.loop ? 0.012 : 0.06);
         if (!el.ended) el.play().catch(() => {});
       } else if (Math.abs(el.currentTime - desired) > 0.28 * Math.max(1, rate)) {
-        try { el.currentTime = desired; } catch {}
+        seek(entry, desired);
       }
       if (entry.denoisedEl) {
         entry.denoisedEl.preservesPitch = el.preservesPitch;
@@ -664,7 +662,15 @@ function settleSelectedText(tl) {
   return { ...tl, clips: tl.clips.map(x => (x === c ? { ...x, animation: { ...x.animation, in: null } } : x)) };
 }
 /** Alguma mídia em uso no quadro atual ainda buscando/sem quadro decodificado (o canvas pode estar incompleto). */
-export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && (e.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
+export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && !e.el.error && (e.el.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
+
+/** Espera pela mídia visual do instante mostrado, inclusive quando o monitor está parado há mais de um segundo. */
+export function picturePending() {
+  const previewing = !state.playing && previewTime !== null;
+  const tl = (previewing ? previewTl : null) || state.timeline;
+  if (!tl) return false;
+  return picture?.timeline !== tl || picture.at !== (previewing ? previewTime : state.playhead) || picture.loading;
+}
 
 let lastTick = 0;
 let lastPlayFrame = -1;
@@ -701,7 +707,30 @@ function tick() {
   const previewing = !state.playing && previewTime !== null;
   const at = previewing ? previewTime : state.playhead;
   const view = previewing && previewTl ? previewTl : tl;
-  syncMedia(at, view);
+  const layers = C.collectDecodeLayers(view, at);
+  syncMedia(at, view, layers);
+  let loading = false, unavailable = false;
+  for (const { clip } of layers) {
+    if (!clip.mediaName || clip.compound || clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || rawFrame(clip)) continue;
+    const img = images.get(clip.mediaName);
+    if ((img?.complete && !img.naturalWidth) || pool.get(clip.id)?.el.error) unavailable = true;
+    else loading = true;
+  }
+  picture = { timeline: view, at, loading };
+  pendingAtRender = loading || (state.playing && mediaPending());
+  if (loading) {
+    // Mantém a última composição até a mídia do instante atual chegar, inclusive durante um redimensionamento.
+    if (qualityStatus.textContent !== 'Carregando quadro') qualityStatus.textContent = 'Carregando quadro';
+    boxes = [];
+    overlay.style.visibility = 'hidden';
+    if (tcEl) updateTimecode(tl);
+    return;
+  }
+  if (overlay.style.visibility) overlay.style.visibility = '';
+  if (canvas.width !== previewWidth) canvas.width = previewWidth;
+  if (canvas.height !== previewHeight) canvas.height = previewHeight;
+  env.width = canvas.width;
+  env.height = canvas.height;
   env.interactive = Boolean(state.busy || (state.playing && state.quality !== 'high'));
   env.qualityReport = { reduced: false };
   env.bypassColorClipId = colorCompare.mode === 'bypass' ? colorCompare.clipId : null;
@@ -711,7 +740,6 @@ function tick() {
   // desfoque de movimento: poucas amostras tocando (mantém a fluidez), todas no quadro parado (igual à exportação)
   env.motionBlurSamples = state.playing ? (state.quality === 'low' ? 4 : 8) : 32;
   boxes = C.renderFrame(ctx, settleSelectedText(view), at, env);
-  pendingAtRender = state.playing && mediaPending();
   if (!state.playing) lastPlayFrame = -1;
   if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
     frameCost += performance.now() - begin;
@@ -728,7 +756,7 @@ function tick() {
   }
   if (state.playing && state.quality === 'auto' && playbackScale < 1) env.qualityReport.reduced = true;
   const missing = env.qualityReport.lutPending && [...lutCache.values()].includes('error');
-  const status = missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
+  const status = unavailable ? 'Mídia indisponível' : missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
   if (qualityStatus.textContent !== status) qualityStatus.textContent = status;
   drawOverlay();
   emit('rendered');
@@ -871,11 +899,8 @@ function layoutStage() {
   if (state.quality === 'auto' && cw > (z !== 'fit' && z > 1 ? tl.settings.width : 1280)) cw = z !== 'fit' && z > 1 ? tl.settings.width : 1280;
   if (state.quality === 'auto' && state.playing) cw = Math.round(cw * playbackScale);
   cw = Math.max(160, Math.min(cw, tl.settings.width));
-  if (canvas.width !== cw) canvas.width = cw;
-  const ch = Math.round(cw / ratio);
-  if (canvas.height !== ch) canvas.height = ch;
-  env.width = canvas.width;
-  env.height = canvas.height;
+  previewWidth = cw;
+  previewHeight = Math.round(cw / ratio);
   env.smoothing = state.quality === 'low' ? 'low' : 'medium';
   emptyEl.style.display = tl.clips.length ? 'none' : 'grid';
   requestRender();
@@ -1558,7 +1583,7 @@ export function mountPlayer(root) {
   tcCur = h('button', { class: 'tc-cur', title: 'Clique para digitar um tempo: 1:30, 00:40:12, 90, +2 ou 48f', onclick: editTimecode });
   tcDur = h('span', { class: 'tc-dur' });
   tcEl = h('div', { class: 'tc' }, tcCur, ' / ', tcDur);
-  qualityStatus = h('span', { class: 'muted', title: 'Qualidade da prévia durante a edição e a reprodução' });
+  qualityStatus = h('span', { class: 'muted preview-media-status', role: 'status', title: 'Estado da prévia durante a edição e a reprodução' });
   const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
     ['16:9', '9:16', '1:1', '4:5'].map(v => h('option', { value: v }, v)));
   const quality = h('select', { title: 'Qualidade do preview', onchange: e => { state.quality = e.target.value; localStorage.setItem('cs.editor.quality', state.quality); layoutStage(); } },
@@ -1618,6 +1643,16 @@ export function mountPlayer(root) {
   on('stabilize', requestRender);
   on('audio-bypass', requestRender);
   on('voice-ab', requestRender);
-  on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); lutCache.clear(); colorCompare = { clipId: null, mode: 'off', splitX: 0.5 }; clearSolo(); });
+  on('project', () => {
+    for (const id of [...pool.keys()]) disposeEntry(id);
+    images.clear();
+    lutCache.clear();
+    picture = null;
+    boxes = [];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setPreviewTime(null);
+    colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
+    clearSolo();
+  });
   requestAnimationFrame(loop);
 }

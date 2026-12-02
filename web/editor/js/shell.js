@@ -341,12 +341,13 @@ function projectsPage({ openEditor }) {
   function statusChips(p) {
     const st = attention?.projects?.[p.id] || {};
     const out = [];
-    if (p.stage && p.stage.id !== 'idea' && !(p.stage.id === 'exported' && st.exported)) out.push(stageBadge(p.stage, { cls: 'pcard-stage' }));
+    const exported = st.exported && (!p.stage || (p.stage.id === 'exported' && p.stage.exportedAt === st.exported.at));
+    if (p.stage && p.stage.id !== 'idea' && !(exported && !st.agent)) out.push(stageBadge(p.stage, { cls: 'pcard-stage' }));
     if (p.formatOf?.format) out.push(h('span', { class: 'pchip', title: 'Versão reenquadrada de outro projeto' }, `Versão ${p.formatOf.format}`));
     else if (p.formatVersions?.length) out.push(h('span', { class: 'pchip', title: p.formatVersions.map(v => v.format).join(' · ') }, `+${p.formatVersions.length} ${p.formatVersions.length === 1 ? 'formato' : 'formatos'}`));
     if (p.templateWaiting) out.push(h('button', { type: 'button', class: 'pchip warn', title: 'Solte a gravação no editor: ela entra no espaço do modelo', onclick: e => { e.stopPropagation(); openEditor(p.id); } }, 'Falta a gravação'));
     if (st.agent) out.push(h('button', { type: 'button', class: 'pchip accent', title: st.agent.summary || 'Ver o que mudou', onclick: e => { e.stopPropagation(); openAt(p.id, 'review'); } }, `${st.agent.name} editou`));
-    if (st.exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
+    if (exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
     return out.length ? h('div', { class: 'pcard-chips' }, out.slice(0, 3)) : null;
   }
 

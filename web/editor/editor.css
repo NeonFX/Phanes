@@ -3411,6 +3411,8 @@ body.writer-zen .shell-rail { display: none !important; }
 .mc-tile.off video { opacity: .12; }
 .mc-n { position: absolute; left: 4px; top: 4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 3px; background: var(--mc); color: #17130d; font: 600 11px/16px var(--mono); text-align: center; }
 .mc-nm { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 6px 3px; font-size: 10.5px; color: #fff; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: linear-gradient(transparent, rgba(0, 0, 0, .7)); }
+.mc-px { position: absolute; left: 0; bottom: 0; z-index: 1; display: none; height: 3px; min-width: 3px; width: var(--px, 0%); background: var(--mc); transition: width .4s linear; }
+.mc-tile.px .mc-px { display: block; }
 .mc-snd { position: absolute; right: 4px; top: 4px; display: none; color: #fff; filter: drop-shadow(0 0 2px #000); }
 .mc-tile.snd .mc-snd { display: inline-flex; }
 .mc-ext { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); padding-left: 4px; }

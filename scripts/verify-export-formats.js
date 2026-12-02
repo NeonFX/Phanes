@@ -82,7 +82,12 @@ const probe = file => {
         assert.equal(pr.v?.codec_name || null, e.v, 'codec de vídeo');
         assert.equal(pr.a?.codec_name || null, e.a, 'codec de áudio');
         if (e.tag) assert.equal(pr.v.codec_tag_string, e.tag);
-        if (format === 'prores') assert.equal(pr.v.pix_fmt, 'yuv422p10le');
+        if (format === 'prores') {
+          assert.equal(pr.v.pix_fmt, 'yuv422p10le');
+          assert.equal(pr.v.profile, 'HQ');
+          assert.ok(job.logs.some(line => /Codificador: prores_ks 422 HQ/.test(line)), 'o próprio compositor escreve o mestre ProRes');
+          assert.ok(!job.logs.some(line => /Codificador: (libx264|h264_nvenc)/.test(line)), 'não há mestre H.264');
+        }
         if (format === 'gif') { assert.ok(pr.v.width <= 720); assert.ok(Math.abs(eval(pr.v.r_frame_rate) - 15) < 0.01, pr.v.r_frame_rate); }
         if (format === 'png') assert.equal(`${pr.v.width}x${pr.v.height}`, '1280x720');
         if (format !== 'png') assert.ok(Math.abs(pr.duration - 4) < 0.25, `duração ${pr.duration}`);
@@ -127,6 +132,31 @@ const probe = file => {
       const att = await require(path.join(ROOT, 'src/core/hub-attention')).hubAttention.attention();
       const exported = att.projects?.[pid]?.exported?.file;
       assert.ok(/\.(mp4|mov)$/.test(exported || ''), `exportado: ${exported}`);
+    });
+
+    await check('a fila exporta a revisão e a sequência pedidas mesmo após edição e troca de sequência', async () => {
+      const main = te.getTimeline(pid);
+      const queued = renderService.enqueueRenderJob(pid, { mode: 'export', quality: 'draft', encoder: 'libx264', includeAudio: false });
+      te.applyOperations(pid, [{ type: 'deleteClips', clipIds: ['cam', 'tom', 'titulo'] }]);
+      const sequences = require(path.join(ROOT, 'src/core/sequences'));
+      sequences.create(pid, { name: 'Outro corte' });
+      te.applyOperations(pid, [{ type: 'addText', trackId: 'tx1', text: 'Outro corte', start: 0, duration: 1 }]);
+      assert.equal(te.getTimeline(pid).revision, main.revision);
+      const job = await queued.completionPromise;
+      assert.equal(job.status, 'completed', job.error);
+      assert.equal(job.sequence, 'main');
+      assert.equal(job.revision, main.revision);
+      assert.ok(Math.abs(probe(job.outputPath).duration - main.duration) < 0.1);
+    });
+
+    await check('cancelar na fila libera quem está esperando o job', async () => {
+      const { job, completionPromise } = renderService.enqueueRenderJob(pid, { mode: 'export', encoder: 'libx264' });
+      assert.equal(renderService.cancelJob(job.id).status, 'cancelled');
+      let timer;
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Job cancelado ficou pendente')), 2000); });
+      const done = await Promise.race([completionPromise, timeout]).finally(() => clearTimeout(timer));
+      assert.equal(done.status, 'cancelled');
+      assert.equal(renderService.queue.some(item => item.job.id === job.id), false);
     });
 
     console.log(`\nverify-export-formats: ${passed} checks ok`);

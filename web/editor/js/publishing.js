@@ -922,6 +922,8 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       const up = pub.upload || { percent: 0, bytesSent: 0, bytesTotal: pub.source?.bytes || 0 };
       main = h('div', { class: 'pb-status' }, h('b', {}, `Enviando · ${up.percent}%`), h('div', { class: `progress${up.bytesSent ? '' : ' is-wait'}` }, h('i', { style: { width: `${up.percent}%` } })),
         h('span', {}, `${fmtBytes(up.bytesSent)} de ${fmtBytes(up.bytesTotal)}`));
+    } else if (pub.unconfirmed) {
+      main = h('div', { class: 'pb-status' }, h('b', {}, 'Aguardando confirmação'), h('span', {}, 'O horário agendado passou. Atualize para consultar o estado na rede.'));
     } else if (pub.state === 'scheduled') {
       const at = new Date(remote.publishAt || pub.when);
       const dateIn = h('input', { type: 'date', class: 'field', value: dayKey(at), min: dayKey(new Date()), 'aria-label': 'Novo dia' });
@@ -940,7 +942,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
         h('div', { class: 'pb-done' }, urlInput, btn('Já postei', () => act('mark', () => call('mark-published', { id: pub.id, url: urlInput.value.trim() || undefined }), 'Marcada como publicada'), { ic: 'check', disabled: Boolean(busy) })));
     } else {
       main = h('div', { class: 'pb-status' }, h('b', {}, remote.manual ? 'Publicada por você' : `Publicada${pub.when ? ` em ${fmtWhen(pub.when, { weekday: true })}` : ''}`),
-        pub.unconfirmed ? h('span', {}, 'A data passou; a rede ainda não foi consultada.') : remote.processing && remote.processing !== 'succeeded' ? h('span', {}, 'A rede ainda está processando o vídeo.') : remote.privacy && PRIVACY[remote.privacy] ? h('span', {}, PRIVACY[remote.privacy]) : null);
+        remote.processing && remote.processing !== 'succeeded' ? h('span', {}, 'A rede ainda está processando o vídeo.') : remote.privacy && PRIVACY[remote.privacy] ? h('span', {}, PRIVACY[remote.privacy]) : null);
     }
     put(body,
       h('div', { class: 'pb-head' }, netBadge(pub.provider), h('div', { class: 'grow' }, h('b', {}, pubTitle(pub)), h('span', {}, [pub.providerLabel, pub.account?.title, pub.cardTitle ? `cartão “${pub.cardTitle}”` : null].filter(Boolean).join(' · '))), stateChip(pub)),
@@ -952,7 +954,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error.message)) : null);
     const cancelIt = pub.state === 'uploading'
       ? btn('Cancelar envio', () => act('cancel', () => call('cancel', { id: pub.id }), 'Envio cancelado'), { cls: 'ghost', ic: 'x', disabled: Boolean(busy) })
-      : pub.state === 'scheduled' && manage ? btn('Cancelar agendamento', () => openConfirmModal({ title: 'Cancelar o agendamento?', message: `O vídeo continua no ${pub.providerLabel}, privado e sem data. Nada é apagado.`, confirmLabel: 'Cancelar agendamento', cancelLabel: 'Voltar', danger: true,
+      : pub.state === 'scheduled' && !pub.unconfirmed && manage ? btn('Cancelar agendamento', () => openConfirmModal({ title: 'Cancelar o agendamento?', message: `O vídeo continua no ${pub.providerLabel}, privado e sem data. Nada é apagado.`, confirmLabel: 'Cancelar agendamento', cancelLabel: 'Voltar', danger: true,
         onConfirm: async () => { const r = await call('cancel', { id: pub.id }); adopt(r.publication); render(); toast('Agendamento cancelado'); } }), { cls: 'ghost', ic: 'x', disabled: Boolean(busy) }) : null;
     put(footer, cancelIt, h('span', { class: 'sp' }),
       pub.mode === 'api' && remote.id && pub.state !== 'uploading' ? btn(busy === 'refresh' ? 'Consultando…' : 'Atualizar', () => act('refresh', () => call('refresh', { id: pub.id, force: true })), { ic: 'refresh', disabled: Boolean(busy) }) : null,
@@ -1067,7 +1069,7 @@ export function publishingPage({ go, onAttention } = {}) {
   const open = pub => openPublishDialog({ id: pub.id, onChange: load });
   const quick = async (fn, done) => { try { const r = await fn(); if (done) toast(done); await load(); return r; } catch (err) { fail(err); await load(); return null; } };
   function menuFor(pub) {
-    const remote = pub.remote || {}, live = pub.state === 'uploading' || pub.state === 'scheduled';
+    const remote = pub.remote || {}, live = pub.state === 'uploading' || (pub.state === 'scheduled' && !pub.unconfirmed); // data vencida sem confirmação da rede: dá para tirar da lista
     return [
       { label: 'Abrir', icon: 'edit', action: () => open(pub) },
       remote.url ? { label: `Abrir no ${pub.providerLabel}`, icon: 'external', action: () => desktopOpenExternal(remote.url) } : null,
@@ -1076,7 +1078,7 @@ export function publishingPage({ go, onAttention } = {}) {
       pub.cardId && go ? { label: 'Ver no Calendário', icon: 'calendar', action: () => { lsSet('cs.board.view', 'calendar'); go('board'); } } : null,
       '-',
       pub.state === 'uploading' ? { label: 'Cancelar envio', icon: 'x', action: () => quick(() => call('cancel', { id: pub.id }), 'Envio cancelado') } : null,
-      pub.state === 'scheduled' ? { label: 'Cancelar agendamento…', icon: 'x', action: () => open(pub) } : null,
+      pub.state === 'scheduled' && !pub.unconfirmed ? { label: 'Cancelar agendamento…', icon: 'x', action: () => open(pub) } : null,
       !live ? { label: 'Remover da lista…', icon: 'trash', action: () => openConfirmModal({ title: 'Remover esta publicação?', message: 'Ela sai da lista. Nada é apagado na rede.', danger: true, confirmLabel: 'Remover', onConfirm: async () => { await call('remove', { id: pub.id }); load(); } }) } : null
     ];
   }

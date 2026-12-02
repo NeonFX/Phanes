@@ -26,6 +26,8 @@ function keyframeIntervalOf(times) {
 // costumam usar GOP longo (x264/OBS: 250 quadros ≈ 8 s) e cada seek decodifica desde o quadro-chave anterior:
 // medido ~250 ms por seek em 1080p com GOP de 8,3 s contra ~11 ms no proxy (scripts/bench-seek.js).
 const PROXY_GOP_SECONDS = 4;
+// codificações de proxy simultâneas: duas aproveitam a máquina sem tirar o editor do ar
+const PROXY_CONCURRENCY = 2;
 /** Vídeos com transparência (VP9 com alfa): sem proxy (o H.264 perderia o alfa) e decodificados com libvpx-vp9. */
 const ALPHA_MEDIA_RE = /^(creative|matte)_.*\.webm$|-sem-fundo-[a-f0-9]{8}\.webm$/i;
 
@@ -1067,8 +1069,13 @@ class MediaService {
     return this.needsProxy(info) ? 'needed' : 'none';
   }
 
-  /** Dispara (sem bloquear) a geração do proxy 720p. Retorna o estado atual. */
-  ensureProxy(projectId, mediaName, { force = false } = {}) {
+  /**
+   * Põe na fila (sem bloquear) a geração do proxy 720p e retorna o estado atual. No máximo PROXY_CONCURRENCY
+   * codificações ao mesmo tempo: antes cada mídia importada abria o seu FFmpeg na hora e várias câmeras longas
+   * disputavam a máquina com o editor. `priority` passa a mídia para a frente da fila (o ângulo em edição de um
+   * multicam, a mídia que o usuário pediu) e, com as vagas ocupadas, abre uma a mais. Um job na fila aparece como 'running' com 0% e `queued: true`.
+   */
+  ensureProxy(projectId, mediaName, { force = false, priority = false } = {}) {
     if (/^(creative|matte)_.*\.webm$/i.test(mediaName)) return { status: 'none', reason: 'Alpha-preserving composition; use the original WebM' };
     const info = this.lookupMediaSync(projectId, mediaName);
     if (!info) throw new Error(`Mídia não indexada: ${mediaName}`);
@@ -1076,33 +1083,72 @@ class MediaService {
     if (fs.existsSync(out)) return { status: 'ready' };
     if (!force && !this.needsProxy(info)) return { status: 'none' };
     if (!this._proxyJobs) this._proxyJobs = new Map();
+    if (!this._proxyQueue) this._proxyQueue = [];
     const key = `${projectId}/${mediaName}`;
-    if (this._proxyJobs.has(key) && this._proxyJobs.get(key).status === 'running') return this._proxyJobs.get(key);
-    const job = { status: 'running', progress: 0 };
-    this._proxyJobs.set(key, job);
-    const tmp = `${out}.part.mp4`;
-    const filePath = this.resolveMediaFile(projectId, mediaName);
-    runExecutable('ffmpeg', [
-      '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-y', '-i', filePath,
-      // faixa limitada BT.709 com tags explícitas: o navegador e o FFmpeg leem as mesmas cores
-      '-vf', "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
-      '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-      '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
-    ], {
-      timeout: 60 * 60 * 1000,
-      onStdoutLine: line => {
-        const m = /^out_time_us=(\d+)/.exec(line.trim());
-        if (m && info.duration > 0) job.progress = Math.min(99, Math.round(((+m[1] / 1e6) / info.duration) * 100));
+    const current = this._proxyJobs.get(key);
+    if (current?.status === 'running') {
+      const i = priority && current.queued ? this._proxyQueue.findIndex(item => item.key === key) : -1;
+      if (i >= 0) {
+        const [item] = this._proxyQueue.splice(i, 1);
+        item.priority = true;
+        this._proxyQueue.unshift(item);
+        this._pumpProxies();
       }
-    }).then(() => {
-      fs.renameSync(tmp, out);
-      this._proxyJobs.delete(key);
-    }).catch(err => {
-      job.status = 'failed';
-      job.error = String(err.message || err).slice(0, 300);
-      fs.rmSync(tmp, { force: true });
-    });
+      return current;
+    }
+    const job = { status: 'running', progress: 0, queued: true };
+    this._proxyJobs.set(key, job);
+    this._proxyQueue[priority ? 'unshift' : 'push']({ key, projectId, mediaName, out, duration: info.duration, job, priority });
+    this._pumpProxies();
     return job;
+  }
+
+  /**
+   * Proxy de uma câmera de multicam: o visor mostra todas ao mesmo tempo, então todo ângulo ganha o arquivo leve,
+   * menos o que já é pequeno e tem quadro-chave a cada segundo.
+   */
+  ensureAngleProxy(projectId, mediaName, { priority = false } = {}) {
+    const info = this.lookupMediaSync(projectId, mediaName);
+    if (!info) throw new Error(`Mídia não indexada: ${mediaName}`);
+    const light = (info.codedHeight ?? info.height ?? 0) <= 720 && info.keyframeInterval > 0 && info.keyframeInterval <= 1;
+    return this.ensureProxy(projectId, mediaName, { force: !light, priority });
+  }
+
+  _pumpProxies() {
+    // o pedido prioritário tem uma vaga a mais: não espera as outras câmeras que já estavam codificando
+    while (this._proxyQueue.length && (this._proxyRunning || 0) < PROXY_CONCURRENCY + (this._proxyQueue[0].priority ? 1 : 0)) {
+      const { key, projectId, mediaName, out, duration, job } = this._proxyQueue.shift();
+      const tmp = `${out}.part.mp4`;
+      const fail = err => {
+        job.status = 'failed';
+        job.error = String(err?.message || err).slice(0, 300);
+        fs.rmSync(tmp, { force: true });
+      };
+      let filePath;
+      try { filePath = this.resolveMediaFile(projectId, mediaName); } catch (err) { job.queued = false; fail(err); continue; }
+      job.queued = false;
+      this._proxyRunning = (this._proxyRunning || 0) + 1;
+      runExecutable('ffmpeg', [
+        '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-y', '-i', filePath,
+        // faixa limitada BT.709 com tags explícitas: o navegador e o FFmpeg leem as mesmas cores
+        '-vf', "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
+        '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
+      ], {
+        timeout: 60 * 60 * 1000,
+        background: true,
+        onStdoutLine: line => {
+          const m = /^out_time_us=(\d+)/.exec(line.trim());
+          if (m && duration > 0) job.progress = Math.min(99, Math.round(((+m[1] / 1e6) / duration) * 100));
+        }
+      }).then(() => {
+        fs.renameSync(tmp, out);
+        this._proxyJobs.delete(key);
+      }).catch(fail).finally(() => {
+        this._proxyRunning -= 1;
+        this._pumpProxies();
+      });
+    }
   }
 
   /** Arquivo a ser reproduzido no preview: proxy quando pronto, senão o original. */

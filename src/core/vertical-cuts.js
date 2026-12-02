@@ -270,8 +270,15 @@ async function createOne(pid, seg, opts, who) {
     ...(opts.continuous ? { selectActive: false, type: 'short', stage: 'edicao', hook: seg.hook, targetDurationSeconds: end - start, fpsRate: tl.settings.fpsRate, editing: { shortOrigin: opts.origin } } : {}),
     workspaceId: src.workspaceId, description: `Corte vertical de “${src.title}” (${clock(start)}–${clock(end)})` });
   const npid = p.id;
-  const medias = [...new Set(picked.map(c => c.mediaName))];
+  const medias = new Set(picked.map(c => c.mediaName));
   const linked = {}; for (const m of medias) linked[m] = carryMedia(pid, npid, m);
+  // a marca vai junto; se o arquivo do logo sumiu, o corte sai sem logo em vez de falhar inteiro
+  let brand = tl.brand || null;
+  const logoName = brand?.logo?.mediaName;
+  if (logoName && !(logoName in linked)) {
+    try { linked[logoName] = carryMedia(pid, npid, logoName); }
+    catch { const { logo, ...rest } = brand; brand = rest; }
+  }
   await mediaService.listMedia(npid);
   const ntl = timelineEngine.getTimeline(npid);
   const W = ntl.settings.width, H = ntl.settings.height;
@@ -279,7 +286,8 @@ async function createOne(pid, seg, opts, who) {
   const vTrack = hasTrack('v1') ? 'v1' : ntl.tracks.find(t => t.type === 'video')?.id;
   const aTrack = hasTrack('a1') ? 'a1' : ntl.tracks.find(t => t.type === 'audio')?.id;
 
-  const ops = [], reframes = [];
+  const ops = brand ? [{ type: 'setBrand', brand, restyle: false }] : [];
+  const reframes = [];
   const trackMap = new Map();
   if (opts.continuous) {
     ops.push({ type: 'setSettings', audioNormalize: opts.audioNormalize !== false,
@@ -315,6 +323,7 @@ async function createOne(pid, seg, opts, who) {
     if (isVideo) reframes.push({ id, clip: c, a, b, inPoint });
   }
   timelineEngine.applyOperations(npid, ops, { expectedRevision: ntl.revision, client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `Corte vertical de ${clock(start)}–${clock(end)}` });
+  if (tl.brand?.kitId) storage.updateProject(npid, { brandKitId: tl.brand.kitId });
 
   // reenquadramento contínuo pelo rosto
   const kops = []; const report = { method: null, samples: 0, faceShare: 0, moves: 0, seconds: 0 };
@@ -390,14 +399,14 @@ async function createOne(pid, seg, opts, who) {
     }
     flush();
     if (chunks.length) {
-      let profile = null; try { if (!opts.continuous) profile = sp.resolveProfile('shorts-vertical', null, src.workspaceId); } catch {}
+      let profile = null; try { if (!opts.continuous && !tl.brand) profile = sp.resolveProfile('shorts-vertical', null, src.workspaceId); } catch {}
       const cs = profile ? sp.captionStyle(profile, { width: W, height: H }) : null;
       const list = chunks.map(ch => {
         const s0 = Math.max(0, ch[0].start - start), e0 = Math.min(end - start, ch[ch.length - 1].end - start + 0.06);
         return { text: ch.map(w => w.text).join(' '), start: r3(s0), duration: r3(Math.max(0.25, e0 - s0)), words: ch.map(w => ({ w: w.text, t: r3(Math.max(0, w.start - start - s0)), d: r3(Math.max(0.05, w.end - w.start)) })) };
       });
       for (let i = 0; i < list.length - 1; i++) { const gap = list[i + 1].start - list[i].start; if (list[i].duration > gap) list[i].duration = r3(Math.max(0.2, gap - 0.02)); }
-      timelineEngine.applyOperations(npid, [{ type: 'addCaptions', trackId: 'cap1', replaceExisting: true, stylePreset: 'caption', ...(cs ? { style: cs.style, transform: cs.transform } : {}), captions: list }],
+      timelineEngine.applyOperations(npid, [{ type: 'addCaptions', trackId: 'cap1', replaceExisting: true, stylePreset: tl.brand?.captionPreset || 'caption', ...(cs ? { style: cs.style, transform: cs.transform } : {}), captions: list }],
         { expectedRevision: timelineEngine.getTimeline(npid).revision, client: who.client || 'vertical-cuts', transport: who.transport, tool: 'vertical_cuts', summary: `${list.length} legendas do corte` });
       captions = list.length;
     }

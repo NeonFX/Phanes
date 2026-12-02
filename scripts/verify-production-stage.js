@@ -22,7 +22,7 @@ const { storage } = require(path.join(ROOT, 'src/core/storage'));
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`); };
-const ctx = (exportsBy = {}, pubs = {}) => ({ exportsBy: new Map(Object.entries(exportsBy)), pubs });
+const ctx = (exportsBy = {}, pubs = {}) => ({ exportsBy: new Map(Object.entries(exportsBy).map(([id, info]) => [`${id}:main`, info])), pubs });
 
 try {
   check('etapas a partir dos fatos do projeto', () => {
@@ -80,6 +80,28 @@ try {
     const card = organizer.addCard({ title: 'Com roteiro', scriptId: doc.id }, 'teste').card;
     assert.equal(card.scriptKind, 'script');
     assert.equal(card.scriptSeconds, 20);
+  });
+
+  check('apenas vídeo da sequência ativa conta como exportado, inclusive com jobs antigos', () => {
+    const pid = storage.createProject({ title: 'Versões de entrega' }).id;
+    const te = require(path.join(ROOT, 'src/core/timeline-engine')).timelineEngine;
+    const sequences = require(path.join(ROOT, 'src/core/sequences'));
+    const addText = { type: 'addText', trackId: 'tx1', text: 'Entrega', start: 0, duration: 2 };
+    const main = te.applyOperations(pid, [addText]).timeline;
+    const jobs = storage.getState().jobs;
+    jobs.unshift(
+      { projectId: pid, kind: 'export', status: 'completed', format: 'wav', revision: main.revision, completedAt: '2026-11-28T11:00:00Z' },
+      { projectId: pid, kind: 'export', status: 'completed', format: 'png', revision: main.revision, completedAt: '2026-11-28T12:00:00Z' }
+    );
+    assert.equal(stage.stageForProject(pid).id, 'editing');
+    jobs.unshift({ projectId: pid, kind: 'export', status: 'completed', format: 'mp4', revision: main.revision, completedAt: '2026-11-28T10:00:00Z' });
+    assert.equal(stage.stageForProject(pid).id, 'exported');
+    sequences.create(pid, { name: 'Outro corte' });
+    const other = te.applyOperations(pid, [addText]).timeline;
+    assert.equal(other.revision, main.revision);
+    assert.equal(stage.stageForProject(pid).id, 'editing');
+    sequences.activate(pid, 'main');
+    assert.equal(stage.stageForProject(pid).id, 'exported');
   });
 
   console.log(`\nverify-production-stage: ${passed} checks ok`);
