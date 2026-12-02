@@ -174,6 +174,7 @@ const AREAS = [
       stems: { tool: 'audio_stems', fixed: { action: 'separate' }, hint: 'separar voz e música de uma mídia (recurso opcional)' },
       'stems-status': { tool: 'audio_stems', fixed: { action: 'status' } },
       'stems-apply': { tool: 'audio_stems', fixed: { action: 'apply' }, hint: 'keep=voice|music|both|original' },
+      'match-timbre': { tool: 'audio_match_timbre', hint: 'EQ que deixa clipes com o timbre de um clipe de referência' },
       'add-track': { tool: 'audio_add_track' },
       volume: { tool: 'audio_set_volume', hint: 'clipe ou faixa inteira' },
       ducking: { tool: 'audio_configure_ducking' },

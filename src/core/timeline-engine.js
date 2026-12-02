@@ -89,7 +89,8 @@ function defaultAudioProps(overrides = {}) {
     preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo),
     ...(overrides.voice ? { voice: require('./voice-processing').normalize(overrides.voice) } : {}),
     ...(overrides.cleanup ? { cleanup: require('./audio-cleanup').normalize(overrides.cleanup) } : {}),
-    ...(require('./audio-cleanup').VOICE_FX[overrides.fx] ? { fx: overrides.fx } : {})
+    ...(require('./audio-cleanup').VOICE_FX[overrides.fx] ? { fx: overrides.fx } : {}),
+    ...(overrides.match && require('./audio-match').normalize(overrides.match) ? { match: require('./audio-match').normalize(overrides.match) } : {})
   };
 }
 

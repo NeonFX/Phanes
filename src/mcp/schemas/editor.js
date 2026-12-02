@@ -84,6 +84,10 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('audio_stems', 'Separa voz e acompanhamento (recurso opcional stems, local). separate inicia a separação de uma mídia inteira em segundo plano (mediaName) e status acompanha; as duas partes viram mídias do projeto (<nome>-voz-… e <nome>-instrumental-…). apply aplica num clipe: keep=voice (só a voz), music (só a música), both (as duas em clipes de áudio) ou original (desfaz). Sem o recurso instalado devolve ADDON_MISSING: peça ao usuário para instalar (studio action=addon-install).', {
     action: { type: 'string', enum: ['separate', 'status', 'apply'] }, mediaName: { type: 'string' }, clipId: CLIP, keep: { type: 'string', enum: ['voice', 'music', 'both', 'original'] }
   }, ['action']),
+  def('audio_match_timbre', 'Iguala o timbre (a "cor" do som) de clipes ao de um clipe de referência: mede o espectro médio da parte com som de cada um e aplica um EQ estático por clipe (clip.audio.match, 11 bandas, ±9 dB), depois do tratamento de voz, igual no preview e na exportação. Não mexe no volume (use audio action=balance). Por padrão os outros clipes da mesma gravação recebem o mesmo EQ (sameMedia=false limita aos clipIds). off=true tira. dryRun mede sem aplicar. before/after = diferença de timbre em dB RMS. É um EQ: não tira reverberação de sala.', {
+    referenceClipId: CLIP, clipIds: { type: 'array', maxItems: 60, items: { type: 'string' } }, strength: { type: 'number', minimum: 0, maximum: 100 },
+    sameMedia: { type: 'boolean' }, off: { type: 'boolean' }, dryRun: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipIds']),
   def('timeline_add_transition', 'Aplica uma transição na entrada do clipe (usa o clipe anterior adjacente da mesma faixa). transitionType "none" volta ao corte seco.', {
     clipId: CLIP, transitionType: { type: 'string', enum: TRANSITIONS }, duration: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'transitionType']),

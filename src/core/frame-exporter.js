@@ -668,6 +668,8 @@ function buildAudioGraph(projectId, timeline, total, firstInputIndex, opts = {})
     n++;
     // tratamento de voz (clip.audio.voice): antes do ganho do clipe, para o limiar do compressor seguir a origem medida
     if (clip.audio?.voice?.enabled) chain.push(...require('./voice-processing').filters(clip.audio.voice));
+    // timbre igualado a outro clipe (clip.audio.match): EQ estático depois do tratamento de voz
+    if (clip.audio?.match) chain.push(...require('./audio-match').filters(clip.audio.match));
     if (kf?.length) chain.push(`volume='${volumeExpr(kf, trackVol)}':eval=frame`);
     else chain.push(`volume=${(baseVol * trackVol).toFixed(4)}`);
     // microfade nos cortes: sem ele, um corte no meio da onda vira estalo

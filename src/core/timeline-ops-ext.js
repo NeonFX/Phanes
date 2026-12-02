@@ -420,6 +420,8 @@ function applyClipPatch(clip, p = {}) {
     if (a.voice !== undefined) { const v = require('./voice-processing').normalize(a.voice); if (v) clip.audio.voice = v; }
     if (a.cleanup !== undefined) { const v = require('./audio-cleanup').normalize(a.cleanup); if (v) clip.audio.cleanup = v; }
     if (a.fx && require('./audio-cleanup').VOICE_FX[a.fx]) clip.audio.fx = a.fx;
+    // timbre igualado (audio-match.js): null tira
+    if (a.match) { const m = require('./audio-match').normalize(a.match); if (m) clip.audio.match = m; }
     mark('audio');
   }
   if (p.video) {

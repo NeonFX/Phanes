@@ -172,7 +172,7 @@ function connectAudio(entry) {
     routeEntry(entry, entry.wantBus || 'other');
     entry.el.volume = 1;
     if (entry.denoisedEl) connectDenoisedAudio(entry);
-    if (entry.wantVoice) applyVoiceChain(entry, entry.wantVoice);
+    if (entry.wantVoice || entry.wantMatch) applyVoiceChain(entry, entry.wantVoice, entry.wantMatch);
   } catch { /* elemento já conectado */ }
 }
 
@@ -180,10 +180,12 @@ function connectAudio(entry) {
  * Tratamento de voz do clipe (clip.audio.voice) no preview, com os MESMOS estágios da exportação
  * (C.voiceChain → audio-chain.js). Denoise usa o WAV cacheado do FFmpeg afftdn.
  */
-function applyVoiceChain(entry, voice) {
+function applyVoiceChain(entry, voice, match) {
   entry.wantVoice = voice || null;
+  entry.wantMatch = match || null;
   if (!audioCtx || !entry.fxInput) return;
-  const stages = C.voiceChain ? C.voiceChain(voice) : [];
+  // timbre igualado (clip.audio.match): sinos depois do tratamento de voz, como na exportação
+  const stages = [...(C.voiceChain ? C.voiceChain(voice) : []), ...(C.matchChain ? C.matchChain(match) : [])];
   const key = JSON.stringify(stages);
   if (key === entry.voiceKey) return;
   entry.voiceKey = key;
@@ -566,7 +568,7 @@ function syncMedia(t, tl, layers) {
     const bypassed = bypass || isVoiceBypassed(n.clip);
     const wantDenoisedSrc = n.clean || cleanSource(n.clip) ? null : denoisedAudioSrc(n.clip);
     syncDenoisedSource(entry, wantDenoisedSrc);
-    applyVoiceChain(entry, bypassed ? null : n.clip.audio?.voice);
+    applyVoiceChain(entry, bypassed ? null : n.clip.audio?.voice, bypassed ? null : n.clip.audio?.match);
     const denoisedReady = Boolean(
       !bypassed && wantDenoisedSrc && entry.denoisedEl &&
       entry.denoisedAppliedSrc === wantDenoisedSrc && entry.denoisedEl.readyState >= 2 && entry.denoisedGain

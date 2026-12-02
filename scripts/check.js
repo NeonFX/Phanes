@@ -193,6 +193,8 @@ const STEPS = [
   ['node', 'scripts/verify-clip-derive.js'],
   ['node', '--check', 'scripts/verify-lottie-import.js'],
   ['node', 'scripts/verify-lottie-import.js'],
+  ['node', '--check', 'scripts/verify-timbre-match.js'],
+  ['node', 'scripts/verify-timbre-match.js'],
   ['node', '--check', 'src/core/object-mask.js'],
   ['node', '--check', 'src/core/object-mask-worker.js'],
   ['node', '--check', 'scripts/verify-object-mask.js'],

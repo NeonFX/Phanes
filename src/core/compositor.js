@@ -2396,6 +2396,21 @@
   }
 
   /**
+   * EQ de timbre do clipe (clip.audio.match, feito por audio-match.js): sinos estáticos depois do tratamento de voz.
+   * Mesmos estágios no preview (WebAudio) e na exportação (FFmpeg equalizer).
+   */
+  function matchChain(m) {
+    if (!m || typeof m !== 'object' || !Array.isArray(m.bands)) return [];
+    const out = [];
+    for (const b of m.bands.slice(0, 16)) {
+      const freq = Math.round(clamp(+b?.freq || 0, 40, 16000)), gainDb = Math.round(clamp(+b?.gainDb || 0, -12, 12) * 10) / 10;
+      const q = Math.round(clamp(Number.isFinite(+b?.q) ? +b.q : 1.5, 0.4, 4) * 100) / 100;
+      if (Math.abs(gainDb) >= 0.1) out.push({ type: 'peaking', freq, q, gainDb });
+    }
+    return out;
+  }
+
+  /**
    * Especificação canônica de ducking (broadband | dynamic-eq | hybrid), compartilhada entre
    * a exportação (frame-exporter.js) e o preview em tempo real (player.js / audio-chain.js).
    */
@@ -2458,6 +2473,6 @@
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
-    voiceChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
+    voiceChain, matchChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
   };
 });

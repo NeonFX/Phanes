@@ -1,6 +1,7 @@
 // Seções do Inspetor para clipes da timeline. Cada controle preserva o contrato do inspetor legado
 // (mesmas operações, limites e unidades) — só a apresentação e a interação mudam.
 import { useEffect, useState } from 'react';
+import { TimbreMatchRow } from './TimbreMatch';
 import { Section, Button, AsyncButton, IconButton, Badge } from '../../ds/components';
 import {
   state, C, commit, emit, subscribe, toast, api, reloadTimeline, localTime, setPlayhead, trackById, clipKind, type Clip
@@ -368,6 +369,7 @@ export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string;
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: v }, 'Áudio no quadro congelado')} />}
       {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <VoiceFxRow clip={clip} locked={locked} />}
       {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <StemsRow clip={clip} locked={locked} />}
+      {(kind === 'audio' || kind === 'video') && <TimbreMatchRow clip={clip} locked={locked} />}
       {(kind === 'audio' || kind === 'video') && <StudioSoundSub clip={clip} locked={locked} />}
     </Section>
   );

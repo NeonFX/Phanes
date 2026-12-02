@@ -108,6 +108,11 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
     }
     case 'timeline_fit_music':
       return require('../../core/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });
+    case 'audio_match_timbre':
+      return require('../../core/audio-match').matchTimbre(args.projectId, {
+        referenceClipId: String(args.referenceClipId || ''), clipIds: Array.isArray(args.clipIds) ? args.clipIds.map(String) : [], off: args.off === true,
+        strength: args.strength, sameMedia: args.sameMedia !== false, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision
+      }, { client: clientName });
     case 'audio_stems': {
       const { stemsService } = require('../../core/stems-service');
       if (args.action === 'separate') return stemsService.start(args.projectId, String(args.mediaName || ''));

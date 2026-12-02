@@ -2649,6 +2649,16 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
         }
 
+        // igualar o timbre de clipes a uma referência (EQ por clipe; off tira)
+        if (sub1 === 'timbre-match' && !sub2 && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/audio-match').matchTimbre(projectId, {
+            referenceClipId: String(body.referenceClipId || ''), clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], off: body.off === true,
+            strength: body.strength, sameMedia: body.sameMedia !== false, dryRun: body.dryRun === true, expectedRevision: body.expectedRevision
+          }, { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
+        }
+
         // multicam automático: corta para a câmera de quem fala (pelo volume de cada câmera ou pelos turnos de fala)
         if (sub1 === 'multicam' && sub2 === 'auto' && req.method === 'POST') {
           const body = await readJsonBody(req);
