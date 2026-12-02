@@ -212,6 +212,10 @@ function speedSection(clip, kind, section = sectionDetails) {
   }
   if (clip.mediaName && !clip.freeze && (kind === 'video' || kind === 'audio')) children.push(reverseButton(clip));
   if (isVideo && clip.mediaName && !clip.freeze && !ramp && (clip.smoothFrom || (clip.speed || 1) < 0.999)) children.push(smoothButton(clip));
+  // repetir: o clipe recomeça quando a mídia acaba (animações Lottie, GIFs, fundos em loop); a borda passa a esticar sem limite
+  if (isVideo && clip.mediaName && !clip.freeze && !clip.compound && !clip.multicam) children.push(h('label', { class: 'row', style: { fontSize: '12px' }, title: 'Quando a mídia chega ao fim, recomeça do início. Estique a borda do clipe para repetir quantas vezes quiser.' },
+    h('input', { type: 'checkbox', checked: Boolean(clip.audio?.loop), onchange: e => commit({ type: 'setAudio', clipId: clip.id, loop: e.target.checked }, e.target.checked ? 'Repetir em loop' : 'Parar de repetir') }),
+    'Repetir em loop'));
   if (isVideo && !clip.freeze) {
     children.push(rampPresets(clip, ramp));
     if (ramp) {
@@ -266,7 +270,7 @@ function speedSection(clip, kind, section = sectionDetails) {
       ));
     }
   }
-  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom || clip.smoothFrom) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom || clip.smoothFrom || (isVideo && clip.audio?.loop)) || Math.abs((clip.speed || 1) - 1) > 0.01 });
 }
 
 /** Curvas prontas em miniatura: a forma da curva diz mais que o nome. */

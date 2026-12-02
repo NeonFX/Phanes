@@ -7,6 +7,7 @@
  *   instante, e o quadro é ampliado para ~1080 px;
  * - importar pelo caminho comum de mídia cria a mídia -lottie-<hash>.webm sem proxy, e reimportar não duplica;
  * - sobre outro clipe na timeline, o quadro composto mostra o fundo em volta e o círculo por cima;
+ * - com repetir em loop, o clipe estica além da mídia e a animação recomeça (quadro e vídeo exportado);
  * - .lottie (zip) abre igual; .json que não é Lottie e animação longa demais são recusados com mensagem clara.
  * Storage temporário; não toca a instalação.
  */
@@ -133,6 +134,21 @@ function zip(entries) {
     assert.ok(a.corner[2] > 200 && a.corner[0] < 60, `fundo azul em volta: ${a.corner}`);
     assert.ok(a.width > 0.05, 'o círculo aparece por cima do fundo');
     assert.ok(b.x > a.x + 0.05, `o círculo andou para a direita: ${a.x.toFixed(3)} → ${b.x.toFixed(3)}`);
+  });
+
+  await check('repetir em loop: o clipe estica além da mídia e a animação recomeça, no quadro e no vídeo exportado', async () => {
+    assert.throws(() => { te.applyOperations(pid, [{ type: 'trimEdge', clipId: 'lot', edge: 'right', to: 6 }], { client: 'verify' }); if (te.getTimeline(pid).clips.find(c => c.id === 'lot').duration > 2.01) return; throw new Error('limite'); }, /./, 'sem loop a borda não passa do fim da mídia');
+    te.applyOperations(pid, [{ type: 'setClip', clipId: 'lot', props: { audio: { loop: true } } }, { type: 'trimEdge', clipId: 'lot', edge: 'right', to: 6 }, { type: 'trimEdge', clipId: 'bg', edge: 'right', to: 6 }], { client: 'verify' });
+    near(te.getTimeline(pid).clips.find(c => c.id === 'lot').duration, 6, 0.001, 'duração com loop');
+    const xOf = (d, W, H) => { let s = 0, n = 0; for (let x = 0; x < W; x++) { const i = ((H >> 1) * W + x) * 4; if (d[i] > 180 && d[i + 2] < 90) { s += x; n++; } } return n ? s / n / W : NaN; };
+    const still = async t => { const { canvas } = await fe.renderStill(pid, te.getTimeline(pid), t, { width: 320, format: 'png' }); return xOf(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height); };
+    const a = await still(0.5), b = await still(1.5);
+    assert.ok(b > a + 0.05, 'dentro da primeira volta o círculo anda');
+    near(await still(2.5), a, 0.01, 'segunda volta, mesmo ponto'); near(await still(5.5), b, 0.01, 'terceira volta');
+    const mp4 = path.join(OUT, 'loop.mp4');
+    await fe.exportTimelineToFile(pid, te.getTimeline(pid), mp4, { width: 320, height: 180, fps: 30, quality: 'draft', encoder: 'libx264', includeAudio: false });
+    const shot = t => xOf(execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', String(t), '-i', mp4, '-frames:v', '1', '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'], { maxBuffer: 1 << 26 }), 320, 180);
+    near(shot(0.5), a, 0.02, 'exportado, primeira volta'); near(shot(4.5), a, 0.02, 'exportado, terceira volta'); near(shot(3.5), b, 0.02, 'exportado, segunda volta');
   });
 
   await check('.lottie (zip) abre igual; o que não é Lottie e animação longa demais são recusados', async () => {

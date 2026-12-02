@@ -336,7 +336,7 @@ const TOOL_DEFINITIONS = [
   // 2. Mídia e análise
   {
     name: 'media_import',
-    description: 'Importa um arquivo de vídeo, áudio ou imagem do computador local para a biblioteca do projeto e indexa seus metadados via FFprobe. Uma animação Lottie (.json ou .lottie, até 60 s) é desenhada e entra como vídeo com transparência (-lottie-<hash>.webm), pronto para sobrepor.',
+    description: 'Importa um arquivo de vídeo, áudio ou imagem do computador local para a biblioteca do projeto e indexa seus metadados via FFprobe. Uma animação Lottie (.json ou .lottie, até 60 s) é desenhada e entra como vídeo com transparência (-lottie-<hash>.webm), pronto para sobrepor; para repetir em loop, ligue audio.loop no clipe (timeline properties) e estique a duração.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'filePath'],
