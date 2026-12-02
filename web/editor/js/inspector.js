@@ -3,7 +3,7 @@ import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, sel
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
-import { reverseClip } from './actions.js';
+import { reverseClip, cleanImage, smoothSlow, deriveJob, cancelDerive } from './actions.js';
 import { VOICE_FX, cleanState, derivedSpec } from './clean-audio.js';
 import { graphicSections } from './director.js';
 import { compositionSection } from './creative.js';
@@ -11,8 +11,9 @@ import { depthSourceSection, depthLayerSection, directionSection } from './depth
 
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Motion' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)', motion: 'var(--c-graphic)' };
-const TRANSITIONS = [['none', 'Corte seco'], ['dissolve', 'Dissolver'], ['fade', 'Fade (preto)'], ['slideleft', 'Deslizar ←'], ['slideright', 'Deslizar →'], ['slideup', 'Deslizar ↑'], ['slidedown', 'Deslizar ↓'], ['wipeleft', 'Cortina ←'], ['wiperight', 'Cortina →'], ['wipeup', 'Cortina ↑'], ['wipedown', 'Cortina ↓'], ['zoom', 'Zoom'], ['flash', 'Flash']];
-const ANIMS = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
+const TRANSITIONS = [['none', 'Corte seco'], ...window.CSCompositor.TRANSITIONS.map(t => [t.id, t.label])];
+const ANIMS = [['none', 'Nenhuma'], ...window.CSCompositor.ANIMATIONS.map(a => [a.id, a.label])];
+const LOOPS = [['none', 'Nenhuma'], ...window.CSCompositor.LOOP_ANIMATIONS.map(a => [a.id, a.label])];
 // só em texto: animam o bloco por partes (compositor.TEXT_UNIT_ANIMS)
 const TEXT_ANIMS = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];
 /** Duração inicial que deixa cada parte com tempo de ser lida. */
@@ -194,14 +195,7 @@ function speedSection(clip, kind, section = sectionDetails) {
   const children = [];
   if (clip.freeze) {
     children.push(h('div', { class: 'note' }, 'Quadro congelado: ajuste a duração pela borda do clipe na timeline.'));
-    children.push(h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } },
-      h('input', {
-        type: 'checkbox',
-        checked: Boolean(clip.audio?.playDuringFreeze),
-        onchange: e => commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: e.target.checked }, 'Áudio no quadro congelado')
-      }),
-      'Manter áudio original durante quadro congelado'
-    ));
+    children.push(h('div', { class: 'row' }, toggleEl('Manter áudio original durante quadro congelado', clip.audio?.playDuringFreeze, on => commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: on }, 'Áudio no quadro congelado'))));
   } else {
     children.push(ctl('Velocidade', {
       min: 0.1, max: 4, step: 0.05, digits: 2, reset: 1, hardMin: 0.1, hardMax: 8, get: () => clip.speed || 1,
@@ -210,6 +204,9 @@ function speedSection(clip, kind, section = sectionDetails) {
     children.push(h('div', { class: 'row', style: { flexWrap: 'wrap' } }, [0.25, 0.5, 1, 1.5, 2, 4].map(s => h('button', { class: 'btn sm', onclick: () => commit({ type: 'setSpeed', clipId: clip.id, speed: s }, `Velocidade ${s}x`) }, `${s}x`))));
   }
   if (clip.mediaName && !clip.freeze && (kind === 'video' || kind === 'audio')) children.push(reverseButton(clip));
+  if (isVideo && clip.mediaName && !clip.freeze && !ramp && (clip.smoothFrom || (clip.speed || 1) < 0.999)) children.push(smoothButton(clip));
+  // repetir: o clipe recomeça quando a mídia acaba (animações Lottie, GIFs, fundos em loop); a borda passa a esticar sem limite
+  if (isVideo && clip.mediaName && !clip.freeze && !clip.compound && !clip.multicam) children.push(h('div', { class: 'row' }, toggleEl('Repetir em loop', clip.audio?.loop, v => commit({ type: 'setAudio', clipId: clip.id, loop: v }, v ? 'Repetir em loop' : 'Parar de repetir'), { title: 'Quando a mídia chega ao fim, recomeça do início. Estique a borda do clipe para repetir quantas vezes quiser.' })));
   if (isVideo && !clip.freeze) {
     children.push(rampPresets(clip, ramp));
     if (ramp) {
@@ -254,17 +251,10 @@ function speedSection(clip, kind, section = sectionDetails) {
         const np = { t: (pts[gi].t + pts[gi + 1].t) / 2, speed: (pts[gi].speed + pts[gi + 1].speed) / 2 };
         commit({ type: 'setSpeedRamp', clipId: clip.id, points: [...pts, np], preset: 'Personalizada' }, 'Adicionar ponto de rampa');
       } }, 'Adicionar ponto'));
-      children.push(h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } },
-        h('input', {
-          type: 'checkbox',
-          checked: !clip.audio?.muteOnSpeedRamp,
-          onchange: e => commit({ type: 'setAudio', clipId: clip.id, muteOnSpeedRamp: !e.target.checked }, 'Áudio na rampa')
-        }),
-        'Preservar áudio na rampa (time-stretch)'
-      ));
+      children.push(h('div', { class: 'row' }, toggleEl('Preservar áudio na rampa (time-stretch)', !clip.audio?.muteOnSpeedRamp, on => commit({ type: 'setAudio', clipId: clip.id, muteOnSpeedRamp: !on }, 'Áudio na rampa'))));
     }
   }
-  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom || clip.smoothFrom || (isVideo && clip.audio?.loop)) || Math.abs((clip.speed || 1) - 1) > 0.01 });
 }
 
 /** Curvas prontas em miniatura: a forma da curva diz mais que o nome. */
@@ -286,6 +276,78 @@ function rampPresets(clip, ramp) {
     card('', [{ t: 0, speed: 1 }, { t: 1, speed: 1 }], 'Nenhuma'),
     ...Object.entries(RAMPS).map(([k, pts]) => card(k, pts, k)),
     ...(current === 'Personalizada' ? [card('Personalizada', ramp.points, 'Sua curva')] : []));
+}
+
+const derivePaints = new Set(); // barras na tela; as que saíram do DOM são esquecidas
+on('derive', id => { for (const b of derivePaints) { if (!b.el.isConnected) derivePaints.delete(b); else if (b.id === id) b.paint(); } });
+/** Barra de progresso de um tratamento em andamento (limpeza de imagem, câmera lenta suave), com cancelar. */
+function deriveBar(clip, text, onEnd) {
+  const fill = h('i'), left = h('span', { class: 'drv-left' });
+  const el = h('div', { class: 'drv' },
+    h('div', { class: 'drv-top' }, h('span', {}, text), left, h('button', { class: 'ib', title: 'Cancelar', html: icon('x', 12), onclick: e => { e.currentTarget.disabled = true; cancelDerive(clip.id); } })),
+    h('div', { class: 'progress' }, fill));
+  const paint = () => {
+    const job = deriveJob(clip.id);
+    if (!job) return onEnd?.();
+    fill.style.width = `${Math.round((job.progress || 0) * 100)}%`;
+    const s = job.remaining;
+    left.textContent = s === null || s === undefined ? '' : s >= 60 ? `falta ${Math.ceil(s / 60)} min` : `falta ${Math.max(1, s)} s`;
+  };
+  derivePaints.add({ el, id: clip.id, paint });
+  paint();
+  return el;
+}
+
+/** Câmera lenta suave: os quadros do meio são calculados pelo movimento, em vez de repetidos. */
+function smoothButton(clip) {
+  const on = Boolean(clip.smoothFrom);
+  const box = h('div', { class: 'drv-box' });
+  const draw = () => {
+    if (deriveJob(clip.id)?.kind === 'smooth') return box.replaceChildren(deriveBar(clip, on ? 'Voltando…' : 'Calculando os quadros…', draw));
+    box.replaceChildren(h('button', {
+      class: 'btn sm rev-btn smooth-btn' + (on ? ' on' : ''), html: `${icon('sparkle', 13)}<span>${on ? `Movimento suave · ${clip.smoothFrom.speed}x` : 'Movimento suave'}</span>`,
+      disabled: Boolean(deriveJob(clip.id)),
+      title: on ? 'Voltar aos quadros originais' : 'Calcula os quadros que faltam na câmera lenta, para o movimento não engasgar. Leva um tempo.',
+      onclick: () => { const p = smoothSlow(clip); draw(); p.then(ok => { if (!ok && box.isConnected) draw(); }); }
+    }));
+  };
+  draw();
+  return box;
+}
+
+/** Interruptor do kit (.cs-toggle), igual ao dos painéis novos. */
+function toggleEl(label, checked, onChange, { title = '', disabled = false } = {}) {
+  return h('label', { class: `cs-toggle${disabled ? ' is-disabled' : ''}`, title },
+    h('input', { type: 'checkbox', role: 'switch', checked: Boolean(checked), disabled, onchange: e => onChange(e.target.checked) }),
+    h('span', { class: 'cs-toggle__track' }, h('span', {})),
+    h('span', {}, label));
+}
+
+/** Limpeza de imagem: ruído, tremulação de luz e faixas de cor. Cada mudança refaz a mídia tratada do trecho. */
+function imageCleanSection(clip, section = sectionDetails) {
+  const cur = clip.cleanedFrom || {};
+  const blocked = clip.smoothFrom ? 'o movimento suave' : clip.reversedFrom ? 'tocar ao contrário' : clip.cutoutOf ? 'remover fundo' : clip.stemOf ? 'separar voz e música' : '';
+  const box = h('div', { class: 'img-clean' });
+  const draw = () => {
+    const busy = Boolean(deriveJob(clip.id));
+    const off = Boolean(blocked) || busy;
+    const apply = patch => {
+      const p = cleanImage(clip, { denoise: cur.denoise || 0, deflicker: Boolean(cur.deflicker), deband: Boolean(cur.deband), ...patch });
+      draw();
+      p.then(ok => { if (!ok && box.isConnected) draw(); });
+    };
+    const toggle = (key, label, title) => h('div', { class: 'row' }, toggleEl(label, cur[key], v => apply({ [key]: v }), { title, disabled: off }));
+    const noise = seg([[0, 'Não'], [1, 'Leve', 'Rápido'], [2, 'Médio', 'Mais lento, limpa bem mais'], [3, 'Forte', 'Para imagem escura com muito grão; pode amaciar detalhes']], cur.denoise || 0, v => { if (!off && v !== (cur.denoise || 0)) apply({ denoise: v }); });
+    box.classList.toggle('busy', busy);
+    box.replaceChildren(
+      h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Ruído'), noise),
+      toggle('deflicker', 'Tremulação de luz', 'Lâmpadas e time-lapse que piscam de um quadro para o outro'),
+      toggle('deband', 'Faixas de cor', 'Degraus visíveis em céus e fundos em degradê'));
+    if (deriveJob(clip.id)?.kind === 'clean') box.append(deriveBar(clip, 'Tratando a imagem…', draw));
+    if (blocked) box.append(h('div', { class: 'note' }, `Desligue ${blocked} para mexer aqui.`));
+  };
+  draw();
+  return section('image-clean', 'Limpeza de imagem', [box], { open: Boolean(clip.cleanedFrom) || Boolean(deriveJob(clip.id)) });
 }
 
 /** Tocar ao contrário: gera a mídia invertida do trecho no servidor e troca no clipe. */
@@ -473,8 +535,13 @@ function animationSection(clip) {
       a.type && a.type !== 'none' ? ctl('Duração (s)', { min: 0.1, max: unitOpt ? 6 : 3, step: 0.05, digits: 2, get: () => clip.animation?.[key]?.duration || 0.5, set: v => { clip.animation = { ...(clip.animation || {}), [key]: { ...a, duration: v } }; live(clip); commitSoon(`${clip.id}:anim.${key}`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação'); } }) : null
     ];
   };
-  const has = ['in', 'out'].some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
-  return section('animation', 'Animação', [...side('in', 'Entrada'), ...side('out', 'Saída')], { open: has });
+  const has = ['in', 'out', 'loop'].some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
+  const loop = clip.animation?.loop || { type: 'none', speed: 1 };
+  const loopRows = [
+    row2('Contínua', selectEl(LOOPS, loop.type || 'none', v => setClip(clip, { animation: { ...(clip.animation || {}), loop: { ...loop, type: v } } }, 'Animação contínua'))),
+    loop.type && loop.type !== 'none' ? ctl('Velocidade', { min: 0.1, max: 4, step: 0.05, digits: 2, get: () => clip.animation?.loop?.speed || 1, set: v => { clip.animation = { ...(clip.animation || {}), loop: { ...loop, speed: v } }; live(clip); commitSoon(`${clip.id}:anim.loop`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação contínua'); } }) : null
+  ];
+  return section('animation', 'Animação', [...side('in', 'Entrada'), ...side('out', 'Saída'), ...loopRows], { open: has });
 }
 
 function compositeSection(clip) {
@@ -488,7 +555,7 @@ function compositeSection(clip) {
   return section('composite', 'Mesclagem e efeitos', [
     row2('Mesclagem', selectEl(C.BLEND_MODES.map(m => [m, BLEND_LABEL[m] || m]), clip.blendMode || 'normal', v => commit({ type: 'setBlend', clipId: clip.id, blendMode: v }, 'Modo de mesclagem'))),
     ...fx.map((f, i) => h('div', { class: 'fx-row' },
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: f.enabled !== false, onchange: e => sendFx(fx.map((x, j) => (j === i ? { ...x, enabled: e.target.checked } : x))) }), FX_LABEL[f.type] || f.type),
+      h('div', { class: 'row' }, toggleEl(FX_LABEL[f.type] || f.type, f.enabled !== false, on => sendFx(fx.map((x, j) => (j === i ? { ...x, enabled: on } : x))))),
       h('input', { type: 'range', min: 0, max: 100, step: 1, value: f.amount, oninput: e => sendFx(fx.map((x, j) => (j === i ? { ...x, amount: +e.target.value } : x)), true) }),
       h('button', { class: 'ib', style: { width: '22px', height: '22px' }, title: 'Remover efeito', html: icon('x', 12), onclick: () => sendFx(fx.filter((_, j) => j !== i)) }))),
     row2('Adicionar', selectEl([['', 'Efeito…'], ...C.EFFECT_TYPES.filter(t => !fx.some(f => f.type === t)).map(t => [t, FX_LABEL[t] || t])], '', v => { if (v) sendFx([...fx, { type: v, amount: v === 'blur' ? 25 : 70, enabled: true }]); }))
@@ -515,8 +582,8 @@ function maskSection(clip) {
       a('Suavização', 'feather', { min: 0, max: 200, step: 1 }),
       ctl('Rotação °', { min: -180, max: 180, step: 1, reset: 0, get: () => clip.mask?.rotation || 0, set: v => { clip.mask.rotation = v; live(clip); commitSoon(`${clip.id}:mask.rot`, { type: 'setMask', clipId: clip.id, mask: { ...clip.mask } }, 'Máscara'); } }),
       h('div', { class: 'row' },
-        h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: m.invert, onchange: e => setMask({ ...clip.mask, invert: e.target.checked }) }), 'Inverter'),
-        h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: m.enabled !== false, onchange: e => setMask({ ...clip.mask, enabled: e.target.checked }) }), 'Ativa')));
+        h('div', { class: 'row' }, toggleEl('Inverter', m.invert, on => setMask({ ...clip.mask, invert: on }))),
+        h('div', { class: 'row' }, toggleEl('Ativa', m.enabled !== false, on => setMask({ ...clip.mask, enabled: on })))));
   }
   return section('mask', 'Máscara', children, { open: Boolean(m) });
 }
@@ -530,7 +597,7 @@ function chromaSection(clip) {
     if (soon) commitSoon(`${clip.id}:chroma`, op, 'Chroma key'); else commit(op, 'Chroma key');
   };
   const children = [h('div', { class: 'row' },
-    h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(ck?.enabled), onchange: e => send({ enabled: e.target.checked }) }), 'Remover cor de fundo'),
+    h('div', { class: 'row' }, toggleEl('Remover cor de fundo', Boolean(ck?.enabled), on => send({ enabled: on }))),
     h('span', { style: { flex: 1 } }),
     ck ? h('button', { class: 'btn sm', onclick: () => commit({ type: 'setChromaKey', clipId: clip.id, chromaKey: null }, 'Remover chroma key') }, 'Limpar') : null)];
   if (ck) {
@@ -742,10 +809,10 @@ function projectPanel() {
     directionSection(section, render),
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (preview e exportação)'),
+      h('div', { class: 'row' }, toggleEl('Abaixar a música quando houver narração (preview e exportação)', Boolean(duck.enabled), on => commit({ type: 'configureDucking', enabled: on }, 'Ducking'))),
       ...[['thresholdDb', 'Limiar dB', -60, -1], ['reductionDb', 'Redução dB', -40, 0], ['minGainDb', 'Ganho mínimo dB', -60, 0], ['attackMs', 'Attack ms', 1, 2000], ['releaseMs', 'Release ms', 20, 9000]].map(([key, label, min, max]) => row2(label, h('input', { class: 'field', type: 'number', min, max, value: duck[key] ?? ({thresholdDb:-24,reductionDb:-15,minGainDb:-15,attackMs:80,releaseMs:500})[key], onchange: e => commit({type:'configureDucking', [key]: Number(e.target.value)}, label) }))),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(st.audioNormalize), onchange: e => commit({ type: 'setSettings', audioNormalize: e.target.checked }, 'Normalizar loudness') }), `Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: st.clippingProtection !== false, onchange: e => commit({ type: 'setSettings', clippingProtection: e.target.checked }, 'Proteção contra clipping') }), 'Proteção contra clipping (limiter)')
+      h('div', { class: 'row' }, toggleEl(`Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`, Boolean(st.audioNormalize), on => commit({ type: 'setSettings', audioNormalize: on }, 'Normalizar loudness'))),
+      h('div', { class: 'row' }, toggleEl('Proteção contra clipping (limiter)', st.clippingProtection !== false, on => commit({ type: 'setSettings', clippingProtection: on }, 'Proteção contra clipping')))
     ]),
     section('history', 'Histórico de Revisões', (historyCache?.items || []).slice(0, 40).map(r => {
       const isCur = r.revision === tl.revision;
@@ -831,7 +898,7 @@ export function mountInspector(root) {
   on('livechange', () => { if (!interacting) for (const fn of refreshers) fn(); });
   on('focus-text', d => {
     if (d?.clipId && !state.selection.has(d.clipId)) select(d.clipId);
-    setTimeout(() => { const ta = document.getElementById('insp-text'); if (ta) { ta.focus(); ta.select(); } }, 30);
+    setTimeout(() => { if (d?.handled) return; const ta = document.getElementById('insp-text'); if (ta) { ta.focus(); ta.select(); } }, 30);
   });
 }
 
@@ -860,6 +927,7 @@ export function legacySlot(name, clip, rerender) {
   const kind = clip ? clipKind(clip) : null;
   switch (name) {
     case 'speed': return speedSection(clip, kind, slotSection);
+    case 'image-clean': return imageCleanSection(clip, slotSection);
     case 'tracking': return trackingSection(clip, slotSection);
     case 'graphic': return graphicSections(clip, slotSection);
     case 'depth-source': return depthSourceSection(clip, slotSection, rerender);

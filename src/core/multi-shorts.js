@@ -172,6 +172,7 @@ function candidates(words, timeline, context, args) {
 }
 
 async function analyze(pid, args) {
+  const sequence = storage.projectPaths(pid).sequence;
   const base = timelineEngine.getTimeline(pid);
   const timeline = await sourceTimeline(pid, base, args.mediaName);
   if (args.analyzeMedia) {
@@ -187,12 +188,12 @@ async function analyze(pid, args) {
   if (words.length < 20) fail('SHORTS_TRANSCRIPT', 'Há pouca fala transcrita. Use analyzeMedia ou informe trechos com justificativa.');
   const context = signalContext(pid, timeline);
   const found = candidates(words, timeline, context, args);
-  return storePlan(pid, timeline, args, found);
+  return storePlan(pid, timeline, sequence, args, found);
 }
 
-function storePlan(pid, timeline, args, found) {
+function storePlan(pid, timeline, sequence, args, found) {
   const media = [...new Set(clipsIn(timeline, 0, timeline.duration).map(c => c.mediaName))];
-  const plan = { id: uid('shorts'), revision: timeline.revision, mediaName: args.mediaName || null, sourceDuration: timeline.duration,
+  const plan = { id: uid('shorts'), sequence, revision: timeline.revision, mediaName: args.mediaName || null, sourceDuration: timeline.duration,
     fingerprints: Object.fromEntries(media.map(name => [name, mediaService.fingerprintOf(pid, name)])), direction: String(args.direction || '').slice(0, 600),
     candidates: found, results: {}, decisions: {}, createdAt: new Date().toISOString() };
   save(pid, plan);
@@ -200,6 +201,7 @@ function storePlan(pid, timeline, args, found) {
 }
 
 async function propose(pid, args) {
+  const sequence = storage.projectPaths(pid).sequence;
   const base = timelineEngine.getTimeline(pid), timeline = await sourceTimeline(pid, base, args.mediaName);
   if (!args.segments?.length) fail('SHORTS_SEGMENTS', 'Informe trechos e justificativas editoriais.');
   const found = [];
@@ -213,7 +215,7 @@ async function propose(pid, args) {
       duration: seconds(seg.end - seg.start), hook: String(seg.hook || '').slice(0, 200),
       reasons: [seg.reason.slice(0, 700)], review: seg.review ? [seg.review.slice(0, 500)] : [], author: 'directed' });
   }
-  return storePlan(pid, timeline, args, found);
+  return storePlan(pid, timeline, sequence, args, found);
 }
 
 function present(plan) {
@@ -243,10 +245,11 @@ function selected(plan, args, delegate = false) {
 }
 
 function verifySource(pid, plan, expected) {
+  const sequence = storage.projectPaths(pid).sequence;
   const timeline = timelineEngine.getTimeline(pid);
-  if (!expected || expected !== plan.revision || timeline.revision !== expected ||
+  if (sequence !== (plan.sequence || 'main') || !expected || expected !== plan.revision || timeline.revision !== expected ||
     Object.entries(plan.fingerprints).some(([name, fp]) => mediaService.fingerprintOf(pid, name) !== fp)) {
-    fail('SHORTS_STALE', 'A revisão ou as fontes mudaram. Gere os candidatos novamente.', 409);
+    fail('SHORTS_STALE', 'A sequência, a revisão ou as fontes mudaram. Abra a sequência original ou gere candidatos novamente.', 409);
   }
   return timeline;
 }
@@ -283,7 +286,7 @@ async function derive(pid, args, who) {
       if (item.id in plan.results) continue;
       verifySource(pid, plan, args.expectedRevision);
       const projectId = 'proj-' + createHash('sha256').update(`${pid}:${plan.id}:${item.id}`).digest('hex').slice(0, 20);
-      const origin = { projectId: pid, revision: plan.revision, planId: plan.id, candidateId: item.id, from: item.start, to: item.end,
+      const origin = { projectId: pid, sequence: plan.sequence || 'main', revision: plan.revision, planId: plan.id, candidateId: item.id, from: item.start, to: item.end,
         mediaName: plan.mediaName, rationale: item.reasons };
       const receipt = path.join(directory(pid), `derive-${projectId}.lock`);
       let fd;

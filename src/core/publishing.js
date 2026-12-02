@@ -500,20 +500,37 @@ function listSources({ projectId, limit = 30 } = {}) {
     let stat; try { stat = fs.statSync(file); } catch { continue; }
     const meta = job.outputMeta || {};
     out.push({ jobId: job.id, projectId: job.projectId, projectTitle: title(job.projectId), fileName: path.basename(file), bytes: stat.size,
-      durationSeconds: Number(meta.duration) || null, width: meta.width || job.width || null, height: meta.height || job.height || null, fps: meta.fps || job.fps || null, completedAt: job.completedAt || job.updatedAt || null });
+      sequence: job.sequence || 'main', revision: job.revision || null, durationSeconds: Number(meta.duration) || null, width: meta.width || job.width || null, height: meta.height || job.height || null, fps: meta.fps || job.fps || null, completedAt: job.completedAt || job.updatedAt || null });
     if (out.length >= Math.max(1, Math.min(100, Number(limit) || 30))) break;
   }
   return { sources: out, ...(out.length ? {} : { hint: 'Nenhuma exportação pronta. Exporte o vídeo (render_export) antes de preparar a publicação.' }) };
 }
 
-async function describeFile(file, known = {}) {
-  let stat; try { stat = fs.statSync(file); } catch { fail('FILE_MISSING', 'O arquivo do vídeo não existe mais. Exporte de novo ou escolha outro.', 404, { field: 'source' }); }
+function videoStat(file) {
+  let stat;
+  try { stat = fs.statSync(file); } catch { fail('FILE_MISSING', 'O arquivo do vídeo não existe mais. Exporte de novo ou escolha outro.', 404, { field: 'source' }); }
   if (!stat.isFile() || !stat.size) fail('FILE_MISSING', 'O arquivo do vídeo está vazio ou não é um arquivo.', 400, { field: 'source' });
+  return stat;
+}
+
+async function videoIdentity(file, { signal } = {}) {
+  const stat = videoStat(file);
+  const digest = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file, { signal })) digest.update(chunk);
+  const after = videoStat(file);
+  if (stat.size !== after.size || stat.mtimeMs !== after.mtimeMs || stat.ctimeMs !== after.ctimeMs || stat.ino !== after.ino) {
+    fail('STALE_APPROVAL', 'O arquivo mudou durante a leitura. Confira a exportação e tente novamente.', 409, { field: 'source' });
+  }
+  return { bytes: stat.size, mtimeMs: Math.round(stat.mtimeMs), sha256: digest.digest('hex') };
+}
+
+async function describeFile(file, known = {}) {
+  const identity = await videoIdentity(file);
   let info = known;
   if (!Number(info.durationSeconds) || !info.width) {
     try { const probed = await require('./media-service').mediaService.probeFile(file); info = { durationSeconds: probed.duration || known.durationSeconds || null, width: probed.width || known.width || null, height: probed.height || known.height || null, fps: probed.fps || known.fps || null }; } catch {}
   }
-  return { file, fileName: path.basename(file), bytes: stat.size, mtimeMs: Math.round(stat.mtimeMs), durationSeconds: Number(info.durationSeconds) || null, width: info.width || null, height: info.height || null, fps: info.fps || null };
+  return { file, fileName: path.basename(file), ...identity, durationSeconds: Number(info.durationSeconds) || null, width: info.width || null, height: info.height || null, fps: info.fps || null };
 }
 /**
  * De onde vem o vídeo. O agente só pode apontar para uma exportação do próprio programa (jobId, ou um arquivo da pasta
@@ -528,7 +545,7 @@ async function resolveSource(input, actor) {
     if (!['completed', 'done'].includes(job.status)) fail('SOURCE_NOT_READY', 'Essa exportação ainda não terminou.', 409);
     const file = jobFile(job) || fail('FILE_MISSING', 'O arquivo dessa exportação não está mais no disco. Exporte de novo.', 404);
     const meta = job.outputMeta || {};
-    return { jobId: job.id, projectId: job.projectId, ...(await describeFile(file, { durationSeconds: meta.duration, width: meta.width, height: meta.height, fps: meta.fps })) };
+    return { jobId: job.id, projectId: job.projectId, sequence: job.sequence || 'main', revision: job.revision || null, ...(await describeFile(file, { durationSeconds: meta.duration, width: meta.width, height: meta.height, fps: meta.fps })) };
   }
   if (input.exportFile) {
     const pid = safeId(input.projectId) || fail('INVALID_ARGUMENTS', 'exportFile precisa de projectId.');
@@ -641,7 +658,7 @@ function applyCaptions(pub, input, p, actor) {
     try {
       const job = require('./render-service').renderService.getJob(pub.source.jobId);
       const tl = require('./timeline-engine').timelineEngine.getTimeline(pub.projectId);
-      if (job?.revision && tl?.revision) matchesExport = job.revision === tl.revision;
+      if (job?.revision && tl?.revision) matchesExport = job.revision === tl.revision && (job.sequence || 'main') === storage.projectPaths(pub.projectId).sequence;
     } catch { /* sem como comparar: não avisa */ }
   }
   fs.mkdirSync(CAPTION_DIR, { recursive: true });
@@ -684,6 +701,7 @@ function fingerprintOf(pub) {
   const snapshot = [pub.provider, pub.accountId || null, s.file || null, s.bytes || 0, s.mtimeMs || 0, m.title || '', m.description || '', m.tags || [], m.categoryId || null, m.privacy || null,
     m.publishAt || null, m.madeForKids === true, m.syntheticMedia === true, m.notifySubscribers !== false, m.thumbnail?.path || null, m.thumbnail?.mtimeMs || 0,
     [...(m.playlistIds || [])].sort(), m.captions?.enabled ? [m.captions.language || null, m.captions.hash || null] : null];
+  if (s.sha256) snapshot.push(s.sha256, s.jobId || null, s.sequence || null, s.revision || null);
   return crypto.createHash('sha256').update(JSON.stringify(snapshot)).digest('hex').slice(0, 20);
 }
 
@@ -705,8 +723,7 @@ function lookups() {
     }
   };
 }
-/** Uma publicação agendada cuja data já passou está publicada (a rede publica sozinha), mesmo antes de consultarmos. */
-const effectiveState = pub => (pub.state === 'scheduled' && pub.remote?.publishAt && Date.parse(pub.remote.publishAt) <= Date.now() ? 'published' : pub.state);
+const awaitingRemoteConfirmation = pub => pub.state === 'scheduled' && Date.parse(pub.remote?.publishAt || pub.metadata?.publishAt || '') <= Date.now();
 // Depois de publicada, vale o momento em que foi ao ar (uma postagem manual planejada para outro dia fica no dia em que saiu).
 const whenOf = pub => (pub.state === 'published' && pub.publishedAt) || pub.remote?.publishAt || pub.metadata?.publishAt || pub.publishedAt || null;
 function validationOf(pub, state) {
@@ -729,7 +746,7 @@ function validationOf(pub, state) {
 /** A checagem guardada só vale para o arquivo que ela leu (mesmo tamanho e data) e, se ficou "rodando", para este processo. */
 function qualityOf(pub) {
   const q = pub.quality, src = pub.source || {};
-  if (!q || q.signature !== `${src.bytes}:${src.mtimeMs}`) return null;
+  if (!q || q.signature !== (src.sha256 || `${src.bytes}:${src.mtimeMs}`)) return null;
   if (q.status === 'running' && !qualityJobs.has(pub.id)) return null;
   return q;
 }
@@ -737,7 +754,7 @@ function pubView(pub, state, look, { full = false } = {}) {
   const p = PROVIDERS.get(pub.provider), m = pub.metadata, src = pub.source || {};
   const account = pub.accountId ? findAccount(state, pub.accountId) : null;
   const card = pub.cardId ? look.card(pub.cardId) : null;
-  const st = effectiveState(pub), when = whenOf(pub);
+  const st = pub.state, when = whenOf(pub), unconfirmed = awaitingRemoteConfirmation(pub);
   const sent = Boolean(pub.remote?.id) || st === 'published';
   let missing = false;
   if (src.file && !sent) { try { missing = !fs.statSync(src.file).isFile(); } catch { missing = true; } }
@@ -745,12 +762,12 @@ function pubView(pub, state, look, { full = false } = {}) {
   const total = Number(pub.upload?.bytesTotal) || Number(src.bytes) || 0, done = Number(pub.upload?.bytesSent) || 0;
   const lists = knownPlaylists(account), quality = qualityOf(pub);
   return {
-    id: pub.id, provider: pub.provider, providerLabel: p.label, mode: pub.mode, state: st, stateLabel: STATE_LABEL[st],
-    ...(st !== pub.state ? { unconfirmed: true } : {}),
+    id: pub.id, provider: pub.provider, providerLabel: p.label, mode: pub.mode, state: st, stateLabel: unconfirmed ? 'Aguardando confirmação' : STATE_LABEL[st],
+    ...(unconfirmed ? { unconfirmed: true } : {}),
     account: account ? { id: account.id, title: account.title, handle: account.handle || null, status: account.status === 'expired' ? 'expired' : 'connected' } : null,
     projectId: pub.projectId || null, projectTitle: pub.projectId ? look.project(pub.projectId) : null,
     cardId: pub.cardId || null, cardTitle: card?.title || null, ...(card?.due && !m.publishAt && !sent ? { suggestedDate: card.due } : {}),
-    source: src.fileName ? { jobId: src.jobId || null, fileName: src.fileName, bytes: src.bytes || 0, durationSeconds: src.durationSeconds || null, width: src.width || null, height: src.height || null, ...(missing ? { missing: true } : {}), ...(full ? { file: src.file } : {}) } : null,
+    source: src.fileName ? { jobId: src.jobId || null, fileName: src.fileName, bytes: src.bytes || 0, sha256: src.sha256 || null, sequence: src.sequence || null, revision: src.revision || null, durationSeconds: src.durationSeconds || null, width: src.width || null, height: src.height || null, ...(missing ? { missing: true } : {}), ...(full ? { file: src.file } : {}) } : null,
     metadata: { title: m.title || '', description: m.description || '', tags: m.tags || [], categoryId: m.categoryId || null, privacy: m.privacy || null, publishAt: m.publishAt || null,
       madeForKids: m.madeForKids === true, syntheticMedia: m.syntheticMedia === true, notifySubscribers: m.notifySubscribers !== false,
       thumbnail: m.thumbnail ? { name: m.thumbnail.name, bytes: m.thumbnail.bytes, ...(full ? { path: m.thumbnail.path } : {}) } : null,
@@ -802,7 +819,7 @@ function listAccounts() {
 function listPublications({ state: wanted, projectId, cardId, provider: providerId, from, to, limit = 50 } = {}) {
   const state = readState(), look = lookups();
   if (wanted && !STATES.includes(wanted)) fail('INVALID_ARGUMENTS', `state deve ser: ${STATES.join(', ')}.`);
-  const list = state.publications.filter(pub => (!wanted || effectiveState(pub) === wanted) && (!projectId || pub.projectId === projectId) && (!cardId || pub.cardId === cardId) && (!providerId || pub.provider === providerId))
+  const list = state.publications.filter(pub => (!wanted || pub.state === wanted) && (!projectId || pub.projectId === projectId) && (!cardId || pub.cardId === cardId) && (!providerId || pub.provider === providerId))
     .map(pub => pubView(pub, state, look)).filter(v => (!from || (v.day && v.day >= from)) && (!to || (v.day && v.day <= to)))
     .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const max = Math.max(1, Math.min(200, Number(limit) || 50));
@@ -824,9 +841,9 @@ function projectProgress() {
   const out = {};
   for (const pub of readState().publications) {
     if (!pub.projectId || pub.state === 'canceled') continue;
-    const st = effectiveState(pub), when = whenOf(pub), cur = out[pub.projectId] || (out[pub.projectId] = {});
+    const st = pub.state, when = whenOf(pub), cur = out[pub.projectId] || (out[pub.projectId] = {});
     if (st === 'published') { cur.published = true; if (when && (!cur.publishedAt || when > cur.publishedAt)) cur.publishedAt = when; }
-    else if (st === 'scheduled' || st === 'uploading' || (st === 'ready' && pub.metadata?.publishAt)) { cur.scheduled = true; if (when && (!cur.scheduledFor || when < cur.scheduledFor)) cur.scheduledFor = when; }
+    else if (st === 'scheduled') { cur.scheduled = true; if (when && (!cur.scheduledFor || when < cur.scheduledFor)) cur.scheduledFor = when; }
   }
   return out;
 }
@@ -834,8 +851,30 @@ const revision = () => readState().revision;
 
 /* ══════════════ Preparar e alterar ══════════════ */
 
+/**
+ * Textos do projeto para uma rede. Parte do pacote do projeto (título, capítulos dos marcadores); o que a pessoa escreveu
+ * no pacote de textos do editor (título, abertura, tags) passa por cima, e Instagram e TikTok recebem a legenda com
+ * hashtags no lugar da descrição do YouTube.
+ */
+function projectTexts(projectId, providerId = 'youtube') {
+  const adapter = require('../integrations/publish-adapter');
+  const pkg = adapter.buildPackage(projectId);
+  const out = { title: pkg.title, description: pkg.description, tags: pkg.tags, chapters: pkg.chapters, chaptersValid: pkg.chaptersValid };
+  try {
+    const written = storage.getProject(projectId)?.publishText, copy = adapter.copyPackage(projectId);
+    const social = providerId === 'instagram' || providerId === 'tiktok';
+    if (written) {
+      if (copy.input.title) out.title = copy.input.title;
+      if (copy.input.tags.length) out.tags = copy.input.tags;
+      if (!social) out.description = copy.youtube.description;
+    }
+    if (social && copy[providerId]?.caption) out.description = copy[providerId].caption;
+  } catch { /* sem o pacote de textos: fica o do projeto */ }
+  return out;
+}
+
 /** Ponto de partida do diálogo "Publicar": os textos do projeto e o cartão do quadro ligado a ele (a data do cartão é a sugestão). */
-function defaultsFor({ projectId, accountId } = {}) {
+function defaultsFor({ projectId, accountId, provider: providerId } = {}) {
   const pid = projectId ? safeId(projectId) : null;
   const account = accountId ? findAccount(readState(), String(accountId)) : null;
   const d = account ? defaultsView(account) : null;
@@ -843,7 +882,7 @@ function defaultsFor({ projectId, accountId } = {}) {
     categoryId: d?.categoryId || null, privacy: d?.privacy || null, time: d?.time || null, playlistIds: d?.playlistIds || [], notifySubscribers: d ? d.notifySubscribers : true,
     captions: { available: false, cues: 0, burned: false, enabled: false, language: d?.captionLanguage || null } };
   if (pid && storage.getProject(pid)) {
-    try { const pkg = require('../integrations/publish-adapter').buildPackage(pid); Object.assign(out, { title: pkg.title, description: pkg.description, tags: pkg.tags, chapters: pkg.chapters, chaptersValid: pkg.chaptersValid }); } catch {}
+    try { Object.assign(out, projectTexts(pid, PROVIDERS.has(providerId) ? providerId : account?.provider || 'youtube')); } catch {}
     const cardId = linkCard(null, pid), card = cardId ? lookups().card(cardId) : null;
     if (card) out.card = { id: card.id, title: card.title, due: card.due || null };
     const found = projectCaptions(pid);
@@ -894,10 +933,11 @@ function settleAfterEdit(pub, actor) {
  */
 async function prepare(input = {}, actor) {
   const p = provider(input.provider || 'youtube');
-  const source = await resolveSource(input, actor);
-  const projectId = source?.projectId || (input.projectId ? safeId(input.projectId) : null);
+  const resolved = await resolveSource(input, actor);
+  const { projectId: sourceProjectId, ...source } = resolved || {};
+  const projectId = sourceProjectId || (input.projectId ? safeId(input.projectId) : null);
   if (projectId && !storage.getProject(projectId)) fail('PROJECT_NOT_FOUND', `Projeto não encontrado: ${String(input.projectId).slice(0, 60)}. Use project_list para ver os ids.`, 404);
-  if (!source && !isHuman(actor)) fail('INVALID_ARGUMENTS', 'Informe jobId: a exportação que será publicada (veja action=sources).');
+  if (!resolved && !isHuman(actor)) fail('INVALID_ARGUMENTS', 'Informe jobId: a exportação que será publicada (veja action=sources).');
 
   const before = readState();
   let account = null;
@@ -912,7 +952,7 @@ async function prepare(input = {}, actor) {
 
   // ponto de partida: o pacote do projeto (capítulos dos marcadores); o que veio em `input` passa por cima
   let base = { title: '', description: '', tags: [] };
-  if (projectId) { try { const pkg = require('../integrations/publish-adapter').buildPackage(projectId); base = { title: pkg.title, description: pkg.description, tags: pkg.tags }; } catch {} }
+  if (projectId) { try { const t = projectTexts(projectId, p.id); base = { title: t.title, description: t.description, tags: t.tags }; } catch {} }
   // os padrões do canal preenchem o que não veio; no texto do agente, o rodapé e as tags fixas entram sempre (o usuário revisa antes de aprovar)
   const d = account ? defaultsView(account) : null, agent = !isHuman(actor);
   const canManage = Boolean(account && p.capabilitiesOf?.(account.scopes).manage);
@@ -928,7 +968,7 @@ async function prepare(input = {}, actor) {
 
   const now = iso();
   const pub = { id: uid('pub'), provider: p.id, accountId: account?.id || null, mode: account ? 'api' : 'assisted', projectId, cardId,
-    source: source ? { jobId: source.jobId, file: source.file, fileName: source.fileName, bytes: source.bytes, mtimeMs: source.mtimeMs, durationSeconds: source.durationSeconds, width: source.width, height: source.height } : {},
+    source,
     metadata, state: 'draft', approval: { status: 'none' }, upload: null, remote: null, error: null, warnings: [], history: [], createdBy: actorName(actor), createdAt: now, updatedAt: now };
   if (p.captionLanguages) {
     // legendas: o que veio no pedido; sem pedido, o padrão do canal — e só quando o projeto tem o que enviar
@@ -951,12 +991,13 @@ async function update(id, input = {}, actor) {
     fail('INVALID_STATE', current.state === 'uploading' ? 'O envio está em andamento. Cancele antes de alterar.' : 'Este vídeo já foi enviado; título e descrição agora se mudam na própria rede.', 409);
   }
   const p = provider(current.provider);
-  const source = await resolveSource({ ...input, projectId: input.projectId || current.projectId }, actor);
-  if (source && source.file !== current.source?.file) vault.remove(`upload-${current.id}`); // outro arquivo: a sessão de envio antiga não serve
+  const resolved = await resolveSource({ ...input, projectId: input.projectId || current.projectId }, actor);
+  const { projectId: sourceProjectId, ...source } = resolved || {};
+  if (resolved && (source.file !== current.source?.file || source.sha256 !== current.source?.sha256)) vault.remove(`upload-${current.id}`);
   const result = mutate(actorName(actor), state => {
     const pub = findPub(state, id);
     if (!EDITABLE.includes(pub.state) || pub.remote?.id) fail('INVALID_STATE', 'A publicação mudou de estado. Consulte de novo.', 409);
-    if (source) { pub.source = { jobId: source.jobId, file: source.file, fileName: source.fileName, bytes: source.bytes, mtimeMs: source.mtimeMs, durationSeconds: source.durationSeconds, width: source.width, height: source.height }; pub.upload = null; if (source.projectId) pub.projectId = source.projectId; }
+    if (resolved) { pub.source = source; pub.upload = null; if (sourceProjectId) pub.projectId = sourceProjectId; }
     if (input.accountId !== undefined) {
       if (input.accountId === null || input.accountId === '') { pub.accountId = null; pub.mode = 'assisted'; }
       else {
@@ -1021,6 +1062,10 @@ async function runUpload(id, job) {
     onProgress: (sent, total) => { progress.sent = sent; progress.total = total; const now = Date.now(); if (sent >= total || now - lastWrite > 1500) { lastWrite = now; persistProgress(id, sent, total); } }
   };
   try {
+    const identity = await videoIdentity(pub.source.file, { signal: job.controller.signal });
+    // publicação aprovada antes de o SHA-256 existir: vale a conferência antiga (tamanho e data)
+    const changed = pub.source.sha256 ? identity.sha256 !== pub.source.sha256 : identity.bytes !== pub.source.bytes || identity.mtimeMs !== pub.source.mtimeMs;
+    if (changed) fail('STALE_APPROVAL', 'O arquivo mudou depois da aprovação. Confira e aprove outra vez.', 409, { field: 'source' });
     const { remote, warnings, state: landed } = await p.send(pub, ctx);
     if (captionsLost) warnings.push({ code: 'CAPTIONS_FAILED', field: 'captions', message: 'O vídeo foi enviado, mas as legendas não: o arquivo guardado não está mais neste computador.' });
     let sent = null;
@@ -1039,7 +1084,7 @@ async function runUpload(id, job) {
     if (done.projectId) { try { storage.updateProject(done.projectId, { publishUrl: done.url, publishDate: done.when ? dayKey(new Date(done.when)) : dayKey(new Date()) }); } catch {} }
     try { storage.recordAudit({ client: 'creative-studio', tool: 'publishing', projectId: done.projectId || null, summary: done.summary }); } catch {}
   } catch (err) {
-    const canceled = err.code === 'CANCELED';
+    const canceled = err.code === 'CANCELED' || err.name === 'AbortError';
     if (canceled) vault.remove(`upload-${id}`);
     try {
       mutate('sistema', state => {
@@ -1073,7 +1118,7 @@ async function runUpload(id, job) {
 function followCard(pub) {
   try {
     if (!pub?.cardId || readState().settings.followCard === false) return null;
-    const st = effectiveState(pub);
+    const st = pub.state;
     // agendada na rede, no ar, ou (envio manual) aprovada com dia marcado
     if (st !== 'scheduled' && st !== 'published' && !(st === 'ready' && pub.metadata?.publishAt)) return null;
     const organizer = require('./organizer');
@@ -1110,13 +1155,19 @@ async function approve(id, { fingerprint } = {}, actor) {
   if (!EDITABLE.includes(before.state)) fail('INVALID_STATE', before.state === 'uploading' ? 'O envio já está em andamento.' : 'Esta publicação já foi concluída.', 409);
   // o arquivo pode ter sido exportado de novo depois da proposta: o retrato guardado precisa refletir o que está no disco
   if (before.source?.file) {
-    let stat = null; try { stat = fs.statSync(before.source.file); } catch {}
-    if (!stat?.isFile()) fail('FILE_MISSING', 'O arquivo do vídeo não existe mais. Exporte de novo ou escolha outro.', 404, { field: 'source' });
-    if (stat.size !== before.source.bytes || Math.round(stat.mtimeMs) !== before.source.mtimeMs) {
-      const fresh = await describeFile(before.source.file);
+    const identity = await videoIdentity(before.source.file);
+    if (identity.sha256 !== before.source.sha256 || identity.bytes !== before.source.bytes || identity.mtimeMs !== before.source.mtimeMs) {
+      const fresh = identity.sha256 === before.source.sha256 || !before.source.sha256 ? identity : await describeFile(before.source.file);
+      mutate('sistema', state => {
+        const pub = findPub(state, id);
+        if (!EDITABLE.includes(pub.state) || pub.remote?.id || fingerprintOf(pub) !== fingerprintOf(before)) fail('STALE_APPROVAL', 'A publicação mudou. Abra de novo antes de aprovar.', 409);
+        Object.assign(pub.source, fresh);
+        pub.upload = null;
+        if (pub.approval?.status === 'approved') settleAfterEdit(pub, { kind: 'system', name: 'sistema' });
+        return {};
+      }, { quiet: true });
       vault.remove(`upload-${before.id}`);
-      mutate('sistema', state => { const pub = findPub(state, id); Object.assign(pub.source, fresh); pub.upload = null; return {}; }, { quiet: true });
-      fail('STALE_APPROVAL', 'O vídeo foi exportado de novo depois que esta publicação foi preparada. Confira e aprove outra vez.', 409);
+      fail('STALE_APPROVAL', 'Confira a versão do vídeo no rascunho e aprove outra vez.', 409);
     }
   }
   let started = null, planned = null;
@@ -1195,7 +1246,7 @@ async function refresh({ id, force = false } = {}, actor) {
   const state = readState();
   const due = pub => pub.mode === 'api' && pub.remote?.id && findAccount(state, pub.accountId)?.status === 'connected' && (['scheduled', 'published'].includes(pub.state) || (pub.state === 'ready' && pub.remote.inbox)) && !pub.remote.missing
     && (force || !pub.remote.checkedAt || Date.now() - Date.parse(pub.remote.checkedAt) > 5 * 60 * 1000)
-    && (force || effectiveState(pub) !== pub.state || (pub.remote.processing && pub.remote.processing !== 'succeeded' && pub.remote.processing !== 'terminated') || (!pub.remote.processing && pub.remote.uploadStatus === 'uploaded'));
+    && (force || awaitingRemoteConfirmation(pub) || (pub.remote.processing && pub.remote.processing !== 'succeeded' && pub.remote.processing !== 'terminated') || (!pub.remote.processing && pub.remote.uploadStatus === 'uploaded'));
   const targets = id ? [findPub(state, id)] : state.publications.filter(due).slice(0, 8);
   const results = [];
   for (const pub of targets) {
@@ -1228,8 +1279,9 @@ async function refresh({ id, force = false } = {}, actor) {
  */
 async function cancel(id, { confirm = false } = {}, actor) {
   const state = readState(), pub = findPub(state, id);
-  const st = effectiveState(pub);
+  const st = pub.state;
   if (st === 'canceled') return { summary: '', publication: pubView(pub, state, lookups(), { full: isHuman(actor) }), already: true };
+  if (awaitingRemoteConfirmation(pub)) fail('REMOTE_CONFIRMATION_PENDING', 'O horário agendado passou. Atualize o estado na rede antes de alterar a publicação.', 409);
   if (st === 'published') fail('ALREADY_PUBLISHED', 'O vídeo já está publicado. Para tirar do ar, use o site da rede.', 409);
   if (!isHuman(actor) && (st === 'uploading' || st === 'scheduled') && confirm !== true) {
     fail('CONFIRMATION_REQUIRED', st === 'scheduled' ? 'Isto tira o agendamento que o usuário aprovou (o vídeo fica privado na rede). Confirme com o usuário e repita com confirm=true.' : 'Isto interrompe um envio que o usuário aprovou. Confirme com o usuário e repita com confirm=true.', 409);
@@ -1268,6 +1320,7 @@ async function reschedule(id, { publishAt } = {}, actor) {
   requireHuman(actor, 'Mudar a data de um vídeo já enviado');
   const state = readState(), pub = findPub(state, id);
   if (pub.state !== 'scheduled') fail('INVALID_STATE', 'Só um vídeo agendado pode ter a data mudada.', 409);
+  if (awaitingRemoteConfirmation(pub)) fail('REMOTE_CONFIRMATION_PENDING', 'O horário agendado passou. Atualize o estado na rede antes de alterar a publicação.', 409);
   const when = cleanPublishAt(publishAt) || fail('INVALID_ARGUMENTS', 'Informe a nova data.', 400, { field: 'publishAt' });
   if (Date.parse(when) <= Date.now() + 60000) fail('INVALID_ARGUMENTS', 'A nova data precisa estar no futuro.', 400, { field: 'publishAt' });
   const { p, account, ctx } = remoteContext(pub, state);
@@ -1310,7 +1363,9 @@ function remove(id, actor) {
   const result = mutate(actorName(actor), state => {
     const pub = findPub(state, id);
     if (pub.state === 'uploading') fail('INVALID_STATE', 'O envio está em andamento. Cancele antes de remover.', 409);
-    if (effectiveState(pub) === 'scheduled') fail('INVALID_STATE', 'O vídeo está agendado na rede. Cancele o agendamento antes de remover.', 409);
+    // Com a data vencida não dá mais para cancelar (falta a rede confirmar). Se a conta foi desconectada essa
+    // confirmação nunca vem, então o registro pode sair da lista: remover não apaga nada na rede.
+    if (pub.state === 'scheduled' && !awaitingRemoteConfirmation(pub)) fail('INVALID_STATE', 'O vídeo está agendado na rede. Cancele o agendamento antes de remover.', 409);
     resolveApprovalEntry(pub, 'rejected');
     state.publications = state.publications.filter(x => x.id !== id);
     return { summary: `Publicação removida da lista: “${pub.metadata.title}”` };
@@ -1334,7 +1389,7 @@ async function checkQuality(id, actor, { wait = false } = {}) {
   if (!pub.source?.file) fail('SOURCE_REQUIRED', 'Escolha o vídeo antes de checar.', 409, { field: 'source' });
   if (!pub.projectId || !pub.source.jobId) fail('QUALITY_UNAVAILABLE', 'A checagem funciona com as exportações do Phanes; este vídeo veio de um arquivo avulso.', 409, { field: 'source' });
   if (!qualityJobs.has(id)) {
-    const signature = `${pub.source.bytes}:${pub.source.mtimeMs}`;
+    const signature = pub.source.sha256 || `${pub.source.bytes}:${pub.source.mtimeMs}`;
     const store = quality => { try { mutate('sistema', st => { const cur = st.publications.find(x => x.id === id); if (cur) cur.quality = quality; return {}; }, { quiet: true }); } catch { /* a publicação pode ter sido removida */ } };
     const job = (async () => {
       try {

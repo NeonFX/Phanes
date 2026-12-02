@@ -5,14 +5,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Button, IconButton, Badge, EmptyState, ProgressBar, Spinner, Input } from '../../ds/components';
 import { Modal } from '../../ds/overlays';
-import { state, api, toast, subscribe, setPlayhead, reloadTimeline, flushDebounced, whenIdle, commit } from 'legacy:store';
+import { state, api, toast, subscribe, setPlayhead, reloadTimeline, flushDebounced, whenIdle, commit, mediaByName } from 'legacy:store';
 import { play, pause } from 'legacy:player';
 import { OverdubDialog, type OverdubRange } from './OverdubDialog';
 import { setRange, copyForAgent } from 'legacy:agent-focus';
 
 type Word = { i: number; text: string; start: number; end: number; clipId: string; mediaName: string; src: number; src1: number; p: number | null };
 type Mark = { id: string; type: string; confidence: string; recommended: boolean; removes: string; note?: string; start: number; end: number; words: number[]; wordLevel: boolean };
-type Media = { mediaName: string; kind: string | null; transcribed: boolean; reason: string | null };
+type Media = { mediaName: string; kind: string | null; transcribed: boolean; hasAudio?: boolean | null; reason: string | null };
 type Data = {
   revision: string; duration: number; words: Word[];
   paragraphs: Array<{ wordStart: number; wordEnd: number; start: number; end: number }>;
@@ -272,7 +272,8 @@ export function TranscriptPanel() {
   if (error && !data) return <div className="cs-tx"><EmptyState icon="alert" title="Não deu para ler a transcrição" action={<Button size="sm" onClick={() => void load()}>Tentar de novo</Button>}>{error}</EmptyState></div>;
   if (!data) return null;
 
-  const missing = data.medias.filter(m => !m.transcribed && m.kind !== 'image');
+  // sem trilha de áudio (B-roll mudo, banco de imagens) não há fala para transcrever
+  const missing = data.medias.filter(m => !m.transcribed && m.kind !== 'image' && m.hasAudio !== false && mediaByName(m.mediaName)?.audio !== false);
   const job = data.transcribing;
   const selRange = () => (sel && words[sel[0]] && words[sel[1]] ? { start: words[sel[0]].start, end: words[sel[1]].end } : null);
   const selInfo = sel && words[sel[0]] && words[sel[1]] ? { n: sel[1] - sel[0] + 1, dur: words[sel[1]].end - words[sel[0]].start } : null;

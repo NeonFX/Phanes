@@ -12,6 +12,7 @@ import { MediaLibrary } from './panels/MediaLibrary';
 import { Inspector } from './panels/inspector/Inspector';
 import { TranscriptPanel } from './panels/transcript/TranscriptPanel';
 import { ReviewPanel } from './panels/ReviewPanel';
+import { SourceMonitor } from './panels/SourceMonitor';
 import './ds/ds.css';
 
 function island<P extends object>(Component: ComponentType<P>) {
@@ -39,7 +40,13 @@ const toastHost = document.createElement('div');
 toastHost.dataset.reactOwned = 'toaster';
 document.body.append(toastHost);
 createRoot(toastHost).render(<Toaster />);
-setToastSink(({ message, tone }) => pushToast({ message, tone }));
+
+// Monitor de origem: nasce vazio e se monta por cima do monitor do projeto quando uma mídia é aberta.
+const sourceHost = document.createElement('div');
+sourceHost.dataset.reactOwned = 'source-monitor-root';
+document.body.append(sourceHost);
+createRoot(sourceHost).render(<TooltipProvider><SourceMonitor /></TooltipProvider>);
+setToastSink(({ message, tone, key }) => pushToast({ message, tone, key }));
 
 // Editor de textos (página Textos): pedaço separado, carregado só quando a página abre um texto.
 export const loadWriter = () => import('./writer');

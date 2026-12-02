@@ -24,8 +24,10 @@ class CaptionService {
 
   /** Importa texto SRT como legendas na timeline. `offset` desloca todos os tempos (segundos). */
   importSrt(projectId, srtText, options = {}) {
-    const segments = mediaService.parseSrt(srtText);
-    if (!segments.length) throw new Error('Nenhuma legenda válida encontrada no arquivo SRT');
+    const subs = require('./subtitle-formats');
+    const format = subs.FORMATS.includes(options.format) ? options.format : subs.detect(srtText, options.fileName);
+    const segments = subs.parse(srtText, format);
+    if (!segments.length) throw new Error(`Nenhuma legenda válida encontrada no arquivo ${format.toUpperCase()}`);
     const offset = Number(options.offset) || 0;
     const captions = segments
       .map(s => ({ text: s.text, start: Math.max(0, s.start + offset), duration: Math.max(0.2, s.end - s.start) }))
@@ -33,9 +35,30 @@ class CaptionService {
     const result = timelineEngine.applyOperations(
       projectId,
       [{ type: 'addCaptions', trackId: options.trackId || 'cap1', replaceExisting: Boolean(options.replaceExisting), stylePreset: options.stylePreset || 'caption', style: options.style, captions }],
-      { expectedRevision: options.expectedRevision, client: options.client || 'web-ui', transport: options.transport, tool: 'captions_import_srt', summary: `${captions.length} legendas importadas de SRT` }
+      { expectedRevision: options.expectedRevision, client: options.client || 'web-ui', transport: options.transport, tool: 'captions_import_srt', summary: `${captions.length} legendas importadas de ${format.toUpperCase()}` }
     );
-    return { ...result, imported: captions.length };
+    return { ...result, imported: captions.length, format };
+  }
+
+  /** Legendas em SRT, VTT ou ASS (mesma origem do SRT). O ASS leva o estilo da primeira legenda da timeline. */
+  exportSubtitles(projectId, { format = 'srt', source = 'auto' } = {}) {
+    const subs = require('./subtitle-formats');
+    const fmt = subs.FORMATS.includes(format) ? format : 'srt';
+    if (fmt === 'srt') return { format: fmt, mime: subs.MIME.srt, text: this.exportSrt(projectId, { source }) };
+    const items = subs.parse(this.exportSrt(projectId, { source }), 'srt');
+    const tl = timelineEngine.getTimeline(projectId);
+    const first = tl.clips.filter(c => c.type === 'caption').sort((a, b) => a.start - b.start)[0];
+    const W = tl.settings?.width || 1920, H = tl.settings?.height || 1080;
+    const s = first?.style || {};
+    const y = Number(first?.transform?.y) || 0;
+    const style = {
+      fontFamily: s.fontFamily, fontSize: s.fontSize ? Math.round(s.fontSize * Math.min(W, H) / 1080) : undefined, bold: s.bold,
+      primaryColor: s.color || s.primaryColor, accentColor: s.accentColor, outlineColor: s.strokeColor,
+      outlineWidth: s.strokeWidth !== undefined ? Math.min(8, s.strokeWidth / 2) : undefined,
+      // mesmas alturas dos kits de marca: topo −0.3, meio 0.16, base = padrão do preset
+      position: y <= -0.15 ? 'top' : y > 0.08 && y < 0.24 ? 'middle' : 'bottom'
+    };
+    return { format: fmt, mime: subs.MIME[fmt], text: subs.serialize(items, fmt, { width: W, height: H, style }) };
   }
 
   /** Exporta as legendas atuais da timeline em formato SRT. */

@@ -26,11 +26,29 @@ const PRESETS = [
 const CHECK_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
 const CHEVRON_SVG = '<svg class="exp-chev" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>';
 
+// O encoder trabalha com qualidade constante (NVENC CQ / x264 CRF): o bitrate depende do conteúdo.
+// Valores calibrados num vídeo típico (entrevista 1080p30 em "Alta" saiu a 4,6 Mbps); muito movimento gera mais.
+// A exportação é por qualidade constante (CQ/CRF), não por taxa fixa: o tamanho depende do conteúdo.
+// Ponto medido: 1080p30 "Alta" em filmagem real deu ~10 Mbps; os outros níveis seguem a regra de ~metade a cada +6 de CQ.
+// Por isso a estimativa aparece como faixa (EST_SPREAD) e, havendo exportação anterior igual neste projeto, usa a taxa real dela.
 const VIDEO_MBPS_EST = {
-  '720p': { draft: 2.5, standard: 5, high: 8, max: 14 },
-  '1080p': { draft: 4.5, standard: 8, high: 14, max: 24 },
-  '4k': { draft: 14, standard: 24, high: 40, max: 65 }
+  '720p': { draft: 1.5, standard: 2.8, high: 5, max: 8 },
+  '1080p': { draft: 3, standard: 5.5, high: 10, max: 16 },
+  '4k': { draft: 10, standard: 18, high: 32, max: 50 }
 };
+const EST_SPREAD = [0.55, 1.6];
+/** Taxa total (Mbps) da exportação mais recente deste projeto com as mesmas opções de formato, ou null. */
+export function measuredMbps(jobs, opts) {
+  for (const j of jobs || []) {
+    const m = j.outputMeta || {};
+    const bytes = Number(m.sizeBytes || j.outputBytes), dur = Number(m.duration);
+    if (!(bytes > 0) || !(dur >= 2)) continue;
+    if (j.format !== opts.format || j.quality !== opts.quality || j.resolution !== opts.resolution || j.aspectRatio !== opts.aspectRatio) continue;
+    if (Number(j.fps) !== Number(opts.fps) || j.videoBitrate || (j.includeAudio !== false) !== Boolean(opts.includeAudio)) continue;
+    return (bytes * 8) / dur / 1e6;
+  }
+  return null;
+}
 
 function sanitizeFileStem(raw) {
   const stem = String(raw || 'video')
@@ -122,7 +140,7 @@ function detectMatchingPreset(opts, projectAspect) {
   return 'custom';
 }
 
-function computeEstimate(tl, opts) {
+function computeEstimate(tl, opts, jobs = null) {
   const totalDur = Math.max(0.05, Number(tl.duration) || 0);
   let dur = totalDur;
   if (opts.rangeMode === 'custom') {
@@ -142,13 +160,20 @@ function computeEstimate(tl, opts) {
   if (kind === 'gif') return { duration: dur, totalFrames: Math.round(dur * 15), estimatedMb: Math.max(0.2, dur * 0.9), videoMbps: 0 };
   let videoMbps = (opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0)
     ? customMbps
-    : (VIDEO_MBPS_EST[opts.resolution]?.[opts.quality] || 10);
+    : Math.round((VIDEO_MBPS_EST[opts.resolution]?.[opts.quality] || 5) * Math.pow(fps / 30, 0.6) * 10) / 10;
   // HEVC ≈ metade do H.264 na mesma qualidade; ProRes 422 HQ ≈ 220 Mbps em 1080p30, escala com pixels e fps
   if (opts.format === 'hevc') videoMbps = Math.round(videoMbps * 0.55 * 10) / 10;
   if (opts.format === 'prores' || opts.format === 'alpha') videoMbps = Math.round((opts.format === 'alpha' ? 330 : 220) * ({ '720p': 0.45, '1080p': 1, '4k': 4 }[opts.resolution] || 1) * (fps / 30));
   const audioKbps = opts.includeAudio ? (isPcmVideo(opts.format) ? 2304 : (parseInt(opts.audioBitrate, 10) || 192)) : 0;
   const totalMbps = videoMbps + (audioKbps / 1000);
   const estimatedMb = Math.max(0.1, (totalMbps * dur) / 8);
+  const auto = !(opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0);
+  // qualidade constante: taxa real de uma exportação igual, ou uma faixa
+  if (auto && (opts.format === 'mp4' || opts.format === 'hevc')) {
+    const real = measuredMbps(jobs, opts);
+    if (real) return { duration: dur, totalFrames, estimatedMb: Math.max(0.1, (real * dur) / 8), videoMbps: Math.round(real * 10) / 10, measured: true };
+    return { duration: dur, totalFrames, estimatedMb, videoMbps, range: [estimatedMb * EST_SPREAD[0], estimatedMb * EST_SPREAD[1]] };
+  }
   return { duration: dur, totalFrames, estimatedMb, videoMbps };
 }
 
@@ -260,13 +285,13 @@ export function openExport({ format } = {}) {
   function updateEstimateDom() {
     if (!estimateEl) return;
     const [w, hh] = DIMS[opts.aspectRatio]?.[opts.resolution] || [1920, 1080];
-    const est = computeEstimate(tl, opts);
-    const sizeText = est.estimatedMb >= 1000
-      ? `${(est.estimatedMb / 1024).toFixed(1)} GB`
-      : `${est.estimatedMb >= 100 ? Math.round(est.estimatedMb) : est.estimatedMb.toFixed(1)} MB`;
+    const est = computeEstimate(tl, opts, recentJobs);
+    const mb = v => (v >= 1000 ? `${(v / 1024).toFixed(1)} GB` : `${v >= 100 ? Math.round(v / 10) * 10 : v >= 10 ? Math.round(v) : v.toFixed(1)} MB`);
+    const sizeText = est.range ? `${mb(est.range[0]).replace(/ (MB|GB)$/, (u, x) => (mb(est.range[1]).endsWith(x) ? '' : u))}–${mb(est.range[1])}` : mb(est.estimatedMb);
     const kind = kindOf();
     const gifW = Math.min(w, hh >= w ? 540 : 720), gifH = Math.round(gifW * hh / w / 2) * 2;
-    estimateEl.title = kind === 'video' ? `Saída ${w}×${hh} · ~${est.totalFrames.toLocaleString('pt-BR')} quadros · vídeo a ~${est.videoMbps} Mbps` : '';
+    estimateEl.title = kind !== 'video' ? '' : `Saída ${w}×${hh} · ~${est.totalFrames.toLocaleString('pt-BR')} quadros
+` + (est.measured ? `Pela última exportação igual deste projeto (~${String(est.videoMbps).replace('.', ',')} Mbps)` : est.range ? 'A qualidade é fixa e o tamanho varia com o conteúdo: cenas paradas ficam menores, muito movimento e granulação ficam maiores' : `Vídeo a ~${String(est.videoMbps).replace('.', ',')} Mbps`);
     const facts = {
       video: `${w}×${hh} · ${opts.fps} fps · ${fmtDur(est.duration)}`,
       audio: `${fmtOf(opts.format).label} · ${fmtDur(est.duration)}`,
@@ -412,6 +437,7 @@ export function openExport({ format } = {}) {
           .filter(j => j.status === 'completed' && (j.outputPath || j.outputName))
           .slice(0, 6);
         if (recentWrapEl && !job) renderRecentSection(recentWrapEl);
+        updateEstimateDom();
       }).catch(() => {})
     ];
     if (!opts.outputDir) {
@@ -693,7 +719,7 @@ export function openExport({ format } = {}) {
                 ['mp4', 'H.264', FORMATS.mp4.hint],
                 ['hevc', 'HEVC', FORMATS.hevc.hint],
                 ['prores', 'ProRes', FORMATS.prores.hint],
-                ['alpha', 'Sem fundo', FORMATS.alpha.hint]
+                ['alpha', 'Alfa', FORMATS.alpha.hint]
               ], setFormat))
             );
 
@@ -723,7 +749,7 @@ export function openExport({ format } = {}) {
             max: 200,
             step: 0.5,
             value: opts.videoBitrateMbps,
-            placeholder: `Automático · ~${VIDEO_MBPS_EST[opts.resolution]?.[opts.quality] || 10} Mbps`,
+            placeholder: `Automático · ~${String(VIDEO_MBPS_EST[opts.resolution]?.[opts.quality] || 5).replace(".", ",")} Mbps`,
             oninput: e => {
               opts.videoBitrateMbps = e.target.value;
               updateEstimateDom();

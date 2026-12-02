@@ -286,6 +286,30 @@ class SpeechEditingService {
       }
     }
 
+    // Um falso início curto pode atravessar grupos de respiração: "Depois, | usa essa. | Depois, | usa essa transcrição...".
+    // Exige a mesma abertura palavra por palavra e uma continuação real na segunda ocorrência.
+    const phraseStarts = new Set(phr.map(p => p.wordStart));
+    for (let i = 0; i < words.length; i++) {
+      if (!phraseStarts.has(words[i].index) || (i > 0 && gapBefore(i) < 0.12)) continue;
+      for (let length = 3; length <= 8 && i + length * 2 + 1 < words.length; length++) {
+        const next = i + length, repeatedEnd = next + length - 1;
+        if (!phraseStarts.has(words[next].index) || gapBefore(next) < 0.12 || gapBefore(next) > 2) continue;
+        if (words[next - 1].end - words[i].start > 3 || /[.!?…]$/.test(words[repeatedEnd].text) || gapAfter(repeatedEnd) > 0.4) continue;
+        const first = words.slice(i, next);
+        if (!first.every((w, offset) => w.token && w.token === words[next + offset].token && (offset === 0 || gapBefore(i + offset) <= 0.75))) continue;
+        const cut = cutAround(i, next - 1);
+        if (out.some(c => ['false_start', 'retake'].includes(c.type) && c.cut.start < cut.end && c.cut.end > cut.start)) break;
+        push({
+          type: 'false_start', confidence: 'medium', recommend: 'review', requiresExplicitDecision: true, phraseSafe: true, cut,
+          removes: first.map(w => w.text).join(' '),
+          keeps: words.slice(next, repeatedEnd + 6).map(w => w.text).join(' '),
+          context: ctx(i, repeatedEnd),
+          note: 'A mesma abertura é dita novamente e a segunda ocorrência continua a frase. Confira a intenção e o áudio antes de cortar.'
+        });
+        break;
+      }
+    }
+
     const rank = { high: 3, medium: 2, low: 1 };
     const min = rank[minConfidence] || 1;
     const list = out.filter(c => (rank[c.confidence] || 1) >= min).sort((a, b) => a.cut.start - b.cut.start);

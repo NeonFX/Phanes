@@ -18,7 +18,7 @@ const motionLib = require('./motion');
 const motionGraph = require('./motion-graph');
 const motionComponents = require('./motion-components');
 
-const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
+const { TRANSITION_TYPES, ANIMATION_TYPES, LOOP_ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
 const round = v => Math.max(0, Math.round((Number(v) || 0) * 1e9) / 1e9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -27,7 +27,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 const HEX = /^#[0-9a-fA-F]{3,8}$/;
 const color = (v, d) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() : d);
 
-const TRANSITION_ALIASES = { cut: 'none', corte: 'none', slide: 'slideleft', wipe: 'wipeleft', crossfade: 'dissolve' };
+const TRANSITION_ALIASES = { cut: 'none', corte: 'none', slide: 'slideleft', wipe: 'wipeleft', crossfade: 'dissolve', dip: 'dipblack', diptoblack: 'dipblack', diptowhite: 'dipwhite', whip: 'whipleft', burn: 'filmburn', mosaic: 'pixelate', rgb: 'rgbsplit' };
 
 /** Marca de música ajustada ao vídeo: grupo, posição, início original e a mídia (music-fit.js). */
 function normMusicFit(v) {
@@ -40,6 +40,39 @@ function normMusicFit(v) {
  * { id, label, on, from, to, score, keys: [[t, cx, cy, w, h]] } com posição e tamanho em fração da mídia.
  */
 const FACE_STYLES = ['blur', 'pixelate', 'solid'];
+const OBJECT_MASK_MODES = ['isolate', 'remove', 'object', 'background'];
+/** clip.objectMask: aponta para o matte do projeto e guarda como aplicá-lo (o matte em si é uma mídia matte_obj_*). */
+function normObjectMask(v, prev = null) {
+  if (!v || typeof v !== 'object') return null;
+  const src = { ...(prev || {}), ...v };
+  const matte = String(src.matte || '');
+  if (!/^matte_obj_[a-f0-9]{12}\.(webm|png)$/.test(matte)) return null;
+  const r4 = x => Math.round(x * 10000) / 10000;
+  const points = (Array.isArray(src.points) ? src.points : []).slice(0, 12)
+    .filter(p => p && Number.isFinite(+p.x) && Number.isFinite(+p.y))
+    .map(p => ({ x: r4(clamp(+p.x, 0, 1)), y: r4(clamp(+p.y, 0, 1)), add: p.add !== false }));
+  const lost = (Array.isArray(src.lost) ? src.lost : []).slice(0, 40)
+    .filter(g => Array.isArray(g) && g.length === 2 && g.every(x => Number.isFinite(+x))).map(g => [round(+g[0]), round(+g[1])]);
+  return {
+    enabled: src.enabled !== false,
+    mode: OBJECT_MASK_MODES.includes(src.mode) ? src.mode : 'isolate',
+    feather: Math.round(clamp(fin(src.feather, 0), 0, 100)),
+    mediaName: src.mediaName ? String(src.mediaName).replace(/[\\/]/g, '').slice(0, 200) : null,
+    matte,
+    still: src.still === true || matte.endsWith('.png'),
+    srcStart: round(fin(src.srcStart, 0)),
+    srcEnd: round(Math.max(fin(src.srcStart, 0), fin(src.srcEnd, 0))),
+    width: Math.round(clamp(fin(src.width, 0), 0, 8192)),
+    height: Math.round(clamp(fin(src.height, 0), 0, 8192)),
+    at: round(fin(src.at, 0)),
+    points,
+    ...(Number.isInteger(src.size) ? { size: clamp(src.size, 0, 2) } : {}),
+    coverage: r4(clamp(fin(src.coverage, 0), 0, 1)),
+    lost,
+    ...(src.analysis && typeof src.analysis === 'object' ? { analysis: { keys: Math.round(fin(src.analysis.keys, 0)), frames: Math.round(fin(src.analysis.frames, 0)), at: String(src.analysis.at || '').slice(0, 40) } } : {})
+  };
+}
+
 function normFaceBlur(v, prev = null) {
   if (!v || typeof v !== 'object') return null;
   const src = { ...(prev || {}), ...v };
@@ -87,7 +120,11 @@ function normAnimation(input = {}, prev = {}) {
     const type = ANIMATION_TYPES.includes(src.type) ? src.type : 'none';
     return { type, duration: type === 'none' ? 0 : clamp(fin(src.duration, 0.4), 0.05, 5) };
   };
-  return { in: side(input.in, prev.in), out: side(input.out, prev.out) };
+  const out = { in: side(input.in, prev.in), out: side(input.out, prev.out) };
+  // contínua (pulsar, flutuar…): só fica gravada quando existe, para não mudar clipes antigos
+  const lp = input.loop === null ? null : { ...(prev.loop || {}), ...(input.loop || {}) };
+  if (lp && LOOP_ANIMATION_TYPES.includes(lp.type) && lp.type !== 'none') out.loop = { type: lp.type, speed: Math.round(clamp(fin(lp.speed, 1), 0.1, 8) * 100) / 100 };
+  return out;
 }
 
 // LUT de cor 3D (.cube na pasta luts/ do projeto): { name, intensity 0..1 }; null remove
@@ -274,6 +311,12 @@ function normKeyframeList(list, prop, duration) {
   return out.sort((a, b) => a.t - b.t).slice(0, 200);
 }
 
+/** Busca literal em texto: matchCase e wholeWord (palavra inteira considera letras acentuadas). */
+function textFindRegex(find, { matchCase = false, wholeWord = false } = {}) {
+  const lit = String(find).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(wholeWord ? `(?<![\\p{L}\\p{N}_])${lit}(?![\\p{L}\\p{N}_])` : lit, matchCase ? 'gu' : 'giu');
+}
+
 function findClip(timeline, clipId, what = 'operação') {
   const clip = timeline.clips.find(c => c.id === clipId);
   if (!clip) throw new Error(`Clipe não encontrado para ${what}: ${clipId}`);
@@ -377,6 +420,8 @@ function applyClipPatch(clip, p = {}) {
     if (a.voice !== undefined) { const v = require('./voice-processing').normalize(a.voice); if (v) clip.audio.voice = v; }
     if (a.cleanup !== undefined) { const v = require('./audio-cleanup').normalize(a.cleanup); if (v) clip.audio.cleanup = v; }
     if (a.fx && require('./audio-cleanup').VOICE_FX[a.fx]) clip.audio.fx = a.fx;
+    // timbre igualado (audio-match.js): null tira
+    if (a.match) { const m = require('./audio-match').normalize(a.match); if (m) clip.audio.match = m; }
     mark('audio');
   }
   if (p.video) {
@@ -571,6 +616,72 @@ function maxDurationFor(clip) {
   return Math.max(1/240, (clip.mediaDuration - clip.inPoint) / speed);
 }
 
+/* ---------- Aparar: ripple, rolar, slip e slide ---------- */
+
+const frameOf = timeline => 1 / (Number(timeline.settings?.fps) || 30);
+const signedRound = v => Math.round((Number(v) || 0) * 1e9) / 1e9;
+
+/** Quanto o início do clipe pode recuar na timeline (material da origem antes do ponto de entrada). */
+function headRoom(clip) {
+  if (!clip.mediaName || clip.mediaKind === 'image' || clip.freeze) return Infinity;
+  const speed = clip.speedRamp ? compositor.speedAt(clip, 0) : (Number(clip.speed) || 1);
+  return Math.max(0, (Number(clip.inPoint) || 0) / speed);
+}
+/** Quanto o fim do clipe pode avançar (material da origem depois do ponto de saída). */
+const tailRoom = clip => Math.max(0, maxDurationFor(clip) - clip.duration);
+
+/**
+ * Desloca em `d` segundos o que começa a partir de `cutPoint`: os clipes da mesma faixa e, com sync,
+ * os das outras faixas desbloqueadas e os marcadores. Áudio vinculado e legendas ancoradas seguem
+ * o clipe de origem pelo syncLinks do engine.
+ */
+function rippleShift(timeline, clip, cutPoint, d, sync) {
+  if (Math.abs(d) < 1e-9) return 0;
+  const locked = new Set(timeline.tracks.filter(t => t.locked).map(t => t.id));
+  let n = 0;
+  for (const c of timeline.clips) {
+    if (c.id === clip.id || c.linkedTo) continue;
+    if (c.trackId !== clip.trackId && (!sync || locked.has(c.trackId))) continue;
+    if (c.start >= cutPoint - 0.0005) { c.start = round(c.start + d); n++; }
+  }
+  if (sync && Array.isArray(timeline.markers)) for (const m of timeline.markers) if (m.time >= cutPoint - 0.0005) m.time = round(m.time + d);
+  return n;
+}
+
+/** Intervalo [lo, hi] em que o corte entre `a` e o seguinte colado `b` pode rolar. */
+function rollLimits(timeline, a, b) {
+  const f = frameOf(timeline);
+  return [Math.max(a.start + f, b.start - headRoom(b)), Math.min(a.start + a.duration + tailRoom(a), b.start + b.duration - f)];
+}
+
+/** Intervalo [lo, hi] do ponto de entrada no slip (a duração na timeline não muda). */
+function slipLimits(clip) {
+  const md = Number(clip.mediaDuration);
+  const hi = Number.isFinite(md) && md > 0 && !clip.audio?.loop ? Math.max(0, md - compositor.sourceSpan(clip)) : Infinity;
+  return [0, hi];
+}
+
+/**
+ * Vizinhos colados e o deslocamento [lo, hi] permitido no slide. Lado sem vizinho colado: o clipe pode
+ * andar até o clipe mais próximo (ou o zero), sem sobrepor.
+ */
+function slideLimits(timeline, clip) {
+  const f = frameOf(timeline);
+  const end = clip.start + clip.duration;
+  const others = trackClips(timeline, clip.trackId, clip.id);
+  const before = others.filter(o => o.start + o.duration <= clip.start + 0.045);
+  const p = before[before.length - 1] || null;
+  const n = others.find(o => o.start >= end - 0.045) || null;
+  const prev = p && Math.abs(p.start + p.duration - clip.start) < 0.045 ? p : null;
+  const next = n && Math.abs(n.start - end) < 0.045 ? n : null;
+  let lo = -clip.start, hi = Infinity;
+  if (prev) { lo = Math.max(lo, -(prev.duration - f)); hi = Math.min(hi, tailRoom(prev)); }
+  else if (p) lo = Math.max(lo, p.start + p.duration - clip.start);
+  if (next) { hi = Math.min(hi, next.duration - f); lo = Math.max(lo, -headRoom(next)); }
+  else if (n) hi = Math.min(hi, n.start - end);
+  return { prev, next, lo, hi };
+}
+
 /**
  * Executa uma operação estendida. Retorna a mensagem-resumo ou `undefined` quando o
  * tipo não é tratado aqui (o engine então reporta operação desconhecida).
@@ -672,8 +783,245 @@ function compoundContent(timeline, plan) {
   };
 }
 
+/* ---------- Multicam ---------- */
+
+// Um grupo multicam (timeline.multicams[id]) é uma lista de ângulos sincronizados: cada um é uma mídia com o
+// deslocamento (offset) entre o tempo dela e o tempo do grupo (tempo da mídia = tempo do grupo + offset; o grupo
+// usa o tempo do primeiro ângulo). Na timeline, cada trecho é um clipe de vídeo comum marcado com
+// clip.multicam = { id, angle }: trocar de câmera troca a mídia e o inPoint mantendo o instante do grupo, então
+// preview, exportação, cor, efeitos e cortes valem sem caminho especial. O som fica numa câmera só (clipe de áudio
+// ligado a cada trecho, marcado com multicam.audio) ou segue a imagem (audio: 'follow').
+const MULTICAM_ANGLES = 9;
+const signed = v => Math.round((Number(v) || 0) * 1e6) / 1e6; // deslocamento entre câmeras: pode ser negativo
+const mcGroup = (timeline, id) => (id && timeline.multicams ? timeline.multicams[id] : null) || null;
+function mcAngleOf(mc, ref) {
+  if (!mc) return null;
+  const s = String(ref ?? '');
+  return mc.angles.find(a => a.id === s) || (/^[1-9]$/.test(s) ? mc.angles[Number(s) - 1] : null) || mc.angles.find(a => a.mediaName === s) || null;
+}
+const mcLabel = (mc, angle) => `${mc.name} · ${angle.name}`.slice(0, 100);
+const mcPieces = (timeline, id) => timeline.clips.filter(c => c.multicam && c.multicam.id === id && !c.multicam.audio);
+
+/** Põe o som do grupo em cada trecho: uma câmera fixa (clipe de áudio ligado) ou o som de quem está na imagem. */
+function mcApplyAudio(timeline, mc) {
+  for (const clip of mcPieces(timeline, mc.id)) {
+    const cur = mcAngleOf(mc, clip.multicam.angle);
+    const linked = clip.linkedAudioId ? timeline.clips.find(c => c.id === clip.linkedAudioId) : null;
+    if (mc.audio === 'follow' || !cur) {
+      if (linked?.multicam?.audio) { timeline.clips = timeline.clips.filter(c => c.id !== linked.id); delete clip.linkedAudioId; }
+      if (!clip.linkedAudioId) clip.audio = { ...(clip.audio || {}), muted: false };
+      continue;
+    }
+    const src = mcAngleOf(mc, mc.audio);
+    if (!src) continue;
+    const speed = fin(clip.speed, 1) || 1;
+    let inA = fin(clip.inPoint) - cur.offset + src.offset, start = clip.start, duration = clip.duration;
+    if (inA < 0) { const lead = -inA / speed; start += lead; duration -= lead; inA = 0; }
+    const room = (fin(src.mediaDuration, Infinity) - inA) / speed;
+    if (room < duration) duration = room;
+    if (!(duration > 0.04)) {
+      // a câmera do som não cobre este trecho: fica sem som (em vez de tocar o som errado)
+      if (linked) { timeline.clips = timeline.clips.filter(c => c.id !== linked.id); delete clip.linkedAudioId; }
+      clip.audio = { ...(clip.audio || {}), muted: true };
+      continue;
+    }
+    const au = detachLinked(timeline, clip);
+    delete au.jlHandles;
+    Object.assign(au, {
+      mediaName: src.mediaName, mediaDuration: src.mediaDuration, label: `${mc.name} · som (${src.name})`.slice(0, 100),
+      start: round(start), duration: round(duration), inPoint: round(inA), speed: clip.speed, multicam: { id: mc.id, angle: src.id, audio: true }
+    });
+    au.outPoint = round(au.inPoint + au.duration * speed);
+  }
+}
+
+/** Dois trechos vizinhos da mesma câmera, contínuos e com o mesmo tratamento, voltam a ser um clipe só. */
+function mcJoin(timeline, a, b) {
+  if (!a || !b || a.id === b.id || a.trackId !== b.trackId || !a.multicam || !b.multicam) return false;
+  if (a.multicam.id !== b.multicam.id || a.multicam.angle !== b.multicam.angle || a.multicam.audio || b.multicam.audio) return false;
+  if (a.speedRamp || b.speedRamp || fin(a.speed, 1) !== fin(b.speed, 1) || a.mediaName !== b.mediaName) return false;
+  if (Math.abs(a.start + a.duration - b.start) > 0.002 || Math.abs(fin(a.inPoint) + compositor.sourceSpan(a) - fin(b.inPoint)) > 0.002) return false;
+  if (Object.keys(a.keyframes || {}).length || Object.keys(b.keyframes || {}).length) return false;
+  if ((a.transitionOut?.type || 'none') !== 'none' || (b.transitionIn?.type || 'none') !== 'none') return false;
+  const bare = c => { const o = clone(c); for (const k of ['id', 'start', 'duration', 'inPoint', 'outPoint', 'linkedAudioId', 'linkedTo', 'transitionIn', 'transitionOut', 'keyframes', 'label', 'jlHandles']) delete o[k]; if (o.audio) { delete o.audio.fadeIn; delete o.audio.fadeOut; } if (o.video) { delete o.video.fadeIn; delete o.video.fadeOut; } return JSON.stringify(o); };
+  if (bare(a) !== bare(b)) return false;
+  const auA = a.linkedAudioId ? timeline.clips.find(c => c.id === a.linkedAudioId) : null;
+  const auB = b.linkedAudioId ? timeline.clips.find(c => c.id === b.linkedAudioId) : null;
+  if (Boolean(auA) !== Boolean(auB)) return false;
+  if (auA) {
+    if (auA.trackId !== auB.trackId || auA.mediaName !== auB.mediaName || auA.jlHandles || auB.jlHandles || bare(auA) !== bare(auB)) return false;
+    if (Math.abs(auA.start + auA.duration - auB.start) > 0.002 || Math.abs(fin(auA.inPoint) + compositor.sourceSpan(auA) - fin(auB.inPoint)) > 0.002) return false;
+  }
+  // nada mais na timeline pode apontar para o trecho que some (efeitos de profundidade, rastreio, pinos)
+  const gone = [b.id, auB?.id].filter(Boolean);
+  for (const c of timeline.clips) {
+    if (c.id === b.id || c.id === auB?.id || c.id === a.id) continue;
+    if (c.sourceAnchor && gone.includes(c.sourceAnchor.clipId)) continue;
+    const text = JSON.stringify(c);
+    if (gone.some(id => text.includes(`"${id}"`))) return false;
+  }
+  for (const c of timeline.clips) if (c.sourceAnchor && gone.includes(c.sourceAnchor.clipId)) c.sourceAnchor.clipId = c.sourceAnchor.clipId === b.id ? a.id : auA.id;
+  a.duration = round(a.duration + b.duration); a.outPoint = round(fin(a.inPoint) + compositor.sourceSpan(a)); a.transitionOut = b.transitionOut;
+  if (a.audio && b.audio) a.audio.fadeOut = b.audio.fadeOut;
+  if (auA) { auA.duration = round(auA.duration + auB.duration); auA.outPoint = round(fin(auA.inPoint) + compositor.sourceSpan(auA)); if (auA.audio && auB.audio) auA.audio.fadeOut = auB.audio.fadeOut; }
+  timeline.clips = timeline.clips.filter(c => !gone.includes(c.id));
+  return true;
+}
+
 function executeExtendedOperation(engine, timeline, op) {
   switch (op.type) {
+    case 'createMulticam': {
+      const clip = findClip(timeline, op.clipId, 'multicam');
+      assertUnlocked(timeline, clip);
+      if (clip.type !== 'media' || !clip.mediaName || clip.compound || clip.mediaKind === 'image') throw new Error('O multicam começa de um clipe de vídeo');
+      if (clip.multicam) throw new Error(`"${clip.id}" já faz parte de um multicam`);
+      if (clip.speedRamp || clip.reversedFrom || clip.freeze) throw new Error('Tire a rampa de velocidade, o congelamento ou a inversão do clipe antes de criar o multicam');
+      const list = (Array.isArray(op.angles) ? op.angles : []).slice(0, MULTICAM_ANGLES);
+      const seen = new Set();
+      const angles = [];
+      for (const a of list) {
+        const mediaName = String(a?.mediaName || '').replace(/[\\/]/g, '').slice(0, 200);
+        if (!mediaName || seen.has(mediaName)) continue;
+        seen.add(mediaName);
+        const video = a.video !== false;
+        const n = angles.filter(x => x.video).length + 1;
+        angles.push({
+          id: `a${angles.length + 1}`, name: String(a.name || (video ? `Câmera ${n}` : 'Som externo')).slice(0, 40), mediaName, video,
+          mediaDuration: round(Math.max(0.05, fin(a.mediaDuration, 0))), mediaWidth: fin(a.mediaWidth, 0) || undefined, mediaHeight: fin(a.mediaHeight, 0) || undefined,
+          offset: signed(a.offset), synced: ['audio', 'position', 'start', 'manual'].includes(a.synced) ? a.synced : 'position'
+        });
+      }
+      if (angles.length < 2) throw new Error('O multicam precisa de pelo menos duas mídias diferentes');
+      const first = angles[0];
+      if (!first.video || first.mediaName !== clip.mediaName) throw new Error('A primeira câmera do multicam precisa ser a mídia do clipe');
+      // o tempo do grupo é o tempo da primeira câmera
+      for (const a of angles) a.offset = signed(a.offset - first.offset);
+      first.offset = 0;
+      const id = safeId(op.multicamId) || uid('mc');
+      if (timeline.multicams?.[id]) throw new Error(`Já existe um multicam com o id ${id}`);
+      const name = String(op.name || `Multicam ${Object.keys(timeline.multicams || {}).length + 1}`).slice(0, 60);
+      const wanted = op.audio === 'follow' ? 'follow' : mcAngleOf({ angles }, op.audio)?.id || (angles.find(a => !a.video) || first).id;
+      const mc = { id, name, audio: wanted, angles };
+      timeline.multicams = { ...(timeline.multicams || {}), [id]: mc };
+      const gone = new Set((Array.isArray(op.removeClipIds) ? op.removeClipIds : []).map(String));
+      gone.delete(clip.id);
+      for (const c of timeline.clips) if (gone.has(c.id)) assertUnlocked(timeline, c);
+      for (const c of timeline.clips) if (c.linkedTo && gone.has(c.linkedTo)) gone.add(c.id);
+      timeline.clips = timeline.clips.filter(c => !gone.has(c.id));
+      clip.multicam = { id, angle: first.id };
+      clip.label = mcLabel(mc, first);
+      mcApplyAudio(timeline, mc);
+      return `Multicam "${name}" (${id}) com ${angles.filter(a => a.video).length} câmeras${angles.some(a => !a.video) ? ' e som externo' : ''}; som: ${mc.audio === 'follow' ? 'segue a imagem' : mcAngleOf(mc, mc.audio).name}`;
+    }
+
+    // troca a câmera de um trecho; com "at" dentro do trecho, corta ali e troca dali em diante (corte ao vivo)
+    case 'switchAngle': {
+      const clip = findClip(timeline, op.clipId, 'trocar de câmera');
+      assertUnlocked(timeline, clip);
+      const mc = mcGroup(timeline, clip.multicam?.id);
+      if (!mc || clip.multicam.audio) throw new Error(`"${clip.id}" não é um trecho de multicam`);
+      const target = mcAngleOf(mc, op.angle);
+      if (!target) throw new Error(`Câmera não encontrada: ${op.angle}`);
+      if (!target.video) throw new Error(`"${target.name}" só tem som`);
+      const cur = mcAngleOf(mc, clip.multicam.angle);
+      if (!cur || clip.mediaName !== cur.mediaName || clip.reversedFrom || clip.cutoutOf || clip.stemOf || clip.freeze) throw new Error('Este trecho foi invertido, congelado ou teve a mídia trocada: volte ao normal antes de trocar de câmera');
+      if (cur.id === target.id) return `"${clip.id}" já está na ${target.name}`;
+      let piece = clip;
+      const end = clip.start + clip.duration;
+      if (op.at !== undefined && op.at !== null) {
+        const at = round(op.at);
+        if (at < clip.start - 0.02 || at > end - 0.02) throw new Error(`O instante ${at}s está fora do trecho`);
+        if (at > clip.start + 0.02) piece = splitClipAt(timeline, clip, at, op.newClipId);
+      }
+      const delta = target.offset - cur.offset;
+      const newIn = fin(piece.inPoint) + delta;
+      if (newIn < -0.02) throw new Error(`A ${target.name} ainda não estava gravando neste ponto`);
+      const span = compositor.sourceSpan(piece);
+      const room = fin(target.mediaDuration, Infinity) - Math.max(0, newIn);
+      let partial = false;
+      if (room < span - 0.04) {
+        // a câmera para antes do fim do trecho: troca só até onde ela tem imagem
+        const local = piece.speedRamp ? 0 : room / (fin(piece.speed, 1) || 1);
+        if (!(local > 0.1)) throw new Error(`A ${target.name} não tem imagem neste ponto`);
+        splitClipAt(timeline, piece, round(piece.start + local));
+        partial = true;
+      }
+      piece.mediaName = target.mediaName;
+      piece.mediaDuration = target.mediaDuration;
+      if (target.mediaWidth) piece.mediaWidth = target.mediaWidth;
+      if (target.mediaHeight) piece.mediaHeight = target.mediaHeight;
+      piece.inPoint = round(Math.max(0, newIn));
+      piece.outPoint = round(piece.inPoint + compositor.sourceSpan(piece));
+      piece.multicam = { id: mc.id, angle: target.id };
+      piece.label = mcLabel(mc, target);
+      // análises feitas na imagem da outra câmera não valem para esta
+      delete piece.faceBlur;
+      delete piece.objectMask;
+      if (piece.video?.stabilize) { piece.video = { ...piece.video }; delete piece.video.stabilize; }
+      const linked = piece.linkedAudioId ? timeline.clips.find(c => c.id === piece.linkedAudioId) : null;
+      if (mc.audio === 'follow') {
+        // o som segue a imagem: o áudio separado deste trecho e as legendas presas a ele mudam junto
+        if (linked && linked.mediaName === cur.mediaName && !linked.multicam?.audio) { linked.mediaName = target.mediaName; linked.mediaDuration = target.mediaDuration; linked.inPoint = round(Math.max(0, fin(linked.inPoint) + delta)); }
+        for (const cap of timeline.clips) {
+          const an = cap.sourceAnchor;
+          if (!an || (an.clipId !== piece.id && an.clipId !== linked?.id)) continue;
+          an.mediaName = target.mediaName; an.start += delta; an.end += delta;
+          if (Array.isArray(an.words)) an.words = an.words.map(w => (w ? { start: w.start + delta, end: w.end + delta } : w));
+        }
+      }
+      const order = trackClips(timeline, piece.trackId);
+      const i = order.findIndex(c => c.id === piece.id);
+      const next = order[i + 1], prev = order[i - 1];
+      if (next) mcJoin(timeline, piece, next);
+      if (prev) mcJoin(timeline, prev, piece);
+      return `${target.name} a partir de ${piece.start}s${partial ? ' (até onde ela tem imagem)' : ''}`;
+    }
+
+    case 'setMulticam': {
+      const mc = mcGroup(timeline, op.multicamId || timeline.clips.find(c => c.id === op.clipId)?.multicam?.id);
+      if (!mc) throw new Error('Multicam não encontrado');
+      const next = { ...mc, angles: mc.angles.map(a => ({ ...a })) };
+      const done = [];
+      if (op.name !== undefined && String(op.name).trim()) { next.name = String(op.name).trim().slice(0, 60); done.push('nome'); }
+      for (const a of Array.isArray(op.angles) ? op.angles : []) {
+        const t = mcAngleOf(next, a?.id ?? a?.angle);
+        if (t && String(a.name || '').trim()) { t.name = String(a.name).trim().slice(0, 40); done.push(`${t.id} = ${t.name}`); }
+        // acerto fino da sincronia: os trechos (e o som) desta câmera andam junto, para a cena continuar no lugar
+        if (t && a.offset !== undefined && Number.isFinite(+a.offset)) {
+          if (t.id === next.angles[0].id) throw new Error('A primeira câmera é a referência do grupo: acerte a sincronia das outras');
+          const delta = signed(+a.offset - t.offset);
+          if (Math.abs(delta) > 1e-6) {
+            for (const c of timeline.clips) if (c.multicam?.id === mc.id && c.multicam.angle === t.id) { assertUnlocked(timeline, c); c.inPoint = round(fin(c.inPoint) + delta); c.outPoint = round(c.inPoint + compositor.sourceSpan(c)); }
+            t.offset = signed(+a.offset); t.synced = 'manual';
+            done.push(`${t.name} ${delta > 0 ? '+' : ''}${Math.round(delta * 1000)} ms`);
+          }
+        }
+      }
+      let audioChanged = false;
+      if (op.audio !== undefined) {
+        const wanted = op.audio === 'follow' ? 'follow' : mcAngleOf(next, op.audio)?.id;
+        if (!wanted) throw new Error(`Câmera não encontrada para o som: ${op.audio}`);
+        audioChanged = wanted !== mc.audio;
+        next.audio = wanted;
+      }
+      timeline.multicams = { ...timeline.multicams, [mc.id]: next };
+      for (const c of mcPieces(timeline, mc.id)) { assertUnlocked(timeline, c); const a = mcAngleOf(next, c.multicam.angle); if (a) c.label = mcLabel(next, a); }
+      if (audioChanged) { mcApplyAudio(timeline, next); done.push(`som: ${next.audio === 'follow' ? 'segue a imagem' : mcAngleOf(next, next.audio).name}`); }
+      else for (const c of timeline.clips) if (c.multicam?.id === mc.id && c.multicam.audio) { const a = mcAngleOf(next, c.multicam.angle); if (a) c.label = `${next.name} · som (${a.name})`.slice(0, 100); }
+      return `Multicam "${next.name}": ${done.join(', ') || 'sem mudanças'}`;
+    }
+
+    // desfaz o grupo: os trechos ficam como estão (clipes comuns), só deixam de trocar de câmera
+    case 'breakMulticam': {
+      const mc = mcGroup(timeline, op.multicamId || timeline.clips.find(c => c.id === op.clipId)?.multicam?.id);
+      if (!mc) throw new Error('Multicam não encontrado');
+      let n = 0;
+      for (const c of timeline.clips) if (c.multicam?.id === mc.id) { if (!c.multicam.audio) n++; delete c.multicam; }
+      const rest = { ...timeline.multicams }; delete rest[mc.id];
+      if (Object.keys(rest).length) timeline.multicams = rest; else delete timeline.multicams;
+      return `Multicam "${mc.name}" desfeito: ${n} trecho(s) viraram clipes comuns`;
+    }
+
     case 'createCompound': {
       const plan = planCompound(timeline, op.clipIds);
       const content = compoundContent(timeline, plan);
@@ -699,6 +1047,39 @@ function executeExtendedOperation(engine, timeline, op) {
       };
       timeline.clips.push(clip);
       return `${plan.clips.length} clipes juntados no composto "${name}" (${clip.id}) de ${plan.start}s a ${plan.end}s`;
+    }
+
+    // conteúdo de um composto editado por dentro (compound-service.closeCompound): troca faixas e clipes, e os
+    // clipes que o usam passam a mostrar o conteúdo novo, com a mixagem de som nova
+    case 'updateCompound': {
+      const id = String(op.compoundId || '');
+      const data = timeline.compounds?.[id];
+      if (!data) throw new Error(`Composto não encontrado: ${id}`);
+      if (!Array.isArray(op.clips) || !op.clips.length || !Array.isArray(op.tracks)) throw new Error('O composto precisa de pelo menos um clipe');
+      const duration = round(Math.max(0.05, fin(op.duration)));
+      const before = data.duration;
+      const extra = {};
+      for (const [cid, d] of Object.entries(op.compounds && typeof op.compounds === 'object' ? op.compounds : {})) if (!timeline.compounds[cid] && d && Array.isArray(d.clips)) extra[cid] = clone(d);
+      timeline.compounds = { ...timeline.compounds, ...extra, [id]: { ...data, duration, tracks: clone(op.tracks), clips: clone(op.clips) } };
+      const mixdown = op.mixdown ? String(op.mixdown).replace(/[\\/]/g, '').slice(0, 200) : null;
+      let users = 0;
+      for (const c of timeline.clips) {
+        if (c.compound !== id) continue;
+        users++;
+        const whole = fin(c.inPoint) < 0.001 && Math.abs(c.duration - before) < 0.02;
+        if (mixdown) c.mediaName = mixdown;
+        c.mediaDuration = duration;
+        c.inPoint = round(Math.min(fin(c.inPoint), Math.max(0, duration - 0.05)));
+        let len = Math.min(c.duration, round(duration - c.inPoint));
+        // quem mostrava o composto inteiro acompanha o tamanho novo, até onde a faixa deixa
+        if (whole && duration > c.duration) {
+          const next = timeline.clips.filter(o => o.trackId === c.trackId && o.id !== c.id && o.start >= c.start + c.duration - 0.001).reduce((m, o) => Math.min(m, o.start), Infinity);
+          len = round(Math.min(duration, next - c.start));
+        }
+        c.duration = round(Math.max(0.05, len));
+        c.outPoint = round(c.inPoint + c.duration);
+      }
+      return `Composto "${data.name}" atualizado: ${op.clips.length} clipes, ${duration}s${users > 1 ? ` (usado em ${users} clipes)` : ''}`;
     }
 
     case 'breakCompound': {
@@ -926,7 +1307,7 @@ function executeExtendedOperation(engine, timeline, op) {
       }
       const patch = {};
       if (op.color && typeof op.color === 'object') Object.assign(patch, op.color);
-      for (const k of ['enabled', 'lookId', 'gamma', 'lift', 'gammaWheel', 'gain', ...colorPipeline.COLOR_SLIDERS_100]) {
+      for (const k of ['enabled', 'lookId', 'gamma', 'lift', 'gammaWheel', 'gain', 'curves', 'hsl', ...colorPipeline.COLOR_SLIDERS_100]) {
         if (op[k] !== undefined) patch[k] = op[k];
       }
       const rawLut = op.lut !== undefined ? op.lut : patch.lut;
@@ -1000,6 +1381,22 @@ function executeExtendedOperation(engine, timeline, op) {
       return `"${clip.id}" ${clip.musicFit ? 'faz parte da música ajustada' : 'sem marca de ajuste'}`;
     }
 
+    case 'setObjectMask': {
+      // objectMask: objeto completo (análise nova) ou null (remove). Ajustes: enabled, mode, feather.
+      const clip = findClip(timeline, op.clipId, 'máscara de objeto');
+      assertUnlocked(timeline, clip);
+      if (op.objectMask === null || op.remove) { delete clip.objectMask; return `Máscara de objeto removida de "${clip.id}"`; }
+      if (clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || !clip.mediaName) throw new Error('Máscara de objeto só se aplica a vídeo ou imagem');
+      const patch = {};
+      for (const k of ['enabled', 'mode', 'feather']) if (op[k] !== undefined) patch[k] = op[k];
+      if (patch.mode !== undefined && !OBJECT_MASK_MODES.includes(patch.mode)) throw new Error(`Modo de máscara inválido: ${patch.mode} (use ${OBJECT_MASK_MODES.join(', ')})`);
+      const next = op.objectMask && typeof op.objectMask === 'object' ? normObjectMask({ ...op.objectMask, ...patch }) : clip.objectMask ? normObjectMask(patch, clip.objectMask) : null;
+      if (!next) throw new Error('Este clipe ainda não tem um objeto escolhido');
+      clip.objectMask = next;
+      const names = { isolate: 'só o objeto', remove: 'sem o objeto', object: 'efeitos no objeto', background: 'efeitos no fundo' };
+      return next.enabled === false ? `Máscara de objeto desligada em "${clip.id}"` : `Máscara de objeto em "${clip.id}": ${names[next.mode]}`;
+    }
+
     case 'setFaceBlur': {
       // faceBlur: objeto completo (análise nova) ou null (remove). Ajustes: enabled, style, amount, grow;
       // track { id, on } liga/desliga um rosto; all: true|false liga/desliga todos.
@@ -1071,6 +1468,21 @@ function executeExtendedOperation(engine, timeline, op) {
         else delete clip.stemOf;
         return clip.stemOf ? `"${clip.id}" toca só ${clip.stemOf.part === 'music' ? 'a música' : 'a voz'}` : `"${clip.id}" toca o som original`;
       }
+      if ('cleanedFrom' in op) {
+        // limpeza de imagem (clip-derive.js): a mídia nova cobre [inPoint, inPoint+span] da original, já tratada
+        const v = op.cleanedFrom;
+        if (v?.mediaName) clip.cleanedFrom = { mediaName: String(v.mediaName).replace(/[\/]/g, '').slice(0, 200), inPoint: round(v.inPoint || 0), span: round(v.span || 0), denoise: Math.max(0, Math.min(3, Math.round(+v.denoise || 0))), deflicker: v.deflicker === true, deband: v.deband === true, ...(Number.isFinite(+v.mediaDuration) && +v.mediaDuration > 0 ? { mediaDuration: round(+v.mediaDuration) } : {}) };
+        else delete clip.cleanedFrom;
+        return clip.cleanedFrom ? `"${clip.id}" com a imagem limpa` : `"${clip.id}" com a imagem original`;
+      }
+      if ('smoothFrom' in op) {
+        // câmera lenta suave (clip-derive.js): a mídia nova já está na velocidade final; a duração na timeline não muda
+        const v = op.smoothFrom;
+        if (Number.isFinite(+op.speed) && +op.speed > 0) clip.speed = Math.max(0.1, Math.min(8, round(+op.speed)));
+        if (v?.mediaName) clip.smoothFrom = { mediaName: String(v.mediaName).replace(/[\/]/g, '').slice(0, 200), inPoint: round(v.inPoint || 0), span: round(v.span || 0), speed: round(+v.speed || 1), ...(Number.isFinite(+v.mediaDuration) && +v.mediaDuration > 0 ? { mediaDuration: round(+v.mediaDuration) } : {}) };
+        else delete clip.smoothFrom;
+        return clip.smoothFrom ? `"${clip.id}" em câmera lenta suave` : `"${clip.id}" sem o movimento suave`;
+      }
       if (op.reversedFrom) {
         const rf = op.reversedFrom;
         clip.reversedFrom = { mediaName: String(rf.mediaName).replace(/[\\/]/g, '').slice(0, 200), inPoint: round(rf.inPoint), span: round(rf.span) };
@@ -1085,9 +1497,15 @@ function executeExtendedOperation(engine, timeline, op) {
       for (const r of removed) assertUnlocked(timeline, r);
       timeline.clips = timeline.clips.filter(c => !ids.has(c.id));
       if (op.ripple) {
+        // sync (faixa principal magnética): o que começa depois do clipe removido anda nas outras faixas também
+        const lockedTracks = new Set(timeline.tracks.filter(t => t.locked).map(t => t.id));
         for (const r of removed) {
           for (const c of timeline.clips) {
             if (c.trackId === r.trackId && c.start >= r.start - 0.0005) c.start = round(c.start - r.duration);
+            else if (op.sync && c.trackId !== r.trackId && !c.linkedTo && !lockedTracks.has(c.trackId) && c.start >= r.start + r.duration - 0.0005) c.start = round(c.start - r.duration);
+          }
+          if (op.sync && Array.isArray(timeline.markers)) {
+            for (const m of timeline.markers) if (m.time >= r.start + r.duration - 0.0005) m.time = round(m.time - r.duration);
           }
         }
       }
@@ -1099,13 +1517,16 @@ function executeExtendedOperation(engine, timeline, op) {
       assertUnlocked(timeline, clip);
       const to = fin(op.to ?? op.time, NaN);
       if (!Number.isFinite(to)) throw new Error('Parâmetro "to" (instante na timeline) é obrigatório para trimEdge');
+      const oldStart = clip.start;
       const oldEnd = clip.start + clip.duration;
+      // ripple: fecha (ou abre) o espaço — o que vem depois do corte anda junto; sync leva as outras faixas e os marcadores
+      const ripple = Boolean(op.ripple);
       if (op.edge === 'left') {
         const speed = clip.speedRamp ? compositor.speedAt(clip, 0) : (Number(clip.speed) || 1);
         const usesSource = clip.mediaName && clip.mediaKind !== 'image' && !clip.freeze;
         let delta = to - clip.start;
         delta = Math.min(delta, clip.duration - 1 / timeline.settings.fps);
-        delta = Math.max(delta, -clip.start);
+        if (!ripple) delta = Math.max(delta, -clip.start); // com ripple o clipe não sai do lugar: o resto é empurrado
         if (usesSource) delta = Math.max(delta, -clip.inPoint / speed);
         const oldDuration = clip.duration;
         const sourceDelta = clip.speedRamp ? compositor.sourceOffset(clip, delta) : delta * speed;
@@ -1121,19 +1542,65 @@ function executeExtendedOperation(engine, timeline, op) {
             if (!clip.keyframes[k].length) delete clip.keyframes[k];
           }
         }
+        if (ripple) {
+          clip.start = round(oldStart);
+          rippleShift(timeline, clip, oldStart + Math.max(0, delta), -delta, op.sync);
+        }
       } else {
         const before = clip.duration;
         let dur = Math.max(1 / timeline.settings.fps, to - clip.start);
         dur = Math.min(dur, maxDurationFor(clip));
         if (clip.speedRamp) clip.speedRamp = sliceRamp(clip, 0, dur / before);
         clip.duration = round(dur);
-        if (op.ripple) {
-          const diff = clip.duration - before;
-          for (const c of trackClips(timeline, clip.trackId, clip.id)) if (c.start >= oldEnd - 0.0005) c.start = round(c.start + diff);
-        }
+        if (ripple) rippleShift(timeline, clip, oldEnd, clip.duration - before, op.sync);
         applyClipPatch(clip, {});
       }
-      return `Trim (${op.edge === 'left' ? 'início' : 'fim'}) em "${clip.id}" → start=${clip.start}s, dur=${clip.duration}s`;
+      return `Trim${ripple ? ' ripple' : ''} (${op.edge === 'left' ? 'início' : 'fim'}) em "${clip.id}" → start=${clip.start}s, dur=${clip.duration}s`;
+    }
+
+    case 'rollEdit': {
+      // Rolar: move o ponto de corte entre dois clipes colados; um encolhe, o outro cresce, nada mais anda.
+      const a = findClip(timeline, op.clipId, 'rolar');
+      assertUnlocked(timeline, a);
+      const aEnd = a.start + a.duration;
+      const b = timeline.clips.find(o => o.trackId === a.trackId && o.id !== a.id && Math.abs(o.start - aEnd) < 0.045);
+      if (!b) throw new Error('Rolar exige um clipe colado logo depois deste, na mesma faixa');
+      const to = fin(op.to ?? op.time, NaN);
+      if (!Number.isFinite(to)) throw new Error('Parâmetro "to" (novo instante do corte) é obrigatório para rollEdit');
+      const [lo, hi] = rollLimits(timeline, a, b);
+      if (lo > hi) throw new Error('Não há material de sobra para rolar este corte');
+      const t = round(Math.min(hi, Math.max(lo, to)));
+      executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: a.id, edge: 'right', to: t });
+      executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: b.id, edge: 'left', to: t });
+      return `Corte rolado entre "${a.id}" e "${b.id}" para ${t}s`;
+    }
+
+    case 'slipClip': {
+      // Slip: o clipe fica no lugar e com a mesma duração; muda o trecho da origem que aparece nele.
+      const clip = findClip(timeline, op.clipId, 'slip');
+      assertUnlocked(timeline, clip);
+      if (!clip.mediaName || clip.mediaKind === 'image' || clip.freeze) throw new Error('Slip vale só para clipes de vídeo ou áudio');
+      const target = Number.isFinite(+op.inPoint) ? +op.inPoint : clip.inPoint + fin(op.delta, NaN);
+      if (!Number.isFinite(target)) throw new Error('Informe "delta" (segundos da origem) ou "inPoint" para slipClip');
+      const [lo, hi] = slipLimits(clip);
+      clip.inPoint = round(Math.min(hi, Math.max(lo, target)));
+      return `Slip em "${clip.id}": origem a partir de ${clip.inPoint}s`;
+    }
+
+    case 'slideClip': {
+      // Slide: o clipe anda entre os vizinhos; o anterior ajusta o fim e o seguinte o início, o total não muda.
+      const clip = findClip(timeline, op.clipId, 'slide');
+      assertUnlocked(timeline, clip);
+      const want = Number.isFinite(+op.start) ? +op.start - clip.start : fin(op.delta, NaN);
+      if (!Number.isFinite(want)) throw new Error('Informe "delta" ou "start" para slideClip');
+      const { prev, next, lo, hi } = slideLimits(timeline, clip);
+      const d = signedRound(Math.min(hi, Math.max(lo, want)));
+      if (Math.abs(d) < 1e-6) return `Slide em "${clip.id}": sem espaço para deslizar`;
+      const newStart = round(clip.start + d);
+      if (prev) executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: prev.id, edge: 'right', to: newStart });
+      if (next) executeExtendedOperation(engine, timeline, { type: 'trimEdge', clipId: next.id, edge: 'left', to: round(newStart + clip.duration) });
+      clip.start = newStart;
+      return `Slide em "${clip.id}" → ${clip.start}s`;
     }
 
     case 'freezeFrame': {
@@ -1477,6 +1944,55 @@ function executeExtendedOperation(engine, timeline, op) {
       return `Camada de Ajuste "${clip.id}" atualizada`;
     }
 
+    // Preset de clipe (visual salvo com nome): aplica em um ou vários clipes o que cabe em cada um.
+    case 'applyPreset': {
+      const { clipPresets } = require('./clip-presets');
+      const preset = clipPresets.find(op.preset ?? op.presetId ?? op.name);
+      if (!preset) throw new Error(`Preset não encontrado: "${String(op.preset ?? op.presetId ?? op.name ?? '').slice(0, 60)}". Veja a lista em clip_presets.`);
+      const ids = [...new Set([op.clipId, ...(Array.isArray(op.clipIds) ? op.clipIds : [])].filter(Boolean).map(String))];
+      if (!ids.length) throw new Error('applyPreset precisa de clipId ou clipIds');
+      let done = 0;
+      for (const id of ids) {
+        const clip = findClip(timeline, id, 'aplicar preset');
+        assertUnlocked(timeline, clip);
+        const track = timeline.tracks.find(t => t.id === clip.trackId);
+        const props = clipPresets.propsFor(preset, clip, { audioTrack: track?.type === 'audio' });
+        if (!Object.keys(props).length) continue;
+        applyClipPatch(clip, props);
+        done++;
+      }
+      if (!done) throw new Error(`O preset "${preset.name}" não tem nada que se aplique a este tipo de clipe`);
+      return `Preset "${preset.name}" aplicado em ${done} clipe(s)`;
+    }
+
+    // Localizar e substituir no texto de legendas e títulos, numa transação só. Os tempos por palavra
+    // se realinham como numa edição manual (applyClipPatch). Faixas bloqueadas ficam de fora.
+    case 'replaceText': {
+      const find = String(op.find ?? '');
+      if (!find.trim()) throw new Error('replaceText precisa de find (o texto a procurar)');
+      const scope = ['captions', 'texts', 'all'].includes(op.scope) ? op.scope : 'all';
+      const re = textFindRegex(find, op);
+      const to = String(op.replace ?? '');
+      const only = Array.isArray(op.clipIds) && op.clipIds.length ? new Set(op.clipIds.map(String)) : null;
+      const locked = new Set(timeline.tracks.filter(t => t.locked).map(t => t.id));
+      let clips = 0, hits = 0, skipped = 0;
+      for (const clip of timeline.clips) {
+        if (clip.type !== 'caption' && clip.type !== 'text') continue;
+        if ((scope === 'captions' && clip.type !== 'caption') || (scope === 'texts' && clip.type !== 'text')) continue;
+        if (only && !only.has(clip.id)) continue;
+        let n = 0;
+        const after = String(clip.text || '').replace(re, () => { n++; return to; });
+        if (!n) continue;
+        if (locked.has(clip.trackId)) { skipped += n; continue; }
+        // um clipe que ficaria vazio é mantido como estava: apagar legenda é outra operação
+        if (!after.trim()) { skipped += n; continue; }
+        applyClipPatch(clip, { text: after });
+        clips++; hits += n;
+      }
+      if (!hits && !skipped) throw new Error(`Nada encontrado para "${find.slice(0, 60)}"`);
+      return `${hits} ocorrência(s) trocada(s) em ${clips} clipe(s)${skipped ? `; ${skipped} mantida(s) (faixa bloqueada ou texto ficaria vazio)` : ''}`;
+    }
+
     case 'updateMarker': {
       const m = timeline.markers.find(x => x.id === op.markerId);
       if (!m) throw new Error(`Marcador não encontrado: ${op.markerId}`);
@@ -1494,8 +2010,11 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'addGraphic': {
       const comp = graphicsLib.COMPONENTS[op.component];
       if (!comp) throw new Error(`Componente gráfico desconhecido: "${op.component}". Use graphics_list_components.`);
-      const start = round(op.start ?? 0);
-      const duration = Math.max(0.3, round(op.duration ?? comp.defaultDuration));
+      // componentes que acompanham o vídeo inteiro (barra de progresso) nascem do começo ao fim quando ninguém diz o tempo
+      const whole = comp.spanTimeline && op.start === undefined && op.duration === undefined;
+      const contentEnd = whole ? Math.max(0, ...timeline.clips.map(c => (+c.start || 0) + (+c.duration || 0))) : 0;
+      const start = round(whole ? 0 : op.start ?? 0);
+      const duration = Math.max(0.3, round(whole && contentEnd > 0.3 ? contentEnd : op.duration ?? comp.defaultDuration));
       let track = op.trackId ? timeline.tracks.find(t => t.id === op.trackId) : null;
       if (op.trackId && !track) throw new Error(`Faixa de destino não encontrada: ${op.trackId}`);
       if (track && !isVisualTrack(track)) throw new Error('Componentes gráficos não podem ir para faixa de áudio');
@@ -1855,7 +2374,10 @@ module.exports = {
   executeExtendedOperation,
   normMusicFit,
   normFaceBlur,
+  normObjectMask,
   planCompound,
+  mcAngleOf,
+  MULTICAM_ANGLES,
   compoundContent,
   normWords,
   freeOverlayTrack,
@@ -1868,5 +2390,10 @@ module.exports = {
   ensureTrack,
   maxDurationFor,
   sliceRamp,
-  trackClips
+  trackClips,
+  headRoom,
+  tailRoom,
+  rollLimits,
+  slipLimits,
+  slideLimits
 };

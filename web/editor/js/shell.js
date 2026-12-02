@@ -341,12 +341,13 @@ function projectsPage({ openEditor }) {
   function statusChips(p) {
     const st = attention?.projects?.[p.id] || {};
     const out = [];
-    if (p.stage && p.stage.id !== 'idea' && !(p.stage.id === 'exported' && st.exported)) out.push(stageBadge(p.stage, { cls: 'pcard-stage' }));
+    const exported = st.exported && (!p.stage || (p.stage.id === 'exported' && p.stage.exportedAt === st.exported.at));
+    if (p.stage && p.stage.id !== 'idea' && !(exported && !st.agent)) out.push(stageBadge(p.stage, { cls: 'pcard-stage' }));
     if (p.formatOf?.format) out.push(h('span', { class: 'pchip', title: 'Versão reenquadrada de outro projeto' }, `Versão ${p.formatOf.format}`));
     else if (p.formatVersions?.length) out.push(h('span', { class: 'pchip', title: p.formatVersions.map(v => v.format).join(' · ') }, `+${p.formatVersions.length} ${p.formatVersions.length === 1 ? 'formato' : 'formatos'}`));
     if (p.templateWaiting) out.push(h('button', { type: 'button', class: 'pchip warn', title: 'Solte a gravação no editor: ela entra no espaço do modelo', onclick: e => { e.stopPropagation(); openEditor(p.id); } }, 'Falta a gravação'));
     if (st.agent) out.push(h('button', { type: 'button', class: 'pchip accent', title: st.agent.summary || 'Ver o que mudou', onclick: e => { e.stopPropagation(); openAt(p.id, 'review'); } }, `${st.agent.name} editou`));
-    if (st.exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
+    if (exported && !st.agent) out.push(h('span', { class: 'pchip ok', title: st.exported.file || '' }, `Exportado ${ago(st.exported.at)}`));
     return out.length ? h('div', { class: 'pcard-chips' }, out.slice(0, 3)) : null;
   }
 
@@ -812,7 +813,7 @@ function storageView() {
         })),
         h('div', { class: 'row wrap' },
           rows.length > 1 ? h('select', { class: 'field auto', 'aria-label': 'Onde limpar', disabled: Boolean(working), onchange: e => { scope = e.target.value; preview = null; render(); } },
-            h('option', { value: '', selected: !scope }, 'Todos os projetos'), rows.map(p => h('option', { value: p.id, selected: scope === p.id }, p.title))) : null,
+            h('option', { value: '', selected: !scope }, 'Todos os projetos'), rows.map(p => h('option', { value: p.id, selected: scope === p.id }, p.title && p.title !== p.id ? p.title : 'Sem título'))) : null,
           h('span', { class: 'sp' }),
           preview ? h('span', { class: 'muted' }, `${preview.totalFilesToDelete || 0} arquivo${preview.totalFilesToDelete === 1 ? '' : 's'} · ${fmtBytes(preview.totalBytesToFree || 0)}`) : null,
           btn(working === 'preview' ? 'Calculando…' : 'Calcular', simulate, { disabled: !selected.length || Boolean(working) }),
@@ -820,7 +821,7 @@ function storageView() {
         preview && (preview.skippedActiveProjects || []).length ? h('div', { class: 'pn-banner warn inline' }, `Em uso agora, ficaram de fora: ${preview.skippedActiveProjects.join(', ')}`) : null),
       rows.length ? section('Por projeto', null,
         h('div', { class: 'row-list' }, rows.map(p => h('button', { type: 'button', class: `row-item click${scope === p.id ? ' on' : ''}`, title: 'Limpar só este projeto', onclick: () => { scope = scope === p.id ? '' : p.id; preview = null; render(); } },
-          h('div', { class: 'grow' }, h('b', {}, p.title || p.id, p.missingMediaCount > 0 ? chipEl(`${p.missingMediaCount} ausente${p.missingMediaCount > 1 ? 's' : ''}`, 'warn') : null),
+          h('div', { class: 'grow' }, h('b', {}, p.title && p.title !== p.id ? p.title : 'Sem título', p.missingMediaCount > 0 ? chipEl(`${p.missingMediaCount} ausente${p.missingMediaCount > 1 ? 's' : ''}`, 'warn') : null),
             h('span', {}, [['Mídias', p.mediaBytes], ['Prévia', (p.proxiesBytes || 0) + (p.thumbnailsBytes || 0)], ['Cache', (p.analysisBytes || 0) + (p.tempBytes || 0)], ['Exportações', (p.exportsBytes || 0) + (p.backupsBytes || 0)]].filter(([, b]) => b > 0).map(([l, b]) => `${l} ${fmtBytes(b)}`).join(' · ') || 'Vazio')),
           h('span', { class: 'mono' }, fmtBytes(p.totalBytes || 0)))))) : null);
   };

@@ -14,10 +14,10 @@ const VISUAL_EDIT_ACTIONS = new Set([
   'color-apply',
   'fx-apply',
   'adjustment-add', 'camera-apply', 'camera-preset-save', 'direction-review', 'reframe-apply', 'screen-zoom', 'cutout',
-  'color-match', 'faces-detect', 'faces-set'
+  'color-match', 'faces-detect', 'faces-set', 'object-track', 'object-set'
 ]);
 
-const VISUAL_RENDER_ACTIONS = new Set(['scopes', 'direction-audition', 'reframe-analyze', 'reframe-preview']);
+const VISUAL_RENDER_ACTIONS = new Set(['scopes', 'direction-audition', 'reframe-analyze', 'reframe-preview', 'object-pick']);
 
 function visualActionScope(toolName, action) {
   if (toolName !== 'visual_pipeline') return null;
@@ -88,6 +88,29 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
       const r = timelineEngine.applyOperations(pid, [op], { client: context.clientName, expectedRevision: args.expectedRevision });
       const fb = r.timeline.clips.find(c => c.id === args.clipId)?.faceBlur;
       return { ok: true, revision: r.timeline.revision, faceBlur: fb ? { enabled: fb.enabled, style: fb.style, amount: fb.amount, grow: fb.grow, faces: fb.tracks.map(t => ({ id: t.id, label: t.label, on: t.on, from: t.from, to: t.to })) } : null };
+    }
+    case 'object-pick': {
+      const { objectMask } = require('../../core/object-mask');
+      const r = await objectMask.preview(pid, args.clipId, { time: Number(args.time), points: args.points, size: Number.isInteger(args.size) ? args.size : null });
+      objectMask.cancelPick(pid, args.clipId);
+      const { mask, ...rest } = r;
+      return { ok: true, ...rest, found: r.area > 0.00002 };
+    }
+    case 'object-track': {
+      const { objectMask } = require('../../core/object-mask');
+      const st = objectMask.start(pid, args.clipId, { time: Number(args.time), points: args.points, size: Number.isInteger(args.size) ? args.size : null, mode: args.objectMode, client: context.clientName });
+      return args.wait === true ? objectMask.wait(pid, args.clipId) : st;
+    }
+    case 'object-status':
+      return require('../../core/object-mask').objectMask.status(pid, args.clipId);
+    case 'object-set': {
+      const op = { type: 'setObjectMask', clipId: args.clipId };
+      if (args.remove === true) op.remove = true;
+      if (args.objectMode) op.mode = args.objectMode;
+      for (const k of ['feather', 'enabled']) if (args[k] !== undefined) op[k] = args[k];
+      const r = timelineEngine.applyOperations(pid, [op], { client: context.clientName, expectedRevision: args.expectedRevision });
+      const om = r.timeline.clips.find(c => c.id === args.clipId)?.objectMask;
+      return { ok: true, revision: r.timeline.revision, objectMask: om ? { enabled: om.enabled, mode: om.mode, feather: om.feather, coverage: om.coverage, srcStart: om.srcStart, srcEnd: om.srcEnd, lost: om.lost } : null };
     }
     case 'cutout-status':
       return require('../../core/cutout-service').cutoutService.status(pid, args.clipId);

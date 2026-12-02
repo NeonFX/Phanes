@@ -6,10 +6,10 @@ declare module 'legacy:store' {
   export type StoreEvent =
     | 'project' | 'timeline' | 'medias' | 'selection' | 'save' | 'playhead' | 'playstate' | 'rendered'
     | 'livechange' | 'library-tab' | 'toggle-full' | 'desktop-settings' | 'desktop-deps'
-    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout' | 'faces'
+    | 'desktop-storage' | 'desktop-whisper' | 'desktop-mcp' | 'jobs' | 'voice-ab' | 'stems' | 'cutout' | 'faces' | 'object-mask'
     | 'sync-status' | 'timeline-external' | 'creative-changed' | 'creative-jobs' | 'jobs-changed' | 'focus-text'
     | 'clean-audio' | 'audio-bypass' | 'stabilize' | 'motion-node'
-    | 'open-tab' | 'range';
+    | 'open-tab' | 'range' | 'source' | 'source-range';
 
   export interface MediaItem {
     id?: string;
@@ -48,7 +48,7 @@ declare module 'legacy:store' {
     video?: { fadeIn?: number; fadeOut?: number; radius?: number; borderWidth?: number; shadow?: number; [k: string]: any };
     color?: Record<string, any>;
     style?: Record<string, any>;
-    animation?: Record<string, { type: string; duration: number }>;
+    animation?: Record<string, { type: string; duration: number; speed?: number }>;
     transitionIn?: { type: string; duration: number } | null;
     effects?: Array<{ id?: string; type: string; amount: number; enabled?: boolean; params?: Record<string, any>; preset?: string }>;
     adjustment?: { intensity?: number };
@@ -137,7 +137,7 @@ declare module 'legacy:store' {
   export function tauriInvoke<T = any>(command: string, args?: Record<string, unknown>): Promise<T>;
   export function resolveApiOrigin(): Promise<string>;
   export function toast(msg: unknown, isError?: boolean): void;
-  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error' }) => void) | null): void;
+  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error'; key?: string }) => void) | null): void;
   export function undo(): Promise<void>;
   export function redo(): Promise<void>;
   export function canUndo(): boolean;
@@ -150,6 +150,7 @@ declare module 'legacy:store' {
   export function uploadFiles(files: FileList | File[], onProgress?: (msg: string | null) => void): Promise<unknown[]>;
   export function thumbUrl(name: string): string;
   export function fmtDur(sec: number): string;
+  export function mediaUrl(name: string, proxy?: boolean): string;
   export function desktopIcon(name: string, size?: number): string;
   export function desktopOpenExternal(url: string): Promise<void>;
   export function desktopOpenPath(opts: { projectId?: string | null; mediaName?: string; targetPath?: string; reveal?: boolean }): Promise<unknown>;
@@ -179,7 +180,17 @@ declare module 'legacy:actions' {
   export function detachAudio(): unknown;
   export function placeMedia(media: MediaItem | null, mode?: 'insert' | 'overwrite'): Promise<unknown>;
   export function holdMedia(media: MediaItem | null): void;
+  export function sourceRange(name: string): { in: number; out: number } | null;
+  export function setSourceRange(name: string, range: { in?: number; out?: number | null } | null): void;
+  export function sourceMedia(): MediaItem | null;
+  export function openSource(media: MediaItem): void;
+  export function closeSource(): void;
   export function breakCompound(clip?: import('legacy:store').Clip): Promise<boolean>;
+  export function editCompound(clipId: string): Promise<unknown>;
+  export function breakMulticam(clip?: import('legacy:store').Clip): Promise<unknown> | null;
+  export function switchAngle(clip: import('legacy:store').Clip, angle: string): Promise<unknown> | null;
+  export function setMulticam(multicamId: string, patch: Record<string, unknown>): Promise<unknown>;
+  export function autoMulticam(multicamId: string, opts?: { minShot?: number; wide?: string }): Promise<{ applied?: boolean; cuts?: number } | null>;
   export function compoundSelected(): Promise<boolean | unknown>;
 }
 
@@ -266,6 +277,13 @@ declare module 'legacy:cutout' {
   export function toggleCutout(clip: import('legacy:store').Clip): Promise<void>;
 }
 
+declare module 'legacy:object-mask' {
+  export function objectJob(clipId: string): { progress: number; estimate: number } | null;
+  export function pickingObject(): string | null;
+  export function pickObject(clip: import('legacy:store').Clip): Promise<void>;
+  export function retrackObject(clip: import('legacy:store').Clip): Promise<void>;
+}
+
 declare module 'legacy:faces' {
   export function facesJob(clipId: string): { progress: number; estimate: number } | null;
   export function detectFaces(clip: import('legacy:store').Clip): Promise<void>;
@@ -292,7 +310,7 @@ declare module 'legacy:stabilize' {
 
 declare module 'legacy:inspector' {
   import type { Clip } from 'legacy:store';
-  export type SlotName = 'speed' | 'tracking' | 'graphic' | 'depth-source' | 'depth-layer' | 'direction';
+  export type SlotName = 'speed' | 'tracking' | 'graphic' | 'depth-source' | 'depth-layer' | 'direction' | 'image-clean';
   export function legacySlot(name: SlotName, clip: Clip | null, rerender: () => void): Node | Node[] | null;
   export function refreshLegacySlots(): void;
 }

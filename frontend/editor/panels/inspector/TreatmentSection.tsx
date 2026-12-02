@@ -36,6 +36,9 @@ const VOICE_ROWS: Array<[string, string, NumSpec, string]> = [
   ['makeupDb', 'Ganho', { min: -12, max: 12, step: 0.5, digits: 1, unit: 'dB', reset: 0, hardMin: -12, hardMax: 12 }, 'Compensa o nível depois da compressão']
 ];
 
+// ruído tratado dentro da cadeia de voz: só aparece quando o clipe já tem (calibração automática ou MCP); o caminho normal é a Limpeza
+const VOICE_DENOISE: [string, string, NumSpec, string] = ['denoise', 'Ruído na voz', { min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 0, hardMin: 0, hardMax: 1 }, 'Redução de ruído gravada junto do ajuste de voz. Para tirar ruído, prefira a Limpeza acima'];
+
 const analyses = new Map<string, Analysis>(); // projeto|mídia → última medida (sobrevive à troca de clipe)
 let presetsCache: { projectId: string; voice: Preset[] } | null = null;
 const tool = <T,>(args: Record<string, unknown>) => api<T>('/finishing', { json: { tool: 'audio_treatment', projectId: state.projectId, ...args } });
@@ -211,7 +214,7 @@ export function TreatmentSection({ clip, locked }: { clip: Clip; locked: boolean
           {busy === 'voice' && <Spinner size={12} />}
         </div>
         <button type="button" className="cs-disclosure" aria-expanded={fine} onClick={() => setFine(!fine)}>Ajuste fino</button>
-        {fine && voiceOn && VOICE_ROWS.map(([k, label, spec, hint]) => (
+        {fine && voiceOn && [...(voiceVal('denoise') > 0 ? [VOICE_DENOISE] : []), ...VOICE_ROWS].map(([k, label, spec, hint]) => (
           <NumRow key={k} label={label} value={voiceVal(k)} spec={spec} hint={String((voice?.reasons as Record<string, string> | undefined)?.[k === 'mudGain' ? 'mud' : k === 'ratio' || k === 'thresholdDb' ? 'compressor' : k === 'presenceGain' ? 'presence' : k === 'makeupDb' ? 'makeup' : k] || hint)}
             disabled={locked} onLive={v => voiceLive(k, v)} onSend={(v, final) => voiceSend(k, v, label, final)} />
         ))}

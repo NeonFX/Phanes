@@ -198,6 +198,43 @@ const SPEECH_END = WORDS[WORDS.length - 1].end;
       await assert.rejects(call({ action: 'propose', projectId: q.id }), e => e.code === 'NO_TRANSCRIPT');
     });
 
+    await check('Multi-Shorts vincula o plano à sequência mesmo com revisão coincidente', async () => {
+      const sequences = require(path.join(ROOT, 'src/core/sequences'));
+      const plan = await call({ action: 'shorts-propose', projectId: pid, segments: [{ start: 1, end: 12, reason: 'Introduz erros comuns de edição.' }] });
+      assert.equal(plan.sequence, 'main');
+      const operations = [{ type: 'addMedia', clipId: 'cam-alt', mediaName: 'cam.mp4', trackId: 'v1', start: 0, duration: 12 }];
+      sequences.create(pid, { name: 'Versão alternativa' });
+      te.applyOperations(pid, operations);
+      assert.equal(te.getTimeline(pid).revision, plan.revision);
+      const decide = { action: 'shorts-decide', projectId: pid, planId: plan.id, candidateIds: [plan.candidates[0].id], expectedRevision: plan.revision, decision: 'reject' };
+      await assert.rejects(call(decide), e => e.code === 'SHORTS_STALE');
+      sequences.activate(pid, 'main');
+      assert.equal((await call(decide)).candidates[0].decision, 'reject');
+    });
+
+    await check('corte herda o instantâneo da marca, com logo ajustado ao quadro e legenda', async () => {
+      const { brandKits } = require(path.join(ROOT, 'src/core/brand-kits'));
+      const logo = path.join(OUT, 'logo.png');
+      const surface = require('@napi-rs/canvas').createCanvas(100, 40);
+      const ctx = surface.getContext('2d'); ctx.fillStyle = '#ff4488'; ctx.fillRect(0, 0, 100, 40);
+      fs.writeFileSync(logo, await surface.encode('png'));
+      const kit = brandKits.save({ name: 'Marca do episódio', colors: { primary: '#ff4488' }, captions: { preset: 'highlight' }, logoPlacement: { corner: 'bottom-left' } });
+      await brandKits.setLogo(kit.id, { sourcePath: logo });
+      await brandKits.applyToProject(pid, kit.id);
+      const source = te.getTimeline(pid);
+      brandKits.save({ id: kit.id, colors: { primary: '#001122' } });
+      const { cuts: [derived] } = await vc.create(pid, { segments: [{ start: 3, end: 11 }], board: false, schedule: false, captions: true });
+      const timeline = te.getTimeline(derived.projectId);
+      assert.deepEqual(timeline.brand, source.brand);
+      assert.equal(storage.getProject(derived.projectId).brandKitId, kit.id);
+      assert.ok(fs.existsSync(media.resolveMediaFile(derived.projectId, timeline.brand.logo.mediaName)));
+      const logos = timeline.clips.filter(c => c.brandLogo);
+      assert.equal(logos.length, 1);
+      assert.ok(logos[0].transform.x < 0 && logos[0].transform.y > 0);
+      const captions = timeline.clips.filter(c => c.type === 'caption');
+      assert.ok(captions.length && captions.every(c => c.style.preset === 'highlight' && c.style.kinetic.activeColor === '#ff4488'));
+    });
+
     console.log(`\nverify-vertical-cuts: ${passed} verificações ok`);
   } catch (err) {
     console.error(err);

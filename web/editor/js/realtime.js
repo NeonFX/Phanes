@@ -10,7 +10,7 @@
 //  - Edições locais pendentes (fila serial/debounce, arraste) adiam a releitura até a fila esvaziar — sem loop
 //    UI↔backend: o eco da própria gravação tem a mesma revisão já aplicada e é ignorado.
 //  - Com o canal fora do ar, store.js volta à consulta de 2,5 s (fallback) até a reconexão (backoff exponencial).
-import { state, on, emit, sync, apiUrl, resolveApiOrigin, reloadTimeline, refreshMedias, hasPending, whenIdle } from './store.js';
+import { state, on, emit, sync, apiUrl, resolveApiOrigin, reloadTimeline, refreshMedias, hasPending, whenIdle, followSequence } from './store.js';
 
 const HEARTBEAT_TIMEOUT_MS = 40000;
 let es = null;
@@ -40,8 +40,11 @@ function reconcile(remoteN, reason) {
   if (reconciling) return;
   reconciling = (async () => {
     try {
-      if (hasPending() || state.busy) await waitIdle();
+      const waited = hasPending() || state.busy;
+      if (waited) await waitIdle();
       if (remoteN === knownRevision() || !state.projectId) return;
+      // aviso de uma edição nossa que chegou enquanto outra ainda ia: a revisão local já passou dela, nada a reler
+      if (waited && remoteN < knownRevision()) return;
       await reloadTimeline();
       syncStats.reloads++;
       if (reason === 'heartbeat') syncStats.recoveredByHeartbeat++;
@@ -101,6 +104,8 @@ function handlers(source) {
     if (d.revisionNumber && d.revisionNumber !== knownRevision()) emit('timeline-external', d);
     reconcile(d.revisionNumber, 'event');
   });
+  // outra janela ou um agente abriu, criou, renomeou ou excluiu uma sequência
+  source.addEventListener('sequence', e => { const d = parse(e); if (fresh(d)) followSequence(d.active).catch(() => {}); });
   source.addEventListener('medias', e => {
     if (!fresh(parse(e))) return;
     clearTimeout(mediaTimer);

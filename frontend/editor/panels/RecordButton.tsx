@@ -70,7 +70,7 @@ export function RecordButton() {
         <div className="cs-menu-list" role="menu">
           <button type="button" role="menuitem" className="cs-menu__item" disabled={!desktop} onClick={() => pick('screen')}
             title={desktop ? 'Tela inteira, janela ou área, com câmera e microfone' : 'Disponível no app de desktop'}>
-            <span className="cs-menu__icon"><Icon name="screen" size={14} /></span><span>Tela e câmera</span>
+            <span className="cs-menu__icon"><Icon name="screen" size={14} /></span><span>Tela e câmera</span>{!desktop && <span className="cs-menu__note">só no app</span>}
           </button>
           <button type="button" role="menuitem" className="cs-menu__item" onClick={() => pick('voice')} title="Grave a narração ouvindo o vídeo">
             <span className="cs-menu__icon"><Icon name="mic" size={14} /></span><span>Narração</span>

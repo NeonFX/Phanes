@@ -103,7 +103,7 @@ function get(projectId, { includeCandidates = true } = {}) {
   const medias = [...new Set(speechClips.map(c => c.mediaName))].map(name => {
     let rec = null; try { rec = mi.loadRecord(projectId, name); } catch {}
     const info = timeline.clips.find(c => c.mediaName === name);
-    return { mediaName: name, kind: info?.mediaKind || null, transcribed: Boolean(rec?.transcript?.available), words: rec?.transcript?.wordCount || 0, reason: rec?.transcript && !rec.transcript.available ? rec.transcript.reason || null : null };
+    return { mediaName: name, kind: info?.mediaKind || null, transcribed: Boolean(rec?.transcript?.available), hasAudio: rec?.info ? rec.info.hasAudio !== false : null, words: rec?.transcript?.wordCount || 0, reason: rec?.transcript && !rec.transcript.available ? rec.transcript.reason || null : null };
   });
   const job = mi.activeJob ? mi.activeJob(projectId) : null;
   const marks = includeCandidates ? candidates(projectId, timeline, list) : [];

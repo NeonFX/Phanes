@@ -20,16 +20,39 @@
   'use strict';
 
   const VISUAL_TRACK_TYPES = ['video', 'overlay', 'adjustment', 'text', 'caption'];
-  const OVERLAP_TRANSITIONS = ['dissolve', 'slideleft', 'slideright', 'slideup', 'slidedown', 'wipeleft', 'wiperight', 'wipeup', 'wipedown', 'zoom', 'whipleft', 'whipright', 'blurdissolve'];
-  const TRANSITION_TYPES = ['none', 'dissolve', 'fade', ...OVERLAP_TRANSITIONS.slice(1), 'flash'];
+  // Lista única das transições: o editor (biblioteca, inspetor, timeline), o MCP e a validação leem daqui.
+  // [id, nome, grupo, letra na timeline, usa o final do clipe anterior]. O desenho de cada uma está em transitionPose.
+  const TRANSITIONS = [
+    ['dissolve', 'Dissolver', 'Suaves', 'D', 1], ['blurdissolve', 'Desfoque', 'Suaves', 'B', 1], ['fade', 'Fade (preto)', 'Suaves', 'F', 0], ['flash', 'Flash', 'Suaves', 'L', 0],
+    ['dipblack', 'Passar pelo preto', 'Suaves', 'P', 1], ['dipwhite', 'Passar pelo branco', 'Suaves', 'P', 1], ['glow', 'Clarão suave', 'Suaves', 'L', 1], ['filmburn', 'Queima de filme', 'Suaves', 'Q', 1],
+    ['slideleft', 'Deslizar ←', 'Deslizar', 'S', 1], ['slideright', 'Deslizar →', 'Deslizar', 'S', 1], ['slideup', 'Deslizar ↑', 'Deslizar', 'S', 1], ['slidedown', 'Deslizar ↓', 'Deslizar', 'S', 1],
+    ['pushleft', 'Empurrar ←', 'Deslizar', 'P', 1], ['pushright', 'Empurrar →', 'Deslizar', 'P', 1], ['pushup', 'Empurrar ↑', 'Deslizar', 'P', 1], ['pushdown', 'Empurrar ↓', 'Deslizar', 'P', 1],
+    ['wipeleft', 'Cortina ←', 'Cortinas', 'W', 1], ['wiperight', 'Cortina →', 'Cortinas', 'W', 1], ['wipeup', 'Cortina ↑', 'Cortinas', 'W', 1], ['wipedown', 'Cortina ↓', 'Cortinas', 'W', 1],
+    ['wipediag', 'Diagonal', 'Cortinas', 'W', 1], ['barn', 'Portas', 'Cortinas', 'W', 1], ['blinds', 'Persianas', 'Cortinas', 'W', 1], ['iris', 'Íris', 'Cortinas', 'I', 1], ['clock', 'Relógio', 'Cortinas', 'R', 1],
+    ['barnv', 'Portas ↕', 'Cortinas', 'W', 1], ['blindsv', 'Persianas ↕', 'Cortinas', 'W', 1], ['irisbox', 'Caixa', 'Cortinas', 'I', 1], ['diamond', 'Losango', 'Cortinas', 'I', 1],
+    ['wedge', 'Leque', 'Cortinas', 'R', 1], ['checker', 'Xadrez', 'Cortinas', 'W', 1], ['star', 'Estrela', 'Cortinas', 'I', 1], ['heart', 'Coração', 'Cortinas', 'I', 1],
+    ['zoom', 'Zoom', 'Movimento', 'Z', 1], ['zoomout', 'Zoom para fora', 'Movimento', 'Z', 1], ['spin', 'Girar', 'Movimento', 'G', 1], ['whipleft', 'Chicote ←', 'Movimento', 'C', 1], ['whipright', 'Chicote →', 'Movimento', 'C', 1],
+    ['whipup', 'Chicote ↑', 'Movimento', 'C', 1], ['whipdown', 'Chicote ↓', 'Movimento', 'C', 1], ['crosszoom', 'Zoom cruzado', 'Movimento', 'Z', 1], ['shake', 'Tremor', 'Movimento', 'T', 1],
+    ['glitch', 'Glitch', 'Digital', 'X', 1], ['rgbsplit', 'Separação RGB', 'Digital', 'X', 1], ['pixelate', 'Mosaico', 'Digital', 'X', 1]
+  ].map(([id, label, group, letter, overlap]) => ({ id, label, group, letter, overlap: Boolean(overlap) }));
+  const OVERLAP_TRANSITIONS = TRANSITIONS.filter(t => t.overlap).map(t => t.id);
+  const TRANSITION_TYPES = ['none', ...TRANSITIONS.map(t => t.id)];
   // words/letters/typewriter animam o texto por partes (palavra, letra) dentro do bloco: só valem em texto
   const TEXT_UNIT_ANIMS = ['words', 'letters', 'typewriter'];
-  const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down', ...TEXT_UNIT_ANIMS];
+  // Lista única das animações de entrada/saída e das contínuas: inspetor, biblioteca, validação e MCP leem daqui.
+  const ANIMATIONS = [
+    ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓'],
+    ['pop', 'Pop'], ['zoom', 'Zoom'], ['bounce', 'Quicar'], ['spin', 'Girar'], ['blur', 'Desfoque'], ['wipe', 'Revelar'], ['flicker', 'Piscar'], ['shake', 'Tremor']
+  ].map(([id, label]) => ({ id, label }));
+  const LOOP_ANIMATIONS = [['pulse', 'Pulsar'], ['float', 'Flutuar'], ['swing', 'Balançar'], ['wiggle', 'Agitar'], ['blink', 'Piscar'], ['spin', 'Girar']].map(([id, label]) => ({ id, label }));
+  const LOOP_ANIMATION_TYPES = ['none', ...LOOP_ANIMATIONS.map(a => a.id)];
+  const ANIMATION_TYPES = ['none', ...ANIMATIONS.map(a => a.id), ...TEXT_UNIT_ANIMS];
   const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'lighter'];
   const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather', 'depth', 'tiltX', 'tiltY'];
   const EFFECT_TYPES = [
     'blur', 'grayscale', 'sepia', 'invert', 'hue', 'vignette',
-    'film-grain', 'halation', 'bloom', 'chromatic-aberration', 'vignette-pro', 'light-leak', 'motion-blur', 'lens-distortion', 'vhs-crt'
+    'film-grain', 'halation', 'bloom', 'chromatic-aberration', 'vignette-pro', 'light-leak', 'motion-blur', 'lens-distortion', 'vhs-crt',
+    'glitch', 'rgb-split', 'pixelate', 'shake', 'zoom-blur', 'tilt-shift', 'sharpen', 'posterize', 'duotone', 'neon-edges', 'mirror', 'strobe', 'letterbox'
   ];
 
   const TEXT_PRESETS = {
@@ -60,6 +83,73 @@
       style: { fontFamily: 'Segoe UI', fontSize: 50, bold: true, color: '#ffffff', align: 'left', bgColor: '#101013', bgOpacity: 0.86, bgPadding: 22, bgRadius: 6, accentBar: true, accentColor: '#5b8cff', secondaryScale: 0.62, secondaryColor: '#c9ccd6' },
       pos: { x: -0.24, y: 0.33 },
       animation: { in: { type: 'slide-right', duration: 0.45 }, out: { type: 'fade', duration: 0.3 } }
+    },
+    // Títulos animados: só estilo e animação que o texto já tem (fontes do pacote), para sair igual em qualquer PC.
+    impact: {
+      label: 'Impacto', text: 'IMPACTO',
+      style: { fontFamily: 'Inter', fontSize: 132, bold: true, uppercase: true, letterSpacing: -2, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 10, shadowColor: '#000000', shadowBlur: 0, shadowOpacity: 0.9, shadowY: 8, maxWidth: 0.9 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'letters', duration: 0.5 }, out: { type: 'scale', duration: 0.25 } }
+    },
+    headline: {
+      label: 'Manchete', text: 'Uma manchete que chama',
+      style: { fontFamily: 'EB Garamond', fontSize: 104, bold: true, color: '#ffffff', align: 'center', shadowColor: '#000000', shadowBlur: 24, shadowOpacity: 0.7, shadowY: 4, maxWidth: 0.8 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'words', duration: 0.8 }, out: { type: 'fade', duration: 0.4 } }
+    },
+    elegant: {
+      label: 'Elegante', text: 'Com calma',
+      style: { fontFamily: 'EB Garamond', fontSize: 92, italic: true, letterSpacing: 2, color: '#f3e9d2', align: 'center', shadowColor: '#000000', shadowBlur: 30, shadowOpacity: 0.6, shadowY: 3 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'letters', duration: 1.1 }, out: { type: 'fade', duration: 0.6 } }
+    },
+    neon: {
+      label: 'Néon', text: 'NÉON',
+      style: { fontFamily: 'Inter', fontSize: 116, bold: true, uppercase: true, letterSpacing: 6, color: '#eaffff', align: 'center', strokeColor: '#19e3ff', strokeWidth: 3, shadowColor: '#19e3ff', shadowBlur: 46, shadowOpacity: 1 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'fade', duration: 0.5 }, out: { type: 'fade', duration: 0.3 } }
+    },
+    outline: {
+      label: 'Contorno', text: 'CONTORNO',
+      style: { fontFamily: 'Inter', fontSize: 128, bold: true, uppercase: true, letterSpacing: 2, color: '#101013', align: 'center', strokeColor: '#ffffff', strokeWidth: 7 },
+      pos: { x: 0, y: 0 },
+      animation: { in: { type: 'slide-up', duration: 0.45 }, out: { type: 'fade', duration: 0.3 } }
+    },
+    callout: {
+      label: 'Chamada', text: 'OLHA ISSO',
+      style: { fontFamily: 'Inter', fontSize: 96, bold: true, uppercase: true, color: '#ffd23f', align: 'center', strokeColor: '#000000', strokeWidth: 8, shadowColor: '#000000', shadowBlur: 10, shadowOpacity: 0.6, shadowY: 4 },
+      pos: { x: 0, y: -0.28 },
+      animation: { in: { type: 'scale', duration: 0.3 }, out: { type: 'scale', duration: 0.2 } }
+    },
+    tag: {
+      label: 'Etiqueta', text: 'NOVIDADE',
+      style: { fontFamily: 'Inter', fontSize: 58, bold: true, uppercase: true, letterSpacing: 3, color: '#16181c', align: 'center', bgColor: '#ffd23f', bgOpacity: 1, bgPadding: 22, bgRadius: 8 },
+      pos: { x: 0, y: -0.3 },
+      animation: { in: { type: 'slide-down', duration: 0.4 }, out: { type: 'fade', duration: 0.25 } }
+    },
+    pill: {
+      label: 'Cápsula', text: 'Parte 1 de 3',
+      style: { fontFamily: 'Inter', fontSize: 46, bold: true, color: '#111114', align: 'center', bgColor: '#ffffff', bgOpacity: 1, bgPadding: 26, bgRadius: 80, shadowColor: '#000000', shadowBlur: 20, shadowOpacity: 0.35, shadowY: 6 },
+      pos: { x: 0, y: -0.36 },
+      animation: { in: { type: 'slide-down', duration: 0.4 }, out: { type: 'fade', duration: 0.25 } }
+    },
+    quote: {
+      label: 'Citação', text: 'Uma frase que fica na cabeça.\nQuem disse',
+      style: { fontFamily: 'EB Garamond', fontSize: 76, italic: true, color: '#ffffff', align: 'left', accentBar: true, accentColor: '#ffd23f', bgColor: '#0b0b0c', bgOpacity: 0.55, bgPadding: 30, bgRadius: 6, secondaryScale: 0.5, secondaryColor: '#d9d4c7', maxWidth: 0.62 },
+      pos: { x: 0, y: 0.05 },
+      animation: { in: { type: 'words', duration: 1 }, out: { type: 'fade', duration: 0.4 } }
+    },
+    typed: {
+      label: 'Máquina de escrever', text: '> digitando…',
+      style: { fontFamily: 'JetBrains Mono', fontSize: 58, color: '#d7ffd9', align: 'left', bgColor: '#0b0f0c', bgOpacity: 0.85, bgPadding: 24, bgRadius: 8, maxWidth: 0.8 },
+      pos: { x: 0, y: 0.1 },
+      animation: { in: { type: 'typewriter', duration: 1.2 }, out: { type: 'fade', duration: 0.2 } }
+    },
+    credit: {
+      label: 'Crédito', text: 'DIREÇÃO\nSeu Nome',
+      style: { fontFamily: 'Inter', fontSize: 30, uppercase: false, letterSpacing: 8, color: '#c9ccd6', align: 'center', secondaryScale: 2, secondaryColor: '#ffffff', shadowColor: '#000000', shadowBlur: 14, shadowOpacity: 0.6 },
+      pos: { x: 0, y: 0.3 },
+      animation: { in: { type: 'fade', duration: 0.7 }, out: { type: 'fade', duration: 0.7 } }
     },
     caption: {
       label: 'Legenda padrão',
@@ -424,6 +514,178 @@
     return [...rest.slice(0, first), ...behind, ...rest.slice(first, last + 1), ...front, ...rest.slice(last + 1)];
   }
 
+  /**
+   * Como uma transição desenha um dos dois lados no ponto p (0..1): `tail` = o clipe que sai (false = o que entra).
+   * Devolve só o desvio em relação ao clipe parado; o mesmo cálculo serve ao preview, à exportação e às miniaturas.
+   */
+  function transitionPose(type, p, W, H, tail) {
+    // flash cobre a camada com flashColor (branco se ausente); burn é o clarão quente da queima de filme;
+    // fx são efeitos de pixel (optical-fx) que valem só durante a transição
+    const o = { alpha: 1, dx: 0, dy: 0, sm: 1, rot: 0, blur: 0, wipe: null, flash: 0 };
+    const e = easeInOut(p);
+    const tri = 1 - Math.abs(2 * p - 1); // 0 nas pontas, 1 no meio
+    const fx = (kind, amount, params) => { if (amount > 0.5) o.fx = [{ id: 'tr', type: kind, amount: Math.min(100, amount), enabled: true, params }]; };
+    if (tail) {
+      switch (type) {
+        case 'whipup': case 'whipdown':
+          o.dy = (type === 'whipup' ? -1 : 1) * Math.pow(p, 2.2) * H * 0.9;
+          o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+          break;
+        case 'dipblack': case 'dipwhite':
+          if (p >= 0.5) o.alpha = 0; else { o.flash = easeInOut(p * 2); if (type === 'dipblack') o.flashColor = '#000000'; }
+          break;
+        case 'glow': o.blur = tri * 6; break;
+        // o clarão é pintado por uma camada só: aqui até o clipe novo aparecer, depois por ele
+        case 'filmburn': if (p < 0.305) o.burn = 4 * p * (1 - p); break;
+        case 'crosszoom':
+          o.sm = 1 + 1.6 * p * p; o.alpha = clamp((0.62 - p) / 0.24);
+          fx('zoom-blur', 100 * Math.min(1, p * 2), { centerX: 0.5, centerY: 0.5, samples: 10 });
+          break;
+        case 'shake':
+          o.dx = Math.sin(p * 46) * W * 0.035 * tri; o.dy = Math.cos(p * 39) * H * 0.035 * tri; o.sm = 1 + 0.12 * tri;
+          o.blur = tri * 5; o.alpha = clamp((0.6 - p) / 0.2);
+          break;
+        case 'glitch':
+          // os dois se sobrepõem um instante no meio (imagem fantasma), como num corte com falha de sinal
+          if (p >= 0.6) o.alpha = 0;
+          else fx('glitch', 200 * p, { density: 0.75, shift: 160, rgb: 0.9, speed: 24, seed: 7 });
+          break;
+        case 'rgbsplit': fx('rgb-split', 100 * tri, { distance: 46, angle: 0 }); break;
+        case 'pixelate': fx('pixelate', 100 * tri, { size: 72 }); break;
+        case 'whipleft': case 'whipright':
+          o.dx = (type === 'whipleft' ? -1 : 1) * Math.pow(p, 2.2) * W * 0.9;
+          o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+          break;
+        case 'blurdissolve': o.blur = e * 18; break;
+        case 'zoom': o.sm = 1 + 0.5 * e; o.alpha = 1 - p; break;
+        case 'pushleft': o.dx = -e * W; break;
+        case 'pushright': o.dx = e * W; break;
+        case 'pushup': o.dy = -e * H; break;
+        case 'pushdown': o.dy = e * H; break;
+        case 'zoomout': o.sm = 1 - 0.2 * e; break;
+        case 'spin': o.rot = 50 * e; o.sm = 1 + 0.7 * e; o.alpha = 1 - p; o.blur = Math.sin(Math.PI * p) * 10; break;
+      }
+      return o;
+    }
+    switch (type) {
+      case 'dissolve': case 'fade': o.alpha = p; break;
+      case 'dipblack': case 'dipwhite':
+        if (p < 0.5) o.alpha = 0; else { o.flash = 1 - easeInOut(p * 2 - 1); if (type === 'dipblack') o.flashColor = '#000000'; }
+        break;
+      case 'glow': { const k = 4 * p * (1 - p); o.alpha = p; o.flash = k * k * 0.62; o.blur = tri * 6; break; }
+      case 'filmburn': o.alpha = clamp((p - 0.3) / 0.4); o.burn = 4 * p * (1 - p); break;
+      case 'crosszoom':
+        o.sm = 1 + 1.6 * (1 - p) * (1 - p); o.alpha = clamp((p - 0.38) / 0.24);
+        fx('zoom-blur', 100 * Math.min(1, (1 - p) * 2), { centerX: 0.5, centerY: 0.5, samples: 10 });
+        break;
+      case 'shake':
+        o.dx = Math.sin(p * 46) * W * 0.035 * tri; o.dy = Math.cos(p * 39) * H * 0.035 * tri; o.sm = 1 + 0.12 * tri;
+        o.blur = tri * 5; o.alpha = clamp((p - 0.4) / 0.2);
+        break;
+      case 'glitch':
+        o.alpha = p < 0.4 ? 0 : p < 0.6 ? 0.55 : 1;
+        if (p >= 0.4) fx('glitch', 200 * (1 - p), { density: 0.75, shift: 160, rgb: 0.9, speed: 24, seed: 11 });
+        break;
+      case 'rgbsplit': o.alpha = p; fx('rgb-split', 100 * tri, { distance: 46, angle: 0 }); break;
+      case 'pixelate': o.alpha = clamp((p - 0.35) / 0.3); fx('pixelate', 100 * tri, { size: 72 }); break;
+      case 'whipup': case 'whipdown':
+        o.dy = (type === 'whipup' ? 1 : -1) * Math.pow(1 - p, 4) * H * 0.9;
+        o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+        break;
+      case 'barnv': case 'blindsv': case 'irisbox': case 'diamond': case 'wedge': case 'checker': case 'star': case 'heart': o.wipe = { dir: type, p: e }; break;
+      case 'slideleft': case 'pushleft': o.dx = (1 - e) * W; break;
+      case 'slideright': case 'pushright': o.dx = -(1 - e) * W; break;
+      case 'slideup': case 'pushup': o.dy = (1 - e) * H; break;
+      case 'slidedown': case 'pushdown': o.dy = -(1 - e) * H; break;
+      case 'wipeleft': case 'wiperight': case 'wipeup': case 'wipedown': o.wipe = { dir: type.slice(4), p: e }; break;
+      case 'wipediag': case 'barn': case 'blinds': case 'iris': case 'clock': o.wipe = { dir: type === 'wipediag' ? 'diag' : type, p: e }; break;
+      case 'zoom': o.alpha = p; o.sm = 0.55 + 0.45 * e; break;
+      case 'zoomout': o.alpha = clamp(p * 1.6); o.sm = 1.5 - 0.5 * e; break;
+      case 'spin': o.alpha = p; o.rot = -50 * (1 - e); o.sm = 1.7 - 0.7 * e; o.blur = Math.sin(Math.PI * p) * 10; break;
+      case 'flash': o.flash = 1 - p; break;
+      case 'whipleft': case 'whipright':
+        o.dx = (type === 'whipleft' ? 1 : -1) * Math.pow(1 - p, 4) * W * 0.9;
+        o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+        break;
+      case 'blurdissolve': o.alpha = p; o.blur = (1 - e) * 18; break;
+    }
+    return o;
+  }
+
+  /** O que a transição pinta por cima da camada (clarão, passagem pelo preto/branco, queima de filme), no quadro W×H. */
+  function transitionOverlay(c, pose, W, H) {
+    if (pose.flash > 0) {
+      c.globalCompositeOperation = 'source-over';
+      c.globalAlpha = clamp(pose.flash);
+      c.fillStyle = pose.flashColor || '#ffffff';
+      c.fillRect(0, 0, W, H);
+    }
+    if (pose.burn > 0) {
+      // manchas quentes que atravessam o quadro e somam luz; no auge estouram quase tudo
+      const b = clamp(pose.burn), R = Math.hypot(W, H);
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = 1;
+      for (const [fx0, fy, rad, col] of [[-0.25, 0.3, 0.75, '255,90,10'], [1.2, 0.75, 0.85, '255,40,10'], [0.5, 0.05, 0.6, '255,150,50']]) {
+        const x = (fx0 + (0.5 - fx0) * b) * W, y = fy * H;
+        const g = c.createRadialGradient(x, y, 0, x, y, rad * R * (0.35 + 0.65 * b));
+        g.addColorStop(0, `rgba(${col},${(0.85 * b).toFixed(3)})`);
+        g.addColorStop(0.55, `rgba(${col},${(0.4 * b).toFixed(3)})`);
+        g.addColorStop(1, `rgba(${col},0)`);
+        c.fillStyle = g;
+        c.fillRect(0, 0, W, H);
+      }
+    }
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
+  }
+
+  /** Traça no contexto (em coordenadas do quadro W×H) a área já revelada de uma cortina; quem chama faz o clip(). */
+  function wipePath(c, wipe, W, H) {
+    const p = wipe.p;
+    c.beginPath();
+    switch (wipe.dir) {
+      case 'left': c.rect(W * (1 - p), 0, W * p, H); break;
+      case 'right': c.rect(0, 0, W * p, H); break;
+      case 'up': c.rect(0, H * (1 - p), W, H * p); break;
+      case 'diag': c.moveTo(0, 0); c.lineTo(2 * p * W, 0); c.lineTo(0, 2 * p * H); c.closePath(); break;
+      case 'barn': c.rect((W / 2) * (1 - p), 0, W * p, H); break;
+      case 'blinds': { const n = 8, hh = H / n; for (let i = 0; i < n; i++) c.rect(0, i * hh, W, hh * p + (p >= 1 ? 1 : 0)); break; }
+      case 'iris': c.arc(W / 2, H / 2, p * Math.hypot(W, H) / 2, 0, Math.PI * 2); break;
+      case 'clock': c.moveTo(W / 2, H / 2); c.arc(W / 2, H / 2, Math.hypot(W, H), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); c.closePath(); break;
+      case 'barnv': c.rect(0, (H / 2) * (1 - p), W, H * p); break;
+      case 'blindsv': { const n = 12, ww = W / n; for (let i = 0; i < n; i++) c.rect(i * ww, 0, ww * p + (p >= 1 ? 1 : 0), H); break; }
+      case 'irisbox': c.rect((W / 2) * (1 - p), (H / 2) * (1 - p), W * p, H * p); break;
+      case 'diamond': { const rx = W * p * 1.1, ry = H * p * 1.1; c.moveTo(W / 2, H / 2 - ry); c.lineTo(W / 2 + rx, H / 2); c.lineTo(W / 2, H / 2 + ry); c.lineTo(W / 2 - rx, H / 2); c.closePath(); break; }
+      case 'wedge': { const R = Math.hypot(W, H), a = Math.PI * p; c.moveTo(W / 2, H / 2); c.arc(W / 2, H / 2, R, -Math.PI / 2 - a, -Math.PI / 2 + a); c.closePath(); break; }
+      case 'checker': {
+        // casas alternadas: metade abre na primeira parte, a outra metade na segunda
+        const nx = 8, ny = Math.max(2, Math.round((nx * H) / W)), cw = W / nx, ch = H / ny;
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const q = clamp((i + j) % 2 ? p * 2 - 1 : p * 2);
+          if (q > 0) c.rect(i * cw, j * ch, cw * q + (q >= 1 ? 1 : 0), ch + 1);
+        }
+        break;
+      }
+      case 'star': {
+        const R = p * Math.hypot(W, H) * 1.05, r = R * 0.5;
+        for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, q = i % 2 ? r : R; c[i ? 'lineTo' : 'moveTo'](W / 2 + Math.cos(a) * q, H / 2 + Math.sin(a) * q); }
+        c.closePath();
+        break;
+      }
+      case 'heart': {
+        // coração paramétrico (16 sen³, 13 cos − …), crescendo do centro até cobrir o quadro
+        const k = (p * Math.hypot(W, H)) / 13;
+        for (let i = 0; i <= 48; i++) {
+          const a = (i / 48) * Math.PI * 2, sx = 16 * Math.pow(Math.sin(a), 3), sy = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
+          c[i ? 'lineTo' : 'moveTo'](W / 2 + sx * k, H / 2 - (sy + 2.5) * k);
+        }
+        c.closePath();
+        break;
+      }
+      default: c.rect(0, 0, W, H * p);
+    }
+  }
+
   function collectLayers(timeline, t) {
     const tracks = (timeline.tracks || [])
       .filter(tr => VISUAL_TRACK_TYPES.includes(tr.type) && !tr.hidden)
@@ -552,6 +814,11 @@
       const source = subjectSourceLayer(timeline, layer);
       if (source && !active.has(source.clip.id)) { layers.push(source); active.add(source.clip.id); }
     }
+    for (const layer of layers.slice()) {
+      if (!layer.clip.objectMask) continue;
+      const m = objectMatteAt(layer.clip, layer.localT);
+      if (m && !active.has(m.clip.id)) { layers.push({ ...layer, clip: m.clip, matte: true }); active.add(m.clip.id); }
+    }
     return layers;
   }
 
@@ -570,6 +837,14 @@
   }
 
   /** O que toca no instante T (para o visualizador): chave do espectro, tempo na mídia e ganho de cada clipe. */
+  /** Onde o vídeo está (para a barra de progresso): instante, fim do conteúdo e capítulos (marcadores "chapter"). */
+  function progressOf(timeline, T) {
+    let end = 0;
+    for (const c of timeline.clips || []) { const e = num(c.start) + num(c.duration); if (e > end) end = e; }
+    const chapters = (timeline.markers || []).filter(m => m && m.category === 'chapter').map(m => ({ time: num(m.time), label: m.label || '' }));
+    return { time: T, duration: end, chapters };
+  }
+
   function audioSourcesAt(timeline, T, trackId) {
     const pid = timeline.projectId || '';
     return collectAudible(timeline, T)
@@ -612,6 +887,20 @@
       st.sm = prop(c, 'camera.zoom', lt);
       st.rotation += prop(c, 'camera.roll', lt);
     }
+    const an = c.animation || {};
+    // animação contínua: vale o clipe inteiro, com fase contada do início do clipe
+    const loop = an.loop && an.loop.type && an.loop.type !== 'none' ? an.loop : null;
+    if (loop) {
+      const ph = lt * Math.PI * 2 * clamp(num(loop.speed, 1), 0.1, 8);
+      switch (loop.type) {
+        case 'pulse': st.sm *= 1 + 0.05 * (1 - Math.cos(ph)); break; // só cresce: clipe de quadro cheio não mostra borda
+        case 'float': st.dy += Math.sin(ph * 0.5) * H * 0.014; break;
+        case 'swing': st.rotation += Math.sin(ph) * 7; break;
+        case 'wiggle': st.rotation += Math.sin(ph * 2) * 2.5; st.dx += Math.sin(ph * 1.3) * W * 0.004; st.dy += Math.sin(ph * 1.7) * H * 0.004; break;
+        case 'blink': st.alpha *= 0.6 + 0.4 * Math.cos(ph); break;
+        case 'spin': st.rotation += (ph / (Math.PI * 2)) * 90; break;
+      }
+    }
 
     const vf = c.video || {};
     if (num(vf.fadeIn) > 0) st.alpha *= clamp(lt / vf.fadeIn);
@@ -628,47 +917,37 @@
         case 'slide-right': st.alpha *= e; st.dx += (entering ? -1 : 1) * off * W * 0.22; break;
         case 'slide-up': st.alpha *= e; st.dy += (entering ? 1 : -1) * off * H * 0.22; break;
         case 'slide-down': st.alpha *= e; st.dy += (entering ? -1 : 1) * off * H * 0.22; break;
+        case 'pop': { const q = clamp(p) - 1, back = 1 + 2.7 * q * q * q + 1.7 * q * q; st.alpha *= clamp(p * 3); st.sm *= 0.4 + 0.6 * back; break; }
+        case 'zoom': st.alpha *= e; st.sm *= 1 + 0.9 * off; break;
+        case 'bounce': {
+          // cai de cima e quica até assentar
+          let q = clamp(p), b;
+          if (q < 1 / 2.75) b = 7.5625 * q * q;
+          else if (q < 2 / 2.75) { q -= 1.5 / 2.75; b = 7.5625 * q * q + 0.75; }
+          else if (q < 2.5 / 2.75) { q -= 2.25 / 2.75; b = 7.5625 * q * q + 0.9375; }
+          else { q -= 2.625 / 2.75; b = 7.5625 * q * q + 0.984375; }
+          st.alpha *= clamp(p * 5); st.dy -= (1 - b) * H * 0.3;
+          break;
+        }
+        case 'spin': st.alpha *= e; st.rotation += (entering ? -1 : 1) * off * 180; st.sm *= 0.5 + 0.5 * e; break;
+        case 'blur': st.alpha *= e; st.blur += off * 26; break;
+        case 'wipe': st.wipe = { dir: 'right', p: e, local: true }; break;
+        case 'flicker': { const k = Math.floor(clamp(p) * 9); st.alpha *= k % 2 === 1 || p > 0.86 ? 1 : 0.12 + 0.2 * p; break; }
+        case 'shake': st.alpha *= clamp(p * 5); st.dx += Math.sin(p * 40) * W * 0.022 * off; st.dy += Math.cos(p * 33) * H * 0.022 * off; break;
       }
     };
-    const an = c.animation || {};
     if (an.in && num(an.in.duration) > 0 && lt < an.in.duration) applyAnim(an.in, lt / an.in.duration, true);
     if (an.out && num(an.out.duration) > 0 && !layer.tail && d - lt < an.out.duration) applyAnim(an.out, (d - lt) / an.out.duration, false);
 
     const tr = layer.transition;
-    if (tr) {
-      const p = tr.p;
-      const e = easeInOut(p);
-      switch (tr.type) {
-        case 'dissolve': case 'fade': st.alpha *= p; break;
-        case 'slideleft': st.dx += (1 - e) * W; break;
-        case 'slideright': st.dx -= (1 - e) * W; break;
-        case 'slideup': st.dy += (1 - e) * H; break;
-        case 'slidedown': st.dy -= (1 - e) * H; break;
-        case 'wipeleft': case 'wiperight': case 'wipeup': case 'wipedown': st.wipe = { dir: tr.type.slice(4), p: e }; break;
-        case 'zoom': st.alpha *= p; st.sm *= 0.55 + 0.45 * e; break;
-        case 'flash': st.flash = 1 - p; break;
-        case 'whipleft': case 'whipright': {
-          const dir = tr.type === 'whipleft' ? 1 : -1;
-          const w = 1 - Math.pow(1 - p, 4);
-          st.dx += dir * (1 - w) * W * 0.9;
-          st.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
-          break;
-        }
-        case 'blurdissolve': st.alpha *= p; st.blur = (1 - easeInOut(p)) * 18; break;
-      }
-    }
-    if (layer.tail && (layer.tailType === 'whipleft' || layer.tailType === 'whipright')) {
-      const dir = layer.tailType === 'whipleft' ? -1 : 1;
-      const p = layer.tailP;
-      st.dx += dir * Math.pow(p, 2.2) * W * 0.9;
-      st.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
-    }
-    if (layer.tail && layer.tailType === 'blurdissolve') {
-      st.blur = easeInOut(layer.tailP) * 18;
-    }
-    if (layer.tail && layer.tailType === 'zoom') {
-      st.sm *= 1 + 0.5 * easeInOut(layer.tailP);
-      st.alpha *= 1 - layer.tailP;
+    const pose = tr ? transitionPose(tr.type, tr.p, W, H, false) : layer.tail ? transitionPose(layer.tailType, layer.tailP, W, H, true) : null;
+    if (pose) {
+      st.alpha *= pose.alpha; st.dx += pose.dx; st.dy += pose.dy; st.sm *= pose.sm; st.rotation += pose.rot;
+      if (pose.blur) st.blur += pose.blur;
+      if (pose.wipe) st.wipe = pose.wipe;
+      if (pose.flash) { st.flash = pose.flash; st.flashColor = pose.flashColor; }
+      if (pose.burn) st.burn = pose.burn;
+      if (pose.fx) st.fx = pose.fx;
     }
     const to = c.transitionOut;
     if (!layer.tail && to && to.type && to.type !== 'none' && to.duration > 0 && d - lt < to.duration) {
@@ -1536,12 +1815,10 @@
     if (samples) drawBlurred(ctx, env, vp, samples, L);
     else paintLayer(ctx, env, vp, L, st, lt);
 
-    if (st.flash > 0) {
+    if (st.flash > 0 || st.burn > 0) {
       ctx.save();
       ctx.setTransform(S, 0, 0, S, ox, oy);
-      ctx.globalAlpha = st.flash;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, W, H);
+      transitionOverlay(ctx, st, W, H);
       ctx.restore();
     }
     return box;
@@ -1679,6 +1956,44 @@
   }
 
   /** Desenha a camada (já com quadro, layout e estado) em ctx. */
+  /* ---------- Máscara de objeto (clip.objectMask) ---------- */
+
+  const OBJECT_MASK_MODES = ['isolate', 'remove', 'object', 'background'];
+
+  /** A máscara vale enquanto o clipe mostra a mídia em que ela foi feita (trocar a origem ou estabilizar a desliga). */
+  function objectMaskOf(clip) {
+    const om = clip && clip.objectMask;
+    if (!om || om.enabled === false || !om.matte) return null;
+    if (om.mediaName && clip.mediaName && om.mediaName !== clip.mediaName) return null;
+    if (clip.video && clip.video.stabilize) return null;
+    if (clip.type === 'audio' || clip.compound || clip.subject) return null;
+    return om;
+  }
+
+  /**
+   * Pseudo-clipe estável "<clip>~om" que toca o matte no mesmo instante da mídia: o matte começa em srcStart da
+   * origem, então basta deslocar o inPoint; velocidade, rampa e quadro congelado seguem os do clipe.
+   */
+  function objectMatteClip(clip) {
+    const om = objectMaskOf(clip);
+    if (!om) return null;
+    const base = { id: `${clip.id}~om`, objectMatte: clip.id, type: 'media', mediaName: om.matte, trackId: clip.trackId, start: clip.start, duration: clip.duration, mediaWidth: om.width, mediaHeight: om.height };
+    if (om.still) return { ...base, mediaKind: 'image', inPoint: 0 };
+    const s = num(om.srcStart);
+    return { ...base, mediaKind: 'video', inPoint: num(clip.inPoint) - s, mediaDuration: Math.max(0.04, num(om.srcEnd) - s), speed: clip.speed, speedRamp: clip.speedRamp, freeze: clip.freeze };
+  }
+
+  /** Máscara ativa no instante lt do clipe: { mask, clip (o pseudo-clipe do matte) } ou null fora do trecho analisado. */
+  function objectMatteAt(clip, lt) {
+    const om = objectMaskOf(clip);
+    if (!om) return null;
+    if (!om.still) {
+      const t = sourceTime(clip, lt);
+      if (t < num(om.srcStart) - 0.021 || t > num(om.srcEnd) + 0.021) return null;
+    }
+    return { mask: om, clip: objectMatteClip(clip) };
+  }
+
   /* ---------- Rostos desfocados (clip.faceBlur) ---------- */
 
   const FACE_STYLES = ['blur', 'pixelate', 'solid'];
@@ -1773,7 +2088,7 @@
     const cy = H / 2 + st.y + st.dy;
     const mask = clip.mask && clip.mask.enabled !== false && clip.mask.type ? clip.mask : null;
     const effectiveColor = evalClipColor(clip, lt);
-    const evaluatedEffects = evalClipEffects(clip, lt);
+    const evaluatedEffects = st.fx ? [...evalClipEffects(clip, lt), ...st.fx] : evalClipEffects(clip, lt);
     const hasColorGrade = needsColorGrade(clip, effectiveColor, env);
     const oxLib = opticalFx();
     const hasOptical = !env.bypassAllVisual && Boolean(oxLib && oxLib.hasOpticalEffects(evaluatedEffects));
@@ -1782,7 +2097,10 @@
     const vig = env.bypassAllVisual ? 0 : vignetteAmount(evaluatedEffects);
     // privacidade vale também no rascunho (bypassAllVisual): rosto desfocado nunca aparece nítido
     const faces = !isText && !isGraphic && frame ? faceBoxesAt(clip, sourceTime(clip, lt)) : null;
-    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces) && env.createCanvas;
+    // máscara de objeto: o matte (branco com alfa) vem como um pseudo-clipe; sem quadro pronto vale como máscara vazia
+    const om = !isText && !isGraphic && frame && env.createCanvas ? objectMatteAt(clip, lt) : null;
+    const omFrame = om && env.getFrame ? env.getFrame(om.clip, sourceTime(om.clip, lt), { ...layer, clip: om.clip }) : null;
+    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces || om) && env.createCanvas;
     const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
 
     let tc = ctx;
@@ -1804,17 +2122,65 @@
       c2.scale(sc, sc);
     };
 
+    // a mídia do clipe (recorte, cantos, sombra, inclinação) em qualquer contexto já posicionado
+    const paintMedia = dc => {
+      const tr = clip.transform || {};
+      const cl = clamp(num(tr.cropLeft), 0, 0.95);
+      const cr = clamp(num(tr.cropRight), 0, 0.95 - cl);
+      const ct = clamp(num(tr.cropTop), 0, 0.95);
+      const cb = clamp(num(tr.cropBottom), 0, 0.95 - ct);
+      const fw = frame.width;
+      const fh = frame.height;
+      dc.imageSmoothingEnabled = true;
+      dc.imageSmoothingQuality = env.smoothing || 'high';
+      const rx = -bw / 2 + cl * bw, ry = -bh / 2 + ct * bh, rw = bw * (1-cl-cr), rh = bh * (1-ct-cb);
+      const deco = clip.video || {};
+      const outline = () => { dc.beginPath(); dc.roundRect(rx, ry, rw, rh, Math.min(num(deco.radius) / sc, rw / 2, rh / 2)); };
+      if (deco.shadow > 0) {
+        dc.save(); dc.shadowColor = '#000000aa'; dc.shadowBlur = deco.shadow * S; dc.shadowOffsetY = 4 * S;
+        outline(); dc.fillStyle = '#000000'; dc.fill(); dc.restore();
+      }
+      dc.save(); outline(); dc.clip();
+      const tiltX = prop(clip, 'tiltX', lt), tiltY = prop(clip, 'tiltY', lt);
+      if (Math.abs(tiltX) > 0.05 || Math.abs(tiltY) > 0.05) {
+        drawTilted(dc, frame.image, cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb), tiltX, tiltY);
+      } else if (frame.region) {
+        // janela da mídia já recortada e escalada pelo decodificador; o recorte do clipe vem do outline acima
+        const rg = frame.region, iw = frame.image.width, ih = frame.image.height;
+        const kx = S * sc * bw * rg.w / iw, ky = S * sc * bh * rg.h / ih;
+        if (Math.abs(st.rotation) < 0.01 && Math.abs(kx - 1) < 0.002 && Math.abs(ky - 1) < 0.002) {
+          // 1:1 com a tela: cópia sem reamostrar; parada, cai no pixel inteiro (desloca < 0,5 px, fica nítida)
+          let X = ox + S * cx + S * sc * (rg.x - 0.5) * bw, Y = oy + S * cy + S * sc * (rg.y - 0.5) * bh;
+          if (frame.snap) { X = Math.round(X); Y = Math.round(Y); }
+          dc.setTransform(1, 0, 0, 1, 0, 0);
+          dc.imageSmoothingQuality = 'low';
+          dc.drawImage(frame.image, X, Y);
+        } else dc.drawImage(frame.image, 0, 0, iw, ih, (rg.x - 0.5) * bw, (rg.y - 0.5) * bh, rg.w * bw, rg.h * bh);
+      } else dc.drawImage(
+        frame.image,
+        cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)),
+        -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb)
+      );
+      dc.restore();
+      if (deco.borderWidth > 0) { outline(); dc.strokeStyle = deco.borderColor || "#ffffff"; dc.lineWidth = deco.borderWidth / sc; dc.stroke(); }
+    };
+
+    // cortina da transição: no quadro inteiro; animação "revelar": na caixa da própria camada (com folga para sombra e contorno)
+    const clipWipe = c2 => {
+      if (!st.wipe) return;
+      if (st.wipe.local) {
+        setLayerTransform(c2);
+        const lw = bw * 1.2, lh = bh * 1.6;
+        c2.beginPath();
+        c2.rect(-lw / 2, -lh / 2, lw * st.wipe.p, lh);
+      } else {
+        c2.setTransform(S, 0, 0, S, ox, oy);
+        wipePath(c2, st.wipe, W, H);
+      }
+      c2.clip();
+    };
     tc.save();
-    if (st.wipe) {
-      tc.setTransform(S, 0, 0, S, ox, oy);
-      tc.beginPath();
-      const p = st.wipe.p;
-      if (st.wipe.dir === 'left') tc.rect(W * (1 - p), 0, W * p, H);
-      else if (st.wipe.dir === 'right') tc.rect(0, 0, W * p, H);
-      else if (st.wipe.dir === 'up') tc.rect(0, H * (1 - p), W, H * p);
-      else tc.rect(0, 0, W, H * p);
-      tc.clip();
-    }
+    clipWipe(tc);
     if (!iso) {
       tc.globalAlpha = st.alpha;
       tc.globalCompositeOperation = blend;
@@ -1827,61 +2193,22 @@
       if (r && r.pending && env.onPending) env.onPending(clip.id);
     } else if (isGraphic) {
       tc.translate(-W / 2, -H / 2);
-      graphics().draw(tc, clip, lt, W, H, clip.component === 'audio-visualizer' ? { audio: track => audioSourcesAt(timeline, num(clip.start) + lt, track) } : null);
+      graphics().draw(tc, clip, lt, W, H, clip.component === 'audio-visualizer' ? { audio: track => audioSourcesAt(timeline, num(clip.start) + lt, track) }
+        : clip.component === 'progress-bar' ? { progress: progressOf(timeline, num(clip.start) + lt) } : null);
     } else if (isText) {
       textLayout.shadowScale = S * sc;
       if (textLayout.kinetic) drawKinetic(tc, clip, textLayout, lt);
       else drawTextBlock(tc, clip, textLayout, lt);
     } else {
-      const tr = clip.transform || {};
-      const cl = clamp(num(tr.cropLeft), 0, 0.95);
-      const cr = clamp(num(tr.cropRight), 0, 0.95 - cl);
-      const ct = clamp(num(tr.cropTop), 0, 0.95);
-      const cb = clamp(num(tr.cropBottom), 0, 0.95 - ct);
-      const fw = frame.width;
-      const fh = frame.height;
-      tc.imageSmoothingEnabled = true;
-      tc.imageSmoothingQuality = env.smoothing || 'high';
-      const rx = -bw / 2 + cl * bw, ry = -bh / 2 + ct * bh, rw = bw * (1-cl-cr), rh = bh * (1-ct-cb);
-      const deco = clip.video || {};
-      const outline = () => { tc.beginPath(); tc.roundRect(rx, ry, rw, rh, Math.min(num(deco.radius) / sc, rw / 2, rh / 2)); };
-      if (deco.shadow > 0) {
-        tc.save(); tc.shadowColor = '#000000aa'; tc.shadowBlur = deco.shadow * S; tc.shadowOffsetY = 4 * S;
-        outline(); tc.fillStyle = '#000000'; tc.fill(); tc.restore();
-      }
-      tc.save(); outline(); tc.clip();
-      const tiltX = prop(clip, 'tiltX', lt), tiltY = prop(clip, 'tiltY', lt);
-      if (Math.abs(tiltX) > 0.05 || Math.abs(tiltY) > 0.05) {
-        drawTilted(tc, frame.image, cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)), -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb), tiltX, tiltY);
-      } else if (frame.region) {
-        // janela da mídia já recortada e escalada pelo decodificador; o recorte do clipe vem do outline acima
-        const rg = frame.region, iw = frame.image.width, ih = frame.image.height;
-        const kx = S * sc * bw * rg.w / iw, ky = S * sc * bh * rg.h / ih;
-        if (Math.abs(st.rotation) < 0.01 && Math.abs(kx - 1) < 0.002 && Math.abs(ky - 1) < 0.002) {
-          // 1:1 com a tela: cópia sem reamostrar; parada, cai no pixel inteiro (desloca < 0,5 px, fica nítida)
-          let X = ox + S * cx + S * sc * (rg.x - 0.5) * bw, Y = oy + S * cy + S * sc * (rg.y - 0.5) * bh;
-          if (frame.snap) { X = Math.round(X); Y = Math.round(Y); }
-          tc.setTransform(1, 0, 0, 1, 0, 0);
-          tc.imageSmoothingQuality = 'low';
-          tc.drawImage(frame.image, X, Y);
-        } else tc.drawImage(frame.image, 0, 0, iw, ih, (rg.x - 0.5) * bw, (rg.y - 0.5) * bh, rg.w * bw, rg.h * bh);
-      } else tc.drawImage(
-        frame.image,
-        cl * fw, ct * fh, Math.max(1, fw * (1 - cl - cr)), Math.max(1, fh * (1 - ct - cb)),
-        -bw / 2 + cl * bw, -bh / 2 + ct * bh, bw * (1 - cl - cr), bh * (1 - ct - cb)
-      );
-      tc.restore();
-      if (deco.borderWidth > 0) { outline(); tc.strokeStyle = deco.borderColor || "#ffffff"; tc.lineWidth = deco.borderWidth / sc; tc.stroke(); }
+      paintMedia(tc);
     }
     tc.filter = 'none';
     tc.restore();
 
     if (iso) {
-      if (faces) {
-        const th = (st.rotation * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
-        const toScreen = (x, y) => ({ x: ox + S * (cx + sc * (x * cs - y * sn)), y: oy + S * (cy + sc * (x * sn + y * cs)) });
-        applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
-      }
+      const th = (st.rotation * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
+      const toScreen = (x, y) => ({ x: ox + S * (cx + sc * (x * cs - y * sn)), y: oy + S * (cy + sc * (x * sn + y * cs)) });
+      if (faces) applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
       if (hasColorGrade) {
         applyColorPass(tc, clip, effectiveColor, env, vp);
       }
@@ -1907,6 +2234,58 @@
         tc.fillStyle = g;
         tc.fillRect(-bw / 2, -bh / 2, bw, bh);
         tc.restore();
+      }
+      if (om) {
+        const oCanvas = env.scratch ? env.scratch('objMatte') : env.createCanvas(env.width, env.height);
+        const oc = oCanvas.getContext('2d');
+        oc.setTransform(1, 0, 0, 1, 0, 0);
+        oc.filter = 'none';
+        oc.globalAlpha = 1;
+        oc.globalCompositeOperation = 'source-over';
+        oc.clearRect(0, 0, env.width, env.height);
+        if (omFrame) {
+          oc.save();
+          const soft = Math.max(0, num(om.mask.feather)) * S * sc;
+          oc.filter = soft > 0.2 ? `blur(${soft.toFixed(2)}px)` : 'none';
+          setLayerTransform(oc);
+          oc.imageSmoothingEnabled = true;
+          oc.imageSmoothingQuality = env.smoothing || 'high';
+          oc.drawImage(omFrame.image, -bw / 2, -bh / 2, bw, bh);
+          oc.restore();
+          oc.filter = 'none';
+        }
+        const mode = om.mask.mode;
+        tc.save();
+        tc.setTransform(1, 0, 0, 1, 0, 0);
+        tc.globalCompositeOperation = mode === 'isolate' || mode === 'object' ? 'destination-in' : 'destination-out';
+        tc.drawImage(oCanvas, 0, 0);
+        tc.restore();
+        if (mode === 'object' || mode === 'background') {
+          // efeitos e cor só de um lado: por baixo vai o clipe sem tratamento, por cima a parte tratada
+          const bCanvas = env.scratch ? env.scratch('objBase') : env.createCanvas(env.width, env.height);
+          const bc = bCanvas.getContext('2d');
+          bc.setTransform(1, 0, 0, 1, 0, 0);
+          bc.filter = 'none';
+          bc.globalAlpha = 1;
+          bc.globalCompositeOperation = 'source-over';
+          bc.clearRect(0, 0, env.width, env.height);
+          bc.save();
+          clipWipe(bc);
+          setLayerTransform(bc);
+          paintMedia(bc);
+          bc.restore();
+          if (faces) applyFaceBlur(bc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
+          bc.setTransform(1, 0, 0, 1, 0, 0);
+          bc.globalAlpha = 1;
+          bc.globalCompositeOperation = 'source-over';
+          bc.drawImage(isoCanvas, 0, 0);
+          tc.save();
+          tc.setTransform(1, 0, 0, 1, 0, 0);
+          tc.globalCompositeOperation = 'source-over';
+          tc.clearRect(0, 0, env.width, env.height);
+          tc.drawImage(bCanvas, 0, 0);
+          tc.restore();
+        }
       }
       if (mask) {
         const mCanvas = env.scratch ? env.scratch('mask') : env.createCanvas(env.width, env.height);
@@ -2017,6 +2396,21 @@
   }
 
   /**
+   * EQ de timbre do clipe (clip.audio.match, feito por audio-match.js): sinos estáticos depois do tratamento de voz.
+   * Mesmos estágios no preview (WebAudio) e na exportação (FFmpeg equalizer).
+   */
+  function matchChain(m) {
+    if (!m || typeof m !== 'object' || !Array.isArray(m.bands)) return [];
+    const out = [];
+    for (const b of m.bands.slice(0, 16)) {
+      const freq = Math.round(clamp(+b?.freq || 0, 40, 16000)), gainDb = Math.round(clamp(+b?.gainDb || 0, -12, 12) * 10) / 10;
+      const q = Math.round(clamp(Number.isFinite(+b?.q) ? +b.q : 1.5, 0.4, 4) * 100) / 100;
+      if (Math.abs(gainDb) >= 0.1) out.push({ type: 'peaking', freq, q, gainDb });
+    }
+    return out;
+  }
+
+  /**
    * Especificação canônica de ducking (broadband | dynamic-eq | hybrid), compartilhada entre
    * a exportação (frame-exporter.js) e o preview em tempo real (player.js / audio-chain.js).
    */
@@ -2075,10 +2469,10 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
+    VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, transitionOverlay, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATIONS, LOOP_ANIMATIONS, LOOP_ANIMATION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
-    voiceChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, compoundTimeline, allClips
+    voiceChain, matchChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
   };
 });

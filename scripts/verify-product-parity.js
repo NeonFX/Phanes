@@ -4,7 +4,7 @@
 /**
  * Suíte de aceitação de produto: três classes de material, MESMO mecanismo de edição.
  *
- *   node scripts/verify-product-parity.js [--cases presenter,demo,narrated] [--out .qa/product-parity/acceptance] [--port 4231]
+ *   node scripts/verify-product-parity.js [--cases presenter,demo,narrated] [--out .qa/product-parity/acceptance] [--port 4231] [--min-ssim 0.85]
  *
  * Para cada pasta em .qa/product-parity/inputs/<caso> o script age como um cliente MCP externo (SDK oficial,
  * stdio) e aplica UMA política genérica — não há código condicionado a nome de arquivo, tema ou roteiro:
@@ -36,6 +36,8 @@ const OUT = path.resolve(arg('out', path.join(ROOT, '.qa/product-parity/acceptan
 const INPUTS = path.resolve(arg('inputs', path.join(ROOT, '.qa/product-parity/inputs')));
 const CASES = String(arg('cases', 'presenter,demo,narrated')).split(',').filter(Boolean);
 const PORT = Number(arg('port', 4231));
+const MIN_SSIM = arg('min-ssim', null) === null ? null : Number(arg('min-ssim'));
+if (MIN_SSIM !== null && !(MIN_SSIM > 0 && MIN_SSIM <= 1)) throw new Error('--min-ssim precisa estar entre 0 (exclusivo) e 1');
 const STORAGE = path.join(OUT, 'workspace');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -139,47 +141,46 @@ function startServer() {
 
 async function previewFrames(browser, pid, times, dir) {
   const page = await browser.newPage();
-  await page.setViewport({ width: 1600, height: 900 });
-  await page.goto(`http://127.0.0.1:${PORT}/editor/#/project/${pid}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(async () => { try { const s = await import('/editor/js/store.js'); return Boolean(s.state.timeline?.clips?.length); } catch { return false; } }, { timeout: 60000, polling: 500 });
-  // qualidade máxima do preview para comparar com a exportação
-  await page.evaluate(() => { localStorage.setItem('cs.editor.quality', 'high'); });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(async () => { try { const s = await import('/editor/js/store.js'); return Boolean(s.state.timeline?.clips?.length); } catch { return false; } }, { timeout: 60000, polling: 500 });
-  const files = [];
-  for (const t of times) {
-    const data = await page.evaluate(async t => {
-      const s = await import('/editor/js/store.js');
-      s.setPlayhead(t);
-      // espera os elementos de mídia buscarem o quadro e o compositor redesenhar
-      const until = performance.now() + 20000;
-      let last = '';
-      const cv = document.querySelector('.stage .frame canvas');
-      await new Promise(r => setTimeout(r, 600));
-      const player = await import('/editor/js/player.js');
-      while (performance.now() < until) {
-        // os elementos de mídia do player ficam fora do DOM: pergunta ao próprio player se há quadro pendente
-        const sig = cv.toDataURL('image/jpeg', 0.5).length;
-        if (!player.mediaPending() && String(sig) === last) break;
-        last = String(sig);
-        await new Promise(r => setTimeout(r, 400));
-      }
-      s.setPlayhead(t); // força um redesenho final no mesmo instante
-      await new Promise(r => setTimeout(r, 300));
-      return cv.toDataURL('image/png');
-    }, t);
-    const file = path.join(dir, `preview-${t.toFixed(2)}.png`);
-    fs.writeFileSync(file, Buffer.from(data.split(',')[1], 'base64'));
-    files.push(file);
+  try {
+    await page.setViewport({ width: 1600, height: 900 });
+    await page.evaluateOnNewDocument(() => localStorage.setItem('cs.editor.quality', 'high'));
+    await page.goto(`http://127.0.0.1:${PORT}/editor/#/project/${pid}`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(async () => {
+      const { state } = await import('/editor/js/store.js');
+      return Boolean(state.timeline?.clips?.length && document.querySelector('.stage .frame canvas'));
+    }, { timeout: 60000, polling: 500 });
+    const files = [];
+    for (const t of times) {
+      await page.evaluate(async t => {
+        const { setPlayhead } = await import('/editor/js/store.js');
+        setPlayhead(t);
+      }, t);
+      // O pool pode ter vídeos antigos, ou nenhum vídeo pronto ainda. A imagem no instante pedido é a referência.
+      await page.waitForFunction(async () => !(await import('/editor/js/player.js')).picturePending(), { timeout: 20000, polling: 80 });
+      const data = await page.evaluate(async () => {
+        const cv = document.querySelector('.stage .frame canvas');
+        (await import('/editor/js/player.js')).requestRender();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return cv.toDataURL('image/png');
+      });
+      const file = path.join(dir, `preview-${t.toFixed(2)}.png`);
+      fs.writeFileSync(file, Buffer.from(data.split(',')[1], 'base64'));
+      files.push(file);
+    }
+    return files;
+  } finally {
+    await page.close();
   }
-  await page.close();
-  return files;
 }
 
 function ssim(a, b) {
   const r = ff(['-hide_banner', '-i', a, '-i', b, '-lavfi', '[0:v]scale=640:360:flags=area,format=gray[x];[1:v]scale=640:360:flags=area,format=gray[y];[x][y]ssim', '-f', 'null', '-']);
   const m = /All:([\d.]+)/.exec(r.stderr);
   return m ? +m[1] : null;
+}
+
+function fidelityPassed(samples) {
+  return MIN_SSIM === null || (samples?.length === 3 && samples.every(s => Number.isFinite(s.ssim) && s.ssim >= MIN_SSIM));
 }
 
 async function measureFidelity(browser, pid, D, outFile, dir) {
@@ -260,20 +261,6 @@ async function runCase(caseName, browser) {
   // fidelidade: canvas do editor (preview real) × quadro do MP4 exportado, nos mesmos instantes
   if (browser && outFile && fs.existsSync(outFile)) m.fidelity = await measureFidelity(browser, pid, timeline.duration, outFile, dir);
   m.projectId = pid;
-  if (false) {
-    const D = timeline.duration;
-    const times = [0.22, 0.5, 0.81].map(x => r3(Math.floor(D * x * 30) / 30 + 1 / 60));
-    const prev = await previewFrames(browser, pid, times, dir);
-    m.fidelity = [];
-    for (let i = 0; i < times.length; i++) {
-      const ef = path.join(dir, `export-${times[i].toFixed(2)}.png`);
-      // quadro EXIBIDO em t: o -ss preciso devolve o primeiro quadro com pts ≥ t (o seguinte); mira o início do quadro
-      ff(['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(Math.max(0, Math.floor(times[i] * 30) / 30 - 0.001)), '-i', outFile, '-frames:v', '1', ef]);
-      m.fidelity.push({ t: times[i], ssim: ssim(prev[i], ef) });
-    }
-    ff(['-hide_banner', '-loglevel', 'error', '-y', '-i', prev[1], '-i', path.join(dir, `export-${times[1].toFixed(2)}.png`), '-filter_complex', '[0:v]scale=640:360[a];[1:v]scale=640:360[b];[a][b]hstack', path.join(dir, 'preview-vs-export.jpg')]);
-  }
-
   // editabilidade: um ajuste manual típico, desfazer e releitura
   const before = (await call('timeline_get', { projectId: pid })).data;
   const btl = before;
@@ -319,6 +306,7 @@ async function main() {
         r.fidelity = await measureFidelity(browser, pid, r.timeline.duration, r.export.file, path.join(OUT, c));
         fs.writeFileSync(file, JSON.stringify(r, null, 2));
         console.log(c, JSON.stringify(r.fidelity));
+        if (!fidelityPassed(r.fidelity)) process.exitCode = 1;
       }
     } finally { try { await browser?.close(); } catch {} try { server?.kill(); } catch {} await client.close(); }
     return;
@@ -326,8 +314,11 @@ async function main() {
   try {
     for (const c of CASES) {
       console.log(`\n=== ${c}`);
-      try { results[c] = await runCase(c, browser); console.log(JSON.stringify(results[c], null, 2)); }
-      catch (err) { results[c] = { error: err.message }; console.error(c, err); }
+      try {
+        results[c] = await runCase(c, browser);
+        console.log(JSON.stringify(results[c], null, 2));
+        if (!results[c].exportQa?.passed || !fidelityPassed(results[c].fidelity)) process.exitCode = 1;
+      } catch (err) { results[c] = { error: err.message }; console.error(c, err); process.exitCode = 1; }
     }
   } finally {
     try { await browser?.close(); } catch {}

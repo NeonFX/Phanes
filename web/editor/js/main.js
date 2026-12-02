@@ -2,6 +2,7 @@
 import { state, on, emit, h, toast, api, select, openProject, loadProject, reloadTimeline, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon } from './store.js';
 import { icon } from './icons.js';
 import { mountPlayer, pause } from './player.js';
+import { mountMulticam } from './multicam.js';
 import { mountTimeline } from './timeline.js';
 import { mountLibrary } from './library.js';
 import { mountInspector } from './inspector.js';
@@ -225,6 +226,7 @@ function buildEditor() {
 
   mountLibrary(library);
   mountPlayer(center);
+  mountMulticam(center);
   ensureFonts(); // fontes do pacote (Inter, EB Garamond, JetBrains Mono) usadas por legendas e componentes
   loadBrandFonts().then(fonts => { if (fonts.length) requestRender(); }); // fontes enviadas no kit de marca
   // Inspetor: ilha React quando disponível (dona exclusiva do hospedeiro); senão o inspetor legado.
@@ -278,6 +280,15 @@ function openAtFromHub(projectId, seq) {
   }, 0);
 }
 
+/** Vídeo sem mídia e sem clipes, com roteiro ligado: o painel abre no Roteiro (ler, teleprompter, gravar). */
+async function openScriptIfFresh(projectId, seq) {
+  if ((state.timeline?.clips || []).length || (state.medias || []).length) return;
+  try {
+    const r = await api('/organizer', { json: { tool: 'script_documents', action: 'list', projectId } });
+    if (seq === routeSeq && state.projectId === projectId && (r.scripts || []).some(s => s.kind !== 'note')) emit('open-tab', 'script');
+  } catch { /* sem a área de textos: fica na mídia */ }
+}
+
 let routeSeq = 0;
 async function route() {
   const seq = ++routeSeq;
@@ -309,6 +320,7 @@ async function route() {
     await placeDropped(id, seq);
     notifyView();
     openAtFromHub(id, seq);
+    openScriptIfFresh(id, seq);
   } catch (err) {
     if (seq !== routeSeq) return;
     toast(`Não foi possível abrir o projeto: ${err.message}`, true);

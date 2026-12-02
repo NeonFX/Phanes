@@ -244,6 +244,10 @@ function addCard(input = {}, by) {
     const now = iso();
     const card = { id: uid('card'), columnId: column.id, position: 0, title: '', notes: '', labels: [], due: null, checklist: [], projectId: null, scriptId: null, createdAt: now, updatedAt: now, archivedAt: null,
       ...cardFields({ ...input, title: input.title ?? null }) };
+    // vídeo que nasceu de um roteiro: o cartão já vem com o texto ligado
+    if (card.projectId && !card.scriptId && input.scriptId === undefined) {
+      try { card.scriptId = allScripts().find(s => s.projectId === card.projectId)?.id || null; } catch {}
+    }
     board.cards.push(card);
     placeCard(board, card, column, input.position);
     return { summary: `Cartão “${card.title}” criado em ${column.name}`, card: cardView(card, makeLookup()) };

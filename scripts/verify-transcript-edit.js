@@ -187,6 +187,25 @@ const WORDS = [['Olá', 0.5, 0.8], ['ahn', 1.1, 1.4], ['pessoal', 1.7, 2.2], ['h
       te.undo(pid, { client: 'qa' });
     });
 
+    await check('retomada curta atravessa grupos de respiração, mas pede revisão explícita', async () => {
+      const { SpeechEditingService, token } = require(path.join(ROOT, 'src/core/speech-editing'));
+      const speech = new SpeechEditingService();
+      const words = [
+        ['palavra.', 16, 16.41], ['Depois,', 16.87, 17.33], ['usa', 17.73, 17.91], ['essa.', 17.91, 18.31],
+        ['Depois,', 18.93, 19.31], ['usa', 19.77, 19.99], ['essa', 19.99, 20.29],
+        ['transcrição', 20.29, 20.97], ['para', 20.97, 21.21], ['cortar.', 21.21, 21.59]
+      ].map(([text, start, end], index) => ({ text, start, end, index, token: token(text) }));
+      speech.words = () => words;
+      const candidate = speech.candidates(pid, 'voz.wav').candidates.find(c => c.type === 'false_start');
+      assert.equal(candidate?.removes, 'Depois, usa essa.');
+      assert.match(candidate.keeps, /Depois, usa essa transcrição/);
+      assert.equal(candidate.requiresExplicitDecision, true);
+      assert.ok(candidate.cut.start > words[0].end && candidate.cut.end < words[4].start);
+      assert.ok(!speech.rangesToRemove(pid, 'voz.wav', 0, 22, 'recommended').some(c => c.candidateId === candidate.id));
+      words[6].text = 'essa.';
+      assert.ok(!speech.candidates(pid, 'voz.wav').candidates.some(c => c.type === 'false_start'), 'repetição de frases completas não é falso início');
+    });
+
     console.log(`[verify-transcript-edit] ${passed} verificações passaram.`);
   } catch (err) {
     console.error('[verify-transcript-edit] FALHOU:', err.stack || err.message);

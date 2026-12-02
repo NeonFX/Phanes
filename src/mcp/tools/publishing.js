@@ -44,7 +44,10 @@ async function executePublishingTool(name, args = {}, ctx = {}) {
   if (edit) require('../security').authorizeToolCall('timeline_apply_operations', ctx.scopes);
   const publishing = require('../../core/publishing');
   const actor = { kind: 'agent', name: ctx.clientName || 'mcp-client' };
-  const hint = publication => ({ publication, ...(NEXT[publication.state] ? { next: NEXT[publication.state] } : {}) });
+  const hint = publication => {
+    const next = publication.unconfirmed ? 'O horário agendado passou. Consulte status com refresh=true antes de confirmar que o vídeo foi publicado.' : NEXT[publication.state];
+    return { publication, ...(next ? { next } : {}) };
+  };
 
   if (a === 'accounts') return { ...publishing.listAccounts(), approval: 'Conectar conta, aprovar e enviar são do usuário, na página Publicação. Esta ferramenta não devolve credenciais.' };
   if (a === 'sources') return publishing.listSources({ projectId: args.projectId, limit: args.limit });

@@ -6,6 +6,7 @@ import { Actions, AnimRow, NumRow, Row, Seg, SelectRow, ToggleRow } from './cont
 import { liveRender, send } from './edit';
 import { ScopesWidget } from './ScopesWidget';
 import { ColorMatchRow } from './ColorMatch';
+import { ColorCurves } from './ColorCurves';
 
 interface LutMeta {
   id: string;
@@ -258,6 +259,8 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
           </div>
         )}
       </div>
+
+      <ColorCurves clip={clip} locked={locked} enabled={enabled} />
 
       <ScopesWidget />
     </Section>

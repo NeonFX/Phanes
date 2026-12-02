@@ -21,6 +21,17 @@ function scheduleAutoVersion(projectId) {
   autoVersionTimers.set(projectId, timer);
 }
 
+/**
+ * Nome da edição que produziu o conteúdo de um estado da timeline. Estados criados por desfazer/refazer
+ * levam "Desfazer: …" em lastSummary; o nome da edição original fica em originSummary.
+ */
+const HISTORY_STEP_RE = /^((Desfazer|Refazer): )+/;
+function editLabel(timeline, fallback = '') {
+  const last = String(timeline?.lastSummary || fallback || '');
+  if (!HISTORY_STEP_RE.test(last)) return last;
+  return String(timeline?.originSummary || last.replace(HISTORY_STEP_RE, ''));
+}
+
 const ASPECT_DIMENSIONS = {
   '16:9': { '1080p': [1920, 1080], '720p': [1280, 720], '4k': [3840, 2160] },
   '9:16': { '1080p': [1080, 1920], '720p': [720, 1280], '4k': [2160, 3840] },
@@ -78,7 +89,8 @@ function defaultAudioProps(overrides = {}) {
     preservePitch: overrides.preservePitch !== false, loop: Boolean(overrides.loop), fitToVideo: Boolean(overrides.fitToVideo),
     ...(overrides.voice ? { voice: require('./voice-processing').normalize(overrides.voice) } : {}),
     ...(overrides.cleanup ? { cleanup: require('./audio-cleanup').normalize(overrides.cleanup) } : {}),
-    ...(require('./audio-cleanup').VOICE_FX[overrides.fx] ? { fx: overrides.fx } : {})
+    ...(require('./audio-cleanup').VOICE_FX[overrides.fx] ? { fx: overrides.fx } : {}),
+    ...(overrides.match && require('./audio-match').normalize(overrides.match) ? { match: require('./audio-match').normalize(overrides.match) } : {})
   };
 }
 
@@ -96,7 +108,76 @@ class RevisionConflictError extends Error {
   }
 }
 
+/**
+ * Texto de timeline.json com um clipe por linha, e o texto de cada clipe por id. O mesmo texto serve ao arquivo,
+ * ao instantâneo da revisão e à comparação "o que mudou nesta edição" (um stringify por clipe, uma vez só).
+ */
+function serializeTimeline(timeline) {
+  const clipText = new Map();
+  const lines = [];
+  for (const c of timeline.clips || []) { const s = JSON.stringify(c); clipText.set(c.id, s); lines.push(s); }
+  const rest = { ...timeline };
+  delete rest.clips;
+  const head = JSON.stringify(rest);
+  const text = `${head.length > 2 ? `${head.slice(0, -1)},` : '{'}\n"clips":[\n${lines.join(',\n')}\n]}\n`;
+  return { text, clipText, unique: clipText.size === lines.length };
+}
+
 class TimelineEngine {
+  /** Último texto lido/gravado por projeto (conferido por mtime+tamanho): poupa reler o arquivo a cada edição. */
+  _remember(id, entry) {
+    if (!this._cache) this._cache = new Map();
+    this._cache.delete(id);
+    this._cache.set(id, entry);
+    while (this._cache.size > 3) this._cache.delete(this._cache.keys().next().value);
+  }
+
+  /** Texto de cada clipe na revisão de `timeline` (do cache da última gravação, ou calculado agora). */
+  _clipTextOf(id, timeline) {
+    const hit = this._cache?.get(id);
+    if (hit?.clipText && hit.revision === timeline.revision) return hit.clipText;
+    return new Map((timeline.clips || []).map(c => [c.id, JSON.stringify(c)]));
+  }
+
+  /** Ids dos clipes que mudaram/saíram entre o estado anterior e o que acabou de ser gravado. */
+  _deltaSince(id, base, before) {
+    const hit = this._cache?.get(id);
+    if (!before || !hit?.clipText || !hit.unique) return null;
+    const changed = [], removed = [];
+    for (const [cid, s] of hit.clipText) if (before.get(cid) !== s) changed.push(cid);
+    for (const cid of before.keys()) if (!hit.clipText.has(cid)) removed.push(cid);
+    return { base, changed, removed };
+  }
+
+  /**
+   * Resposta enxuta para o editor: a timeline sem a lista de clipes e só os clipes que mudaram. Devolve o
+   * resultado inteiro quando a diferença não está disponível ou a edição mexeu em boa parte do projeto.
+   */
+  deltaResponse(result) {
+    const d = result?.delta, tl = result?.timeline;
+    if (!d || !tl || d.changed.length > Math.max(60, tl.clips.length * 0.4)) return result;
+    const ids = new Set(d.changed);
+    const { clips, ...rest } = tl;
+    return { ...result, timeline: rest, delta: { base: d.base, removed: d.removed, clips: clips.filter(c => ids.has(c.id)), count: clips.length } };
+  }
+
+  /**
+   * Quem edita pode dizer em qual sequência estava olhando (`options.sequence`). Se a ativa mudou nesse meio
+   * tempo (outra janela, um agente), a edição é recusada em vez de cair na timeline errada: os números de
+   * revisão são por sequência e podem coincidir.
+   */
+  assertSequence(projectId, sequence) {
+    if (sequence === undefined || sequence === null || sequence === '') return;
+    const active = storage.projectPaths(projectId).sequence;
+    if (String(sequence) !== active) {
+      const err = new Error('A sequência aberta mudou. Recarregue a timeline antes de editar.');
+      err.code = 'SEQUENCE_CHANGED';
+      err.status = 409;
+      err.activeSequence = active;
+      throw err;
+    }
+  }
+
   getTimelineFilePath(projectId) {
     const paths = storage.projectPaths(projectId);
     return path.join(paths.timeline, 'timeline.json');
@@ -329,10 +410,14 @@ class TimelineEngine {
       return this.createInitialTimeline(id);
     }
     try {
-      const rawText = fs.readFileSync(file, 'utf8');
+      const st = fs.statSync(file);
+      const hit = this._cache?.get(id);
+      const fresh = hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size;
+      const rawText = fresh ? hit.text : fs.readFileSync(file, 'utf8');
       if (!rawText || !rawText.trim()) {
         throw new Error('timeline.json está vazio');
       }
+      if (!fresh) this._remember(id, { mtimeMs: st.mtimeMs, size: st.size, text: rawText });
       const timeline = JSON.parse(rawText);
       if (!this._validateTimelineShape(timeline)) {
         throw new Error('Estrutura de timeline inválida');
@@ -394,11 +479,17 @@ class TimelineEngine {
     const actor = require('./agent-context').current();
     timeline.lastActor = actor?.agent ? { agent: true, client: actor.clientName, ...(actor.clientApp ? { app: actor.clientApp } : {}), ...(actor.sessionId ? { session: actor.sessionId } : {}) } : { agent: false };
 
-    atomicWriteJsonSync(file, timeline, { backup: true });
+    // um clipe por linha: metade do tamanho do JSON indentado, e o texto de cada clipe é reaproveitado
+    const { text, clipText, unique } = serializeTimeline(timeline);
+    atomicWriteFileSync(file, text, { encoding: 'utf8', backup: true });
+    try {
+      const st = fs.statSync(file);
+      this._remember(id, { mtimeMs: st.mtimeMs, size: st.size, text, revision: timeline.revision, clipText, unique });
+    } catch { this._cache?.delete(id); }
 
     if (opts.saveRevisionSnapshot) {
       const revFile = this.getRevisionFilePath(id, timeline.revision);
-      const snapshot = {
+      const meta = JSON.stringify({
         revision: timeline.revision,
         revisionNumber: timeline.revisionNumber,
         projectId: id,
@@ -407,11 +498,10 @@ class TimelineEngine {
         summary: timeline.lastSummary || '',
         by: timeline.lastActor,
         duration: timeline.duration,
-        clipCount: timeline.clips.length,
-        timeline
-      };
-      // instantâneo interno de revisão: JSON compacto (metade do tamanho e do tempo num projeto longo)
-      atomicWriteFileSync(revFile, JSON.stringify(snapshot), { encoding: 'utf8', backup: false });
+        clipCount: timeline.clips.length
+      });
+      // instantâneo interno de revisão: os metadados e o mesmo texto da timeline, sem serializar de novo
+      atomicWriteFileSync(revFile, `${meta.slice(0, -1)},"timeline":${text.trimEnd()}}`, { encoding: 'utf8', backup: false });
     }
 
     // canal de eventos do editor (SSE): só revisão/autor/resumo, nunca o conteúdo nem o playhead
@@ -486,10 +576,11 @@ class TimelineEngine {
       add_text: 'addText', set_clip: 'setClip', set_volume: 'setVolume', set_speed: 'setSpeed', set_speed_ramp: 'setSpeedRamp',
       set_mask: 'setMask', set_chroma_key: 'setChromaKey', set_blend: 'setBlend', set_effects: 'setEffects', set_color: 'setColor',
       duplicate_clip: 'duplicateClip', delete_clips: 'deleteClips', trim_edge: 'trimEdge', freeze_frame: 'freezeFrame',
+      roll_edit: 'rollEdit', slip_clip: 'slipClip', slide_clip: 'slideClip',
       detach_audio: 'detachAudio', add_transition: 'addTransition', remove_transition: 'removeTransition',
       set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
-      remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips',
+      remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', replace_text: 'replaceText', apply_preset: 'applyPreset', shift_clips: 'shiftClips',
       add_adjustment_layer: 'addAdjustmentLayer', set_adjustment: 'setAdjustment', set_camera: 'setCamera', remove_time_ranges: 'removeTimeRanges', set_brand: 'setBrand', fill_template_slot: 'fillTemplateSlot'
     };
     for (const key of ['startFrame','durationFrames','atFrame','inPointFrame']) if (rawOp[key] !== undefined && (!Number.isSafeInteger(rawOp[key]) || rawOp[key] < (key === 'durationFrames' ? 1 : 0))) throw new Error(`${key} deve ser um índice inteiro não negativo (duração ≥ 1).`);
@@ -973,14 +1064,19 @@ class TimelineEngine {
       throw new Error('A lista "operations" deve conter pelo menos uma operação');
     }
 
+    this.assertSequence(projectId, options.sequence);
     const current = this.getTimeline(projectId);
     const expectedNorm = this.normalizeRevisionId(options.expectedRevision);
     if (expectedNorm && expectedNorm !== current.revision) {
       throw new RevisionConflictError(options.expectedRevision, current.revision);
     }
 
-    // Work on an isolated deep clone for full transactional atomicity
-    const working = JSON.parse(JSON.stringify(current));
+    // getTimeline devolve uma cópia nova a cada leitura: ela é a área de trabalho da transação (nada é
+    // gravado se uma operação falhar). Só o que a gravação precisa do estado anterior fica guardado antes.
+    const id = safeId(projectId);
+    const prev = { revision: current.revision, revisionNumber: current.revisionNumber, history: current.history };
+    const clipTextBefore = options.previewOnly === true ? null : this._clipTextOf(id, current);
+    const working = current;
     const appliedSummaries = [];
     bindCaptions(working);
     // Base para a verificação de trechos protegidos (depois do vínculo de legendas, para comparar igual com igual)
@@ -1010,42 +1106,47 @@ class TimelineEngine {
     if (working.brand?.logo || working.clips.some(c => c.brandLogo)) require('./brand-kits').brandKits.followLogo(this, working);
     if (options.previewOnly === true) {
       this.recomputeDuration(working);
-      return { ok: true, projectId, previousRevision: current.revision, summaries: appliedSummaries, timeline: working };
+      return { ok: true, projectId, previousRevision: prev.revision, summaries: appliedSummaries, timeline: working };
     }
 
-    working.revisionNumber = (Number(current.revisionNumber) || 1) + 1;
+    working.revisionNumber = (Number(prev.revisionNumber) || 1) + 1;
     working.revision = `revision-${working.revisionNumber}`;
     working.updatedAt = new Date().toISOString();
     working.updatedBy = options.client || 'mcp-client';
     working.lastSummary = options.summary || appliedSummaries.slice(0, 3).join(' · ');
-    const hist = current.history || { undo: [], redo: [] };
-    working.history = { undo: [...(hist.undo || []), Number(current.revisionNumber) || 1].slice(-150), redo: [] };
+    delete working.originSummary;
+    const hist = prev.history || { undo: [], redo: [] };
+    working.history = { undo: [...(hist.undo || []), Number(prev.revisionNumber) || 1].slice(-150), redo: [] };
 
     this.saveTimelineToDisk(projectId, working, { saveRevisionSnapshot: true });
+    const delta = this._deltaSince(id, prev.revision, clipTextBefore);
     this.pruneRevisions(projectId, working);
     scheduleAutoVersion(projectId);
 
-    storage.recordAudit({
+    storage.recordAuditSoon({
       client: options.client || 'mcp-client',
       transport: options.transport || 'core',
       tool: options.tool || 'timeline_apply_operations',
       projectId,
       status: 'ok',
       summary: working.lastSummary,
-      revisionBefore: current.revision,
+      revisionBefore: prev.revision,
       revisionAfter: working.revision
     });
 
-    return {
+    const result = {
       ok: true,
       projectId,
-      previousRevision: current.revision,
+      previousRevision: prev.revision,
       revision: working.revision,
       operationsApplied: appliedSummaries.length,
       summaries: appliedSummaries,
       duration: working.duration,
       timeline: working
     };
+    // o que mudou (ids), para o editor não receber a timeline inteira a cada edição; fora do JSON das ferramentas
+    Object.defineProperty(result, 'delta', { value: delta, enumerable: false });
+    return result;
   }
 
   lookupMedia(projectId, mediaName) {
@@ -1059,6 +1160,7 @@ class TimelineEngine {
 
   /** Desfaz (direction=-1) ou refaz (direction=+1) a última alteração usando os snapshots de revisão. */
   stepHistory(projectId, direction, options = {}) {
+    this.assertSequence(projectId, options.sequence);
     const current = this.getTimeline(projectId);
     const hist = current.history || { undo: [], redo: [] };
     const from = direction < 0 ? [...(hist.undo || [])] : [...(hist.redo || [])];
@@ -1070,7 +1172,8 @@ class TimelineEngine {
     } catch {
       throw new Error('O histórico desta alteração não está mais disponível');
     }
-    const restored = JSON.parse(JSON.stringify(snapshot.timeline));
+    const restored = snapshot.timeline; // lido do disco agora: já é uma cópia só nossa
+    const clipTextBefore = this._clipTextOf(safeId(projectId), current);
     this._guardRestore(current, restored);
     const other = direction < 0 ? [...(hist.redo || [])] : [...(hist.undo || [])];
     other.push(Number(current.revisionNumber) || 1);
@@ -1079,16 +1182,23 @@ class TimelineEngine {
     restored.revision = `revision-${restored.revisionNumber}`;
     restored.updatedAt = new Date().toISOString();
     restored.updatedBy = options.client || 'local';
-    restored.lastSummary = `${direction < 0 ? 'Desfazer' : 'Refazer'}: ${direction < 0 ? (current.lastSummary || '') : (snapshot.summary || '')}`.slice(0, 200);
+    // O rótulo nomeia a edição desfeita/refeita, não o último passo de histórico ("Desfazer: Desfazer: X").
+    // originSummary guarda o nome da edição que produziu o conteúdo de um estado restaurado.
+    const label = direction < 0 ? editLabel(current) : editLabel(snapshot.timeline, snapshot.summary);
+    restored.originSummary = editLabel(snapshot.timeline, snapshot.summary);
+    restored.lastSummary = `${direction < 0 ? 'Desfazer' : 'Refazer'}: ${label}`.slice(0, 200);
     this.saveTimelineToDisk(projectId, restored, { saveRevisionSnapshot: true });
-    storage.recordAudit({
+    const delta = this._deltaSince(safeId(projectId), current.revision, clipTextBefore);
+    storage.recordAuditSoon({
       client: options.client || 'local', transport: options.transport || 'core', tool: direction < 0 ? 'timeline_undo' : 'timeline_redo',
       projectId, status: 'ok', summary: restored.lastSummary, revisionBefore: current.revision, revisionAfter: restored.revision
     });
-    return {
+    const result = {
       ok: true, projectId, previousRevision: current.revision, revision: restored.revision, summary: restored.lastSummary,
       canUndo: restored.history.undo.length > 0, canRedo: restored.history.redo.length > 0, timeline: restored
     };
+    Object.defineProperty(result, 'delta', { value: delta, enumerable: false });
+    return result;
   }
 
   undo(projectId, options = {}) { return this.stepHistory(projectId, -1, options); }
@@ -1196,6 +1306,7 @@ class TimelineEngine {
   }
 
   restoreRevision(projectId, targetRevision, options = {}) {
+    this.assertSequence(projectId, options.sequence);
     const current = this.getTimeline(projectId);
     const expectedNorm = this.normalizeRevisionId(options.expectedRevision);
     if (expectedNorm && expectedNorm !== current.revision) {

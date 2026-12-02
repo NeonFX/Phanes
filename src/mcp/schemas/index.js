@@ -117,6 +117,22 @@ const TOOL_DEFINITIONS = [
     }
   },
   {
+    name: 'clip_presets',
+    description: 'Presets de clipe do usuário: o visual de um clipe (cor, efeitos, animação, estilo de texto, borda, máscara, chroma, mesclagem, áudio) salvo com nome, para qualquer projeto. list; save grava o visual de um clipe (projectId, clipId, name; sem groups vai tudo menos posição e recorte; mesmo nome substitui); remove apaga (presetId). Para aplicar use timeline_apply_operations com applyPreset {preset: id ou nome, clipIds}.',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'save', 'remove'] },
+        projectId: { type: 'string' },
+        clipId: { type: 'string' },
+        name: { type: 'string' },
+        presetId: { type: 'string' },
+        groups: { type: 'array', items: { type: 'string', enum: ['look', 'effects', 'anim', 'text', 'border', 'mask', 'key', 'blend', 'audio', 'frame', 'crop'] }, description: 'look = cor e LUT, anim = animação, text = estilo do texto, border = borda e cantos, key = chroma key, blend = mesclagem, frame = posição e tamanho, crop = recorte' }
+      }
+    }
+  },
+  {
     name: 'brand_kits',
     description: 'Kits de marca do usuário (logo, cores, fontes, estilo de legenda e de títulos). list; get; save cria ou atualiza (sem id cria; isDefault=true vira o padrão de projetos novos); logo grava o logo a partir de um arquivo local (logoPath); apply aplica um kit ao projeto (kitId vazio tira a marca): reestiliza títulos e legendas, põe o logo no canto e faz textos novos já saírem na marca, numa transação desfazível.',
     inputSchema: {
@@ -138,6 +154,24 @@ const TOOL_DEFINITIONS = [
         restyle: { type: 'boolean', description: 'apply: reestilizar títulos e legendas existentes (padrão true)' },
         logo: { type: 'boolean', description: 'apply: pôr o logo (padrão true)' },
         expectedRevision: { type: 'string' }
+      }
+    }
+  },
+  {
+    name: 'project_sequences',
+    description: 'Sequências do projeto: várias timelines no mesmo projeto (cortes alternativos, versão vertical, teaser), cada uma com clipes, formato e histórico próprios; a mídia é do projeto. Uma está aberta por vez e TODAS as ferramentas de timeline, legenda, cor e exportação agem nela. list mostra todas e qual está aberta; create cria (from: empty | active | <id> para copiar; aspectRatio e resolution opcionais; activate=false não abre); open abre uma (o editor do usuário acompanha); rename; remove (a primeira não sai; a pasta fica recuperável).',
+    inputSchema: {
+      type: 'object',
+      required: ['action', 'projectId'],
+      properties: {
+        action: { type: 'string', enum: ['list', 'create', 'open', 'rename', 'remove'] },
+        projectId: { type: 'string' },
+        sequenceId: { type: 'string', description: 'open, rename, remove: id da sequência (main é a primeira)' },
+        name: { type: 'string' },
+        from: { type: 'string', description: 'create: empty (padrão), active (copia a aberta) ou o id de uma sequência' },
+        aspectRatio: { type: 'string', description: 'create: 16:9, 9:16, 1:1, 4:5… (padrão: o da origem)' },
+        resolution: { type: 'string' },
+        activate: { type: 'boolean', description: 'create: abrir a sequência nova (padrão true)' }
       }
     }
   },
@@ -302,7 +336,7 @@ const TOOL_DEFINITIONS = [
   // 2. Mídia e análise
   {
     name: 'media_import',
-    description: 'Importa um arquivo de vídeo, áudio ou imagem do computador local para a biblioteca do projeto e indexa seus metadados via FFprobe.',
+    description: 'Importa um arquivo de vídeo, áudio ou imagem do computador local para a biblioteca do projeto e indexa seus metadados via FFprobe. Uma animação Lottie (.json ou .lottie, até 60 s) é desenhada e entra como vídeo com transparência (-lottie-<hash>.webm), pronto para sobrepor; para repetir em loop, ligue audio.loop no clipe (timeline properties) e estique a duração.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'filePath'],
@@ -471,12 +505,12 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'studio_addons',
-    description: 'Recursos opcionais locais: stems (separar voz e música, 67 MB), cutout (remover fundo de objetos, 179 MB), faces (achar rostos para desfocar, 0,2 MB). status lista estado, tamanho e origem; install e remove só com confirm=true e com pedido explícito do usuário (download grande); cancel interrompe. Um por vez.',
+    description: 'Recursos opcionais locais: stems (separar voz e música, 67 MB), cutout (remover fundo de objetos, 179 MB), faces (achar rostos para desfocar, 0,2 MB), objects (máscara que segue um objeto, 43 MB). status lista estado, tamanho e origem; install e remove só com confirm=true e com pedido explícito do usuário (download grande); cancel interrompe. Um por vez.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['status', 'install', 'cancel', 'remove'] },
-        addon: { type: 'string', enum: ['stems', 'cutout', 'faces'] },
+        addon: { type: 'string', enum: ['stems', 'cutout', 'faces', 'objects'] },
         confirm: { type: 'boolean', description: 'true só quando o usuário pediu o download ou a remoção.' }
       },
       required: ['action']
@@ -528,7 +562,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'timeline_apply_operations',
-    description: 'Aplica um lote transacional de operações na timeline (addClip {edit?: insert (divide e empurra todas as faixas livres e marcadores)|overwrite (substitui o trecho)}, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, reorderTrack {trackId, direction?: up|down, index?}, addAdjustmentLayer {trackId?, start?, duration?, label?, intensity?, look?, color?, lut?, effects?, blendMode?, mask?, disabled?}, setAdjustment {clipId, intensity?, adjustment?, color?, effects?, mask?, blendMode?, disabled?, label?}, addCaptions, addMarker {time, label, color?, note?, category?: chapter (vira capítulo do YouTube)|editorial}, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, setColor {clipId, look?, color?, lut?, enabled?, reset?}, duplicateClip, deleteClips, trimEdge, freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker {markerId, time?, label?, color?, note?, category?}, styleAllCaptions {preset?: caption|highlight|minimal|cap-karaoke|cap-pop|cap-box|cap-reveal|cap-heat|cap-news|cap-outline (troca o visual inteiro), style?}, shiftClips, removeTimeRanges {ranges:[{start,end}]}, setCamera {clipId,camera}, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke|heat (a palavra entra em activeColor e esfria)}. addText/setClip aceitam backdrop {dim, blur, desaturate (0–1), glow #hex, fadeIn, fadeOut}: escurece e desfoca TUDO o que está abaixo do clipe enquanto ele está na tela (frase-chave com apresentador ao fundo); null remove.',
+    description: 'Aplica um lote transacional de operações na timeline (addClip {edit?: insert (divide e empurra todas as faixas livres e marcadores)|overwrite (substitui o trecho)}, split, trim, move, delete, rippleDelete, setTransform, setTransition, addTrack, reorderTrack {trackId, direction?: up|down, index?}, addAdjustmentLayer {trackId?, start?, duration?, label?, intensity?, look?, color?, lut?, effects?, blendMode?, mask?, disabled?}, setAdjustment {clipId, intensity?, adjustment?, color?, effects?, mask?, blendMode?, disabled?, label?}, addCaptions, addMarker {time, label, color?, note?, category?: chapter (vira capítulo do YouTube)|editorial}, configureDucking, packTrack, clearTrack, setSettings, addText, setClip, setSpeed, setSpeedRamp, setMask, setChromaKey, setBlend, setEffects, setColor {clipId, look?, color?, lut?, enabled?, reset?}, replaceText {find, replace, matchCase?, wholeWord?, scope?: captions|texts|all, clipIds?} (localizar e substituir em legendas e títulos), applyPreset {preset: id ou nome, clipIds} (visual salvo, ver clip_presets), duplicateClip, deleteClips {clipIds, ripple?, sync? (com ripple: as outras faixas desbloqueadas e os marcadores andam junto)}, trimEdge {clipId, edge: left|right, to, ripple? (fecha/abre o espaço na faixa), sync?}, rollEdit {clipId (clipe à esquerda do corte), to (novo instante do corte; o vizinho colado ajusta)}, slipClip {clipId, delta (s da origem) | inPoint} (troca o trecho mostrado sem mover o clipe), slideClip {clipId, delta | start} (move entre os vizinhos colados, que ajustam fim/início), freezeFrame, detachAudio, addTransition, removeTransition, setKeyframe, removeKeyframe, moveKeyframe, applyKeyframes, clearKeyframes, groupClips, ungroupClips, removeTrack, updateMarker {markerId, time?, label?, color?, note?, category?}, styleAllCaptions {preset?: caption|highlight|minimal|cap-karaoke|cap-pop|cap-box|cap-reveal|cap-heat|cap-news|cap-outline (troca o visual inteiro), style?}, shiftClips, removeTimeRanges {ranges:[{start,end}]}, setCamera {clipId,camera}, addGraphic {component, params, start, duration, trackId?}, updateGraphic {clipId, params (mescla), theme, start, duration}, applyCameraMove {clipId, preset: push-in|pull-out|punch-in|focus|pan-left|pan-right|ken-burns|drift|none, intensity, at, duration, point}, applyLayout {clipId ou clipIds, layout: full|pip-bottom-right|pip-bottom-left|pip-top-right|pip-top-left|split-horizontal|split-vertical|presenter-screen|gameplay-webcam|demo-chart, size, margin, focus, zoom, radius, borderWidth, borderColor, shadow, animation}; setSpeedRamp {points:[{t:0..1,speed:0.1..8,e:linear|ease|hold}],keepDuration?,ripple?}; jlCut {clipId (clipe que entra), mode: J|L|NONE, offset, fade}; setSettings {fps: número ou razão 30000/1001, finalDuration: segundos ou null}; operações aceitam startFrame,durationFrames,atFrame e inPointFrame explícitos. settings.fpsRate é racional canônico; durationInfo descreve o fim efetivo. audio.fitToVideo/loop permitem trilha até o fim do conteúdo) com verificação de revisão (expectedRevision). Legendas aceitam words [{w,t,d,e}] e style.kinetic {mode: highlight|reveal|pop|karaoke|heat (a palavra entra em activeColor e esfria)}. addText/setClip aceitam backdrop {dim, blur, desaturate (0–1), glow #hex, fadeIn, fadeOut}: escurece e desfoca TUDO o que está abaixo do clipe enquanto ele está na tela (frase-chave com apresentador ao fundo); null remove.',
     inputSchema: {
       type: 'object',
       required: ['projectId', 'operations'],
@@ -658,7 +692,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         projectId: { type: 'string' },
         clipId: { type: 'string' },
-        transitionType: { type: 'string', enum: ['none', 'fade', 'dissolve', 'wipeleft', 'wiperight', 'slideup', 'slidedown', 'zoom'] },
+        transitionType: { type: 'string', enum: require('../../core/compositor').TRANSITION_TYPES },
         duration: { type: 'number' },
         side: { type: 'string', enum: ['in', 'out'] },
         expectedRevision: { type: 'string' }

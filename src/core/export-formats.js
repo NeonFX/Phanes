@@ -1,6 +1,7 @@
 'use strict';
 // Formatos de saída da exportação. O MP4 H.264 é o caminho direto do exportador; os outros saem de uma etapa final:
-// - hevc / prores / gif: o exportador grava um MP4 mestre (qualidade máxima) e o FFmpeg converte;
+// - hevc / gif: o exportador grava um MP4 mestre (qualidade máxima) e o FFmpeg converte;
+// - prores: o compositor entrega os quadros diretamente ao codificador ProRes 422 HQ;
 // - mp3 / wav: só a mixagem da timeline, sem compor quadros;
 // - png: um único quadro da timeline;
 // - alpha / pngalpha: fundo transparente (ProRes 4444 direto dos quadros RGBA, PNG com alfa).
@@ -8,7 +9,7 @@
 const FORMATS = {
   mp4: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · H.264' },
   hevc: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · HEVC', transcode: true },
-  prores: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 422 HQ', transcode: true },
+  prores: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 422 HQ' },
   // fundo transparente: codificado direto dos quadros RGBA (o mestre H.264 perderia o alfa)
   alpha: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 4444 · transparente', alpha: true },
   gif: { ext: 'gif', kind: 'gif', mime: 'image/gif', label: 'GIF animado', transcode: true },
@@ -64,10 +65,6 @@ function transcodeArgs(format, input, output, opts = {}) {
     // hvc1: a etiqueta que o QuickTime, o iPhone e os navegadores esperam
     return [...base, '-map', '0:v', '-map', '0:a?', ...video, '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1',
       '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'copy', '-movflags', '+faststart', '-f', 'mp4', output];
-  }
-  if (id === 'prores') {
-    return [...base, '-map', '0:v', '-map', '0:a?', '-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0', '-pix_fmt', 'yuv422p10le',
-      '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-c:a', 'pcm_s24le', '-f', 'mov', output];
   }
   if (id === 'gif') {
     // paleta própria do vídeo (gera e aplica no mesmo grafo) e dithering leve: cores fiéis sem pontilhado pesado

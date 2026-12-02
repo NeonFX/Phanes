@@ -8,6 +8,8 @@ import { toggleMixer } from './mixer.js';
 import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { snapToBeat } from './beats.js';
+import { cutToAngle } from './multicam.js';
+import { openFind } from './find-replace.js';
 
 const ACTIONS = {
   play: ['Reproduzir / pausar', 'Space', togglePlay],
@@ -31,10 +33,21 @@ const ACTIONS = {
   compound: ['Criar clipe composto (ou desfazer, com um composto selecionado)', 'Ctrl+Alt+G', A.toggleCompound],
   copyProps: ['Copiar propriedades', 'Ctrl+Alt+C', A.copyProps],
   pasteProps: ['Colar propriedades', 'Ctrl+Alt+V', A.pasteProps],
-  trimStart: ['Aparar início até o playhead', 'Q', () => A.trimToPlayhead('left')],
-  trimEnd: ['Aparar fim até o playhead', 'W', () => A.trimToPlayhead('right')],
+  presets: ['Presets de clipe (aplicar ou salvar o visual)', 'Ctrl+Alt+P', () => A.openPresets()],
+  trimStart: ['Aparar início até o playhead (fecha o espaço)', 'Q', () => A.trimToPlayhead('left')],
+  trimEnd: ['Aparar fim até o playhead (fecha o espaço)', 'W', () => A.trimToPlayhead('right')],
+  toolSelect: ['Ferramenta: seleção', 'V', () => A.setTool('select')],
+  toolRoll: ['Ferramenta: rolar o corte entre dois clipes', 'R', () => A.setTool('roll')],
+  toolSlip: ['Ferramenta: slip (troca o trecho dentro do clipe)', 'Y', () => A.setTool('slip')],
+  toolSlide: ['Ferramenta: slide (anda o clipe entre os vizinhos)', 'U', () => A.setTool('slide')],
+  magnet: ['Faixa principal magnética', 'Shift+N', () => A.toggleMagnet()],
+  nudgeBack: ['Empurrar clipe 1 quadro para a esquerda', 'Alt+ArrowLeft', () => A.nudgeSelected(-1)],
+  nudgeFwd: ['Empurrar clipe 1 quadro para a direita', 'Alt+ArrowRight', () => A.nudgeSelected(1)],
+  nudgeBack5: ['Empurrar clipe 5 quadros para a esquerda', 'Shift+Alt+ArrowLeft', () => A.nudgeSelected(-5)],
+  nudgeFwd5: ['Empurrar clipe 5 quadros para a direita', 'Shift+Alt+ArrowRight', () => A.nudgeSelected(5)],
   keyframe: ['Adicionar keyframes no playhead', 'Shift+K', A.addKeyframesAtPlayhead],
   marker: ['Adicionar marcador', 'M', A.addMarker],
+  find: ['Localizar e substituir em legendas e textos', 'Ctrl+F', openFind],
   mixer: ['Abrir ou fechar o mixer', 'Shift+M', () => toggleMixer()],
   markIn: ['Marcar entrada do trecho', 'I', markIn],
   markOut: ['Marcar saída do trecho', 'O', markOut],
@@ -56,7 +69,7 @@ const ACTIONS = {
   full: ['Visualização ampliada', 'F', () => emit('toggle-full')],
   freeze: ['Congelar quadro', 'Shift+F', A.freezeFrame],
   text: ['Adicionar texto', 'T', () => A.addText('minimal')],
-  deselect: ['Limpar seleção', 'Escape', () => select([])]
+  deselect: ['Limpar seleção (e volta à ferramenta de seleção)', 'Escape', () => { select([]); if (state.tlTool !== 'select') A.setTool('select'); }]
 };
 
 const KEY = 'cs-editor-shortcuts';
@@ -94,6 +107,8 @@ export function initShortcuts() {
     if (!c) return;
     if (c === 'K') { if (ev.repeat) { ev.preventDefault(); return; } kHeld = true; }
     if (ev.repeat && c === 'Space') { ev.preventDefault(); return; }
+    // multicam: 1 a 9 cortam para a câmera (só com o playhead num trecho de multicam)
+    if (/^[1-9]$/.test(c) && !ev.repeat && cutToAngle(Number(c))) { ev.preventDefault(); return; }
     const id = Object.keys(ACTIONS).find(k => binding(k) === c);
     if (!id) return;
     ev.preventDefault();

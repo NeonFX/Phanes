@@ -78,10 +78,27 @@ function startWatching(projectId) {
       entry.handles.push(w);
     } catch { /* diretório ausente: o fallback do cliente cobre */ }
   };
-  const timelineFile = path.join(paths.timeline, 'timeline.json');
-  watch(paths.timeline, n => n === 'timeline.json', () => debounce('timeline', 120, () => {
-    const tl = readRevisionFromDisk(timelineFile);
-    if (tl) publishTimeline(projectId, tl);
+  // a timeline observada é a da sequência ativa; quando sequences.json muda (aqui ou em outro processo), troca
+  let timelineWatch = null, watchedSequence = null;
+  const watchTimeline = () => {
+    let now;
+    try { now = storage.projectPaths(projectId); } catch { return; }
+    if (timelineWatch && watchedSequence === now.sequence) return false;
+    if (timelineWatch) { try { timelineWatch.close(); } catch {} entry.handles = entry.handles.filter(h => h !== timelineWatch); }
+    const changed = watchedSequence !== null;
+    watchedSequence = now.sequence;
+    const timelineFile = path.join(now.timeline, 'timeline.json');
+    const before = entry.handles.length;
+    watch(now.timeline, n => n === 'timeline.json', () => debounce('timeline', 120, () => {
+      const tl = readRevisionFromDisk(timelineFile);
+      if (tl) publishTimeline(projectId, tl);
+    }));
+    timelineWatch = entry.handles.length > before ? entry.handles[entry.handles.length - 1] : null;
+    return changed;
+  };
+  watchTimeline();
+  watch(paths.timelineRoot, n => n === 'sequences.json', () => debounce('sequence', 320, () => {
+    if (watchTimeline()) { resetRevision(projectId); publish(projectId, 'sequence', { active: watchedSequence, reason: 'external' }); }
   }));
   const mediaChanged = () => debounce('medias', 250, () => publish(projectId, 'medias'));
   watch(paths.raw, null, mediaChanged);

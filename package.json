@@ -20,7 +20,7 @@
     "organizer:verify": "node scripts/verify-organizer.js",
     "script-takes:verify": "node scripts/verify-script-takes.js",
     "publishing:verify": "node scripts/verify-publishing.js",
-    "finishing:verify": "node scripts/verify-audio-cleanup.js && node scripts/verify-transcript-edit.js && node scripts/verify-thumbnail-studio.js && node scripts/verify-vertical-cuts.js && node scripts/verify-parallel-export.js && node scripts/verify-export-region.js && node scripts/verify-export-formats.js && node scripts/verify-rotated-media.js",
+    "finishing:verify": "node scripts/verify-audio-cleanup.js && node scripts/verify-transcript-edit.js && node scripts/verify-thumbnail-studio.js && node scripts/verify-vertical-cuts.js && node scripts/verify-parallel-export.js && node scripts/verify-export-direct.js && node scripts/verify-export-region.js && node scripts/verify-export-formats.js && node scripts/verify-rotated-media.js",
     "sound:verify": "node scripts/verify-sound-grammar.js",
     "retention:verify": "node scripts/verify-retention.js",
     "visual:vendor": "node scripts/vendor-visual-library.js",

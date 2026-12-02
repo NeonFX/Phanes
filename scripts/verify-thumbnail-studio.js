@@ -113,6 +113,25 @@ const jpegSize = file => { // largura × altura do SOF0/SOF2
       assert.ok(l.sets.length <= 9);
     });
 
+    await check('adjust refaz uma candidata no lugar: outro layout, quadro vizinho e texto; as outras ficam', async () => {
+      const r = await call({ action: 'propose', projectId: pid, text: 'Ajustar', evidence: false });
+      const [a, b] = r.candidates;
+      const wanted = a.layout === 'full' ? 'split' : 'full';
+      const one = await call({ action: 'adjust', projectId: pid, candidateId: a.id, layout: wanted });
+      assert.equal(one.candidate.layout, wanted);
+      assert.equal(one.replaced, a.id);
+      assert.ok(fs.existsSync(one.candidate.file) && !fs.existsSync(a.file));
+      const two = await call({ action: 'adjust', projectId: pid, candidateId: one.candidate.id, step: 1, text: 'Outro texto' });
+      assert.equal(two.candidate.text, 'Outro texto');
+      assert.equal(two.candidate.layout, wanted);
+      assert.ok(two.candidate.time >= one.candidate.time);
+      const set = (await call({ action: 'list', projectId: pid, limit: 1 })).sets[0];
+      assert.deepEqual(set.candidates.map(c => c.id), [two.candidate.id, ...r.candidates.slice(1).map(c => c.id)]);
+      assert.ok(fs.existsSync(b.file));
+      await assert.rejects(call({ action: 'adjust', projectId: pid, candidateId: a.id, layout: 'full' }), /não encontrada/);
+      await assert.rejects(call({ action: 'adjust', projectId: pid, candidateId: two.candidate.id, layout: 'full' }, { ...agent, scopes: ['read'] }), /permiss|scope|escopo/i);
+    });
+
     await check('remove apaga a candidata e o arquivo', async () => {
       const r3 = await call({ action: 'propose', projectId: pid, text: 'Apagar', count: 1, evidence: false });
       const c = r3.candidates[0];

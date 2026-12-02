@@ -71,7 +71,7 @@ const PKG_VERSION = (() => {
 })();
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024;
 const INCOMING_PACKAGES_DIR = path.join(require('node:os').tmpdir(), 'creative-studio-incoming');
-const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
+const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif|json|lottie)$/i;
 const EDITOR_DIR = path.join(ROOT, 'web', 'editor');
 
 const PROJECT_TEMPLATES = [
@@ -164,7 +164,7 @@ function editorProjectSummary(project, stageCtx = null) {
     updatedAt: tl?.updatedAt || project.updatedAt,
     created: project.created,
     // etapa da produção (gravado, editando, exportado, publicado…): o Quadro e a tela de Projetos mostram a mesma
-    stage: (() => { try { const ps = require('./src/core/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null }, stageCtx || ps.context()); } catch { return null; } })()
+    stage: (() => { try { const ps = require('./src/core/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null, sequence: paths?.sequence }, stageCtx || ps.context()); } catch { return null; } })()
   };
 }
 
@@ -240,7 +240,7 @@ async function handlePublishingAction(body) {
     case 'connect-cancel': return publishing.cancelConnect(args.connectId, who);
     case 'disconnect': return publishing.disconnect(args.accountId, who);
     case 'sources': return publishing.listSources({ projectId: args.projectId, limit: args.limit });
-    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId, accountId: args.accountId });
+    case 'defaults': return publishing.defaultsFor({ projectId: args.projectId, accountId: args.accountId, provider: args.provider });
     case 'account-defaults': return publishing.setAccountDefaults(args.accountId, args, who);
     case 'playlists': return publishing.listPlaylists(args.accountId, { refresh: args.refresh === true });
     case 'settings': return publishing.setSettings(args, who);
@@ -516,7 +516,7 @@ function getActiveDesktopJobs() {
   for (const [key, job] of mediaService._proxyJobs || []) {
     if (job.status !== 'running') continue;
     const [projectId, ...rest] = key.split('/');
-    active.push({ id: `proxy-${Buffer.from(key).toString('base64url').slice(0, 40)}`, projectId, kind: 'proxy', status: 'running', progress: job.progress || 0, step: `Gerando proxy de ${rest.join('/')}` });
+    active.push({ id: `proxy-${Buffer.from(key).toString('base64url').slice(0, 40)}`, projectId, kind: 'proxy', status: 'running', progress: job.progress || 0, step: job.queued ? `Proxy de ${rest.join('/')} na fila` : `Gerando proxy de ${rest.join('/')}` });
   }
   for (const job of active) job.cancellable = ACTIVE_JOB_CANCEL_KINDS.has(job.kind);
   return active;
@@ -1388,6 +1388,16 @@ function createHttpServer(options = {}) {
         }
         return sendJson(res, 201, { project: editorProjectSummary(project) });
       }
+      // Presets de clipe: o visual de um clipe salvo com nome, para qualquer projeto
+      if (pathname === '/api/clip-presets' || pathname.startsWith('/api/clip-presets/')) {
+        const { clipPresets } = require('./src/core/clip-presets');
+        const id = decodeURIComponent(pathname.slice('/api/clip-presets/'.length));
+        try {
+          if (pathname === '/api/clip-presets' && req.method === 'GET') return sendJson(res, 200, { presets: clipPresets.list() });
+          if (pathname === '/api/clip-presets' && req.method === 'POST') return sendJson(res, 201, { preset: clipPresets.save(await readJsonBody(req, 1024 * 1024)) });
+          if (id && req.method === 'DELETE') return sendJson(res, 200, clipPresets.remove(id));
+        } catch (err) { return sendError(res, err.status || 400, err.message); }
+      }
       // Kit de marca: logo, cores, fontes, estilo de legenda (aplicado por padrão em projetos novos)
       if (pathname.startsWith('/api/brand/')) {
         const { brandKits } = require('./src/core/brand-kits');
@@ -1435,6 +1445,8 @@ function createHttpServer(options = {}) {
       if (pathname === '/api/editor/fonts' && req.method === 'GET') {
         let families = ['Segoe UI', 'Arial', 'Georgia', 'Impact', 'Verdana', 'Times New Roman', 'Courier New', 'Trebuchet MS'];
         try { families = require('@napi-rs/canvas').GlobalFonts.families.map(x => x.family).sort(); } catch {}
+        const symbols = /font ?awesome|material (design )?icons|^marlett$|webdings|wingdings|symbol|^mt extra$|^ms outlook$|ms reference specialty|^phosphor$|segoe mdl2|segoe fluent icons|holomdl2|^codicon/i;
+        families = families.filter(f => !symbols.test(f));
         return sendJson(res, 200, { families });
       }
 
@@ -2029,28 +2041,54 @@ function createHttpServer(options = {}) {
           }
         }
 
+        // várias timelines por projeto: lista, cria (vazia ou cópia), abre, renomeia, reordena e exclui
+        if (sub1 === 'sequences') {
+          const sequences = require('./src/core/sequences');
+          const withTimeline = r => ({ ...r, timeline: { ...timelineEngine.getTimeline(projectId), sequence: r.active } });
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, sequences.list(projectId));
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 201, withTimeline(sequences.create(projectId, { name: body.name, from: body.from, aspectRatio: body.aspectRatio, resolution: body.resolution, activate: body.activate, client: body.client || 'web-ui' })));
+          }
+          if (sub2 === 'order' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, sequences.reorder(projectId, Array.isArray(body.ids) ? body.ids : []));
+          }
+          if (sub2 && sub3 === 'activate' && req.method === 'POST') return sendJson(res, 200, withTimeline(sequences.activate(projectId, sub2)));
+          if (sub2 && !sub3 && (req.method === 'PATCH' || req.method === 'PUT')) {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, sequences.rename(projectId, sub2, body.name));
+          }
+          if (sub2 && !sub3 && req.method === 'DELETE') return sendJson(res, 200, withTimeline(sequences.remove(projectId, sub2)));
+        }
+
         if (sub1 === 'timeline') {
+          // quem edita diz em qual sequência estava; se a ativa mudou, a edição é recusada (409) em vez de cair na errada
+          const sequenceChanged = err => err.code === 'SEQUENCE_CHANGED' && (sendError(res, 409, err.message, { code: err.code, activeSequence: err.activeSequence }), true);
           if (!sub2 && req.method === 'GET') {
-            return sendJson(res, 200, timelineEngine.getTimeline(projectId));
+            return sendJson(res, 200, { ...timelineEngine.getTimeline(projectId), sequence: storage.projectPaths(projectId).sequence });
           }
           if ((sub2 === 'undo' || sub2 === 'redo') && req.method === 'POST') {
-            const result = sub2 === 'undo'
-              ? timelineEngine.undo(projectId, { client: 'web-ui', transport: 'rest-api' })
-              : timelineEngine.redo(projectId, { client: 'web-ui', transport: 'rest-api' });
-            return sendJson(res, 200, result);
+            const stepOpts = { client: 'web-ui', transport: 'rest-api', sequence: url.searchParams.get('sequence') || undefined };
+            let result;
+            try { result = sub2 === 'undo' ? timelineEngine.undo(projectId, stepOpts) : timelineEngine.redo(projectId, stepOpts); } catch (err) { if (sequenceChanged(err)) return; throw err; }
+            // ?delta=1: só os clipes que mudaram (o editor emenda no que já tem)
+            return sendJson(res, 200, url.searchParams.get('delta') === '1' ? timelineEngine.deltaResponse(result) : result);
           }
           if ((sub2 === 'operations' || sub2 === 'ops') && req.method === 'POST') {
             const body = await readJsonBody(req);
             try {
               const result = timelineEngine.applyOperations(projectId, body.operations || [], {
                 expectedRevision: body.expectedRevision,
+                sequence: body.sequence,
                 summary: body.summary,
                 client: body.client || 'web-ui',
                 transport: 'rest-api',
                 tool: 'timeline_apply_operations'
               });
-              return sendJson(res, 200, result);
+              return sendJson(res, 200, body.delta === true ? timelineEngine.deltaResponse(result) : result);
             } catch (err) {
+              if (sequenceChanged(err)) return;
               if (err.code === 'REVISION_CONFLICT') {
                 return sendError(res, 409, err.message, {
                   code: err.code,
@@ -2069,11 +2107,13 @@ function createHttpServer(options = {}) {
             try {
               const result = timelineEngine.restoreRevision(projectId, body.targetRevision || body.revision, {
                 expectedRevision: body.expectedRevision,
+                sequence: body.sequence,
                 client: body.client || 'web-ui',
                 transport: 'rest-api'
               });
               return sendJson(res, 200, result);
             } catch (err) {
+              if (sequenceChanged(err)) return;
               if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') {
                 return sendError(res, 409, err.message, {
                   code: err.code || 'REVISION_CONFLICT',
@@ -2295,13 +2335,13 @@ function createHttpServer(options = {}) {
           }
           if (sub2 === 'import' && req.method === 'POST') {
             const body = await readJsonBody(req, 8 * 1024 * 1024);
-            const result = captionService.importSrt(projectId, body.srt || '', { ...body, client: 'web-ui', transport: 'rest-api' });
+            const result = captionService.importSrt(projectId, body.text || body.srt || '', { ...body, client: 'web-ui', transport: 'rest-api' });
             return sendJson(res, 200, result);
           }
           if (sub2 === 'export' && req.method === 'GET') {
-            const srt = captionService.exportSrt(projectId);
-            res.writeHead(200, { 'content-type': 'application/x-subrip; charset=utf-8', 'content-disposition': `attachment; filename="${projectId}.srt"` });
-            return res.end(srt);
+            const out = captionService.exportSubtitles(projectId, { format: url.searchParams.get('format') || 'srt', source: url.searchParams.get('source') || 'auto' });
+            res.writeHead(200, { 'content-type': `${out.mime}; charset=utf-8`, 'content-disposition': `attachment; filename="${projectId}.${out.format}"` });
+            return res.end(out.text);
           }
           if (sub2 === 'generate' && req.method === 'POST') {
             const body = await readJsonBody(req);
@@ -2559,6 +2599,19 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
         }
 
+        // limpeza de imagem e câmera lenta suave: geram a mídia tratada do trecho e trocam no clipe (ou voltam)
+        if (sub1 === 'clips' && (sub2 === 'clean-image' || sub2 === 'smooth-slow') && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const derive = require('./src/core/clip-derive');
+          const opts = sub2 === 'clean-image' ? { denoise: body.denoise, deflicker: body.deflicker === true, deband: body.deband === true } : { on: typeof body.on === 'boolean' ? body.on : undefined };
+          return sendJson(res, 202, derive.start(projectId, String(body.clipId || ''), sub2 === 'clean-image' ? 'clean' : 'smooth', opts, { client: 'web-ui' }));
+        }
+        if (sub1 === 'clips' && sub2 === 'derive') {
+          const derive = require('./src/core/clip-derive');
+          if (req.method === 'GET') return sendJson(res, 200, derive.status(projectId, String(url.searchParams.get('clipId') || '')));
+          if (req.method === 'DELETE') return sendJson(res, 200, derive.cancel(projectId, String(url.searchParams.get('clipId') || '')));
+        }
+
         // versões em outros formatos (9:16, 1:1, 4:5…), cada uma reenquadrada
         if (sub1 === 'formats' && !sub2) {
           const { formatVersions } = require('./src/core/format-versions');
@@ -2596,7 +2649,55 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
         }
 
+        // igualar o timbre de clipes a uma referência (EQ por clipe; off tira)
+        if (sub1 === 'timbre-match' && !sub2 && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/audio-match').matchTimbre(projectId, {
+            referenceClipId: String(body.referenceClipId || ''), clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], off: body.off === true,
+            strength: body.strength, sameMedia: body.sameMedia !== false, dryRun: body.dryRun === true, expectedRevision: body.expectedRevision
+          }, { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
+        }
+
+        // multicam automático: corta para a câmera de quem fala (pelo volume de cada câmera ou pelos turnos de fala)
+        if (sub1 === 'multicam' && sub2 === 'auto' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          try {
+            const r = await require('./src/core/multicam-auto').autoSwitch(projectId, {
+              multicamId: body.multicamId ? String(body.multicamId) : undefined, clipId: body.clipId ? String(body.clipId) : undefined,
+              method: body.method, minShot: body.minShot, lead: body.lead, wide: body.wide, map: body.map,
+              clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : undefined, dryRun: body.dryRun === true, expectedRevision: body.expectedRevision
+            }, { client: 'web-ui' });
+            return sendJson(res, 200, r);
+          } catch (err) {
+            if (!err.code) throw err;
+            return sendError(res, err.status || 400, err.message);
+          }
+        }
+
+        // multicam: sincroniza as câmeras pelo som e cria o grupo (trocar de câmera é uma operação comum de timeline)
+        if (sub1 === 'multicam' && req.method === 'POST' && !sub2) {
+          const body = await readJsonBody(req);
+          const r = await require('./src/core/multicam-service').createMulticam(projectId, {
+            clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], medias: Array.isArray(body.medias) ? body.medias.map(String) : [],
+            sync: body.sync ? String(body.sync) : undefined, audio: body.audio === undefined ? undefined : String(body.audio), name: body.name ? String(body.name) : undefined,
+            at: body.at, trackId: body.trackId ? String(body.trackId) : undefined, expectedRevision: body.expectedRevision
+          }, { client: 'web-ui' });
+          return sendJson(res, 200, r);
+        }
+
         // clipe composto: juntar a seleção num clipe só (grava a mixagem de som) ou desfazer
+        // editar o composto por dentro: abre o conteúdo como a timeline do editor; fechar grava de volta (ou descarta)
+        if (sub1 === 'compound' && req.method === 'POST' && (sub2 === 'open' || sub2 === 'close')) {
+          const body = await readJsonBody(req);
+          const cs = require('./src/core/compound-service');
+          if (sub2 === 'open') {
+            const r = cs.openCompound(projectId, { clipId: body.clipId ? String(body.clipId) : undefined, compoundId: body.compoundId ? String(body.compoundId) : undefined, client: 'web-ui' });
+            return sendJson(res, 200, { ...r, timeline: { ...timelineEngine.getTimeline(projectId), sequence: r.active } });
+          }
+          const r = await cs.closeCompound(projectId, { discard: body.discard === true, sequenceId: body.sequenceId ? String(body.sequenceId) : undefined }, { client: 'web-ui' });
+          return sendJson(res, 200, { ...r, timeline: { ...r.timeline, sequence: r.active } });
+        }
         if (sub1 === 'compound' && req.method === 'POST' && (!sub2 || sub2 === 'break')) {
           const body = await readJsonBody(req);
           const cs = require('./src/core/compound-service');
@@ -2604,6 +2705,23 @@ function createHttpServer(options = {}) {
             ? cs.breakCompound(projectId, { clipId: String(body.clipId || ''), expectedRevision: body.expectedRevision }, { client: 'web-ui' })
             : await cs.createCompound(projectId, { clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : [], name: body.name ? String(body.name) : undefined, expectedRevision: body.expectedRevision }, { client: 'web-ui' });
           return sendJson(res, 200, r);
+        }
+
+        // busca por conteúdo da imagem (recurso opcional "search"): buscar, indexar em segundo plano e miniatura do instante
+        if (sub1 === 'visual-search') {
+          const vs = require('./src/core/visual-search');
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, await vs.search(projectId, { query: body.query, limit: body.limit, mediaNames: body.mediaNames, perMedia: body.perMedia }));
+          }
+          if (sub2 === 'index' && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, await vs.start(projectId, { mediaNames: body.mediaNames })); }
+          if (sub2 === 'index' && req.method === 'GET') return sendJson(res, 200, await vs.status(projectId));
+          if (sub2 === 'index' && req.method === 'DELETE') { vs.cancel(projectId); return sendJson(res, 200, await vs.status(projectId)); }
+          if (sub2 === 'thumb' && req.method === 'GET') {
+            const file = await vs.thumb(projectId, String(url.searchParams.get('name') || ''), Number(url.searchParams.get('t')) || 0);
+            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
+            return fs.createReadStream(file).pipe(res);
+          }
         }
 
         // desfocar rostos: análise em segundo plano (recurso opcional "faces"), miniaturas de cada rosto
@@ -2616,6 +2734,21 @@ function createHttpServer(options = {}) {
             res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
             return fs.createReadStream(file).pipe(res);
           }
+        }
+
+        // máscara de objeto: escolher no quadro (resposta na hora) e seguir pelo clipe em segundo plano (recurso "objects")
+        if (sub1 === 'object-mask') {
+          const { objectMask } = require('./src/core/object-mask');
+          if (sub2 === 'preview' && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, await objectMask.preview(projectId, String(body.clipId || ''), { time: Number(body.time), points: body.points, size: Number.isInteger(body.size) ? body.size : null }));
+          }
+          if (sub2 === 'cancel' && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 200, objectMask.cancelPick(projectId, String(body.clipId || ''))); }
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 202, objectMask.start(projectId, String(body.clipId || ''), { time: Number(body.time), points: body.points, size: Number.isInteger(body.size) ? body.size : null, mode: body.mode ? String(body.mode) : undefined, client: 'web-ui' }));
+          }
+          if (!sub2 && req.method === 'GET') return sendJson(res, 200, objectMask.status(projectId, String(url.searchParams.get('clipId') || '')));
         }
 
         if (sub1 === 'cutout' && !sub2) {
@@ -2844,8 +2977,8 @@ function createHttpServer(options = {}) {
         }
 
         const paths = storage.projectPaths(pid);
-        const storedName = `${uid('m')}_${original}`;
-        const destPath = path.join(paths.raw, storedName);
+        let storedName = `${uid('m')}_${original}`;
+        let destPath = path.join(paths.raw, storedName);
 
         const byteCounter = new Transform({
           transform(chunk, enc, cb) {
@@ -2860,6 +2993,20 @@ function createHttpServer(options = {}) {
         } catch (err) {
           await fsp.rm(destPath, { force: true });
           throw err;
+        }
+
+        // Lottie: o arquivo enviado vira um vídeo com transparência e o .json/.lottie não fica na biblioteca
+        if (/\.(json|lottie)$/i.test(original)) {
+          try {
+            const made = await mediaService.importLocalMedia(pid, destPath, { targetName: original, proxy: false });
+            await fsp.rm(destPath, { force: true });
+            storedName = made.media.name;
+            destPath = path.join(paths.raw, storedName);
+          } catch (err) {
+            await fsp.rm(destPath, { force: true });
+            if (!err.code) throw err;
+            return sendError(res, 415, err.message);
+          }
         }
 
         const probed = await mediaService.probeFile(destPath);
@@ -2931,8 +3078,10 @@ function createHttpServer(options = {}) {
         const body = await readJsonBody(req);
         const pid = safeId(body.projectId);
         if (!pid || !body.name) return sendError(res, 400, 'Parâmetros inválidos');
-        const st = mediaService.ensureProxy(pid, body.name, { force: true });
-        return sendJson(res, 200, { status: st.status, progress: st.progress || 0 });
+        const st = body.multicam === true
+          ? mediaService.ensureAngleProxy(pid, body.name, { priority: body.priority === true })
+          : mediaService.ensureProxy(pid, body.name, { force: true, priority: body.priority === true });
+        return sendJson(res, 200, { status: st.status, progress: st.progress || 0, queued: st.queued === true });
       }
 
       if (pathname === '/api/media/delete' && req.method === 'POST') {

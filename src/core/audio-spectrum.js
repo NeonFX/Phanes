@@ -156,4 +156,4 @@ async function ensureForTimeline(projectId, timeline) {
   return n;
 }
 
-module.exports = { ensure, loadSync, ensureForTimeline, analyzeSamples, FPS, BANDS, RATE, VERSION };
+module.exports = { ensure, loadSync, ensureForTimeline, analyzeSamples, fft, FPS, BANDS, RATE, VERSION };

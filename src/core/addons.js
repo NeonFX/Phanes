@@ -2,7 +2,7 @@
 
 /**
  * Recursos opcionais: modelos locais que só alguns usam (separar voz e música, remover o fundo
- * de qualquer objeto, achar rostos para desfocar). Não vêm no instalador; a pessoa instala e remove com um
+ * de qualquer objeto, achar rostos para desfocar, buscar pelo que aparece na imagem). Não vêm no instalador; a pessoa instala e remove com um
  * clique (Motores ou direto no recurso), sempre com confirmação explícita.
  *
  * - Cada recurso vive em <appData>/addons/<id>/ com um addon.json (versão, arquivos, data).
@@ -33,6 +33,26 @@ const CATALOG = [
     about: 'Acha rostos, até pequenos no fundo, para desfocar.',
     license: 'MIT (YuNet, OpenCV Zoo)',
     files: [{ name: 'face_detection_yunet_2023mar.onnx', url: 'https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx', bytes: 232589, sha256: '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' }]
+  },
+  {
+    id: 'objects', version: 1, label: 'Máscara de objeto', icon: 'target',
+    about: 'Clique num objeto do vídeo e a máscara o segue.',
+    license: 'Apache-2.0 (MobileSAM)',
+    files: [
+      { name: 'mobile_sam_image_encoder.onnx', url: 'https://huggingface.co/Acly/MobileSAM/resolve/main/mobile_sam_image_encoder.onnx', bytes: 28157093, sha256: '580f5fb648ea1062c0aabc26217aed56921985f03f0cbbd852bba81d760cc749' },
+      { name: 'sam_mask_decoder_multi.onnx', url: 'https://huggingface.co/Acly/MobileSAM/resolve/main/sam_mask_decoder_multi.onnx', bytes: 16496559, sha256: '8976b90a87ba50a6a72217a5ff994f7d25ce16f2229fcc1ed259e1294c622ffe' }
+    ]
+  },
+  {
+    id: 'search', version: 1, label: 'Busca por conteúdo', icon: 'search',
+    about: 'Acha trechos pelo que aparece na imagem, em português.',
+    license: 'MIT (OpenAI CLIP) · Apache-2.0 (sentence-transformers)',
+    files: [
+      { name: 'vision_model_quantized.onnx', url: 'https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx', bytes: 89117001, sha256: '583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299' },
+      { name: 'text_model_quint8_avx2.onnx', url: 'https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/onnx/model_quint8_avx2.onnx', bytes: 135377779, sha256: 'fbc8fbeaa5237d96bd1bf430057c70d34de8334a463e933a5faa305f6caeed9c' },
+      { name: 'text_dense.safetensors', url: 'https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/2_Dense/model.safetensors', bytes: 1572984, sha256: 'd12568dc7300970a4d3dbb49068ad16cd89b99840b74b026f8e48071e9414f74' },
+      { name: 'text_tokenizer.json', url: 'https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/tokenizer.json', bytes: 1961847, sha256: '5b4e1a8171c81dfd666ae40265b9530c6e0b3d53923fe8ac493dcc84229adf81' }
+    ]
   }
 ].map(a => ({ ...a, bytes: a.files.reduce((s, f) => s + f.bytes, 0) }));
 const BY_ID = new Map(CATALOG.map(a => [a.id, a]));

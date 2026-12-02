@@ -709,6 +709,31 @@ if (MAIN) (async () => {
       assert.strictEqual((await call({ action: 'status', publication: made.publication.id })).publication.approval.status, 'rejected');
       fs.writeFileSync(videoFile, videoBytes);
     });
+    await checkAsync('aprovação detecta conteúdo diferente com tamanho e data iguais', async () => {
+      const fixedTime = new Date('2026-11-01T12:00:00Z');
+      fs.utimesSync(videoFile, fixedTime, fixedTime);
+      const { publication } = await call({ action: 'prepare', jobId: 'job1', title: 'Mesmos atributos, outro vídeo', assisted: true });
+      assert.strictEqual(publication.source.sha256, sha(videoBytes));
+      const approved = await publishing.approve(publication.id, { fingerprint: publication.fingerprint }, HUMAN);
+      assert.strictEqual(approved.publication.state, 'ready');
+      const modified = Buffer.from(videoBytes);
+      modified[0] ^= 0xff;
+      const requests = google.log.length;
+      try {
+        fs.writeFileSync(videoFile, modified);
+        fs.utimesSync(videoFile, fixedTime, fixedTime);
+        await rejectsCode(publishing.approve(publication.id, { fingerprint: publication.fingerprint }, HUMAN), 'STALE_APPROVAL');
+        const reviewed = publishing.getPublication(publication.id);
+        assert.strictEqual(reviewed.source.bytes, videoBytes.length);
+        assert.strictEqual(reviewed.source.sha256, sha(modified));
+        assert.notStrictEqual(reviewed.fingerprint, publication.fingerprint);
+        assert.strictEqual(reviewed.state, 'awaiting_approval');
+        assert.strictEqual(google.log.length, requests, 'o vídeo não foi enviado');
+        publishing.reject(publication.id, {}, HUMAN);
+      } finally {
+        fs.writeFileSync(videoFile, videoBytes);
+      }
+    });
 
     /* ── modo assistido ── */
     await checkAsync('assistido (Instagram/TikTok e YouTube sem conta): texto pronto, link da rede, usuário marca como publicado', async () => {
@@ -728,6 +753,7 @@ if (MAIN) (async () => {
       const ready = await publishing.approve(pub.id, { fingerprint: pub.fingerprint }, HUMAN);
       assert.strictEqual(ready.publication.state, 'ready');
       assert.strictEqual(cardNow().due, localDay(planned), 'aprovada com dia marcado: o prazo do cartão vai junto');
+      assert.notStrictEqual(publishing.projectProgress()[pub.projectId]?.scheduled, true, 'lembrete do modo assistido não é agendamento na rede');
       assert.throws(() => publishing.markPublished(pub.id, { url: 'javascript:alert(1)' }, HUMAN), e => e.code === 'INVALID_ARGUMENTS');
       const posted = publishing.markPublished(pub.id, { url: 'https://www.instagram.com/reel/abc123/' }, HUMAN);
       assert.strictEqual(posted.publication.state, 'published');
@@ -838,6 +864,16 @@ if (MAIN) (async () => {
       assert.deepStrictEqual([d.categoryId, d.privacy, d.time, d.playlistIds, d.notifySubscribers], ['27', 'unlisted', '18:30', [PL_TUTORIAIS], false]);
       assert.deepStrictEqual(d.captions, { available: false, cues: 0, burned: false, enabled: false, language: 'pt-BR' });
       assert.strictEqual(publishing.defaultsFor({ projectId: project.id }).time, null, 'sem conta escolhida não há padrão');
+      // o que a pessoa escreveu no pacote de textos do editor é o ponto de partida; Instagram e TikTok recebem a legenda com hashtags
+      const before = storage.getProject(project.id).publishText;
+      require(path.join(__dirname, '..', 'src/integrations/publish-adapter')).saveCopyInput(project.id, { title: 'Título do pacote', intro: 'Abertura escrita no editor.', tags: ['edição', 'corte rápido'] });
+      const yt = publishing.defaultsFor({ projectId: project.id });
+      assert.strictEqual(yt.title, 'Título do pacote');
+      assert.ok(yt.description.startsWith('Abertura escrita no editor.'));
+      assert.deepStrictEqual(yt.tags, ['edição', 'corte rápido']);
+      const ig = publishing.defaultsFor({ projectId: project.id, provider: 'instagram' });
+      assert.ok(ig.description.startsWith('Abertura escrita no editor.') && ig.description.includes('#edição') && ig.description.includes('#corterápido'));
+      storage.updateProject(project.id, { publishText: before || null, title: project.title });
       for (const pub of [made, over, mine, auto]) publishing.remove(pub.id, HUMAN);
     });
     await checkAsync('legendas e playlists: entram na aprovação, vão junto com o vídeo, e a falha de um extra não derruba o envio', async () => {
@@ -936,6 +972,28 @@ if (MAIN) (async () => {
       rec.remote.publishAt = rec.metadata.publishAt = new Date(Date.now() - 90000).toISOString(); delete rec.remote.checkedAt;
       fs.writeFileSync(stateFile, JSON.stringify(raw));
       assert.strictEqual(publishing.getPublication(pub.id).unconfirmed, true, 'a data passou, mas ainda falta a rede confirmar');
+      assert.strictEqual(publishing.getPublication(pub.id).state, 'scheduled');
+      assert.match((await call({ action: 'status', publication: pub.id })).next, /refresh=true/);
+      assert.ok(!publishing.listPublications({ state: 'published', limit: 200 }).publications.some(row => row.id === pub.id));
+      assert.strictEqual(publishing.agenda().find(row => row.id === pub.id).state, 'scheduled');
+      await rejectsCode(publishing.cancel(pub.id, {}, HUMAN), 'REMOTE_CONFIRMATION_PENDING');
+      await rejectsCode(publishing.reschedule(pub.id, { publishAt: future(7) }, HUMAN), 'REMOTE_CONFIRMATION_PENDING');
+      // sem conseguir confirmar na rede (conta desconectada), o registro ainda sai da lista
+      {
+        const withCopy = readState(), copy = JSON.parse(JSON.stringify(withCopy.publications.find(p => p.id === pub.id)));
+        copy.id = `${pub.id}-copia`; copy.cardId = null;
+        withCopy.publications.push(copy);
+        fs.writeFileSync(stateFile, JSON.stringify(withCopy));
+        publishing.remove(copy.id, HUMAN);
+        assert.ok(!readState().publications.some(p => p.id === copy.id));
+        const future2 = readState(), later = JSON.parse(JSON.stringify(future2.publications.find(p => p.id === pub.id)));
+        later.id = `${pub.id}-futura`; later.cardId = null; later.remote.publishAt = later.metadata.publishAt = future(3);
+        future2.publications.push(later);
+        fs.writeFileSync(stateFile, JSON.stringify(future2));
+        assert.throws(() => publishing.remove(later.id, HUMAN), e => e.code === 'INVALID_STATE', 'agendada com data futura continua exigindo o cancelamento');
+        const clean = readState(); clean.publications = clean.publications.filter(p => p.id !== later.id);
+        fs.writeFileSync(stateFile, JSON.stringify(clean));
+      }
       const tick = await publishing.refresh({}, { kind: 'system', name: 'sistema' });
       assert.strictEqual(tick.checked, 1);
       pub = publishing.getPublication(pub.id, { full: true });

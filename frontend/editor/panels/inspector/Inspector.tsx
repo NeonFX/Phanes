@@ -4,8 +4,11 @@
 // a reprodução parada e SÓ se o clipe tem keyframes (valores interpolados) — nunca a cada quadro de playback.
 import { PinSection } from './PinSection';
 import { FaceSection } from './FaceSection';
+import { ObjectMaskSection } from './ObjectMaskSection';
 import { CompoundSection } from './CompoundSection';
-import { useEffect, useRef, useState } from 'react';
+import { MulticamSection } from './MulticamSection';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { TabbedSections, type Entry, type TabId } from './InspectorTabs';
 import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
 import { state, subscribe, primaryClip, clipKind, select, type Clip } from 'legacy:store';
 import { refreshLegacySlots } from 'legacy:inspector';
@@ -51,9 +54,11 @@ export function Inspector() {
 
   // foco no texto (duplo clique em texto no canvas/timeline)
   useEffect(() => subscribe('focus-text', d => {
-    const id = (d as { clipId?: string } | null)?.clipId;
+    const e = d as { clipId?: string; handled?: boolean } | null;
+    const id = e?.clipId;
     if (id && !state.selection.has(id)) select(id);
-    setTimeout(() => { const ta = document.getElementById('insp-text') as HTMLTextAreaElement | null; if (ta) { ta.focus(); ta.select(); } }, 30);
+    // o monitor assume a edição quando o texto está no quadro (campo preso ao texto)
+    setTimeout(() => { if (e?.handled) return; const ta = document.getElementById('insp-text') as HTMLTextAreaElement | null; if (ta) { ta.focus(); ta.select(); } }, 30);
   }), []);
 
   // rolagem: preservada enquanto o mesmo clipe está selecionado; volta ao topo ao trocar
@@ -95,91 +100,72 @@ export function Inspector() {
 
 function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string; locked: boolean; revision: string }) {
   const v = `${clip.id}:${revision}`;
-  const depthLayer = clip.fx?.group ? <LegacySlot name="depth-layer" clip={clip} version={v} /> : null;
-  const tracking = <PinSection key={`pin-${clip.id}`} clip={clip} locked={locked} />;
   const common = { clip, locked };
-  if (kind === 'adjustment') return <>
-    <AdjustmentSection {...common} />
-    <FadeSection {...common} />
-    <ColorPanel {...common} />
-    <OpticalFxSection {...common} />
-    <MaskSection {...common} />
-    <KeyframesSection {...common} />
-    <OriginSection clip={clip} kind={kind} />
-  </>;
-  if (kind === 'graphic') return <>
-    {depthLayer}
-    <LegacySlot name="graphic" clip={clip} version={v} />
-    <TransformSection {...common} kind={kind} />
-    <CameraSection key={clip.id} {...common} />
-    <ColorPanel {...common} />
-    <OpticalFxSection {...common} />
-    <MotionSection {...common} />
-    <KeyframesSection {...common} />
-    {tracking}
-    <OriginSection clip={clip} kind={kind} />
-  </>;
-  if (kind === 'motion') return <>
-    {depthLayer}
-    <MotionSceneSection key={clip.id} {...common} />
-    <TransformSection {...common} kind={kind} />
-    <OpticalFxSection {...common} />
-    <MotionSection {...common} />
-    <FadeSection {...common} />
-    <KeyframesSection {...common} />
-    <OriginSection clip={clip} kind={kind} />
-  </>;
-  if (kind === 'audio' || kind === 'music') return <>
-    {depthLayer}
-    <AudioSection {...common} kind={kind} />
-    {kind === 'audio' && clip.mediaName && <TreatmentSection {...common} />}
-    <LegacySlot name="speed" clip={clip} version={v} />
-    <KeyframesSection {...common} />
-    <OriginSection clip={clip} kind={kind} />
-  </>;
-  if (kind === 'text' || kind === 'caption') return <>
-    {depthLayer}
-    <TextSections {...common} kind={kind} />
-    <TransformSection {...common} kind={kind} />
-    {kind === 'text' && <MotionSection {...common} />}
-    <AnimationSection {...common} />
-    {kind === 'text' && <TransitionSection {...common} />}
-    <OpticalFxSection {...common} />
-    {kind === 'text' && <MaskSection {...common} />}
-    <KeyframesSection {...common} />
-    {tracking}
-    <OriginSection clip={clip} kind={kind} />
-  </>;
+  // cada seção declara a aba onde mora e as palavras pelas quais a busca a encontra
+  const e = (tab: TabId, words: string, node: ReactNode): Entry | null => (node ? { tab, words, node } : null);
+  const depthLayer = clip.fx?.group ? e('fx', 'profundidade camada efeito 2.5D', <LegacySlot name="depth-layer" clip={clip} version={v} />) : null;
+  const tracking = e('anim', 'tracking fixar seguir objeto rastrear pin', <PinSection key={`pin-${clip.id}`} clip={clip} locked={locked} />);
+  const transform = e('main', 'transformação posição escala rotação opacidade tamanho enquadramento', <TransformSection {...common} kind={kind} />);
+  const camera = e('main', 'câmera pan zoom movimento ken burns', <CameraSection key={clip.id} {...common} />);
+  const motion = e('anim', 'movimento curva suavização easing motion blur', <MotionSection {...common} />);
+  const fade = e('anim', 'fade de vídeo entrada saída esmaecer', <FadeSection {...common} />);
+  const transition = e('anim', 'transição de entrada dissolver deslizar cortina zoom flash', <TransitionSection {...common} />);
+  const animation = e('anim', 'animação entrada saída palavra letra máquina de escrever', <AnimationSection {...common} />);
+  const keyframes = e('anim', 'keyframes quadros-chave animar', <KeyframesSection {...common} />);
+  const color = e('color', 'cor exposição contraste saturação temperatura lift gamma gain LUT igualar scopes curvas RGB HSL matiz luminância', <ColorPanel {...common} />);
+  const optical = e('fx', 'efeitos desfoque blur brilho glow granulação vinheta aberração mesclagem', <OpticalFxSection {...common} />);
+  const mask = e('fx', 'máscara forma recorte suavização polígono', <MaskSection {...common} />);
+  const origin = e('main', 'origem arquivo mídia trocar substituir', <OriginSection clip={clip} kind={kind} />);
+  const speed = e('speed', 'velocidade rampa câmera lenta acelerar inverter congelar reverso', <LegacySlot name="speed" clip={clip} version={v} />);
+
+  if (kind === 'adjustment') return <TabbedSections kind={kind} entries={[
+    e('main', 'camada de ajuste intensidade', <AdjustmentSection {...common} />), fade, color, optical, mask, keyframes, origin
+  ]} />;
+  if (kind === 'graphic') return <TabbedSections kind={kind} entries={[
+    depthLayer, e('main', 'gráfico dados texto cores', <LegacySlot name="graphic" clip={clip} version={v} />),
+    transform, camera, color, optical, motion, keyframes, tracking, origin
+  ]} />;
+  if (kind === 'motion') return <TabbedSections kind={kind} entries={[
+    depthLayer, e('main', 'cena motion camadas elementos', <MotionSceneSection key={clip.id} {...common} />),
+    transform, optical, motion, fade, keyframes, origin
+  ]} />;
+  if (kind === 'audio' || kind === 'music') return <TabbedSections kind={kind} entries={[
+    depthLayer, e('main', 'áudio volume fade pan mudo loop', <AudioSection {...common} kind={kind} />),
+    kind === 'audio' && clip.mediaName ? e('main', 'tratamento voz ruído studio sound limpar efeito de voz', <TreatmentSection {...common} />) : null,
+    speed, keyframes, origin
+  ]} />;
+  if (kind === 'text' || kind === 'caption') return <TabbedSections kind={kind} entries={[
+    depthLayer, e('main', 'texto legenda fonte tamanho cor alinhar espaçamento fundo contorno sombra predefinição estilo', <TextSections {...common} kind={kind} />),
+    transform, kind === 'text' ? motion : null, animation, kind === 'text' ? transition : null, optical, kind === 'text' ? mask : null, keyframes, tracking, origin
+  ]} />;
   const media = clip.mediaName ? state.medias.find(m => m.name === clip.mediaName) : null;
   // composto: a mídia é a mixagem de som; o que depende do arquivo de vídeo (estabilizar, velocidade, recorte,
   // rostos, profundidade) fica para os clipes de dentro
   const cmp = Boolean(clip.compound);
   const src = kind === 'video' && !cmp;
-  return <>
-    {depthLayer}
-    {cmp && <CompoundSection key={`cmp-${clip.id}`} {...common} />}
-    {clip.compositionId && <CompositionSection clip={clip} />}
-    <TransformSection {...common} kind={kind} />
-    <CameraSection key={clip.id} {...common} />
-    <MotionSection {...common} />
-    <CropSection {...common} />
-    {src && clip.mediaName && <StabilizeSection {...common} />}
-    {src && <LegacySlot name="speed" clip={clip} version={v} />}
-    {src && <LegacySlot name="depth-source" clip={clip} version={v} />}
-    {kind === 'video' && media?.audio !== false && <AudioSection {...common} kind={kind} />}
-    <ColorPanel {...common} />
-    {kind === 'video' && media?.audio !== false && clip.mediaName && <TreatmentSection {...common} />}
-    {clip.mediaName && <LookSection {...common} />}
-    <FadeSection {...common} />
-    <TransitionSection {...common} />
-    <AnimationSection {...common} />
-    <OpticalFxSection {...common} />
-    {(src || kind === 'image') && clip.mediaName && !clip.compositionId && <CutoutSection {...common} />}
-    {(src || kind === 'image') && clip.mediaName && !clip.compositionId && <FaceSection key={`faces-${clip.id}`} {...common} />}
-    <MaskSection {...common} />
-    <ChromaSection {...common} />
-    <KeyframesSection {...common} />
-    {tracking}
-    <OriginSection clip={clip} kind={kind} />
-  </>;
+  const sound = kind === 'video' && media?.audio !== false;
+  const file = (src || kind === 'image') && Boolean(clip.mediaName) && !clip.compositionId;
+  return <TabbedSections kind={kind} entries={[
+    depthLayer,
+    cmp ? e('main', 'composto clipes dentro desfazer', <CompoundSection key={`cmp-${clip.id}`} {...common} />) : null,
+    (clip as any).multicam ? e('main', 'multicam câmera ângulo som sincronia trocar', <MulticamSection key={`mc-${clip.id}`} {...common} />) : null,
+    clip.compositionId ? e('main', 'composição cena', <CompositionSection clip={clip} />) : null,
+    transform, camera, motion,
+    e('main', 'recorte cortar bordas crop', <CropSection {...common} />),
+    src && clip.mediaName ? e('main', 'estabilizar tremor', <StabilizeSection {...common} />) : null,
+    src ? speed : null,
+    src ? e('fx', 'profundidade 2.5D paralaxe apresentador', <LegacySlot name="depth-source" clip={clip} version={v} />) : null,
+    sound ? e('audio', 'áudio volume fade pan mudo igualar som timbre microfone', <AudioSection {...common} kind={kind} />) : null,
+    file && src && !(clip as any).multicam ? e('color', 'limpeza de imagem ruído granulado grão tremulação flicker piscando faixas de cor banding', <LegacySlot name="image-clean" clip={clip} version={v} />) : null,
+    color,
+    sound && clip.mediaName ? e('audio', 'tratamento voz ruído studio sound limpar efeito de voz separar música', <TreatmentSection {...common} />) : null,
+    clip.mediaName ? e('color', 'look filtro LUT estilo de cor', <LookSection {...common} />) : null,
+    fade, transition, animation, optical,
+    file ? e('fx', 'recorte de fundo remover fundo', <CutoutSection {...common} />) : null,
+    file ? e('fx', 'rostos desfocar rosto privacidade', <FaceSection key={`faces-${clip.id}`} {...common} />) : null,
+    file ? e('fx', 'objeto máscara de objeto seguir isolar separar fundo desfocar fundo', <ObjectMaskSection key={`object-${clip.id}`} {...common} />) : null,
+    mask,
+    e('fx', 'chroma key fundo verde', <ChromaSection {...common} />),
+    keyframes, tracking, origin
+  ]} />;
 }

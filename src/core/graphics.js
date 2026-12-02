@@ -1460,6 +1460,205 @@
     }
   });
 
+  /* Sticker ------------------------------------------------------------ */
+  // Formas em vetor numa caixa de 100×100 centrada em (0,0): `path` traça uma forma cheia, `line` devolve um traço
+  // que se desenha. `text` = aceita o texto do usuário; `glyph` = sinal fixo; `over` = detalhe por cima.
+  const STICKERS = {};
+  const stk = (id, label, group, color, spec) => { STICKERS[id] = { id, label, group, color, ...spec }; };
+  const polyPath = (c, pts) => { c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); };
+  const ringPts = (n, r1, r2, rot = -Math.PI / 2) => Array.from({ length: n * 2 }, (_, i) => { const r = i % 2 ? r2 : r1, a = rot + (i * Math.PI) / n; return [Math.cos(a) * r, Math.sin(a) * r]; });
+  const ARROW = [[-46, -14], [6, -14], [6, -38], [48, 0], [6, 38], [6, 14], [-46, 14]];
+  const PLUS = [[-11, -46], [11, -46], [11, -11], [46, -11], [46, 11], [11, 11], [11, 46], [-11, 46], [-11, 11], [-46, 11], [-46, -11], [-11, -11]];
+  const circle = (c, r = 46) => { c.beginPath(); c.arc(0, 0, r, 0, Math.PI * 2); };
+
+  stk('circle', 'Círculo', 'Formas', '#4CC9F0', { path: c => circle(c) });
+  stk('square', 'Quadrado', 'Formas', '#FF5D73', { path: c => roundRect(c, -44, -44, 88, 88, 14) });
+  stk('triangle', 'Triângulo', 'Formas', '#3BCEAC', { path: c => polyPath(c, [[0, -44], [46, 36], [-46, 36]]) });
+  stk('diamond', 'Losango', 'Formas', '#B388FF', { path: c => polyPath(c, [[0, -48], [40, 0], [0, 48], [-40, 0]]) });
+  stk('hexagon', 'Hexágono', 'Formas', '#FF9F1C', { path: c => polyPath(c, ringPts(3, 46, 46, 0)) });
+  stk('star', 'Estrela', 'Formas', '#FFD23F', { path: c => polyPath(c, ringPts(5, 48, 21)) });
+  stk('heart', 'Coração', 'Formas', '#FF4D6D', { path: c => { c.beginPath(); c.moveTo(0, 42); c.bezierCurveTo(-62, 2, -42, -50, 0, -18); c.bezierCurveTo(42, -50, 62, 2, 0, 42); c.closePath(); } });
+  stk('sparkle', 'Brilho', 'Formas', '#FFE8A3', { path: c => { c.beginPath(); c.moveTo(0, -48); c.quadraticCurveTo(6, -6, 48, 0); c.quadraticCurveTo(6, 6, 0, 48); c.quadraticCurveTo(-6, 6, -48, 0); c.quadraticCurveTo(-6, -6, 0, -48); c.closePath(); } });
+  stk('drop', 'Gota', 'Formas', '#4CC9F0', { path: c => { c.beginPath(); c.moveTo(0, -48); c.bezierCurveTo(42, 0, 38, 46, 0, 46); c.bezierCurveTo(-38, 46, -42, 0, 0, -48); c.closePath(); } });
+  stk('cloud', 'Nuvem', 'Formas', '#F4F7FB', { path: c => { c.beginPath(); c.arc(-22, 8, 22, 0, Math.PI * 2); c.moveTo(34, -8); c.arc(6, -8, 28, 0, Math.PI * 2); c.moveTo(46, 12); c.arc(28, 12, 18, 0, Math.PI * 2); c.rect(-22, 8, 50, 22); } });
+
+  stk('arrow-right', 'Seta →', 'Setas e marcas', '#FFD23F', { path: c => polyPath(c, ARROW) });
+  stk('arrow-left', 'Seta ←', 'Setas e marcas', '#FFD23F', { path: c => polyPath(c, ARROW), rot: 180 });
+  stk('arrow-up', 'Seta ↑', 'Setas e marcas', '#FFD23F', { path: c => polyPath(c, ARROW), rot: -90 });
+  stk('arrow-down', 'Seta ↓', 'Setas e marcas', '#FFD23F', { path: c => polyPath(c, ARROW), rot: 90 });
+  stk('arrow-curved', 'Seta curva', 'Setas e marcas', '#FFD23F', { line: () => quadPoints({ x: -42, y: 30 }, { x: -12, y: -58 }, { x: 40, y: 8 }), head: true });
+  stk('ring', 'Círculo à mão', 'Setas e marcas', '#FF4D6D', { line: () => Array.from({ length: 73 }, (_, i) => { const a = -2.3 + (i / 72) * Math.PI * 2 * 1.1, w = 1 + 0.05 * Math.sin(a * 3) - i * 0.0012; return { x: Math.cos(a) * 46 * w, y: Math.sin(a) * 32 * w }; }) });
+  stk('underline', 'Sublinhado', 'Setas e marcas', '#FFD23F', { line: () => [...Array.from({ length: 33 }, (_, i) => ({ x: -48 + i * 3, y: Math.sin(i * 0.55) * 3 })), ...Array.from({ length: 25 }, (_, i) => ({ x: 48 - i * 3, y: 11 + Math.sin(i * 0.6) * 3 }))] });
+  stk('zigzag', 'Zigue-zague', 'Setas e marcas', '#3BCEAC', { line: () => [[-48, 10], [-32, -10], [-16, 10], [0, -10], [16, 10], [32, -10], [48, 10]].map(([x, y]) => ({ x, y })) });
+  stk('check', 'Certo', 'Setas e marcas', '#2DD881', { path: c => polyPath(c, [[-44, 2], [-28, -14], [-10, 6], [30, -36], [46, -20], [-10, 38]]) });
+  stk('cross', 'Errado', 'Setas e marcas', '#FF4D4D', { path: c => polyPath(c, PLUS), rot: 45 });
+  stk('plus', 'Mais', 'Setas e marcas', '#4CC9F0', { path: c => polyPath(c, PLUS) });
+  stk('lightning', 'Raio', 'Setas e marcas', '#FFD23F', { path: c => polyPath(c, [[10, -48], [-30, 6], [-4, 6], [-14, 48], [30, -12], [4, -12]]) });
+
+  stk('burst', 'Selo', 'Selos e balões', '#FF4D4D', { path: c => polyPath(c, ringPts(14, 48, 39)), text: 'NOVO', textW: 62, textSize: 24 });
+  stk('badge', 'Número', 'Selos e balões', '#2F6FED', { path: c => circle(c, 44), text: '1', textW: 56, textSize: 48 });
+  stk('bubble', 'Balão', 'Selos e balões', '#FFFFFF', { path: c => { roundRect(c, -48, -38, 96, 62, 18); c.moveTo(-24, 22); c.lineTo(-32, 46); c.lineTo(-2, 22); c.closePath(); }, text: 'Olha só!', textW: 80, textSize: 20, ty: -7, ink: '#16181C' });
+  stk('ribbon', 'Faixa', 'Selos e balões', '#FFD23F', { path: c => polyPath(c, [[-50, -17], [50, -17], [40, 0], [50, 17], [-50, 17], [-40, 0]]), text: 'OFERTA', textW: 70, textSize: 20, ink: '#16181C' });
+  stk('pill', 'Etiqueta', 'Selos e balões', '#16181C', { path: c => roundRect(c, -50, -17, 100, 34, 17), text: 'AO VIVO', textW: 80, textSize: 19 });
+  stk('warning', 'Atenção', 'Selos e balões', '#FFB703', { path: c => polyPath(c, [[0, -44], [48, 38], [-48, 38]]), glyph: '!', textSize: 50, ty: 10, ink: '#16181C' });
+  stk('question', 'Pergunta', 'Selos e balões', '#B388FF', { path: c => circle(c, 44), glyph: '?', textSize: 56, ty: 2 });
+  stk('percent', 'Desconto', 'Selos e balões', '#2DD881', { path: c => polyPath(c, ringPts(10, 48, 40)), text: '-50%', textW: 62, textSize: 26, ink: '#0B2B1A' });
+
+  stk('play', 'Play', 'Símbolos', '#FF4D4D', { path: c => circle(c), over: c => polyPath(c, [[-13, -22], [25, 0], [-13, 22]]) });
+  stk('pin', 'Local', 'Símbolos', '#FF4D6D', { path: c => { c.beginPath(); c.moveTo(0, 48); c.bezierCurveTo(-10, 24, -34, 10, -34, -14); c.arc(0, -14, 34, Math.PI, 0); c.bezierCurveTo(34, 10, 10, 24, 0, 48); c.closePath(); }, over: c => { c.beginPath(); c.arc(0, -14, 12, 0, Math.PI * 2); } });
+  stk('crown', 'Coroa', 'Símbolos', '#FFD23F', { path: c => polyPath(c, [[-44, 32], [-48, -22], [-22, 4], [0, -36], [22, 4], [48, -22], [44, 32]]) });
+  stk('flame', 'Fogo', 'Símbolos', '#FF7A1A', { path: c => { c.beginPath(); c.moveTo(0, 48); c.bezierCurveTo(-46, 48, -44, 4, -18, -18); c.bezierCurveTo(-16, -2, -6, 2, -4, -10); c.bezierCurveTo(-2, -28, -14, -36, -2, -50); c.bezierCurveTo(30, -30, 46, 0, 36, 24); c.bezierCurveTo(30, 40, 16, 48, 0, 48); c.closePath(); } });
+  stk('sun', 'Sol', 'Símbolos', '#FFC43D', { path: c => polyPath(c, ringPts(12, 48, 34)), over: c => circle(c, 20), overColor: '#FFF1B8' });
+
+  /* Barra de progresso: enche conforme o vídeo avança. O compositor entrega extra.progress = { time, duration,
+     chapters } da timeline; sem isso (miniatura, peça isolada) a barra acompanha o próprio clipe. */
+  define('progress-bar', {
+    category: 'annotation',
+    label: 'Barra de progresso',
+    description: 'Barra que enche conforme o vídeo avança. No estilo "chapters" ela se divide nos marcadores de capítulo e pode mostrar o nome do trecho atual. Entra do começo ao fim do vídeo quando start e duration não são informados.',
+    defaultDuration: 10,
+    spanTimeline: true,
+    params: {
+      style: P.enumOf('bar', 'Estilo', ['bar', 'chapters', 'line']),
+      position: P.enumOf('bottom', 'Posição', ['bottom', 'top']),
+      thickness: P.num(10, 'Espessura', 2, 40, 1),
+      margin: P.num(0, 'Margem', 0, 0.12, 0.005),
+      color: P.color('', 'Cor'),
+      rail: P.num(0.28, 'Trilho (opacidade)', 0, 1, 0.02),
+      labels: P.bool(true, 'Nome do capítulo'),
+      scope: P.enumOf('video', 'Acompanha', ['video', 'clip'])
+    },
+    draw(ctx, p, t, d, W, H, th, k, extra) {
+      const pr = extra && extra.progress;
+      const whole = p.scope !== 'clip' && pr && pr.duration > 0;
+      const total = whole ? pr.duration : d;
+      const now = clamp(whole ? pr.time : t, 0, total);
+      const color = p.color || th.accent;
+      const m = Math.round(W * p.margin);
+      const line = p.style === 'line';
+      const h = Math.max(2, p.thickness * k * (line ? 0.4 : 1));
+      const x0 = m, w = W - m * 2;
+      const y = p.position === 'top' ? m : H - m - h;
+      const radius = m > 0 || p.style === 'chapters' ? h / 2 : 0;
+      const chapters = whole ? (pr.chapters || []).filter(c => c.time >= 0 && c.time < total - 0.05).sort((a, b) => a.time - b.time) : [];
+      const cuts = p.style === 'chapters' ? chapters.map(c => c.time).filter(c => c > 0.05) : [];
+      const bounds = [0, ...cuts, total];
+      const gap = cuts.length ? Math.max(3 * k, h * 0.45) : 0;
+      const xAt = time => x0 + (time / total) * w;
+      ctx.save();
+      for (let i = 0; i < bounds.length - 1; i++) {
+        const a = xAt(bounds[i]) + (i ? gap / 2 : 0);
+        const b = xAt(bounds[i + 1]) - (i < bounds.length - 2 ? gap / 2 : 0);
+        if (b - a < 0.5) continue;
+        if (p.rail > 0) { ctx.fillStyle = rgba(th.ink, p.rail * 0.6); roundRect(ctx, a, y, b - a, h, radius); ctx.fill(); }
+        const end = Math.min(b, xAt(now));
+        if (end - a > 0.25) {
+          ctx.save();
+          roundRect(ctx, a, y, b - a, h, radius); ctx.clip();
+          ctx.fillStyle = color;
+          ctx.fillRect(a, y, end - a, h);
+          ctx.restore();
+        }
+      }
+      if (line) {
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(clamp(xAt(now), x0 + h, x0 + w - h), y + h / 2, Math.max(h * 1.6, 5 * k), 0, Math.PI * 2); ctx.fill();
+      }
+      if (p.labels && p.style === 'chapters' && chapters.length) {
+        let cur = null;
+        for (const c of chapters) if (c.time <= now + 1e-6) cur = c;
+        if (cur && cur.label) {
+          const size = 26 * k;
+          const pad = Math.max(m, 28 * k);
+          // o nome troca com um fade curto no começo de cada capítulo
+          ctx.globalAlpha *= clamp((now - cur.time) / 0.3, 0, 1);
+          ctx.font = font(700, size, th.fontDisplay);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = p.position === 'top' ? 'top' : 'alphabetic';
+          ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8 * k; ctx.shadowOffsetY = 1 * k;
+          ctx.fillStyle = th.ink;
+          ctx.fillText(String(cur.label).slice(0, 60), pad, p.position === 'top' ? y + h + 12 * k : y - 14 * k);
+        }
+      }
+      ctx.restore();
+    }
+  });
+
+  define('sticker', {
+    category: 'sticker',
+    label: 'Sticker',
+    description: 'Forma, seta, selo ou balão em vetor, com contorno de adesivo. Entra com um salto e pode pulsar, balançar ou flutuar; os traços (círculo à mão, sublinhado, seta curva) se desenham.',
+    defaultDuration: 3,
+    params: {
+      shape: P.enumOf('star', 'Forma', Object.keys(STICKERS)),
+      text: P.str('', 'Texto (selos e balões)', 24),
+      color: P.color('#FFD23F', 'Cor'),
+      size: P.num(0.3, 'Tamanho', 0.04, 1.5, 0.01),
+      rotation: P.num(0, 'Giro', -180, 180, 1),
+      outline: P.num(5, 'Contorno', 0, 14, 0.5),
+      outlineColor: P.color('#FFFFFF', 'Cor do contorno'),
+      motion: P.enumOf('pop', 'Entrada', ['pop', 'fade', 'none']),
+      loop: P.enumOf('none', 'Movimento', ['none', 'pulse', 'wiggle', 'float', 'spin'])
+    },
+    draw(ctx, p, t, d, W, H, th, k) {
+      const s = STICKERS[p.shape] || STICKERS.star;
+      const env = envelope(t, d, 0.45, 0.25);
+      const u = (p.size * Math.min(W, H)) / 100;
+      const tau = Math.PI * 2;
+      let sc = 1, rot = p.rotation + (s.rot || 0), dy = 0, alpha = env.pout;
+      if (p.motion === 'pop' && !s.line) sc = Math.max(0.001, E.outBack(clamp(t / 0.45)));
+      if (p.motion === 'fade') alpha *= clamp(t / 0.3);
+      if (p.loop === 'pulse') sc *= 1 + 0.06 * Math.sin(t * tau * 1.2);
+      else if (p.loop === 'wiggle') rot += 7 * Math.sin(t * tau * 1.5);
+      else if (p.loop === 'float') dy = -4 * Math.sin(t * tau * 0.6);
+      else if (p.loop === 'spin') rot += t * 90;
+      ctx.save();
+      ctx.globalAlpha *= alpha;
+      // sempre no centro do quadro: a posição é a do clipe (arrastar no monitor), como qualquer outra camada
+      ctx.translate(W / 2, H / 2);
+      ctx.rotate((rot * Math.PI) / 180);
+      ctx.scale(u * sc, u * sc);
+      ctx.translate(0, dy);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      ctx.shadowColor = 'rgba(0,0,0,0.38)'; ctx.shadowBlur = 12 * k; ctx.shadowOffsetY = 4 * k;
+      if (s.line) {
+        const pts = s.line();
+        const pr = p.motion === 'none' ? 1 : E.inOutCubic(clamp(t / 0.6));
+        const body = 9;
+        if (p.outline > 0) {
+          ctx.strokeStyle = p.outlineColor; ctx.lineWidth = body + p.outline * 1.4;
+          const tipO = drawPartial(ctx, pts, pr);
+          if (s.head && pr > 0.85) arrowHead(ctx, { ...tipO, x: tipO.x + Math.cos(tipO.ang) * (10 + p.outline), y: tipO.y + Math.sin(tipO.ang) * (10 + p.outline) }, 26 + p.outline * 1.6, p.outlineColor);
+        }
+        ctx.shadowColor = 'transparent';
+        ctx.strokeStyle = p.color; ctx.lineWidth = body;
+        const tip = drawPartial(ctx, pts, pr);
+        if (s.head && pr > 0.85) arrowHead(ctx, { ...tip, x: tip.x + Math.cos(tip.ang) * 10, y: tip.y + Math.sin(tip.ang) * 10 }, 24, p.color);
+      } else {
+        s.path(ctx);
+        if (p.outline > 0) { ctx.strokeStyle = p.outlineColor; ctx.lineWidth = p.outline * 2; ctx.stroke(); }
+        ctx.shadowColor = 'transparent';
+        ctx.fillStyle = p.color; ctx.fill();
+        const ink = s.ink || '#FFFFFF';
+        if (s.over) { s.over(ctx); ctx.fillStyle = s.overColor || ink; ctx.fill(); }
+        const txt = s.glyph || (s.text ? (p.text || s.text) : '');
+        if (txt) {
+          // o texto fica de pé mesmo quando a forma tem giro próprio
+          ctx.rotate((-(s.rot || 0) * Math.PI) / 180);
+          let size = s.textSize || 28;
+          ctx.font = font(800, size, th.fontDisplay);
+          const maxW = s.textW || 60;
+          const w = ctx.measureText(txt).width;
+          if (w > maxW) { size = Math.max(6, (size * maxW) / w); ctx.font = font(800, size, th.fontDisplay); }
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillStyle = ink;
+          ctx.fillText(txt, s.tx || 0, (s.ty || 0) + size * 0.04);
+        }
+      }
+      ctx.restore();
+    }
+  });
+
   function normParam(spec, v) {
     const def = spec.default;
     switch (spec.type) {
@@ -1541,5 +1740,5 @@
     }));
   }
 
-  return { COMPONENTS, DEFAULT_THEME, E, mulberry32, catalog, normalizeParams, unknownParams, resolveTheme, draw, spectra };
+  return { COMPONENTS, STICKERS, DEFAULT_THEME, E, mulberry32, catalog, normalizeParams, unknownParams, resolveTheme, draw, spectra };
 });

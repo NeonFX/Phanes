@@ -1,8 +1,9 @@
 // Player: preview em tempo real composto com o MESMO compositor da exportação.
 // Nenhum MP4 é renderizado para pré-visualizar: vídeos/áudios tocam em elementos de mídia
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
-import { state, C, on, emit, h, toast, fmtTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
+import { state, C, on, emit, h, toast, fmtTime, parseTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, commitSoon, flushDebounced, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
+import { mountGuides } from './safe-guides.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
 import { cleanSource, audioBypassed } from './clean-audio.js';
 import { lutFrame, setLutReadyHandler } from './lut-gl.js';
@@ -13,7 +14,7 @@ const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 const pool = new Map(); // clipId -> { el, mediaName, node, srcGain, fxInput, denoisedEl, denoisedNode, denoisedGain, gain, pan, lastUsed, freezeSnap }
 const images = new Map(); // mediaName -> HTMLImageElement
 const lutCache = new Map(); // lutId -> ParsedLut | 'loading' | 'error'
-let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, playBtn, zoomSel;
+let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, tcCur, tcDur, playBtn, zoomSel;
 let dirty = true;
 let boxes = [];
 let audioCtx = null;
@@ -24,12 +25,14 @@ let monitorVolume = 1;
 let monitorMuted = false;
 let clock = { wall: 0, at: 0 };
 let shuttleRate = 1; // J/K/L: 1 = normal; 2/4/8 acelera; negativo toca para trás
-let pickMode = null; // { type: 'color'|'region', cb, hint }
+let pickMode = null; // { type: 'color'|'region'|'points', cb, hint, clipId }
 let panX = 0, panY = 0;
 let colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
 let scopeSampleCanvas = null;
 let scopeSampleCtx = null;
 let qualityStatus;
+let picture = null;
+let previewWidth = 2, previewHeight = 2;
 let playbackScale = 1;
 let frameCost = 0;
 let playbackSamples = 0;
@@ -98,7 +101,7 @@ function rawFrame(clip) {
       return { image: entry.freezeSnap.canvas, width: entry.freezeSnap.width, height: entry.freezeSnap.height };
     }
     const el = entry?.el;
-    return el && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
+    return el && !el.seeking && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
 }
 setLutReadyHandler(() => requestRender());
 
@@ -106,7 +109,7 @@ function getImage(name) {
   let img = images.get(name);
   if (!img) {
     img = new Image();
-    img.onload = requestRender;
+    img.onload = img.onerror = requestRender;
     img.src = mediaUrl(name, false);
     images.set(name, img);
   }
@@ -169,7 +172,7 @@ function connectAudio(entry) {
     routeEntry(entry, entry.wantBus || 'other');
     entry.el.volume = 1;
     if (entry.denoisedEl) connectDenoisedAudio(entry);
-    if (entry.wantVoice) applyVoiceChain(entry, entry.wantVoice);
+    if (entry.wantVoice || entry.wantMatch) applyVoiceChain(entry, entry.wantVoice, entry.wantMatch);
   } catch { /* elemento já conectado */ }
 }
 
@@ -177,10 +180,12 @@ function connectAudio(entry) {
  * Tratamento de voz do clipe (clip.audio.voice) no preview, com os MESMOS estágios da exportação
  * (C.voiceChain → audio-chain.js). Denoise usa o WAV cacheado do FFmpeg afftdn.
  */
-function applyVoiceChain(entry, voice) {
+function applyVoiceChain(entry, voice, match) {
   entry.wantVoice = voice || null;
+  entry.wantMatch = match || null;
   if (!audioCtx || !entry.fxInput) return;
-  const stages = C.voiceChain ? C.voiceChain(voice) : [];
+  // timbre igualado (clip.audio.match): sinos depois do tratamento de voz, como na exportação
+  const stages = [...(C.voiceChain ? C.voiceChain(voice) : []), ...(C.matchChain ? C.matchChain(match) : [])];
   const key = JSON.stringify(stages);
   if (key === entry.voiceKey) return;
   entry.voiceKey = key;
@@ -388,13 +393,16 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
     el.preload = 'auto';
     el.playsInline = true;
     el.src = url;
-    el.addEventListener('seeked', () => { entry.seeking = false; if (entry.pendingSeek !== null) { const t = entry.pendingSeek; entry.pendingSeek = null; seek(entry, t); } requestRender(); });
-    el.addEventListener('loadeddata', requestRender);
-    el.addEventListener('canplay', requestRender);
+    for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'error']) el.addEventListener(event, requestRender);
+    // vídeo que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
+    if (!isAudio && typeof el.requestVideoFrameCallback === 'function') {
+      const onFrame = () => { if (pool.get(key) !== entry) return; if (pendingAtRender) dirty = true; el.requestVideoFrameCallback(onFrame); };
+      el.requestVideoFrameCallback(onFrame);
+    }
     entry = {
       el, mediaName: clip.mediaName, srcOverride: want, url, node: null, srcGain: null, fxInput: null,
       denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
-      gain: null, pan: null, lastUsed: 0, seeking: false, denoisedSeeking: false, pendingSeek: null, freezeSnap: null
+      gain: null, pan: null, lastUsed: 0, denoisedSeeking: false, freezeSnap: null
     };
     pool.set(key, entry);
     connectAudio(entry);
@@ -403,11 +411,11 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
   return entry;
 }
 
-function seek(entry, t) {
-  if (entry.seeking) { entry.pendingSeek = t; return; }
-  if (Math.abs(entry.el.currentTime - t) < 0.012) return;
-  entry.seeking = true;
-  try { entry.el.currentTime = t; } catch { entry.seeking = false; }
+function seek(entry, t, tolerance = 0.012) {
+  const el = entry.el;
+  // loadedmetadata e seeked pedem outro desenho. Nele, a timeline fornece o alvo mais recente.
+  if (!el.readyState || el.seeking || Math.abs(el.currentTime - t) < tolerance) return;
+  try { el.currentTime = t; } catch {}
 }
 
 function syncAudioElement(el, playing, targetTime, rate, loop) {
@@ -442,7 +450,7 @@ function syncAudioElement(el, playing, targetTime, rate, loop) {
 /** Tempo de mídia que a imagem está mostrando (o elemento principal), ou o alvo calculado se ele está parado/buscando. */
 function pictureTime(entry, fallback) {
   const el = entry.el;
-  return el && !el.paused && !entry.seeking && el.readyState >= 2 ? el.currentTime : fallback;
+  return el && !el.paused && !el.seeking && el.readyState >= 2 ? el.currentTime : fallback;
 }
 
 function disposeEntry(id) {
@@ -475,11 +483,9 @@ function setGain(entry, gain, pan) {
 }
 
 /** Mantém os elementos de mídia alinhados com o playhead. */
-function syncMedia(t) {
-  const tl = state.timeline;
-  if (!tl) return;
+function syncMedia(t, tl, layers) {
   const needed = new Map();
-  for (const L of C.collectDecodeLayers(tl, t)) {
+  for (const L of layers) {
     const c = L.clip;
     // composto: a imagem vem dos clipes de dentro (camadas "nested", mudas); o som do conjunto é a mixagem (collectAudible)
     if (c.compound || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
@@ -495,7 +501,12 @@ function syncMedia(t) {
   for (const c of tl.clips) {
     if (needed.has(c.id) || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     const ahead = c.start - t;
-    if (ahead > 0 && ahead < 1.5) needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
+    if (ahead > 0 && ahead < 1.5) {
+      needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
+      // o matte da máscara de objeto entra junto, senão o clipe abre alguns quadros sem máscara
+      const m = c.objectMask ? C.objectMatteClip(c) : null;
+      if (m && !IMAGE_RE.test(m.mediaName)) needed.set(m.id, { clip: m, lt: 0, gain: 0, preroll: true });
+    }
   }
   // áudio limpo pronto: o som sai do arquivo derivado (mesmas amostras, mesmo início); a imagem continua no vídeo
   for (const [id, n] of [...needed]) {
@@ -527,6 +538,29 @@ function syncMedia(t) {
         ? C.speedAt(n.clip, n.clip.duration ? n.lt / n.clip.duration : 0)
         : (n.clip.freeze && !n.clip.audio?.playDuringFreeze ? 0 : (Number(n.clip.speed) || 1)));
     const rate = clampRate((spd || 1) * (rolling ? shuttleRate : 1), 0.25, 16);
+    if (n.clip.objectMatte) {
+      // matte da máscara de objeto: segue o quadro que a imagem do clipe está mostrando (não o relógio da timeline),
+      // senão a máscara anda um ou dois quadros atrás do objeto
+      setGain(entry, 0, 0);
+      const main = pool.get(n.clip.objectMatte), mainClip = needed.get(n.clip.objectMatte)?.clip;
+      if (!rolling || n.preroll || n.clip.freeze || !main || !mainClip || main.el.paused) {
+        if (!el.paused) el.pause();
+        seek(entry, desired);
+      } else {
+        const want = Math.max(0, Math.min(main.el.currentTime - (mainClip.inPoint - n.clip.inPoint), maxT));
+        const drift = el.currentTime - want, ad = Math.abs(drift);
+        if (el.paused) {
+          seek(entry, want);
+          el.playbackRate = rate;
+          if (!el.ended) el.play().catch(() => {});
+        } else if (ad > 0.12 * Math.max(1, rate)) {
+          seek(entry, want);
+          el.playbackRate = rate;
+        } else if (ad > 0.012) el.playbackRate = rate * (drift > 0 ? 0.9 : 1.1);
+        else if (el.playbackRate !== rate) el.playbackRate = rate;
+      }
+      continue;
+    }
     const allowAudio = (!n.clip.freeze || n.clip.audio?.playDuringFreeze)
       && !(n.clip.speedRamp && n.clip.audio?.muteOnSpeedRamp)
       && spd >= 0.25 && spd <= 4;
@@ -534,7 +568,7 @@ function syncMedia(t) {
     const bypassed = bypass || isVoiceBypassed(n.clip);
     const wantDenoisedSrc = n.clean || cleanSource(n.clip) ? null : denoisedAudioSrc(n.clip);
     syncDenoisedSource(entry, wantDenoisedSrc);
-    applyVoiceChain(entry, bypassed ? null : n.clip.audio?.voice);
+    applyVoiceChain(entry, bypassed ? null : n.clip.audio?.voice, bypassed ? null : n.clip.audio?.match);
     const denoisedReady = Boolean(
       !bypassed && wantDenoisedSrc && entry.denoisedEl &&
       entry.denoisedAppliedSrc === wantDenoisedSrc && entry.denoisedEl.readyState >= 2 && entry.denoisedGain
@@ -545,7 +579,7 @@ function syncMedia(t) {
     setGain(entry, shuttleGain && allowAudio && !soloBlocks(n.clip.trackId) ? n.gain : 0, n.clip.audio?.pan);
 
     if (n.clip.freeze && n.clip.audio?.playDuringFreeze) {
-      if (el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
+      if (!el.seeking && el.readyState >= 2 && el.videoWidth && (!entry.freezeSnap || entry.freezeSnap.inPoint !== n.clip.inPoint) && Math.abs(el.currentTime - inP) < 0.08) {
         const fc = env.createCanvas(el.videoWidth, el.videoHeight);
         fc.getContext('2d').drawImage(el, 0, 0, el.videoWidth, el.videoHeight);
         entry.freezeSnap = { inPoint: n.clip.inPoint, canvas: fc, width: el.videoWidth, height: el.videoHeight };
@@ -558,11 +592,11 @@ function syncMedia(t) {
         const audioDesired = Math.max(0, Math.min(n.clip.inPoint + n.lt * rate, maxT) - off);
         if (el.playbackRate !== rate) el.playbackRate = rate;
         if (el.paused) {
-          if (Math.abs(el.currentTime - audioDesired) > 0.06) { try { el.currentTime = audioDesired; } catch {} }
-          if (el.ended && n.clip.audio?.loop) el.currentTime = desired;
-        if (!el.ended) el.play().catch(() => {});
+          if (el.ended && n.clip.audio?.loop) seek(entry, desired);
+          else seek(entry, audioDesired, 0.06);
+          if (!el.ended) el.play().catch(() => {});
         } else if (Math.abs(el.currentTime - audioDesired) > 0.28 * Math.max(1, rate)) {
-          try { el.currentTime = audioDesired; } catch {}
+          seek(entry, audioDesired);
         }
         if (entry.denoisedEl) {
           entry.denoisedEl.preservesPitch = el.preservesPitch;
@@ -576,11 +610,10 @@ function syncMedia(t) {
     } else {
       if (el.playbackRate !== rate) el.playbackRate = rate;
       if (el.paused) {
-        if (Math.abs(el.currentTime - desired) > 0.06) { try { el.currentTime = desired; } catch {} }
-        if (el.ended && n.clip.audio?.loop) el.currentTime = desired;
+        seek(entry, desired, el.ended && n.clip.audio?.loop ? 0.012 : 0.06);
         if (!el.ended) el.play().catch(() => {});
       } else if (Math.abs(el.currentTime - desired) > 0.28 * Math.max(1, rate)) {
-        try { el.currentTime = desired; } catch {}
+        seek(entry, desired);
       }
       if (entry.denoisedEl) {
         entry.denoisedEl.preservesPitch = el.preservesPitch;
@@ -601,10 +634,50 @@ function syncMedia(t) {
 }
 
 export function requestRender() { dirty = true; }
+
+/**
+ * Prévia ao aparar: o monitor mostra este instante sem mover o playhead (null volta ao playhead).
+ * `tl` é uma cópia da timeline com o corte ainda não enviado (o quadro novo aparece antes de soltar).
+ */
+let previewTime = null, previewTl = null, previewQuiet = false;
+/** `quiet`: prévia de efeito ao passar o mouse; o timecode continua mostrando o playhead. */
+export function setPreviewTime(t, tl = null, { quiet = false } = {}) {
+  const v = Number.isFinite(t) ? Math.max(0, t) : null;
+  const nextTl = v === null ? null : tl;
+  if (v === previewTime && nextTl === previewTl) return;
+  previewTime = v;
+  previewTl = nextTl;
+  previewQuiet = v !== null && quiet;
+  dirty = true;
+}
+
+/**
+ * Parado no 1º quadro de um texto selecionado com animação de entrada, o monitor mostra o texto pronto
+ * (senão um texto novo aparece como caixa vazia e não dá para editá-lo no monitor). Tocando ou
+ * exportando, a animação vale normalmente.
+ */
+function settleSelectedText(tl) {
+  if (state.playing || state.busy || state.selection.size !== 1) return tl;
+  const c = primaryClip();
+  const anim = c?.animation?.in;
+  if (!c || (c.type !== 'text' && c.type !== 'caption') || !anim?.type || anim.type === 'none') return tl;
+  if (Math.abs(state.playhead - c.start) >= frameDur() / 2) return tl;
+  return { ...tl, clips: tl.clips.map(x => (x === c ? { ...x, animation: { ...x.animation, in: null } } : x)) };
+}
 /** Alguma mídia em uso no quadro atual ainda buscando/sem quadro decodificado (o canvas pode estar incompleto). */
-export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && (e.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
+export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && !e.el.error && (e.el.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
+
+/** Espera pela mídia visual do instante mostrado, inclusive quando o monitor está parado há mais de um segundo. */
+export function picturePending() {
+  const previewing = !state.playing && previewTime !== null;
+  const tl = (previewing ? previewTl : null) || state.timeline;
+  if (!tl) return false;
+  return picture?.timeline !== tl || picture.at !== (previewing ? previewTime : state.playhead) || picture.loading;
+}
 
 let lastTick = 0;
+let lastPlayFrame = -1;
+let pendingAtRender = false;
 function loop() {
   requestAnimationFrame(loop);
   tick();
@@ -626,12 +699,41 @@ function tick() {
       state.playhead = t;
       emit('playhead', { fromPlayer: true, playing: true });
     }
-    dirty = true;
+    // Compõe só quando o quadro da timeline muda (antes: a cada rAF, ~165 composições/s para 30 quadros).
+    // Se no último desenho algum vídeo ainda não tinha o quadro, tenta de novo até ele chegar.
+    const f = Math.floor(state.playhead * fps() + 1e-6);
+    if (f !== lastPlayFrame || pendingAtRender) { lastPlayFrame = f; dirty = true; }
   }
   if (!dirty) return;
   if (resizePreview) { resizePreview = false; layoutStage(); }
   dirty = false;
-  syncMedia(state.playhead);
+  const previewing = !state.playing && previewTime !== null;
+  const at = previewing ? previewTime : state.playhead;
+  const view = previewing && previewTl ? previewTl : tl;
+  const layers = C.collectDecodeLayers(view, at);
+  syncMedia(at, view, layers);
+  let loading = false, unavailable = false;
+  for (const { clip } of layers) {
+    if (!clip.mediaName || clip.compound || clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || rawFrame(clip)) continue;
+    const img = images.get(clip.mediaName);
+    if ((img?.complete && !img.naturalWidth) || pool.get(clip.id)?.el.error) unavailable = true;
+    else loading = true;
+  }
+  picture = { timeline: view, at, loading };
+  pendingAtRender = loading || (state.playing && mediaPending());
+  if (loading) {
+    // Mantém a última composição até a mídia do instante atual chegar, inclusive durante um redimensionamento.
+    if (qualityStatus.textContent !== 'Carregando quadro') qualityStatus.textContent = 'Carregando quadro';
+    boxes = [];
+    overlay.style.visibility = 'hidden';
+    if (tcEl) updateTimecode(tl);
+    return;
+  }
+  if (overlay.style.visibility) overlay.style.visibility = '';
+  if (canvas.width !== previewWidth) canvas.width = previewWidth;
+  if (canvas.height !== previewHeight) canvas.height = previewHeight;
+  env.width = canvas.width;
+  env.height = canvas.height;
   env.interactive = Boolean(state.busy || (state.playing && state.quality !== 'high'));
   env.qualityReport = { reduced: false };
   env.bypassColorClipId = colorCompare.mode === 'bypass' ? colorCompare.clipId : null;
@@ -640,7 +742,8 @@ function tick() {
   const begin = performance.now();
   // desfoque de movimento: poucas amostras tocando (mantém a fluidez), todas no quadro parado (igual à exportação)
   env.motionBlurSamples = state.playing ? (state.quality === 'low' ? 4 : 8) : 32;
-  boxes = C.renderFrame(ctx, tl, state.playhead, env);
+  boxes = C.renderFrame(ctx, settleSelectedText(view), at, env);
+  if (!state.playing) lastPlayFrame = -1;
   if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
     frameCost += performance.now() - begin;
     if (++playbackSamples === 6) {
@@ -656,11 +759,50 @@ function tick() {
   }
   if (state.playing && state.quality === 'auto' && playbackScale < 1) env.qualityReport.reduced = true;
   const missing = env.qualityReport.lutPending && [...lutCache.values()].includes('error');
-  const status = missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
+  const status = unavailable ? 'Mídia indisponível' : missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
   if (qualityStatus.textContent !== status) qualityStatus.textContent = status;
   drawOverlay();
   emit('rendered');
-  if (tcEl) tcEl.innerHTML = `<b>${fmtTime(state.playhead, fps())}</b> / ${fmtTime(tl.duration, fps())}`;
+  if (tcEl) updateTimecode(tl);
+}
+
+/** Timecode do monitor: com hora quando o vídeo passa de 1 h (as duas partes no mesmo formato). */
+function updateTimecode(tl) {
+  const hours = tl.duration >= 3600;
+  const cur = fmtTime(!state.playing && previewTime !== null && !previewQuiet ? previewTime : state.playhead, fps(), { hours });
+  const dur = fmtTime(tl.duration, fps(), { hours });
+  if (tcCur.textContent !== cur) tcCur.textContent = cur;
+  if (tcDur.textContent !== dur) tcDur.textContent = dur;
+}
+
+/** Clique no timecode: campo para digitar o tempo; Enter vai, Esc ou clicar fora cancela. */
+function editTimecode() {
+  if (!state.timeline || tcEl.querySelector('input')) return;
+  pause();
+  const input = h('input', { class: 'tc-input', value: tcCur.textContent, spellcheck: false, autocomplete: 'off', 'aria-label': 'Ir para o tempo' });
+  tcCur.hidden = true;
+  tcEl.prepend(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const close = apply => {
+    if (done) return;
+    done = true;
+    if (apply) {
+      const t = parseTime(input.value, fps(), state.playhead);
+      if (t === null) toast('Tempo inválido. Exemplos: 1:30, 00:40:12, 90, +2', true);
+      else setPlayhead(snapFrame(Math.max(0, Math.min(state.timeline.duration, t))));
+    }
+    input.remove();
+    tcCur.hidden = false;
+    requestRender();
+  };
+  input.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); close(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); close(false); }
+  });
+  input.addEventListener('blur', () => close(false));
 }
 
 export function setMonitorMute(muted) {
@@ -760,11 +902,8 @@ function layoutStage() {
   if (state.quality === 'auto' && cw > (z !== 'fit' && z > 1 ? tl.settings.width : 1280)) cw = z !== 'fit' && z > 1 ? tl.settings.width : 1280;
   if (state.quality === 'auto' && state.playing) cw = Math.round(cw * playbackScale);
   cw = Math.max(160, Math.min(cw, tl.settings.width));
-  if (canvas.width !== cw) canvas.width = cw;
-  const ch = Math.round(cw / ratio);
-  if (canvas.height !== ch) canvas.height = ch;
-  env.width = canvas.width;
-  env.height = canvas.height;
+  previewWidth = cw;
+  previewHeight = Math.round(cw / ratio);
   env.smoothing = state.quality === 'low' ? 'low' : 'medium';
   emptyEl.style.display = tl.clips.length ? 'none' : 'grid';
   requestRender();
@@ -973,6 +1112,62 @@ function drawTrackingOverlay(clip, W, H, inv) {
   trackSvg.replaceChildren(...nodes);
 }
 
+/* ---------- Texto digitado no monitor ----------
+ * Clique duplo num texto (ou criar um texto novo) abre um campo preso ao próprio texto, no monitor: o que se
+ * digita aparece no quadro na hora, com a fonte e o estilo de verdade. Esc ou clicar fora fecha.
+ */
+let textEd = null;        // { clipId, el }
+let pendingTextEd = null; // clipe esperando o primeiro quadro em que aparece no monitor
+function closeTextEditor() {
+  pendingTextEd = null;
+  if (!textEd) return;
+  const el = textEd.el;
+  textEd = null;
+  el.remove();
+  flushDebounced();
+}
+function openTextEditor(clipId) {
+  if (textEd?.clipId === clipId) return textEd.el.focus();
+  closeTextEditor();
+  const clip = clipById(clipId);
+  if (!clip || trackById(clip.trackId)?.locked) return;
+  const el = h('textarea', { class: 'text-ed', rows: 1, spellcheck: false, placeholder: 'Digite o texto', 'aria-label': 'Texto do clipe', title: 'Esc ou clique fora para terminar', value: clip.text || '' });
+  const grow = () => { el.rows = Math.max(1, Math.min(6, el.value.split('\n').length)); };
+  el.addEventListener('input', () => {
+    const c = clipById(clipId);
+    if (!c) return closeTextEditor();
+    c.text = el.value;
+    grow();
+    requestRender();
+    emit('livechange', { clipId });
+    commitSoon(`${clipId}:text`, { type: 'setClip', clipId, text: el.value }, 'Editar texto', 500);
+  });
+  el.addEventListener('keydown', ev => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape' || (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey))) { ev.preventDefault(); closeTextEditor(); }
+  });
+  for (const type of ['pointerdown', 'mousedown', 'dblclick', 'wheel']) el.addEventListener(type, ev => ev.stopPropagation());
+  el.addEventListener('blur', () => setTimeout(() => { if (textEd?.el === el && document.activeElement !== el) closeTextEditor(); }, 0));
+  overlay.append(el);
+  textEd = { clipId, el };
+  grow();
+  el.focus();
+  el.select();
+  requestRender();
+}
+/** Mantém o campo logo abaixo do texto (acima, quando não cabe embaixo), dentro do quadro. */
+function placeTextEditor(box, s, W, H) {
+  const el = textEd.el;
+  const fw = W * s, fh = H * s;
+  const w = Math.max(180, Math.min(420, fw - 16, box.w * s + 24));
+  el.style.width = `${w}px`;
+  const eh = el.offsetHeight || 30;
+  const below = (box.cy + box.h / 2) * s + 10;
+  const top = below + eh <= fh - 6 ? below : Math.max(6, (box.cy - box.h / 2) * s - 10 - eh);
+  el.style.left = `${Math.max(6, Math.min(fw - w - 6, box.cx * s - w / 2))}px`;
+  el.style.top = `${top}px`;
+}
+
 function drawOverlay() {
   if (!overlay || !state.timeline) return;
   const W = state.timeline.settings.width;
@@ -984,6 +1179,10 @@ function drawOverlay() {
   drawTrackingOverlay(clip, W, H, inv);
   drawPolygonOverlay(clip, box, W, H, inv);
   const nodeShown = box && !pickMode && MS.isMotion(clip) ? MS.drawNodeOverlay(motionSvg, clip, box, s) : MS.drawNodeOverlay(motionSvg, null, null, s);
+  if (pendingTextEd && (clip?.id !== pendingTextEd || state.playing)) pendingTextEd = null;
+  if (pendingTextEd && box) { const id = pendingTextEd; pendingTextEd = null; openTextEditor(id); }
+  if (textEd && (!box || clip?.id !== textEd.clipId || state.playing)) closeTextEditor();
+  if (textEd) placeTextEditor(box, s, W, H);
   if (!box || state.playing || pickMode || nodeShown || MS.isMotion(clip)) { selBox.style.display = 'none'; return; }
   selBox.style.display = 'block';
   selBox.style.width = `${box.w * s}px`;
@@ -1062,6 +1261,17 @@ function bindOverlay() {
     if (ev.button !== 0 || !state.timeline) return;
     const pt = toProject(ev);
     if (pickMode) {
+      if (pickMode.type === 'points') {
+        // clique dentro da mídia do clipe, em fração da mídia (a caixa já tem posição, escala e giro)
+        const b = boxes.find(x => x.clipId === pickMode.clipId);
+        if (b) {
+          const a = (-b.rotation * Math.PI) / 180, dx = pt.x - b.cx, dy = pt.y - b.cy;
+          const u = (dx * Math.cos(a) - dy * Math.sin(a)) / b.w + 0.5, v = (dx * Math.sin(a) + dy * Math.cos(a)) / b.h + 0.5;
+          if (u >= 0 && u <= 1 && v >= 0 && v <= 1) pickMode.cb({ x: u, y: v, alt: ev.altKey });
+        }
+        ev.preventDefault();
+        return;
+      }
       if (pickMode.type === 'color') {
         const r = canvas.getBoundingClientRect();
         const px = ctx.getImageData(Math.floor(((ev.clientX - r.left) / r.width) * canvas.width), Math.floor(((ev.clientY - r.top) / r.height) * canvas.height), 1, 1).data;
@@ -1256,7 +1466,10 @@ function bindOverlay() {
       if (MS.nodeById(mclip, id)?.type === 'text') setTimeout(() => { const ta = document.getElementById('mn-text'); if (ta) { ta.focus(); ta.select(); } }, 60);
       return;
     }
-    if (hit && hit.isText) emit('focus-text', { clipId: hit.clipId });
+    if (hit && hit.isText) {
+      if (!state.selection.has(hit.clipId) || state.selection.size !== 1) select(hit.clipId);
+      openTextEditor(hit.clipId);
+    }
   });
 }
 
@@ -1276,6 +1489,29 @@ export function startPick(type, hint, cb) {
   stageEl.append(h('div', { class: 'pick-hint' }, hint, ' ', h('button', { class: 'btn sm ghost', onclick: endPick }, 'Cancelar')));
   requestRender();
 }
+
+/**
+ * Modo de cliques no monitor (máscara de objeto): cada clique dentro da mídia do clipe chama cb({ x, y, alt }) em
+ * fração da mídia, até a função devolvida ser chamada. `bar` é a barra de ações que fica sobre o monitor.
+ */
+export function startPointPick(clipId, bar, cb) {
+  pause();
+  pickMode = { type: 'points', cb, clipId };
+  overlay.classList.add('pick');
+  stageEl.querySelector('.pick-hint')?.remove();
+  stageEl.append(bar);
+  requestRender();
+  return () => { if (pickMode?.type === 'points' && pickMode.clipId === clipId) endPick(); };
+}
+
+/** Caixa do clipe no monitor, em px do quadro (para sobrepor algo à mídia dele); null se ele não está no quadro. */
+export function clipBoxOnMonitor(clipId) {
+  const b = boxes.find(x => x.clipId === clipId);
+  if (!b || !frameEl || !state.timeline) return null;
+  const s = projScale();
+  return { left: (b.cx - b.w / 2) * s, top: (b.cy - b.h / 2) * s, width: b.w * s, height: b.h * s, rotation: b.rotation };
+}
+export const monitorOverlay = () => overlay;
 
 /** Converte uma região em coordenadas do projeto para coordenadas normalizadas do quadro de um clipe. */
 export function regionToClip(region, clip) {
@@ -1341,14 +1577,17 @@ export function mountPlayer(root) {
   polySvg = svgEl('svg', { class: 'poly-overlay', preserveAspectRatio: 'none' });
   motionSvg = svgEl('svg', { class: 'motion-overlay' });
   overlay = h('div', { class: 'overlay' }, guideV, guideH, trackSvg, selBox, polySvg, motionSvg);
+  const guides = mountGuides(overlay);
   frameEl = h('div', { class: 'frame' }, canvas, overlay);
   emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { class: 'stage-empty-mark', html: icon('phanes', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
   stageEl = h('div', { class: 'stage' }, frameEl, emptyEl);
 
   playBtn = h('button', { class: 'play-btn', title: 'Reproduzir / pausar (Espaço) · J, K e L tocam para trás, pausam e aceleram', onclick: togglePlay, html: icon('play') });
   const rateEl = h('span', { class: 'shuttle-rate', hidden: true, title: 'Velocidade (J/K/L)' });
-  tcEl = h('div', { class: 'tc' });
-  qualityStatus = h('span', { class: 'muted', title: 'Qualidade da prévia durante a edição e a reprodução' });
+  tcCur = h('button', { class: 'tc-cur', title: 'Clique para digitar um tempo: 1:30, 00:40:12, 90, +2 ou 48f', onclick: editTimecode });
+  tcDur = h('span', { class: 'tc-dur' });
+  tcEl = h('div', { class: 'tc' }, tcCur, ' / ', tcDur);
+  qualityStatus = h('span', { class: 'muted preview-media-status', role: 'status', title: 'Estado da prévia durante a edição e a reprodução' });
   const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
     ['16:9', '9:16', '1:1', '4:5'].map(v => h('option', { value: v }, v)));
   const quality = h('select', { title: 'Qualidade do preview', onchange: e => { state.quality = e.target.value; localStorage.setItem('cs.editor.quality', state.quality); layoutStage(); } },
@@ -1373,14 +1612,14 @@ export function mountPlayer(root) {
     playBtn, rateEl,
     h('button', { class: 'ib', title: 'Próximo quadro (→)', onclick: () => stepFrame(1), html: icon('next') }),
     h('div', { class: 'sp' }),
-    h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, zoomSel, quality,
+    h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, guides.button, zoomSel, quality,
     h('button', { class: 'ib', title: 'Visualização ampliada (F)', onclick: () => emit('toggle-full'), html: icon('expand') })
   );
   root.append(stageEl, transport);
 
   bindOverlay();
   new ResizeObserver(layoutStage).observe(stageEl);
-  on('timeline', () => { aspect.value = state.timeline.settings.aspectRatio; layoutStage(); });
+  on('timeline', () => { aspect.value = state.timeline.settings.aspectRatio; guides.sync(aspect.value); layoutStage(); });
   on('selection', requestRender);
   on('medias', requestRender); // proxy pronto: a URL de preview muda e o quadro é refeito
   on('playhead', d => { if (!d?.playing) { if (state.playing && !d?.fromPlayer) clock = { wall: performance.now(), at: state.playhead }; requestRender(); } });
@@ -1395,10 +1634,29 @@ export function mountPlayer(root) {
     resizePreview = true;
   });
   on('livechange', requestRender);
+  // texto novo ou clique duplo na timeline: se o texto está no quadro, edita-se no monitor (e não no painel)
+  on('focus-text', d => {
+    const c = clipById(d?.clipId);
+    if (!c || state.playing || trackById(c.trackId)?.locked) return;
+    if (state.playhead < c.start - 1e-6 || state.playhead >= c.start + c.duration) return;
+    d.handled = true;
+    pendingTextEd = c.id;
+    requestRender();
+  });
   on('clean-audio', requestRender);
   on('stabilize', requestRender);
   on('audio-bypass', requestRender);
   on('voice-ab', requestRender);
-  on('project', () => { for (const id of [...pool.keys()]) disposeEntry(id); images.clear(); lutCache.clear(); colorCompare = { clipId: null, mode: 'off', splitX: 0.5 }; clearSolo(); });
+  on('project', () => {
+    for (const id of [...pool.keys()]) disposeEntry(id);
+    images.clear();
+    lutCache.clear();
+    picture = null;
+    boxes = [];
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setPreviewTime(null);
+    colorCompare = { clipId: null, mode: 'off', splitX: 0.5 };
+    clearSolo();
+  });
   requestAnimationFrame(loop);
 }

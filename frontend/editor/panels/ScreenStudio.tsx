@@ -17,7 +17,7 @@ const native = (action: string, args: Record<string, unknown> = {}) => tauriInvo
 const apiScreen = <T,>(projectId: string, args: Record<string, unknown>) => api<T>('/screen-studio', { json: { projectId, ...args } });
 const durationLabel = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 
-export function ScreenStudio({ projectId, status, onStatus, close }: {
+export function ScreenStudio({ projectId, status, onStatus }: {
   projectId: string; status: CaptureState; onStatus: (status: CaptureState) => void; close: () => void;
 }) {
   const [sources, setSources] = useState<Source[]>([]);
@@ -70,7 +70,7 @@ export function ScreenStudio({ projectId, status, onStatus, close }: {
   useEffect(() => {
     if (desktop) void reloadSources().catch(e => setError(String(e?.message || e)));
     void listMedia().catch(e => setError(e.message));
-    void api<{ scripts: Script[] }>('/organizer', { json: { tool: 'script_documents', projectId, action: 'list' } }).then(r => setScripts(r.scripts), () => {});
+    void api<{ scripts: Script[] }>('/organizer', { json: { tool: 'script_documents', projectId, action: 'list' } }).then(r => { setScripts(r.scripts); setScriptId(old => old || r.scripts[0]?.id || ''); }, () => {});
     return () => clearInterval(timer.current);
   }, [projectId]);
   useEffect(() => {
@@ -172,7 +172,7 @@ export function ScreenStudio({ projectId, status, onStatus, close }: {
       <div className="cs-advanced__actions">
         {scriptId && <Button size="sm" disabled={busy} onClick={() => void run(async () => {
           const script = await api<Script>('/organizer', { json: { tool: 'script_documents', action: 'get', script: scriptId } });
-          close(); openTeleprompter(script);
+          openTeleprompter(script);
         })}>Abrir teleprompter</Button>}
         <Button size="sm" disabled={locked} onClick={() => void run(reloadSources)}>Atualizar fontes</Button>
       </div>

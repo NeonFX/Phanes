@@ -100,20 +100,38 @@ export function Popover({ trigger, children, open, onOpenChange, align = 'end', 
 }
 
 /* ---------- Toasts ---------- */
-export interface ToastItem { id: number; message: string; tone: 'info' | 'error' | 'ok'; action?: { label: string; run: () => void } }
+/** key: avisos com a mesma chave se substituem no lugar (ex.: desfazer seguido) em vez de empilhar. */
+export interface ToastItem { id: number; message: string; tone: 'info' | 'error' | 'ok'; key?: string; action?: { label: string; run: () => void } }
 let toasts: ToastItem[] = [];
 let seq = 0;
 const listeners = new Set<() => void>();
+const timers = new Map<number, ReturnType<typeof setTimeout>>();
 const emitToasts = () => listeners.forEach(l => l());
+const arm = (id: number, tone: ToastItem['tone']) => {
+  clearTimeout(timers.get(id));
+  timers.set(id, setTimeout(() => dismissToast(id), tone === 'error' ? 6000 : 2800));
+};
 export function pushToast(t: Omit<ToastItem, 'id'>) {
-  const id = ++seq;
+  const same = t.key ? toasts.find(x => x.key === t.key) : null;
+  if (same) {
+    toasts = toasts.map(x => (x === same ? { ...t, id: same.id } : x));
+    emitToasts();
+    arm(same.id, t.tone);
+    return;
+  }
   // agrupa mensagens idênticas consecutivas (evita pilhas de "Salvo")
   if (toasts.length && toasts[toasts.length - 1].message === t.message) return;
+  const id = ++seq;
   toasts = [...toasts.slice(-3), { ...t, id }];
   emitToasts();
-  setTimeout(() => dismissToast(id), t.tone === 'error' ? 6000 : 2800);
+  arm(id, t.tone);
 }
-export function dismissToast(id: number) { toasts = toasts.filter(t => t.id !== id); emitToasts(); }
+export function dismissToast(id: number) {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  toasts = toasts.filter(t => t.id !== id);
+  emitToasts();
+}
 
 export function Toaster() {
   const list = useSyncExternalStore(l => { listeners.add(l); return () => { listeners.delete(l); }; }, () => toasts);

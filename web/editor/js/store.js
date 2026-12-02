@@ -52,7 +52,8 @@ export function h(tag, attrs = {}, ...children) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    // variável CSS (--nome) só entra por setProperty: atribuída como propriedade, o navegador a descarta em silêncio
+    else if (k === 'style' && typeof v === 'object') { for (const [p, val] of Object.entries(v)) { if (p.startsWith('--')) el.style.setProperty(p, val); else el.style[p] = val; } }
     else if (k === 'html') el.innerHTML = v;
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
     else if (k === 'dataset') Object.assign(el.dataset, v);
@@ -124,9 +125,10 @@ export function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir
 // Destino dos toasts: a interface React registra seu Toaster; sem ela, usa o contêiner legado #toasts.
 let toastSink = null;
 export function setToastSink(fn) { toastSink = typeof fn === 'function' ? fn : null; }
-export function toast(msg, isError = false) {
+/** opts.key: avisos com a mesma chave se substituem em vez de empilhar (ex.: desfazer várias vezes). */
+export function toast(msg, isError = false, opts = {}) {
   const displayMsg = isError ? cleanUiErrorMessage(msg, 'Erro inesperado na operação.') : cleanUiErrorMessage(msg, String(msg || ''));
-  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info' }); return; } catch { /* cai no legado */ } }
+  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info', key: opts.key }); return; } catch { /* cai no legado */ } }
   const el = h('div', { class: 'toast' + (isError ? ' err' : '') }, displayMsg);
   document.getElementById('toasts')?.append(el);
   setTimeout(() => el.remove(), isError ? 5200 : 2600);
@@ -192,13 +194,39 @@ export async function api(path, options = {}) {
   return data;
 }
 
-export const fmtTime = (sec, fps = 30) => {
+/** MM:SS:FF; a partir de 1 h (ou com opts.hours) HH:MM:SS:FF. */
+export const fmtTime = (sec, fps = 30, opts = {}) => {
   const s = Math.max(0, Number(sec) || 0);
-  const m = Math.floor(s / 60);
-  const ss = Math.floor(s % 60);
-  const ff = Math.floor((s - Math.floor(s)) * fps + 0.0001);
-  return `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}:${String(ff).padStart(2, '0')}`;
+  const whole = Math.floor(s);
+  const hh = Math.floor(whole / 3600);
+  const hours = opts.hours ?? hh > 0;
+  const m = hours ? Math.floor(whole / 60) % 60 : Math.floor(whole / 60);
+  const ss = whole % 60;
+  const ff = Math.floor((s - whole) * fps + 0.0001);
+  const p = n => String(n).padStart(2, '0');
+  return `${hours ? `${p(hh)}:` : ''}${p(m)}:${p(ss)}:${p(ff)}`;
 };
+/**
+ * Lê um tempo digitado: "1:30" (min:s), "00:40:12" (min:s:quadro), "1:02:03:04" (h:min:s:quadro),
+ * "90" ou "12,5" (segundos), "48f" (quadros). Com + ou - na frente, é relativo a `from`. Devolve segundos ou null.
+ */
+export function parseTime(text, fps = 30, from = 0) {
+  let raw = String(text ?? '').trim().replace(/\s+/g, '').replace(',', '.');
+  if (!raw) return null;
+  const rel = /^[+-]/.test(raw) ? raw[0] : null;
+  if (rel) raw = raw.slice(1);
+  let t = null;
+  if (/^\d+f$/i.test(raw)) t = parseInt(raw, 10) / fps;
+  else if (/^\d+(\.\d+)?s?$/i.test(raw)) t = parseFloat(raw);
+  else if (/^\d+(:\d+){1,3}$/.test(raw)) {
+    const n = raw.split(':').map(Number);
+    if (n.length === 2) t = n[0] * 60 + n[1];
+    else if (n.length === 3) t = n[0] * 60 + n[1] + n[2] / fps;
+    else t = n[0] * 3600 + n[1] * 60 + n[2] + n[3] / fps;
+  }
+  if (t === null || !Number.isFinite(t)) return null;
+  return rel === '+' ? from + t : rel === '-' ? from - t : t;
+}
 export const fmtDur = sec => {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -224,7 +252,15 @@ export const mediaUrl = (name, proxy = true) => {
 };
 export const thumbUrl = name => apiUrl(`/media/thumb?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`);
 
-export const clipById = id => state.timeline?.clips.find(c => c.id === id) || null;
+// índice por id, refeito quando a lista de clipes troca (toda edição cria uma lista nova): a timeline e o
+// monitor procuram clipes por id centenas de vezes por redesenho
+let clipIndex = null, clipIndexOf = null;
+export const clipById = id => {
+  const clips = state.timeline?.clips;
+  if (!clips) return null;
+  if (clipIndexOf !== clips || clipIndex.size !== clips.length) { clipIndex = new Map(clips.map(c => [c.id, c])); clipIndexOf = clips; }
+  return clipIndex.get(id) || null;
+};
 export const trackById = id => state.timeline?.tracks.find(t => t.id === id) || null;
 export const mediaByName = name => state.medias.find(m => m.name === name) || null;
 export const selectedClips = () => [...state.selection].map(clipById).filter(Boolean);
@@ -280,6 +316,38 @@ function applyTimeline(tl, { keepSelection = true } = {}) {
   emit('timeline');
 }
 
+/* O servidor responde a cada edição só com os clipes que mudaram (`delta`); o resto da timeline o editor já tem.
+ * Os clipes intocados continuam sendo os mesmos objetos. Uma resposta de edição contínua que não foi aplicada
+ * (slider ainda andando) fica guardada em `carry` e entra junto na próxima.
+ */
+const carry = { removed: new Set(), clips: new Map() };
+const clearCarry = () => { carry.removed.clear(); carry.clips.clear(); };
+function holdDelta(res) {
+  const d = res.delta;
+  if (!d || Array.isArray(res.timeline?.clips)) return;
+  for (const id of d.removed) { carry.removed.add(id); carry.clips.delete(id); }
+  for (const c of d.clips) { carry.clips.set(c.id, c); carry.removed.delete(c.id); }
+}
+/** Timeline completa a partir da resposta; null quando o editor não está na revisão em que o delta se apoia. */
+function timelineFrom(res) {
+  const d = res.delta, cur = state.timeline;
+  if (!d || Array.isArray(res.timeline?.clips)) { clearCarry(); return res.timeline; }
+  if (!cur || cur.revision !== d.base) { clearCarry(); return null; }
+  holdDelta(res);
+  const clips = [];
+  for (const c of cur.clips) {
+    if (carry.removed.has(c.id)) continue;
+    const next = carry.clips.get(c.id);
+    if (next) carry.clips.delete(c.id);
+    clips.push(next || c);
+  }
+  for (const c of carry.clips.values()) clips.push(c);
+  clearCarry();
+  if (clips.length !== d.count) return null;
+  clips.sort((a, b) => a.start - b.start || String(a.id).localeCompare(String(b.id)));
+  return { ...res.timeline, clips };
+}
+
 function enqueue(fn) {
   pendingCount++;
   setSave('saving');
@@ -294,15 +362,23 @@ function enqueue(fn) {
 async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
   try {
     const res = await api(`/projects/${state.projectId}/timeline/operations`, {
-      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision }
+      json: { operations: list, summary, client: 'web-ui', expectedRevision: state.timeline?.revision, sequence: state.sequences?.active, delta: true }
     });
-    if (!isContinuous || (pendingCount <= 1 && !debounced.size)) applyTimeline(res.timeline);
-    else { state.timeline.revision = res.timeline.revision; state.timeline.revisionNumber = res.timeline.revisionNumber; state.timeline.history = res.timeline.history; }
-    return res.timeline;
+    if (!isContinuous || (pendingCount <= 1 && !debounced.size)) {
+      const tl = timelineFrom(res);
+      if (!tl) { await reloadTimeline(true); return state.timeline; }
+      applyTimeline(tl);
+      return tl;
+    }
+    holdDelta(res);
+    state.timeline.revision = res.timeline.revision; state.timeline.revisionNumber = res.timeline.revisionNumber; state.timeline.history = res.timeline.history;
+    return state.timeline;
   } catch (err) {
     if (err.status === 409 || err.data?.code === 'REVISION_CONFLICT') {
+      const moved = err.data?.code === 'SEQUENCE_CHANGED';
       await loadProject(state.projectId, { resetView: false }).catch(() => reloadTimeline(true));
-      toast('A timeline foi alterada externamente; revisão sincronizada');
+      if (moved) { state.selection = new Set(); emit('selection'); }
+      toast(moved ? 'Outra sequência foi aberta neste projeto; a timeline foi trocada' : 'A timeline foi alterada externamente; revisão sincronizada');
       setSave('saved');
       return null;
     }
@@ -355,6 +431,7 @@ export const hasPending =() => pendingCount > 0 || debounced.size > 0;
 export async function reloadTimeline(force = false) {
   if (!state.projectId) return;
   const tl = await api(`/projects/${state.projectId}/timeline`);
+  clearCarry();
   if (force || tl.revision !== state.timeline?.revision) applyTimeline(tl);
 }
 
@@ -364,14 +441,107 @@ function history(dir) {
   flushDebounced();
   return enqueue(async () => {
     try {
-      const res = await api(`/projects/${state.projectId}/timeline/${dir}`, { method: 'POST' });
-      applyTimeline(res.timeline);
-      toast(res.summary || (dir === 'undo' ? 'Desfeito' : 'Refeito'));
+      const res = await api(`/projects/${state.projectId}/timeline/${dir}?delta=1${state.sequences?.active ? `&sequence=${encodeURIComponent(state.sequences.active)}` : ''}`, { method: 'POST' });
+      const tl = timelineFrom(res);
+      if (tl) applyTimeline(tl); else await reloadTimeline(true);
+      toast(res.summary || (dir === 'undo' ? 'Desfeito' : 'Refeito'), false, { key: 'history' });
     } catch (err) {
       toast(err.message, true);
     }
   });
 }
+/* ---------- Sequências: várias timelines no mesmo projeto ---------- */
+
+const playheadOf = new Map(); // `${projeto}:${sequência}` → onde o usuário parou em cada uma
+const seqKey = () => `${state.projectId}:${state.sequences?.active || 'main'}`;
+
+export async function refreshSequences() {
+  if (!state.projectId) return null;
+  const pid = state.projectId;
+  const r = await api(`/projects/${pid}/sequences`);
+  if (pid !== state.projectId) return null;
+  state.sequences = { active: r.active, sequences: r.sequences };
+  emit('sequences');
+  return state.sequences;
+}
+
+/** A resposta de abrir/criar/excluir traz a lista e a timeline da sequência que ficou ativa. */
+function enterSequence(r) {
+  playheadOf.set(seqKey(), state.playhead);
+  state.sequences = { active: r.active, sequences: r.sequences };
+  clearCarry();
+  state.selection = new Set();
+  state.activeKf = null;
+  state.playing = false;
+  state.kfGraph = null;
+  const { sequence, ...tl } = r.timeline;
+  state.playhead = Math.min(playheadOf.get(seqKey()) || 0, tl.duration || 0);
+  applyTimeline(tl, { keepSelection: false });
+  emit('sequences');
+  emit('selection');
+  emit('playhead');
+}
+
+const sequenceCall = (path, options, done) => enqueue(async () => {
+  try {
+    const r = await api(`/projects/${state.projectId}/sequences${path}`, options);
+    if (r.timeline) enterSequence(r); else { state.sequences = { active: r.active, sequences: r.sequences }; emit('sequences'); }
+    if (done) toast(done(r), false, { key: 'sequence' });
+    return r;
+  } catch (err) {
+    toast(err.message, true);
+    return null;
+  }
+});
+
+export function openSequence(id) { flushDebounced(); return sequenceCall(`/${encodeURIComponent(id)}/activate`, { method: 'POST' }); }
+export function createSequence(opts = {}) { flushDebounced(); return sequenceCall('', { json: opts }, r => `Sequência "${r.name}" criada`); }
+export function renameSequence(id, name) { return sequenceCall(`/${encodeURIComponent(id)}`, { method: 'PATCH', json: { name } }); }
+export function removeSequence(id) { flushDebounced(); return sequenceCall(`/${encodeURIComponent(id)}`, { method: 'DELETE' }, () => 'Sequência excluída'); }
+
+/* Composto editado por dentro: o conteúdo abre como a timeline do editor; concluir grava de volta numa edição só. */
+export const editingCompound = () => state.sequences?.sequences?.find(s => s.active && s.compound) || null;
+export function editCompound(clipId) {
+  flushDebounced();
+  return enqueue(async () => {
+    try {
+      const r = await api(`/projects/${state.projectId}/compound/open`, { json: { clipId } });
+      enterSequence(r);
+      return r;
+    } catch (err) { toast(err.message || 'Não deu para abrir o composto', true); return null; }
+  });
+}
+export function leaveCompound({ discard = false } = {}) {
+  flushDebounced();
+  if (!discard) toast('Gravando o composto…', false, { key: 'sequence' });
+  return enqueue(async () => {
+    try {
+      const r = await api(`/projects/${state.projectId}/compound/close`, { json: { discard } });
+      if (r.saved) await refreshMedias().catch(() => {});
+      enterSequence(r);
+      toast(r.saved ? 'Composto atualizado' : r.summary, false, { key: 'sequence' });
+      return r;
+    } catch (err) {
+      toast(err.message || 'Não deu para gravar o composto', true, { key: 'sequence' });
+      await refreshSequences().catch(() => {});
+      return null;
+    }
+  });
+}
+
+/** Outra janela ou um agente trocou a sequência aberta: o editor acompanha. */
+export async function followSequence(active) {
+  if (!state.projectId) return;
+  const before = state.sequences?.active || 'main';
+  if (active && active === before) { await refreshSequences().catch(() => {}); return; }
+  await whenIdle().catch(() => {});
+  const pid = state.projectId;
+  const [seqs, tl] = await Promise.all([api(`/projects/${pid}/sequences`), api(`/projects/${pid}/timeline`)]);
+  if (pid !== state.projectId) return;
+  if (seqs.active === (state.sequences?.active || 'main')) { state.sequences = { active: seqs.active, sequences: seqs.sequences }; emit('sequences'); return; }
+  enterSequence({ ...seqs, timeline: tl });
+}
+
 export const canUndo = () => (state.timeline?.history?.undo?.length || 0) > 0;
 export const canRedo = () => (state.timeline?.history?.redo?.length || 0) > 0;
 
@@ -387,6 +557,9 @@ export async function loadProject(id, { resetView = true } = {}) {
   state.project = bundle.project;
   state.medias = (bundle.medias || []).map(normalizeMedia);
   state.compositions = bundle.compositions || [];
+  if (resetView) state.sequences = null;
+  refreshSequences().catch(() => {});
+  clearCarry();
   if (resetView) {
     state.selection = new Set();
     state.playhead = 0;

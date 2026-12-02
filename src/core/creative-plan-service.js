@@ -32,7 +32,7 @@ const direction = require('./motion-direction');
 const PASSES = ['assembly', 'visual', 'audio'];
 const BEAT_ROLES = ['hook', 'intro', 'context', 'development', 'highlight', 'climax', 'cta', 'outro', 'other'];
 const AUDIO_TRACK = { voice: 'a1', narration: 'a1', music: 'a2', sfx: 'a3', ambience: 'amb1' };
-const TEXT_PRESETS = ['minimal', 'cinematic', 'highlight', 'lower-third', 'caption'];
+const TEXT_PRESETS = Object.entries(compositor.TEXT_PRESETS).filter(([, p]) => !p.caption).map(([k]) => k);
 const r3 = v => Math.round((Number(v) || 0) * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const str = (v, n) => (v === undefined || v === null ? undefined : String(v).slice(0, n));
