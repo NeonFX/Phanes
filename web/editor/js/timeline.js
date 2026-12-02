@@ -53,7 +53,10 @@ const TRACK_H_KEY = 'cs-editor-track-h';
 const TRACK_H_MIN = 24, TRACK_H_MAX = 180;
 let trackHeights = (() => { try { return JSON.parse(localStorage.getItem(TRACK_H_KEY) || '{}') || {}; } catch { return {}; } })();
 const trackHKey = track => `${state.projectId || ''}:${track.id}`;
-const laneHeight = track => trackHeights[trackHKey(track)] || LANE_H[track.type] || 44;
+// faixa sem nenhum clipe fica baixa (sobra altura para as que têm conteúdo); a principal e as que a pessoa redimensionou não mudam
+const EMPTY_LANE_H = 24;
+let usedTracks = null; // ids das faixas com clipe, refeito a cada render
+const laneHeight = track => trackHeights[trackHKey(track)] || (usedTracks && track.role !== 'main' && !usedTracks.has(track.id) ? EMPTY_LANE_H : LANE_H[track.type] || 44);
 function saveTrackHeight(track, hgt) {
   const k = trackHKey(track);
   if (hgt === null) delete trackHeights[k]; else trackHeights[k] = Math.round(hgt);
@@ -742,6 +745,7 @@ function render({ reuse = false } = {}) {
   laneRows = [];
   const byTrack = new Map();
   for (const c of tl.clips) (byTrack.get(c.trackId) || byTrack.set(c.trackId, []).get(c.trackId)).push(c);
+  usedTracks = new Set(byTrack.keys());
   retCanvas = null;
   if (retention && showRetention) { const [head, lane] = retentionRow(); headsInner.append(head); rows.push(lane); }
 

@@ -183,7 +183,7 @@ function openMediaMenu(ev, m) {
   ev.stopPropagation();
   const isMissing = isMissingMedia(m);
   openMenu(ev.clientX, ev.clientY, [
-    { label: 'Adicionar no playhead', icon: 'plus', disabled: isMissing, action: () => A.addMedia(m) },
+    { label: 'Adicionar à timeline', icon: 'plus', disabled: isMissing, action: () => A.addMedia(m) },
     { label: 'Revelar no Explorador', icon: 'expand', disabled: isMissing && !m.resolvedPath && !m.path, action: () => revealMedia(m) },
     isMissing ? { label: 'Relinkar mídia…', icon: 'reset', action: () => relinkMedia(m) } : null,
     '-',
@@ -249,7 +249,7 @@ function mediaTab() {
     isMissing ? h('button', { class: 'btn sm relink-btn', title: 'Localizar arquivo movido', onclick: ev => { ev.stopPropagation(); relinkMedia(m); } }, 'Relinkar mídia') : null,
     h('button', { class: 'del', title: 'Remover do projeto', html: icon('trash'), onclick: ev => { ev.stopPropagation(); removeMedia(m); } }),
     !isMissing ? h('button', { class: 'reveal', title: 'Revelar no Explorador', html: desktopIcon('folder', 12), onclick: ev => { ev.stopPropagation(); revealMedia(m); } }) : null,
-    !isMissing ? h('button', { class: 'add', title: 'Adicionar no playhead', html: icon('plus'), onclick: ev => { ev.stopPropagation(); A.addMedia(m); } }) : null);
+    !isMissing ? h('button', { class: 'add', title: 'Adicionar à timeline', html: icon('plus'), onclick: ev => { ev.stopPropagation(); A.addMedia(m); } }) : null);
     return isMissing ? el : draggable(el, { kind: 'media', media: m });
   }));
   return [
@@ -285,7 +285,7 @@ function audioTab() {
       isMissing ? h('span', { class: 'tagc warn' }, 'Ausente') : h('span', { class: 'muted' }, fmtDur(m.duration)),
       isMissing
         ? h('button', { class: 'btn sm', title: 'Relinkar mídia', onclick: () => relinkMedia(m) }, 'Relinkar')
-        : h('button', { class: 'ib', title: 'Adicionar no playhead', html: icon('plus', 14), onclick: () => A.addMedia(m) }),
+        : h('button', { class: 'ib', title: 'Adicionar à timeline', html: icon('plus', 14), onclick: () => A.addMedia(m) }),
       !isMissing ? h('button', { class: 'ib', title: 'Revelar no Explorador', html: desktopIcon('folder', 14), onclick: () => revealMedia(m) }) : null,
       h('button', { class: 'ib', title: 'Remover do projeto', html: icon('trash', 14), onclick: () => removeMedia(m) }));
       return isMissing ? row : draggable(row, { kind: 'media', media: m });

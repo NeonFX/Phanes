@@ -87,7 +87,7 @@ function menuFor(m: MediaItem, folders: string[]): MenuItem[] {
   const missing = isMissing(m);
   const moveTo: MenuItem[] = folders.filter(f => f !== m.folder).slice(0, 6).map(f => ({ label: `Mover para “${f}”`, icon: 'folder', onSelect: () => void organize([m.name], { folder: f }) }));
   return [
-    { label: 'Adicionar no playhead', icon: 'plus', disabled: missing, onSelect: () => addMedia(m) },
+    { label: 'Adicionar à timeline', icon: 'plus', disabled: missing, onSelect: () => addMedia(m) },
     ...(m.kind !== 'image' ? [{ label: 'Ver e marcar o trecho', icon: 'play', disabled: missing, onSelect: () => openSource(m) }] : []),
     ...(sourceRange(m.name) ? [{ label: 'Usar a mídia inteira', icon: 'reset', onSelect: () => setSourceRange(m.name, null) }] : []),
     { label: 'Inserir no playhead', icon: 'insert', kbd: ',', disabled: missing, onSelect: () => placeMedia(m, 'insert') },
@@ -148,7 +148,7 @@ function MediaCard({ m, folders }: { m: MediaItem; folders: string[] }) {
             : <>
               <IconButton size="sm" icon={m.starred ? 'star-fill' : 'star'} label={m.starred ? 'Tirar dos favoritos' : 'Favoritar'} active={m.starred} onClick={() => void organize([m.name], { starred: !m.starred })} />
               <IconButton size="sm" icon="trash" label="Remover do projeto" onClick={() => removeMedia(m)} />
-              <IconButton size="sm" icon="plus" label="Adicionar no playhead" className="is-primary" onClick={() => addMedia(m)} />
+              <IconButton size="sm" icon="plus" label="Adicionar à timeline" className="is-primary" onClick={() => addMedia(m)} />
             </>}
         </div>
       </div>
@@ -174,7 +174,7 @@ function MediaRow({ m, folders }: { m: MediaItem; folders: string[] }) {
           {missing
             ? <Button size="sm" variant="danger" onClick={() => relinkMedia(m)}>Relinkar</Button>
             : <>
-              <IconButton size="sm" icon="plus" label="Adicionar no playhead" onClick={() => addMedia(m)} />
+              <IconButton size="sm" icon="plus" label="Adicionar à timeline" onClick={() => addMedia(m)} />
               <IconButton size="sm" icon={m.starred ? 'star-fill' : 'star'} label={m.starred ? 'Tirar dos favoritos' : 'Favoritar'} active={m.starred} onClick={() => void organize([m.name], { starred: !m.starred })} />
             </>}
           <IconButton size="sm" icon="trash" label="Remover do projeto" onClick={() => removeMedia(m)} />

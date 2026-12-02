@@ -316,7 +316,7 @@ function soundRow(s) {
   const playing = previewId === s.id;
   const meta = [sndLabel(s.category), s.variableDuration ? 'duração ajustável' : `${(+s.duration).toFixed(2).replace('.', ',')} s`, s.bpm ? `${s.bpm} BPM` : null].filter(Boolean).join(' · ');
   const tip = [s.description, s.mood, s.source === 'pack' ? `${s.origin} · CC0` : s.source === 'local' ? `${s.origin} · ${s.license} · só nesta máquina` : 'Sintetizado neste computador · original', s.sourceUrl].filter(Boolean).join(String.fromCharCode(10));
-  const addLabel = bg ? 'Usar como trilha de fundo' : 'Adicionar no playhead';
+  const addLabel = bg ? 'Usar como trilha de fundo' : 'Adicionar à timeline';
   const row = h('div', { class: `snd-row${playing ? ' playing' : ''}`, draggable: 'true', dataset: { sound: s.id }, title: tip },
     h('button', { type: 'button', class: 'snd-play', 'aria-label': playing ? 'Parar prévia' : 'Ouvir prévia', title: playing ? 'Parar' : 'Ouvir', html: icon(playing ? 'pause' : 'play', 12), onclick: () => togglePreview(s) }),
     h('div', { class: 'snd-meta' },

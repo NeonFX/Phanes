@@ -262,6 +262,7 @@ export async function addMedia(media, { trackId = null, start = null } = {}) {
   const main = state.timeline.tracks.find(t => t.role === 'main' && !t.locked);
   if (media.kind === 'video' && main && !state.timeline.clips.some(c => c.mediaName && c.type !== 'caption')) { track = main; at = 0; }
   const ops = [];
+  let appended = false;
   if (!track || !compatibleTrack(media, track)) {
     track = pickTrack(media, at, dur);
     if (!track) {
@@ -271,6 +272,7 @@ export async function addMedia(media, { trackId = null, start = null } = {}) {
       track = { id };
     } else if (start === null && media.kind === 'video' && !freeAt(track.id, at, dur)) {
       at = Math.round(trackEnd(track.id) * 1000) / 1000; // faixa principal ocupada no playhead: anexa ao final
+      appended = true;
     }
   }
   const pos = ops.length ? { start: at, ripple: false } : resolveDrop(track.id, at, dur);
@@ -279,6 +281,8 @@ export async function addMedia(media, { trackId = null, start = null } = {}) {
   const tl = await commit(ops, `Adicionar ${media.displayName || media.name}`);
   const added = tl?.clips.find(c => !before.has(c.id));
   if (added) { select(added.id); closeSource(); }
+  // diz onde foi parar e como pôr no playhead (o botão não corta o que já está na faixa)
+  if (added && appended) toast('Adicionado ao fim da faixa principal · a tecla , insere no playhead', false, { key: 'add-appended' });
   return added;
 }
 

@@ -71,7 +71,7 @@ function StockCard({ it, dl, onImport }: { it: StockItem; dl?: DownloadState; on
       {!busy && <div className="cs-asset__actions" onDoubleClick={e => e.stopPropagation()}>
         {it.sourceUrl && <IconButton size="sm" icon="external" label="Ver na origem" onClick={() => void desktopOpenExternal(it.sourceUrl!)} />}
         <IconButton size="sm" icon="download" label="Baixar para o projeto" onClick={() => onImport(it, false)} />
-        <IconButton size="sm" icon="plus" label="Adicionar no playhead" className="is-primary" onClick={() => onImport(it, true)} />
+        <IconButton size="sm" icon="plus" label="Adicionar à timeline" className="is-primary" onClick={() => onImport(it, true)} />
       </div>}
     </div>
   );
@@ -94,7 +94,7 @@ function StockRow({ it, dl, playing, onPlay, onImport }: { it: StockItem; dl?: D
       {busy && <span className="cs-stock-row__bar"><ProgressBar value={pct} indeterminate={pct === undefined} label="Baixando" /></span>}
       {!busy && <span className="cs-asset-row__actions">
         <IconButton size="sm" icon="download" label="Baixar para o projeto" onClick={() => onImport(it, false)} />
-        <IconButton size="sm" icon="plus" label="Adicionar no playhead" onClick={() => onImport(it, true)} />
+        <IconButton size="sm" icon="plus" label="Adicionar à timeline" onClick={() => onImport(it, true)} />
       </span>}
     </div>
   );
