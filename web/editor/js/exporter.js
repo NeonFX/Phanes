@@ -719,7 +719,7 @@ export function openExport({ format } = {}) {
                 ['mp4', 'H.264', FORMATS.mp4.hint],
                 ['hevc', 'HEVC', FORMATS.hevc.hint],
                 ['prores', 'ProRes', FORMATS.prores.hint],
-                ['alpha', 'Sem fundo', FORMATS.alpha.hint]
+                ['alpha', 'Alfa', FORMATS.alpha.hint]
               ], setFormat))
             );
 

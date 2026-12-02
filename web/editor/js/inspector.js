@@ -195,14 +195,7 @@ function speedSection(clip, kind, section = sectionDetails) {
   const children = [];
   if (clip.freeze) {
     children.push(h('div', { class: 'note' }, 'Quadro congelado: ajuste a duração pela borda do clipe na timeline.'));
-    children.push(h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } },
-      h('input', {
-        type: 'checkbox',
-        checked: Boolean(clip.audio?.playDuringFreeze),
-        onchange: e => commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: e.target.checked }, 'Áudio no quadro congelado')
-      }),
-      'Manter áudio original durante quadro congelado'
-    ));
+    children.push(h('div', { class: 'row' }, toggleEl('Manter áudio original durante quadro congelado', clip.audio?.playDuringFreeze, on => commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: on }, 'Áudio no quadro congelado'))));
   } else {
     children.push(ctl('Velocidade', {
       min: 0.1, max: 4, step: 0.05, digits: 2, reset: 1, hardMin: 0.1, hardMax: 8, get: () => clip.speed || 1,
@@ -213,9 +206,7 @@ function speedSection(clip, kind, section = sectionDetails) {
   if (clip.mediaName && !clip.freeze && (kind === 'video' || kind === 'audio')) children.push(reverseButton(clip));
   if (isVideo && clip.mediaName && !clip.freeze && !ramp && (clip.smoothFrom || (clip.speed || 1) < 0.999)) children.push(smoothButton(clip));
   // repetir: o clipe recomeça quando a mídia acaba (animações Lottie, GIFs, fundos em loop); a borda passa a esticar sem limite
-  if (isVideo && clip.mediaName && !clip.freeze && !clip.compound && !clip.multicam) children.push(h('label', { class: 'row', style: { fontSize: '12px' }, title: 'Quando a mídia chega ao fim, recomeça do início. Estique a borda do clipe para repetir quantas vezes quiser.' },
-    h('input', { type: 'checkbox', checked: Boolean(clip.audio?.loop), onchange: e => commit({ type: 'setAudio', clipId: clip.id, loop: e.target.checked }, e.target.checked ? 'Repetir em loop' : 'Parar de repetir') }),
-    'Repetir em loop'));
+  if (isVideo && clip.mediaName && !clip.freeze && !clip.compound && !clip.multicam) children.push(h('div', { class: 'row' }, toggleEl('Repetir em loop', clip.audio?.loop, v => commit({ type: 'setAudio', clipId: clip.id, loop: v }, v ? 'Repetir em loop' : 'Parar de repetir'), { title: 'Quando a mídia chega ao fim, recomeça do início. Estique a borda do clipe para repetir quantas vezes quiser.' })));
   if (isVideo && !clip.freeze) {
     children.push(rampPresets(clip, ramp));
     if (ramp) {
@@ -260,14 +251,7 @@ function speedSection(clip, kind, section = sectionDetails) {
         const np = { t: (pts[gi].t + pts[gi + 1].t) / 2, speed: (pts[gi].speed + pts[gi + 1].speed) / 2 };
         commit({ type: 'setSpeedRamp', clipId: clip.id, points: [...pts, np], preset: 'Personalizada' }, 'Adicionar ponto de rampa');
       } }, 'Adicionar ponto'));
-      children.push(h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } },
-        h('input', {
-          type: 'checkbox',
-          checked: !clip.audio?.muteOnSpeedRamp,
-          onchange: e => commit({ type: 'setAudio', clipId: clip.id, muteOnSpeedRamp: !e.target.checked }, 'Áudio na rampa')
-        }),
-        'Preservar áudio na rampa (time-stretch)'
-      ));
+      children.push(h('div', { class: 'row' }, toggleEl('Preservar áudio na rampa (time-stretch)', !clip.audio?.muteOnSpeedRamp, on => commit({ type: 'setAudio', clipId: clip.id, muteOnSpeedRamp: !on }, 'Áudio na rampa'))));
     }
   }
   return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom || clip.smoothFrom || (isVideo && clip.audio?.loop)) || Math.abs((clip.speed || 1) - 1) > 0.01 });
@@ -331,6 +315,14 @@ function smoothButton(clip) {
   return box;
 }
 
+/** Interruptor do kit (.cs-toggle), igual ao dos painéis novos. */
+function toggleEl(label, checked, onChange, { title = '', disabled = false } = {}) {
+  return h('label', { class: `cs-toggle${disabled ? ' is-disabled' : ''}`, title },
+    h('input', { type: 'checkbox', role: 'switch', checked: Boolean(checked), disabled, onchange: e => onChange(e.target.checked) }),
+    h('span', { class: 'cs-toggle__track' }, h('span', {})),
+    h('span', {}, label));
+}
+
 /** Limpeza de imagem: ruído, tremulação de luz e faixas de cor. Cada mudança refaz a mídia tratada do trecho. */
 function imageCleanSection(clip, section = sectionDetails) {
   const cur = clip.cleanedFrom || {};
@@ -344,7 +336,7 @@ function imageCleanSection(clip, section = sectionDetails) {
       draw();
       p.then(ok => { if (!ok && box.isConnected) draw(); });
     };
-    const toggle = (key, label, title) => h('label', { class: 'row', title }, h('input', { type: 'checkbox', checked: Boolean(cur[key]), disabled: off, onchange: e => apply({ [key]: e.target.checked }) }), label);
+    const toggle = (key, label, title) => h('div', { class: 'row' }, toggleEl(label, cur[key], v => apply({ [key]: v }), { title, disabled: off }));
     const noise = seg([[0, 'Não'], [1, 'Leve', 'Rápido'], [2, 'Médio', 'Mais lento, limpa bem mais'], [3, 'Forte', 'Para imagem escura com muito grão; pode amaciar detalhes']], cur.denoise || 0, v => { if (!off && v !== (cur.denoise || 0)) apply({ denoise: v }); });
     box.classList.toggle('busy', busy);
     box.replaceChildren(
@@ -563,7 +555,7 @@ function compositeSection(clip) {
   return section('composite', 'Mesclagem e efeitos', [
     row2('Mesclagem', selectEl(C.BLEND_MODES.map(m => [m, BLEND_LABEL[m] || m]), clip.blendMode || 'normal', v => commit({ type: 'setBlend', clipId: clip.id, blendMode: v }, 'Modo de mesclagem'))),
     ...fx.map((f, i) => h('div', { class: 'fx-row' },
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: f.enabled !== false, onchange: e => sendFx(fx.map((x, j) => (j === i ? { ...x, enabled: e.target.checked } : x))) }), FX_LABEL[f.type] || f.type),
+      h('div', { class: 'row' }, toggleEl(FX_LABEL[f.type] || f.type, f.enabled !== false, on => sendFx(fx.map((x, j) => (j === i ? { ...x, enabled: on } : x))))),
       h('input', { type: 'range', min: 0, max: 100, step: 1, value: f.amount, oninput: e => sendFx(fx.map((x, j) => (j === i ? { ...x, amount: +e.target.value } : x)), true) }),
       h('button', { class: 'ib', style: { width: '22px', height: '22px' }, title: 'Remover efeito', html: icon('x', 12), onclick: () => sendFx(fx.filter((_, j) => j !== i)) }))),
     row2('Adicionar', selectEl([['', 'Efeito…'], ...C.EFFECT_TYPES.filter(t => !fx.some(f => f.type === t)).map(t => [t, FX_LABEL[t] || t])], '', v => { if (v) sendFx([...fx, { type: v, amount: v === 'blur' ? 25 : 70, enabled: true }]); }))
@@ -590,8 +582,8 @@ function maskSection(clip) {
       a('Suavização', 'feather', { min: 0, max: 200, step: 1 }),
       ctl('Rotação °', { min: -180, max: 180, step: 1, reset: 0, get: () => clip.mask?.rotation || 0, set: v => { clip.mask.rotation = v; live(clip); commitSoon(`${clip.id}:mask.rot`, { type: 'setMask', clipId: clip.id, mask: { ...clip.mask } }, 'Máscara'); } }),
       h('div', { class: 'row' },
-        h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: m.invert, onchange: e => setMask({ ...clip.mask, invert: e.target.checked }) }), 'Inverter'),
-        h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: m.enabled !== false, onchange: e => setMask({ ...clip.mask, enabled: e.target.checked }) }), 'Ativa')));
+        h('div', { class: 'row' }, toggleEl('Inverter', m.invert, on => setMask({ ...clip.mask, invert: on }))),
+        h('div', { class: 'row' }, toggleEl('Ativa', m.enabled !== false, on => setMask({ ...clip.mask, enabled: on })))));
   }
   return section('mask', 'Máscara', children, { open: Boolean(m) });
 }
@@ -605,7 +597,7 @@ function chromaSection(clip) {
     if (soon) commitSoon(`${clip.id}:chroma`, op, 'Chroma key'); else commit(op, 'Chroma key');
   };
   const children = [h('div', { class: 'row' },
-    h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(ck?.enabled), onchange: e => send({ enabled: e.target.checked }) }), 'Remover cor de fundo'),
+    h('div', { class: 'row' }, toggleEl('Remover cor de fundo', Boolean(ck?.enabled), on => send({ enabled: on }))),
     h('span', { style: { flex: 1 } }),
     ck ? h('button', { class: 'btn sm', onclick: () => commit({ type: 'setChromaKey', clipId: clip.id, chromaKey: null }, 'Remover chroma key') }, 'Limpar') : null)];
   if (ck) {
@@ -817,10 +809,10 @@ function projectPanel() {
     directionSection(section, render),
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(duck.enabled), onchange: e => commit({ type: 'configureDucking', enabled: e.target.checked }, 'Ducking') }), 'Abaixar a música quando houver narração (preview e exportação)'),
+      h('div', { class: 'row' }, toggleEl('Abaixar a música quando houver narração (preview e exportação)', Boolean(duck.enabled), on => commit({ type: 'configureDucking', enabled: on }, 'Ducking'))),
       ...[['thresholdDb', 'Limiar dB', -60, -1], ['reductionDb', 'Redução dB', -40, 0], ['minGainDb', 'Ganho mínimo dB', -60, 0], ['attackMs', 'Attack ms', 1, 2000], ['releaseMs', 'Release ms', 20, 9000]].map(([key, label, min, max]) => row2(label, h('input', { class: 'field', type: 'number', min, max, value: duck[key] ?? ({thresholdDb:-24,reductionDb:-15,minGainDb:-15,attackMs:80,releaseMs:500})[key], onchange: e => commit({type:'configureDucking', [key]: Number(e.target.value)}, label) }))),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: Boolean(st.audioNormalize), onchange: e => commit({ type: 'setSettings', audioNormalize: e.target.checked }, 'Normalizar loudness') }), `Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`),
-      h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: st.clippingProtection !== false, onchange: e => commit({ type: 'setSettings', clippingProtection: e.target.checked }, 'Proteção contra clipping') }), 'Proteção contra clipping (limiter)')
+      h('div', { class: 'row' }, toggleEl(`Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`, Boolean(st.audioNormalize), on => commit({ type: 'setSettings', audioNormalize: on }, 'Normalizar loudness'))),
+      h('div', { class: 'row' }, toggleEl('Proteção contra clipping (limiter)', st.clippingProtection !== false, on => commit({ type: 'setSettings', clippingProtection: on }, 'Proteção contra clipping')))
     ]),
     section('history', 'Histórico de Revisões', (historyCache?.items || []).slice(0, 40).map(r => {
       const isCur = r.revision === tl.revision;
