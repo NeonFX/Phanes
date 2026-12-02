@@ -9,6 +9,7 @@ import { emit, hasPending, whenIdle } from './store.js';
 import { markIn, markOut, clearMarks, copyForAgent } from './agent-focus.js';
 import { snapToBeat } from './beats.js';
 import { cutToAngle } from './multicam.js';
+import { openFind } from './find-replace.js';
 
 const ACTIONS = {
   play: ['Reproduzir / pausar', 'Space', togglePlay],
@@ -32,6 +33,7 @@ const ACTIONS = {
   compound: ['Criar clipe composto (ou desfazer, com um composto selecionado)', 'Ctrl+Alt+G', A.toggleCompound],
   copyProps: ['Copiar propriedades', 'Ctrl+Alt+C', A.copyProps],
   pasteProps: ['Colar propriedades', 'Ctrl+Alt+V', A.pasteProps],
+  presets: ['Presets de clipe (aplicar ou salvar o visual)', 'Ctrl+Alt+P', () => A.openPresets()],
   trimStart: ['Aparar início até o playhead (fecha o espaço)', 'Q', () => A.trimToPlayhead('left')],
   trimEnd: ['Aparar fim até o playhead (fecha o espaço)', 'W', () => A.trimToPlayhead('right')],
   toolSelect: ['Ferramenta: seleção', 'V', () => A.setTool('select')],
@@ -45,6 +47,7 @@ const ACTIONS = {
   nudgeFwd5: ['Empurrar clipe 5 quadros para a direita', 'Shift+Alt+ArrowRight', () => A.nudgeSelected(5)],
   keyframe: ['Adicionar keyframes no playhead', 'Shift+K', A.addKeyframesAtPlayhead],
   marker: ['Adicionar marcador', 'M', A.addMarker],
+  find: ['Localizar e substituir em legendas e textos', 'Ctrl+F', openFind],
   mixer: ['Abrir ou fechar o mixer', 'Shift+M', () => toggleMixer()],
   markIn: ['Marcar entrada do trecho', 'I', markIn],
   markOut: ['Marcar saída do trecho', 'O', markOut],

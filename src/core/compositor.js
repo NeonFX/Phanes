@@ -837,6 +837,14 @@
   }
 
   /** O que toca no instante T (para o visualizador): chave do espectro, tempo na mídia e ganho de cada clipe. */
+  /** Onde o vídeo está (para a barra de progresso): instante, fim do conteúdo e capítulos (marcadores "chapter"). */
+  function progressOf(timeline, T) {
+    let end = 0;
+    for (const c of timeline.clips || []) { const e = num(c.start) + num(c.duration); if (e > end) end = e; }
+    const chapters = (timeline.markers || []).filter(m => m && m.category === 'chapter').map(m => ({ time: num(m.time), label: m.label || '' }));
+    return { time: T, duration: end, chapters };
+  }
+
   function audioSourcesAt(timeline, T, trackId) {
     const pid = timeline.projectId || '';
     return collectAudible(timeline, T)
@@ -2185,7 +2193,8 @@
       if (r && r.pending && env.onPending) env.onPending(clip.id);
     } else if (isGraphic) {
       tc.translate(-W / 2, -H / 2);
-      graphics().draw(tc, clip, lt, W, H, clip.component === 'audio-visualizer' ? { audio: track => audioSourcesAt(timeline, num(clip.start) + lt, track) } : null);
+      graphics().draw(tc, clip, lt, W, H, clip.component === 'audio-visualizer' ? { audio: track => audioSourcesAt(timeline, num(clip.start) + lt, track) }
+        : clip.component === 'progress-bar' ? { progress: progressOf(timeline, num(clip.start) + lt) } : null);
     } else if (isText) {
       textLayout.shadowScale = S * sc;
       if (textLayout.kinetic) drawKinetic(tc, clip, textLayout, lt);

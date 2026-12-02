@@ -84,7 +84,7 @@ export function paste() {
 export function cutSelected() { copySelected(); return deleteSelected(false); }
 
 // copiar/colar propriedades vivem em paste-props.js (painel para escolher o que colar)
-export { copyProps, pasteProps } from './paste-props.js';
+export { copyProps, pasteProps, openPresets } from './paste-props.js';
 
 /**
  * Q/W: apara até o playhead fechando o espaço (ripple), como nos editores profissionais. Sem seleção, vale

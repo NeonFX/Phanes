@@ -1533,6 +1533,7 @@ function bindPointer() {
         { label: 'Adicionar keyframes aqui', icon: 'keyframe', kbd: 'Shift+K', action: A.addKeyframesAtPlayhead }, '-',
         { label: 'Copiar propriedades', kbd: 'Ctrl+Alt+C', action: A.copyProps },
         { label: 'Colar propriedades…', kbd: 'Ctrl+Alt+V', disabled: !state.propsClipboard, action: () => A.pasteProps({ x: ev.clientX, y: ev.clientY }) },
+        { label: 'Presets…', kbd: 'Ctrl+Alt+P', action: () => A.openPresets({ x: ev.clientX, y: ev.clientY }) },
         { label: c.groupId ? 'Desagrupar' : 'Agrupar', icon: 'group', kbd: 'Ctrl+G', action: c.groupId ? A.ungroupSelected : A.groupSelected },
         c.compound && state.selection.size === 1 ? { label: 'Editar por dentro', icon: 'edit', kbd: 'duplo clique', action: () => editCompound(c.id) } : null,
         c.compound && state.selection.size === 1

@@ -302,6 +302,21 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       }
     }
 
+    case 'clip_presets': {
+      const { clipPresets } = require('../../core/clip-presets');
+      if (args.action === 'list') return { presets: clipPresets.list() };
+      authorizeToolCall('timeline_apply_operations', context.scopes);
+      if (args.action === 'save') {
+        if (!args.projectId || !args.clipId) throw Object.assign(new Error('projectId e clipId são obrigatórios em save'), { code: 'INVALID_ARGUMENTS' });
+        const clip = require('../../core').timelineEngine.getTimeline(args.projectId).clips.find(c => c.id === args.clipId);
+        if (!clip) throw Object.assign(new Error(`Clipe não encontrado: ${args.clipId}`), { code: 'CLIP_NOT_FOUND' });
+        const kind = clip.type === 'text' || clip.type === 'caption' ? 'text' : clip.type === 'audio' ? 'audio' : clip.type === 'graphic' ? 'graphic' : 'video';
+        return { preset: clipPresets.save({ name: args.name, kind, src: clip, groups: args.groups }) };
+      }
+      if (args.action === 'remove') return clipPresets.remove(args.presetId);
+      throw Object.assign(new Error('Ação desconhecida em clip_presets'), { code: 'INVALID_ACTION' });
+    }
+
     case 'brand_kits': {
       const { brandKits } = require('../../core/brand-kits');
       if (['save', 'logo', 'apply'].includes(args.action)) authorizeToolCall('timeline_apply_operations', context.scopes);

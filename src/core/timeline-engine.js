@@ -579,7 +579,7 @@ class TimelineEngine {
       detach_audio: 'detachAudio', add_transition: 'addTransition', remove_transition: 'removeTransition',
       set_keyframe: 'setKeyframe', remove_keyframe: 'removeKeyframe', move_keyframe: 'moveKeyframe',
       apply_keyframes: 'applyKeyframes', clear_keyframes: 'clearKeyframes', group_clips: 'groupClips', ungroup_clips: 'ungroupClips',
-      remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', shift_clips: 'shiftClips',
+      remove_track: 'removeTrack', reorder_track: 'reorderTrack', update_marker: 'updateMarker', style_all_captions: 'styleAllCaptions', replace_text: 'replaceText', apply_preset: 'applyPreset', shift_clips: 'shiftClips',
       add_adjustment_layer: 'addAdjustmentLayer', set_adjustment: 'setAdjustment', set_camera: 'setCamera', remove_time_ranges: 'removeTimeRanges', set_brand: 'setBrand', fill_template_slot: 'fillTemplateSlot'
     };
     for (const key of ['startFrame','durationFrames','atFrame','inPointFrame']) if (rawOp[key] !== undefined && (!Number.isSafeInteger(rawOp[key]) || rawOp[key] < (key === 'durationFrames' ? 1 : 0))) throw new Error(`${key} deve ser um índice inteiro não negativo (duração ≥ 1).`);

@@ -29,6 +29,7 @@ const TOOL_REQUIRED_SCOPE = {
   project_get_editor_context: 'read',
   project_set_editor_context: 'edit',
   brand_kits: 'read',
+  clip_presets: 'read',
   project_templates: 'read',
   project_sequences: 'read',
   project_duplicate: 'edit',

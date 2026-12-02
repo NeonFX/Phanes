@@ -1,7 +1,7 @@
 // Copiar e colar propriedades entre clipes, escolhendo o que colar (cor, efeitos, áudio, velocidade…).
 // A escolha fica lembrada; Enter cola, Esc fecha. As operações são as mesmas que o agente usa (setClip,
 // setSpeed, setSpeedRamp, applyKeyframes), numa única entrada do histórico.
-import { state, commit, toast, h, primaryClip, selectedClips, clipKind, trackById } from './store.js';
+import { state, commit, toast, h, api, primaryClip, selectedClips, clipKind, trackById } from './store.js';
 import { icon } from './icons.js';
 
 const CROP = ['cropTop', 'cropBottom', 'cropLeft', 'cropRight'];
@@ -134,4 +134,88 @@ export function pasteProps(at = null) {
   document.addEventListener('pointerdown', onDown, true);
   pop = { el, off: () => { document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true); } };
   queueMicrotask(() => el.querySelector('.btn.primary')?.focus({ preventScroll: true }));
+}
+
+/* ── Presets: o visual de um clipe salvo com nome, para reaplicar em qualquer projeto ───────────────── */
+// Velocidade e keyframes ficam de fora (dependem da duração do clipe de origem); posição e recorte entram só se marcados.
+const PRESET_GROUPS = GROUPS.filter(g => !['speed', 'kf', 'adjust'].includes(g.id));
+const sourceOf = c => clone(Object.fromEntries(['transform', 'color', 'effects', 'video', 'animation', 'blendMode', 'mask', 'chromaKey', 'style', 'audio'].filter(k => c[k] !== undefined).map(k => [k, c[k]])));
+
+function place(el, at) {
+  document.body.append(el);
+  const r = el.getBoundingClientRect();
+  const x = at?.x ?? (window.innerWidth - r.width) / 2, y = at?.y ?? (window.innerHeight - r.height) / 2;
+  el.style.left = `${Math.max(6, Math.min(x, window.innerWidth - r.width - 6))}px`;
+  el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - r.height - 6))}px`;
+  const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePop(); } };
+  const onDown = e => { if (!el.contains(e.target)) closePop(); };
+  document.addEventListener('keydown', onKey, true);
+  document.addEventListener('pointerdown', onDown, true);
+  pop = { el, off: () => { document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true); } };
+}
+
+/** Abre os presets: aplicar um nos clipes selecionados ou salvar o visual do clipe principal. */
+export async function openPresets(at = null) {
+  const targets = selectedClips().filter(c => !trackById(c.trackId)?.locked);
+  const origin = primaryClip();
+  if (!targets.length || !origin) return toast('Selecione um clipe');
+  closePop();
+  let presets = [];
+  try { presets = (await api('/clip-presets')).presets || []; } catch (err) { return toast(err.message, true); }
+  const src = sourceOf(origin);
+  // só o que faz sentido no tipo do clipe de origem: texto não tem áudio, vídeo não tem estilo de texto
+  const originKind = clipKind(origin), originText = origin.type === 'text' || origin.type === 'caption';
+  const available = PRESET_GROUPS.filter(g => g.has(src) && (!g.audio || originKind === 'audio' || originKind === 'video') && (!g.text || originText) && (!g.visual || originKind !== 'audio'));
+  const choice = Object.fromEntries(PRESET_GROUPS.map(g => [g.id, g.on]));
+  let saving = false, name = '';
+  const el = h('div', { class: 'pp-pop', role: 'dialog', 'aria-label': 'Presets de clipe', tabindex: -1 });
+  const apply = p => {
+    closePop();
+    commit({ type: 'applyPreset', preset: p.id, clipIds: targets.map(c => c.id) }, targets.length > 1 ? `Preset "${p.name}" em ${targets.length} clipes` : `Preset "${p.name}"`).catch(err => toast(err.message, true));
+  };
+  const drop = async p => {
+    try { await api(`/clip-presets/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); presets = presets.filter(x => x.id !== p.id); render(); }
+    catch (err) { toast(err.message, true); }
+  };
+  const save = async () => {
+    const groups = available.filter(g => choice[g.id]).map(g => g.id);
+    if (!name.trim() || !groups.length) return;
+    try {
+      const { preset } = await api('/clip-presets', { json: { name, kind: clipKind(origin), src, groups } });
+      closePop();
+      toast(`Preset "${preset.name}" salvo`);
+    } catch (err) { toast(err.message, true); }
+  };
+  const render = () => {
+    if (saving) {
+      const ready = () => Boolean(name.trim()) && available.some(g => choice[g.id]);
+      const btn = h('button', { type: 'button', class: 'btn sm primary', disabled: !ready(), onclick: save }, 'Salvar');
+      const input = h('input', { type: 'text', class: 'pp-name', placeholder: 'Nome do preset', 'aria-label': 'Nome do preset', maxlength: 60, value: name,
+        oninput: e => { name = e.target.value; btn.disabled = !ready(); },
+        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); save(); } } });
+      el.replaceChildren(
+        h('div', { class: 'pp-head' }, h('b', {}, 'Novo preset'), h('span', { class: 'pp-from', title: origin.label || '' }, `de ${origin.label || origin.mediaName || 'clipe'}`)),
+        input,
+        h('div', { class: 'pp-chips' }, available.map(g => h('button', {
+          type: 'button', class: 'pp-chip' + (choice[g.id] ? ' on' : ''), 'aria-pressed': String(Boolean(choice[g.id])),
+          onclick: () => { choice[g.id] = !choice[g.id]; render(); }
+        }, h('span', { class: 'pp-ico', html: icon(g.icon, 13) }), g.label))),
+        h('div', { class: 'pp-foot' }, h('button', { type: 'button', class: 'pp-all', onclick: () => { saving = false; render(); } }, 'Voltar'), h('span', { class: 'grow' }), btn));
+      queueMicrotask(() => input.focus({ preventScroll: true }));
+      return;
+    }
+    el.replaceChildren(
+      h('div', { class: 'pp-head' }, h('b', {}, 'Presets'), h('span', { class: 'pp-from' }, targets.length > 1 ? `em ${targets.length} clipes` : '')),
+      presets.length
+        ? h('div', { class: 'pp-list', role: 'list' }, presets.map(p => h('div', { class: 'pp-item', role: 'listitem' },
+          h('button', { type: 'button', class: 'pp-apply', title: `Aplicar: ${p.groups.map(g => GROUPS.find(x => x.id === g)?.label).filter(Boolean).join(', ')}`, onclick: () => apply(p) },
+            h('span', { class: 'pp-ico', html: icon(GROUPS.find(g => g.id === p.groups[0])?.icon || 'palette', 13) }), h('span', { class: 'pp-nm' }, p.name), h('span', { class: 'pp-n' }, String(p.groups.length))),
+          h('button', { type: 'button', class: 'pp-del', title: 'Excluir preset', 'aria-label': `Excluir preset ${p.name}`, html: icon('trash', 12), onclick: () => drop(p) }))))
+        : h('div', { class: 'pp-empty' }, 'Nenhum preset salvo'),
+      h('div', { class: 'pp-foot' }, h('span', { class: 'grow' }),
+        h('button', { type: 'button', class: 'btn sm', disabled: !available.length, title: available.length ? '' : 'Este clipe está com tudo no padrão', onclick: () => { saving = true; render(); } }, 'Salvar o visual deste clipe')));
+  };
+  render();
+  place(el, at);
+  queueMicrotask(() => el.querySelector('.pp-apply, .btn')?.focus({ preventScroll: true }));
 }

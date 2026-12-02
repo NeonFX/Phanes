@@ -14,6 +14,7 @@ import { voicesTab } from './voices.js';
 import { scriptTab } from './script-tab.js';
 import { hasIsland, islandHost } from './islands.js';
 import { scenesGallery } from './motion-studio.js';
+import { findBar, openFind } from './find-replace.js';
 
 // Painéis (state.libraryTab guarda sempre o painel; quem pula para um painel continua usando o id dele).
 const TAB_LABEL = {
@@ -369,7 +370,7 @@ function importSrt() {
     const file = input.files[0];
     if (!file) return;
     try {
-      const res = await api(`/projects/${state.projectId}/captions/import`, { json: { srt: await file.text(), replaceExisting: true } });
+      const res = await api(`/projects/${state.projectId}/captions/import`, { json: { text: await file.text(), fileName: file.name, replaceExisting: true } });
       toast(`${res.imported} legendas importadas`);
       await reloadTimeline(true);
     } catch (err) { toast(err.message, true); }
@@ -423,11 +424,16 @@ function captionsTab() {
   if (whisper === null) { whisper = false; api(`/projects/${state.projectId}/captions/status`).then(s => { whisper = s; if (state.libraryTab === 'captions') render(); }).catch(() => { whisper = { available: false }; }); }
   const sel = (key, options) => h('select', { onchange: e => { capOpts[key] = e.target.value; } }, options.map(([v, l]) => h('option', { value: v, selected: capOpts[key] === v }, l)));
   const addManual = () => commit({ type: 'addText', asCaption: true, preset: 'caption', text: 'Nova legenda', start: state.playhead, duration: 3 }, 'Adicionar legenda');
-  const exportSrt = () => { const a = h('a', { href: apiUrl(`/projects/${encodeURIComponent(state.projectId)}/captions/export`), download: 'legendas.srt' }); document.body.append(a); a.click(); a.remove(); };
+  const exportAs = format => () => { const a = h('a', { href: apiUrl(`/projects/${encodeURIComponent(state.projectId)}/captions/export?format=${format}`), download: `legendas.${format}` }); document.body.append(a); a.click(); a.remove(); };
+  const hasText = caps.length || state.timeline.clips.some(c => c.type === 'text');
   const clearAll = () => { if (confirm('Remover todas as legendas?')) commit({ type: 'deleteClips', clipIds: caps.map(c => c.id) }, 'Remover legendas'); };
   const menu = () => [
-    { label: 'Importar arquivo SRT', icon: 'download', action: importSrt },
-    { label: 'Exportar SRT', icon: 'export', disabled: !caps.length, action: exportSrt },
+    { label: 'Localizar e substituir', icon: 'search', kbd: 'Ctrl+F', disabled: !hasText, action: openFind },
+    '-',
+    { label: 'Importar SRT, VTT ou ASS', icon: 'download', action: importSrt },
+    { label: 'Exportar SRT', icon: 'export', disabled: !caps.length, action: exportAs('srt') },
+    { label: 'Exportar VTT', icon: 'export', disabled: !caps.length, action: exportAs('vtt') },
+    { label: 'Exportar ASS', icon: 'export', disabled: !caps.length, action: exportAs('ass') },
     '-',
     { label: 'Remover todas as legendas', icon: 'trash', disabled: !caps.length, action: clearAll }
   ];
@@ -435,6 +441,8 @@ function captionsTab() {
     hint('A transcrição roda neste computador sobre a fala da timeline; faixas de música são ignoradas, e “Mais preciso” demora mais. Para mudar o estilo de todas, selecione uma legenda e use “Aplicar a todas as legendas” nas propriedades.'),
     h('button', { class: 'btn sm icon', title: 'Adicionar legenda no playhead', 'aria-label': 'Adicionar legenda no playhead', html: icon('plus', 14), onclick: addManual }),
     moreButton(menu))];
+  const bar = findBar();
+  if (bar) out.push(bar);
 
   if (capJob) {
     out.push(h('div', { class: 'pn-banner' }, h('div', { class: 'grow' },
@@ -487,7 +495,7 @@ function captionsTab() {
     out.push(h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhuma legenda ainda'),
       h('div', { class: 'pn-actions', style: { justifyContent: 'center', marginTop: '8px' } },
         h('button', { class: 'btn sm', onclick: addManual }, 'Escrever legenda'),
-        h('button', { class: 'btn sm', onclick: importSrt }, 'Importar SRT'))));
+        h('button', { class: 'btn sm', onclick: importSrt }, 'Importar arquivo'))));
   }
   return h('div', { class: 'pn' }, out);
 }

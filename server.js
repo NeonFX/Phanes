@@ -1388,6 +1388,16 @@ function createHttpServer(options = {}) {
         }
         return sendJson(res, 201, { project: editorProjectSummary(project) });
       }
+      // Presets de clipe: o visual de um clipe salvo com nome, para qualquer projeto
+      if (pathname === '/api/clip-presets' || pathname.startsWith('/api/clip-presets/')) {
+        const { clipPresets } = require('./src/core/clip-presets');
+        const id = decodeURIComponent(pathname.slice('/api/clip-presets/'.length));
+        try {
+          if (pathname === '/api/clip-presets' && req.method === 'GET') return sendJson(res, 200, { presets: clipPresets.list() });
+          if (pathname === '/api/clip-presets' && req.method === 'POST') return sendJson(res, 201, { preset: clipPresets.save(await readJsonBody(req, 1024 * 1024)) });
+          if (id && req.method === 'DELETE') return sendJson(res, 200, clipPresets.remove(id));
+        } catch (err) { return sendError(res, err.status || 400, err.message); }
+      }
       // Kit de marca: logo, cores, fontes, estilo de legenda (aplicado por padrão em projetos novos)
       if (pathname.startsWith('/api/brand/')) {
         const { brandKits } = require('./src/core/brand-kits');
@@ -2325,13 +2335,13 @@ function createHttpServer(options = {}) {
           }
           if (sub2 === 'import' && req.method === 'POST') {
             const body = await readJsonBody(req, 8 * 1024 * 1024);
-            const result = captionService.importSrt(projectId, body.srt || '', { ...body, client: 'web-ui', transport: 'rest-api' });
+            const result = captionService.importSrt(projectId, body.text || body.srt || '', { ...body, client: 'web-ui', transport: 'rest-api' });
             return sendJson(res, 200, result);
           }
           if (sub2 === 'export' && req.method === 'GET') {
-            const srt = captionService.exportSrt(projectId);
-            res.writeHead(200, { 'content-type': 'application/x-subrip; charset=utf-8', 'content-disposition': `attachment; filename="${projectId}.srt"` });
-            return res.end(srt);
+            const out = captionService.exportSubtitles(projectId, { format: url.searchParams.get('format') || 'srt', source: url.searchParams.get('source') || 'auto' });
+            res.writeHead(200, { 'content-type': `${out.mime}; charset=utf-8`, 'content-disposition': `attachment; filename="${projectId}.${out.format}"` });
+            return res.end(out.text);
           }
           if (sub2 === 'generate' && req.method === 'POST') {
             const body = await readJsonBody(req);

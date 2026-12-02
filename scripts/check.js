@@ -219,6 +219,8 @@ const STEPS = [
   ['node', '--check', 'src/core/multicam-service.js'],
   ['node', '--check', 'scripts/verify-editor-wave-3.js'],
   ['node', 'scripts/verify-editor-wave-3.js'],
+  ['node', '--check', 'scripts/verify-quick-pack.js'],
+  ['node', 'scripts/verify-quick-pack.js'],
   ['node', '--check', 'scripts/verify-rotated-media.js'],
   ['node', 'scripts/verify-rotated-media.js'],
   ['node', '--check', 'src/core/motion.js'],

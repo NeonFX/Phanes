@@ -58,6 +58,9 @@ const AREAS = [
       'brand-save': { tool: 'brand_kits', fixed: { action: 'save' } },
       'brand-logo': { tool: 'brand_kits', fixed: { action: 'logo' } },
       'brand-apply': { tool: 'brand_kits', fixed: { action: 'apply' }, hint: 'aplica o kit: títulos, legendas e logo; textos novos já saem na marca' },
+      presets: { tool: 'clip_presets', fixed: { action: 'list' }, hint: 'visuais de clipe salvos; aplicar: op applyPreset' },
+      'preset-save': { tool: 'clip_presets', fixed: { action: 'save' } },
+      'preset-remove': { tool: 'clip_presets', fixed: { action: 'remove' } },
       templates: { tool: 'project_templates', fixed: { action: 'list' }, hint: 'modelos de série do usuário' },
       'template-inspect': { tool: 'project_templates', fixed: { action: 'inspect' } },
       'template-save': { tool: 'project_templates', fixed: { action: 'save' }, hint: 'só a pedido do usuário' },
@@ -155,8 +158,8 @@ const AREAS = [
       generate: { tool: 'captions_generate', hint: 'da fala inteira, com transcrição local' },
       add: { tool: 'timeline_add_captions', hint: 'legendas prontas' },
       style: { tool: 'timeline_style_captions' },
-      'import-srt': { tool: 'captions_import_srt' },
-      'export-srt': { tool: 'captions_export_srt' }
+      'import-srt': { tool: 'captions_import_srt', hint: 'SRT, VTT ou ASS' },
+      'export-srt': { tool: 'captions_export_srt', hint: 'format: srt, vtt ou ass' }
     }
   },
   {

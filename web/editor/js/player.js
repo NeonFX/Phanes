@@ -3,6 +3,7 @@
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
 import { state, C, on, emit, h, toast, fmtTime, parseTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, commitSoon, flushDebounced, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
 import { icon } from './icons.js';
+import { mountGuides } from './safe-guides.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
 import { cleanSource, audioBypassed } from './clean-audio.js';
 import { lutFrame, setLutReadyHandler } from './lut-gl.js';
@@ -1574,6 +1575,7 @@ export function mountPlayer(root) {
   polySvg = svgEl('svg', { class: 'poly-overlay', preserveAspectRatio: 'none' });
   motionSvg = svgEl('svg', { class: 'motion-overlay' });
   overlay = h('div', { class: 'overlay' }, guideV, guideH, trackSvg, selBox, polySvg, motionSvg);
+  const guides = mountGuides(overlay);
   frameEl = h('div', { class: 'frame' }, canvas, overlay);
   emptyEl = h('div', { class: 'stage-empty' }, h('div', {}, h('div', { class: 'stage-empty-mark', html: icon('phanes', 34) }), h('div', { style: { marginTop: '8px' } }, 'Arraste mídias para a timeline para começar')));
   stageEl = h('div', { class: 'stage' }, frameEl, emptyEl);
@@ -1608,14 +1610,14 @@ export function mountPlayer(root) {
     playBtn, rateEl,
     h('button', { class: 'ib', title: 'Próximo quadro (→)', onclick: () => stepFrame(1), html: icon('next') }),
     h('div', { class: 'sp' }),
-    h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, zoomSel, quality,
+    h('span', { class: 'muted', html: icon('vol', 14) }), vol, aspect, guides.button, zoomSel, quality,
     h('button', { class: 'ib', title: 'Visualização ampliada (F)', onclick: () => emit('toggle-full'), html: icon('expand') })
   );
   root.append(stageEl, transport);
 
   bindOverlay();
   new ResizeObserver(layoutStage).observe(stageEl);
-  on('timeline', () => { aspect.value = state.timeline.settings.aspectRatio; layoutStage(); });
+  on('timeline', () => { aspect.value = state.timeline.settings.aspectRatio; guides.sync(aspect.value); layoutStage(); });
   on('selection', requestRender);
   on('medias', requestRender); // proxy pronto: a URL de preview muda e o quadro é refeito
   on('playhead', d => { if (!d?.playing) { if (state.playing && !d?.fromPlayer) clock = { wall: performance.now(), at: state.playhead }; requestRender(); } });

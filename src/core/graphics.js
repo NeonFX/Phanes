@@ -1510,6 +1510,80 @@
   stk('flame', 'Fogo', 'Símbolos', '#FF7A1A', { path: c => { c.beginPath(); c.moveTo(0, 48); c.bezierCurveTo(-46, 48, -44, 4, -18, -18); c.bezierCurveTo(-16, -2, -6, 2, -4, -10); c.bezierCurveTo(-2, -28, -14, -36, -2, -50); c.bezierCurveTo(30, -30, 46, 0, 36, 24); c.bezierCurveTo(30, 40, 16, 48, 0, 48); c.closePath(); } });
   stk('sun', 'Sol', 'Símbolos', '#FFC43D', { path: c => polyPath(c, ringPts(12, 48, 34)), over: c => circle(c, 20), overColor: '#FFF1B8' });
 
+  /* Barra de progresso: enche conforme o vídeo avança. O compositor entrega extra.progress = { time, duration,
+     chapters } da timeline; sem isso (miniatura, peça isolada) a barra acompanha o próprio clipe. */
+  define('progress-bar', {
+    category: 'annotation',
+    label: 'Barra de progresso',
+    description: 'Barra que enche conforme o vídeo avança. No estilo "chapters" ela se divide nos marcadores de capítulo e pode mostrar o nome do trecho atual. Entra do começo ao fim do vídeo quando start e duration não são informados.',
+    defaultDuration: 10,
+    spanTimeline: true,
+    params: {
+      style: P.enumOf('bar', 'Estilo', ['bar', 'chapters', 'line']),
+      position: P.enumOf('bottom', 'Posição', ['bottom', 'top']),
+      thickness: P.num(10, 'Espessura', 2, 40, 1),
+      margin: P.num(0, 'Margem', 0, 0.12, 0.005),
+      color: P.color('', 'Cor'),
+      rail: P.num(0.28, 'Trilho (opacidade)', 0, 1, 0.02),
+      labels: P.bool(true, 'Nome do capítulo'),
+      scope: P.enumOf('video', 'Acompanha', ['video', 'clip'])
+    },
+    draw(ctx, p, t, d, W, H, th, k, extra) {
+      const pr = extra && extra.progress;
+      const whole = p.scope !== 'clip' && pr && pr.duration > 0;
+      const total = whole ? pr.duration : d;
+      const now = clamp(whole ? pr.time : t, 0, total);
+      const color = p.color || th.accent;
+      const m = Math.round(W * p.margin);
+      const line = p.style === 'line';
+      const h = Math.max(2, p.thickness * k * (line ? 0.4 : 1));
+      const x0 = m, w = W - m * 2;
+      const y = p.position === 'top' ? m : H - m - h;
+      const radius = m > 0 || p.style === 'chapters' ? h / 2 : 0;
+      const chapters = whole ? (pr.chapters || []).filter(c => c.time >= 0 && c.time < total - 0.05).sort((a, b) => a.time - b.time) : [];
+      const cuts = p.style === 'chapters' ? chapters.map(c => c.time).filter(c => c > 0.05) : [];
+      const bounds = [0, ...cuts, total];
+      const gap = cuts.length ? Math.max(3 * k, h * 0.45) : 0;
+      const xAt = time => x0 + (time / total) * w;
+      ctx.save();
+      for (let i = 0; i < bounds.length - 1; i++) {
+        const a = xAt(bounds[i]) + (i ? gap / 2 : 0);
+        const b = xAt(bounds[i + 1]) - (i < bounds.length - 2 ? gap / 2 : 0);
+        if (b - a < 0.5) continue;
+        if (p.rail > 0) { ctx.fillStyle = rgba(th.ink, p.rail * 0.6); roundRect(ctx, a, y, b - a, h, radius); ctx.fill(); }
+        const end = Math.min(b, xAt(now));
+        if (end - a > 0.25) {
+          ctx.save();
+          roundRect(ctx, a, y, b - a, h, radius); ctx.clip();
+          ctx.fillStyle = color;
+          ctx.fillRect(a, y, end - a, h);
+          ctx.restore();
+        }
+      }
+      if (line) {
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.arc(clamp(xAt(now), x0 + h, x0 + w - h), y + h / 2, Math.max(h * 1.6, 5 * k), 0, Math.PI * 2); ctx.fill();
+      }
+      if (p.labels && p.style === 'chapters' && chapters.length) {
+        let cur = null;
+        for (const c of chapters) if (c.time <= now + 1e-6) cur = c;
+        if (cur && cur.label) {
+          const size = 26 * k;
+          const pad = Math.max(m, 28 * k);
+          // o nome troca com um fade curto no começo de cada capítulo
+          ctx.globalAlpha *= clamp((now - cur.time) / 0.3, 0, 1);
+          ctx.font = font(700, size, th.fontDisplay);
+          ctx.textAlign = 'left';
+          ctx.textBaseline = p.position === 'top' ? 'top' : 'alphabetic';
+          ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8 * k; ctx.shadowOffsetY = 1 * k;
+          ctx.fillStyle = th.ink;
+          ctx.fillText(String(cur.label).slice(0, 60), pad, p.position === 'top' ? y + h + 12 * k : y - 14 * k);
+        }
+      }
+      ctx.restore();
+    }
+  });
+
   define('sticker', {
     category: 'sticker',
     label: 'Sticker',

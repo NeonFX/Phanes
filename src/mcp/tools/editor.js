@@ -109,7 +109,10 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       return { ...rest, duration: timeline?.duration };
     }
     case 'captions_export_srt':
-      return { srt: captionService.exportSrt(args.projectId, { source: args.source }) };
+    {
+      const out = captionService.exportSubtitles(args.projectId, { source: args.source, format: args.format });
+      return out.format === 'srt' ? { srt: out.text, text: out.text, format: 'srt' } : { text: out.text, format: out.format };
+    }
     case 'captions_generate': {
       const { timeline, ...rest } = await captionService.generateCaptions(args.projectId, { ...args, ...meta });
       return { ...rest, captions: timeline.clips.filter(c => c.type === 'caption').map(c => ({ id: c.id, start: c.start, duration: c.duration, text: c.text })) };

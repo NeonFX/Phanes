@@ -65,6 +65,7 @@ const P = {
   refresh: '<path d="M4 12a8 8 0 0113.7-5.7L20 8.5"/><path d="M20 4v4.5h-4.5"/><path d="M20 12a8 8 0 01-13.7 5.7L4 15.5"/><path d="M4 20v-4.5h4.5"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.5-4.5"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
+  guides: '<rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16"/>',
   shapes: '<path d="M12 3.5l4.5 7.5h-9z"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><circle cx="17" cy="17" r="3.5"/>',
   wave: '<path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/>',
   clapper: '<path d="M4 10h16v9a1 1 0 01-1 1H5a1 1 0 01-1-1z"/><path d="M4 10l-.6-3.3a1 1 0 01.8-1.1l13.8-2.5a1 1 0 011.1.8l.5 2.7z"/><path d="M8.5 5.3l2 3.5M13.5 4.4l2 3.5"/>',

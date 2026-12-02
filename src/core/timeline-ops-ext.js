@@ -311,6 +311,12 @@ function normKeyframeList(list, prop, duration) {
   return out.sort((a, b) => a.t - b.t).slice(0, 200);
 }
 
+/** Busca literal em texto: matchCase e wholeWord (palavra inteira considera letras acentuadas). */
+function textFindRegex(find, { matchCase = false, wholeWord = false } = {}) {
+  const lit = String(find).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(wholeWord ? `(?<![\\p{L}\\p{N}_])${lit}(?![\\p{L}\\p{N}_])` : lit, matchCase ? 'gu' : 'giu');
+}
+
 function findClip(timeline, clipId, what = 'operação') {
   const clip = timeline.clips.find(c => c.id === clipId);
   if (!clip) throw new Error(`Clipe não encontrado para ${what}: ${clipId}`);
@@ -1921,6 +1927,55 @@ function executeExtendedOperation(engine, timeline, op) {
       return `Camada de Ajuste "${clip.id}" atualizada`;
     }
 
+    // Preset de clipe (visual salvo com nome): aplica em um ou vários clipes o que cabe em cada um.
+    case 'applyPreset': {
+      const { clipPresets } = require('./clip-presets');
+      const preset = clipPresets.find(op.preset ?? op.presetId ?? op.name);
+      if (!preset) throw new Error(`Preset não encontrado: "${String(op.preset ?? op.presetId ?? op.name ?? '').slice(0, 60)}". Veja a lista em clip_presets.`);
+      const ids = [...new Set([op.clipId, ...(Array.isArray(op.clipIds) ? op.clipIds : [])].filter(Boolean).map(String))];
+      if (!ids.length) throw new Error('applyPreset precisa de clipId ou clipIds');
+      let done = 0;
+      for (const id of ids) {
+        const clip = findClip(timeline, id, 'aplicar preset');
+        assertUnlocked(timeline, clip);
+        const track = timeline.tracks.find(t => t.id === clip.trackId);
+        const props = clipPresets.propsFor(preset, clip, { audioTrack: track?.type === 'audio' });
+        if (!Object.keys(props).length) continue;
+        applyClipPatch(clip, props);
+        done++;
+      }
+      if (!done) throw new Error(`O preset "${preset.name}" não tem nada que se aplique a este tipo de clipe`);
+      return `Preset "${preset.name}" aplicado em ${done} clipe(s)`;
+    }
+
+    // Localizar e substituir no texto de legendas e títulos, numa transação só. Os tempos por palavra
+    // se realinham como numa edição manual (applyClipPatch). Faixas bloqueadas ficam de fora.
+    case 'replaceText': {
+      const find = String(op.find ?? '');
+      if (!find.trim()) throw new Error('replaceText precisa de find (o texto a procurar)');
+      const scope = ['captions', 'texts', 'all'].includes(op.scope) ? op.scope : 'all';
+      const re = textFindRegex(find, op);
+      const to = String(op.replace ?? '');
+      const only = Array.isArray(op.clipIds) && op.clipIds.length ? new Set(op.clipIds.map(String)) : null;
+      const locked = new Set(timeline.tracks.filter(t => t.locked).map(t => t.id));
+      let clips = 0, hits = 0, skipped = 0;
+      for (const clip of timeline.clips) {
+        if (clip.type !== 'caption' && clip.type !== 'text') continue;
+        if ((scope === 'captions' && clip.type !== 'caption') || (scope === 'texts' && clip.type !== 'text')) continue;
+        if (only && !only.has(clip.id)) continue;
+        let n = 0;
+        const after = String(clip.text || '').replace(re, () => { n++; return to; });
+        if (!n) continue;
+        if (locked.has(clip.trackId)) { skipped += n; continue; }
+        // um clipe que ficaria vazio é mantido como estava: apagar legenda é outra operação
+        if (!after.trim()) { skipped += n; continue; }
+        applyClipPatch(clip, { text: after });
+        clips++; hits += n;
+      }
+      if (!hits && !skipped) throw new Error(`Nada encontrado para "${find.slice(0, 60)}"`);
+      return `${hits} ocorrência(s) trocada(s) em ${clips} clipe(s)${skipped ? `; ${skipped} mantida(s) (faixa bloqueada ou texto ficaria vazio)` : ''}`;
+    }
+
     case 'updateMarker': {
       const m = timeline.markers.find(x => x.id === op.markerId);
       if (!m) throw new Error(`Marcador não encontrado: ${op.markerId}`);
@@ -1938,8 +1993,11 @@ function executeExtendedOperation(engine, timeline, op) {
     case 'addGraphic': {
       const comp = graphicsLib.COMPONENTS[op.component];
       if (!comp) throw new Error(`Componente gráfico desconhecido: "${op.component}". Use graphics_list_components.`);
-      const start = round(op.start ?? 0);
-      const duration = Math.max(0.3, round(op.duration ?? comp.defaultDuration));
+      // componentes que acompanham o vídeo inteiro (barra de progresso) nascem do começo ao fim quando ninguém diz o tempo
+      const whole = comp.spanTimeline && op.start === undefined && op.duration === undefined;
+      const contentEnd = whole ? Math.max(0, ...timeline.clips.map(c => (+c.start || 0) + (+c.duration || 0))) : 0;
+      const start = round(whole ? 0 : op.start ?? 0);
+      const duration = Math.max(0.3, round(whole && contentEnd > 0.3 ? contentEnd : op.duration ?? comp.defaultDuration));
       let track = op.trackId ? timeline.tracks.find(t => t.id === op.trackId) : null;
       if (op.trackId && !track) throw new Error(`Faixa de destino não encontrada: ${op.trackId}`);
       if (track && !isVisualTrack(track)) throw new Error('Componentes gráficos não podem ir para faixa de áudio');
