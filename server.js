@@ -71,7 +71,7 @@ const PKG_VERSION = (() => {
 })();
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024;
 const INCOMING_PACKAGES_DIR = path.join(require('node:os').tmpdir(), 'creative-studio-incoming');
-const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
+const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif|json|lottie)$/i;
 const EDITOR_DIR = path.join(ROOT, 'web', 'editor');
 
 const PROJECT_TEMPLATES = [
@@ -2950,8 +2950,8 @@ function createHttpServer(options = {}) {
         }
 
         const paths = storage.projectPaths(pid);
-        const storedName = `${uid('m')}_${original}`;
-        const destPath = path.join(paths.raw, storedName);
+        let storedName = `${uid('m')}_${original}`;
+        let destPath = path.join(paths.raw, storedName);
 
         const byteCounter = new Transform({
           transform(chunk, enc, cb) {
@@ -2966,6 +2966,20 @@ function createHttpServer(options = {}) {
         } catch (err) {
           await fsp.rm(destPath, { force: true });
           throw err;
+        }
+
+        // Lottie: o arquivo enviado vira um vídeo com transparência e o .json/.lottie não fica na biblioteca
+        if (/\.(json|lottie)$/i.test(original)) {
+          try {
+            const made = await mediaService.importLocalMedia(pid, destPath, { targetName: original, proxy: false });
+            await fsp.rm(destPath, { force: true });
+            storedName = made.media.name;
+            destPath = path.join(paths.raw, storedName);
+          } catch (err) {
+            await fsp.rm(destPath, { force: true });
+            if (!err.code) throw err;
+            return sendError(res, 415, err.message);
+          }
         }
 
         const probed = await mediaService.probeFile(destPath);

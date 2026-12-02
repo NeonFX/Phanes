@@ -191,6 +191,8 @@ const STEPS = [
   ['node', 'scripts/verify-multicam-auto.js'],
   ['node', '--check', 'scripts/verify-clip-derive.js'],
   ['node', 'scripts/verify-clip-derive.js'],
+  ['node', '--check', 'scripts/verify-lottie-import.js'],
+  ['node', 'scripts/verify-lottie-import.js'],
   ['node', '--check', 'src/core/object-mask.js'],
   ['node', '--check', 'src/core/object-mask-worker.js'],
   ['node', '--check', 'scripts/verify-object-mask.js'],

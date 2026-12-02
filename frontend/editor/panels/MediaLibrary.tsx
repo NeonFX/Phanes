@@ -287,7 +287,7 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
 
   const missingAll = medias.filter(isMissing).length;
   const missingHere = items.all.filter(isMissing).length;
-  const accept = isAudio ? 'audio/*' : 'video/*,image/*,audio/*';
+  const accept = isAudio ? 'audio/*' : 'video/*,image/*,audio/*,.json,.lottie';
   const listView = isAudio || view === 'list';
   const stock = mode === 'stock';
   const switchMode = (v: 'project' | 'stock') => { setMode(v); setPref(`cs-lib-mode-${variant}`, v); };

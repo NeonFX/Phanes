@@ -94,7 +94,7 @@ const draggable = (el, item) => {
 
 function pickFiles(accept) {
   const input = document.getElementById('file-input');
-  input.accept = accept || 'video/*,audio/*,image/*';
+  input.accept = accept || 'video/*,audio/*,image/*,.json,.lottie';
   input.value = '';
   input.onchange = () => doImport(input.files);
   input.click();
@@ -253,7 +253,7 @@ function mediaTab() {
     return isMissing ? el : draggable(el, { kind: 'media', media: m });
   }));
   return [
-    head('Mídia do projeto', h('button', { class: 'btn sm primary', onclick: () => pickFiles('video/*,image/*,audio/*') }, 'Importar')),
+    head('Mídia do projeto', h('button', { class: 'btn sm primary', onclick: () => pickFiles('video/*,image/*,audio/*,.json,.lottie') }, 'Importar')),
     missingMediaBanner(tabMissing),
     importNote(),
     items.length ? grid : h('div', { class: 'dropzone' }, h('div', { html: icon('media', 26) }), h('div', { style: { marginTop: '6px' } }, 'Importe ou solte vídeos e imagens aqui'))

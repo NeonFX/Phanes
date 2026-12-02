@@ -29,7 +29,7 @@ const PROXY_GOP_SECONDS = 4;
 // codificações de proxy simultâneas: duas aproveitam a máquina sem tirar o editor do ar
 const PROXY_CONCURRENCY = 2;
 /** Vídeos com transparência (VP9 com alfa): sem proxy (o H.264 perderia o alfa) e decodificados com libvpx-vp9. */
-const ALPHA_MEDIA_RE = /^(creative|matte)_.*\.webm$|-sem-fundo-[a-f0-9]{8}\.webm$/i;
+const ALPHA_MEDIA_RE = /^(creative|matte)_.*\.webm$|-(sem-fundo|lottie)-[a-f0-9]{8}\.webm$/i;
 
 /**
  * Dimensões da faixa de vídeo como ela aparece. width/height são as de EXIBIÇÃO: o celular em pé grava o quadro
@@ -241,6 +241,16 @@ class MediaService {
       throw new Error(`Arquivo de origem não encontrado: ${sourcePath}`);
     }
     const paths = storage.projectPaths(id);
+    // Lottie (.json/.lottie): a animação é desenhada e entra como vídeo com transparência (lottie-import.js)
+    const lottie = require('./lottie-import');
+    let lottieInfo = null;
+    if (lottie.LOTTIE_RE.test(sourcePath)) {
+      const name = cleanFileName(lottie.lottieName(sourcePath, options.targetName || path.basename(sourcePath)));
+      const out = path.join(paths.raw, name);
+      lottieInfo = fs.existsSync(out) && fs.statSync(out).size > 0 ? { cached: true } : await lottie.renderLottie(sourcePath, out, { onProgress: options.onProgress });
+      options = { ...options, targetName: name };
+      sourcePath = out;
+    }
     const targetName = cleanFileName(options.targetName || path.basename(sourcePath));
     const destPath = path.join(paths.raw, targetName);
     if (path.resolve(sourcePath) !== path.resolve(destPath)) {
@@ -261,6 +271,7 @@ class MediaService {
     }
     return {
       ok: true,
+      ...(lottieInfo ? { lottie: lottieInfo } : {}),
       media: {
         ...(found || { name: targetName }),
         ...(proxy ? { proxy } : {}),
