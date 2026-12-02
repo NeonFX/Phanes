@@ -156,6 +156,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     src ? speed : null,
     src ? e('fx', 'profundidade 2.5D paralaxe apresentador', <LegacySlot name="depth-source" clip={clip} version={v} />) : null,
     sound ? e('audio', 'áudio volume fade pan mudo', <AudioSection {...common} kind={kind} />) : null,
+    file && src && !(clip as any).multicam ? e('color', 'limpeza de imagem ruído granulado grão tremulação flicker piscando faixas de cor banding', <LegacySlot name="image-clean" clip={clip} version={v} />) : null,
     color,
     sound && clip.mediaName ? e('audio', 'tratamento voz ruído studio sound limpar efeito de voz separar música', <TreatmentSection {...common} />) : null,
     clip.mediaName ? e('color', 'look filtro LUT estilo de cor', <LookSection {...common} />) : null,

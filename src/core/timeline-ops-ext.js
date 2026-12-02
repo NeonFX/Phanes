@@ -1466,6 +1466,21 @@ function executeExtendedOperation(engine, timeline, op) {
         else delete clip.stemOf;
         return clip.stemOf ? `"${clip.id}" toca só ${clip.stemOf.part === 'music' ? 'a música' : 'a voz'}` : `"${clip.id}" toca o som original`;
       }
+      if ('cleanedFrom' in op) {
+        // limpeza de imagem (clip-derive.js): a mídia nova cobre [inPoint, inPoint+span] da original, já tratada
+        const v = op.cleanedFrom;
+        if (v?.mediaName) clip.cleanedFrom = { mediaName: String(v.mediaName).replace(/[\/]/g, '').slice(0, 200), inPoint: round(v.inPoint || 0), span: round(v.span || 0), denoise: Math.max(0, Math.min(3, Math.round(+v.denoise || 0))), deflicker: v.deflicker === true, deband: v.deband === true, ...(Number.isFinite(+v.mediaDuration) && +v.mediaDuration > 0 ? { mediaDuration: round(+v.mediaDuration) } : {}) };
+        else delete clip.cleanedFrom;
+        return clip.cleanedFrom ? `"${clip.id}" com a imagem limpa` : `"${clip.id}" com a imagem original`;
+      }
+      if ('smoothFrom' in op) {
+        // câmera lenta suave (clip-derive.js): a mídia nova já está na velocidade final; a duração na timeline não muda
+        const v = op.smoothFrom;
+        if (Number.isFinite(+op.speed) && +op.speed > 0) clip.speed = Math.max(0.1, Math.min(8, round(+op.speed)));
+        if (v?.mediaName) clip.smoothFrom = { mediaName: String(v.mediaName).replace(/[\/]/g, '').slice(0, 200), inPoint: round(v.inPoint || 0), span: round(v.span || 0), speed: round(+v.speed || 1), ...(Number.isFinite(+v.mediaDuration) && +v.mediaDuration > 0 ? { mediaDuration: round(+v.mediaDuration) } : {}) };
+        else delete clip.smoothFrom;
+        return clip.smoothFrom ? `"${clip.id}" em câmera lenta suave` : `"${clip.id}" sem o movimento suave`;
+      }
       if (op.reversedFrom) {
         const rf = op.reversedFrom;
         clip.reversedFrom = { mediaName: String(rf.mediaName).replace(/[\\/]/g, '').slice(0, 200), inPoint: round(rf.inPoint), span: round(rf.span) };

@@ -58,6 +58,12 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_freeze_frame', 'Insere um quadro congelado do clipe de vídeo no instante "at" da timeline.', {
     clipId: CLIP, at: { type: 'number' }, duration: { type: 'number' }, expectedRevision: REV
   }, ['clipId', 'at']),
+  def('timeline_clean_image', 'Limpa a imagem de um clipe de vídeo: denoise 0–3 (ruído/grão; 1 é rápido, 2 e 3 são lentos e limpam bem mais), deflicker (luz que pisca entre quadros), deband (faixas em degradês). Gera a mídia tratada do trecho usado, com 2 s de sobra de cada lado, e troca a fonte do clipe; chamar de novo com outras opções refaz a partir da original, e tudo desligado volta a ela. Faça antes de smooth-slow, reverse, fundo removido ou stems.', {
+    clipId: CLIP, denoise: { type: 'integer', minimum: 0, maximum: 3 }, deflicker: { type: 'boolean' }, deband: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipId']),
+  def('timeline_smooth_slow', 'Câmera lenta suave: num clipe de vídeo com velocidade constante menor que 1, calcula os quadros intermediários pelo movimento (em vez de repetir quadros). O clipe passa a tocar a mídia nova em 1x com a mesma duração na timeline (até 120 s); on=false volta à velocidade e ao trecho originais. É lento e pode deixar rastro em movimento muito rápido ou com oclusão: confira um quadro do meio.', {
+    clipId: CLIP, on: { type: 'boolean' }, expectedRevision: REV
+  }, ['clipId']),
   def('timeline_reverse_clip', 'Toca o clipe (vídeo ou áudio) de trás para frente, ou volta ao normal se já estiver invertido. Gera uma cópia invertida do trecho usado (mídia nova no projeto) e troca a fonte do clipe; o áudio separado ligado vai junto. Desfazer volta ao trecho original mesmo depois de cortes.', {
     clipId: CLIP
   }, ['clipId']),

@@ -3,7 +3,7 @@ import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, sel
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
-import { reverseClip } from './actions.js';
+import { reverseClip, cleanImage, smoothSlow } from './actions.js';
 import { VOICE_FX, cleanState, derivedSpec } from './clean-audio.js';
 import { graphicSections } from './director.js';
 import { compositionSection } from './creative.js';
@@ -211,6 +211,7 @@ function speedSection(clip, kind, section = sectionDetails) {
     children.push(h('div', { class: 'row', style: { flexWrap: 'wrap' } }, [0.25, 0.5, 1, 1.5, 2, 4].map(s => h('button', { class: 'btn sm', onclick: () => commit({ type: 'setSpeed', clipId: clip.id, speed: s }, `Velocidade ${s}x`) }, `${s}x`))));
   }
   if (clip.mediaName && !clip.freeze && (kind === 'video' || kind === 'audio')) children.push(reverseButton(clip));
+  if (isVideo && clip.mediaName && !clip.freeze && !ramp && (clip.smoothFrom || (clip.speed || 1) < 0.999)) children.push(smoothButton(clip));
   if (isVideo && !clip.freeze) {
     children.push(rampPresets(clip, ramp));
     if (ramp) {
@@ -265,7 +266,7 @@ function speedSection(clip, kind, section = sectionDetails) {
       ));
     }
   }
-  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom || clip.smoothFrom) || Math.abs((clip.speed || 1) - 1) > 0.01 });
 }
 
 /** Curvas prontas em miniatura: a forma da curva diz mais que o nome. */
@@ -287,6 +288,49 @@ function rampPresets(clip, ramp) {
     card('', [{ t: 0, speed: 1 }, { t: 1, speed: 1 }], 'Nenhuma'),
     ...Object.entries(RAMPS).map(([k, pts]) => card(k, pts, k)),
     ...(current === 'Personalizada' ? [card('Personalizada', ramp.points, 'Sua curva')] : []));
+}
+
+/** Câmera lenta suave: os quadros do meio são calculados pelo movimento, em vez de repetidos. */
+function smoothButton(clip) {
+  const on = Boolean(clip.smoothFrom);
+  const label = on ? `Movimento suave · ${clip.smoothFrom.speed}x` : 'Movimento suave';
+  const btn = h('button', {
+    class: 'btn sm rev-btn smooth-btn' + (on ? ' on' : ''), html: `${icon('sparkle', 13)}<span>${label}</span>`,
+    title: on ? 'Voltar aos quadros originais' : 'Calcula os quadros que faltam na câmera lenta, para o movimento não engasgar. Leva um tempo.'
+  });
+  btn.onclick = async () => {
+    btn.disabled = true;
+    btn.classList.add('busy');
+    btn.querySelector('span').textContent = on ? 'Voltando…' : 'Calculando os quadros…';
+    if (!(await smoothSlow(clip))) {
+      btn.disabled = false;
+      btn.classList.remove('busy');
+      btn.querySelector('span').textContent = label;
+    }
+  };
+  return btn;
+}
+
+/** Limpeza de imagem: ruído, tremulação de luz e faixas de cor. Cada mudança refaz a mídia tratada do trecho. */
+function imageCleanSection(clip, section = sectionDetails) {
+  const cur = clip.cleanedFrom || {};
+  const blocked = clip.smoothFrom ? 'o movimento suave' : clip.reversedFrom ? 'tocar ao contrário' : clip.cutoutOf ? 'remover fundo' : clip.stemOf ? 'separar voz e música' : '';
+  const box = h('div', { class: 'img-clean' });
+  const apply = async patch => {
+    box.classList.add('busy');
+    box.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
+    const next = { denoise: cur.denoise || 0, deflicker: Boolean(cur.deflicker), deband: Boolean(cur.deband), ...patch };
+    if (!(await cleanImage(clip, next))) { box.classList.remove('busy'); box.querySelectorAll('button, input').forEach(el => { el.disabled = false; }); }
+  };
+  const toggle = (key, label, title) => h('label', { class: 'row', title }, h('input', { type: 'checkbox', checked: Boolean(cur[key]), disabled: Boolean(blocked), onchange: e => apply({ [key]: e.target.checked }) }), label);
+  const noise = seg([[0, 'Não'], [1, 'Leve', 'Rápido'], [2, 'Médio', 'Mais lento, limpa bem mais'], [3, 'Forte', 'Para imagem escura com muito grão; pode amaciar detalhes']], cur.denoise || 0, v => { if (!blocked && v !== (cur.denoise || 0)) apply({ denoise: v }); });
+  box.append(
+    h('div', { class: 'row' }, h('span', { class: 'lbl' }, 'Ruído'), noise),
+    toggle('deflicker', 'Tremulação de luz', 'Lâmpadas e time-lapse que piscam de um quadro para o outro'),
+    toggle('deband', 'Faixas de cor', 'Degraus visíveis em céus e fundos em degradê'),
+    h('div', { class: 'img-clean-busy' }, 'Tratando a imagem…'));
+  if (blocked) box.append(h('div', { class: 'note' }, `Desligue ${blocked} para mexer aqui.`));
+  return section('image-clean', 'Limpeza de imagem', [box], { open: Boolean(clip.cleanedFrom) });
 }
 
 /** Tocar ao contrário: gera a mídia invertida do trecho no servidor e troca no clipe. */
@@ -866,6 +910,7 @@ export function legacySlot(name, clip, rerender) {
   const kind = clip ? clipKind(clip) : null;
   switch (name) {
     case 'speed': return speedSection(clip, kind, slotSection);
+    case 'image-clean': return imageCleanSection(clip, slotSection);
     case 'tracking': return trackingSection(clip, slotSection);
     case 'graphic': return graphicSections(clip, slotSection);
     case 'depth-source': return depthSourceSection(clip, slotSection, rerender);

@@ -64,6 +64,14 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       const clip = timelineEngine.getTimeline(args.projectId).clips.find(c => c.id === args.clipId);
       return { ...r, clip: clip ? { id: clip.id, mediaName: clip.mediaName, inPoint: clip.inPoint, duration: clip.duration, reversedFrom: clip.reversedFrom || null } : null };
     }
+    case 'timeline_clean_image': {
+      const r = await require('../../core/clip-derive').cleanImage(args.projectId, args.clipId, { denoise: args.denoise, deflicker: args.deflicker === true, deband: args.deband === true, expectedRevision: args.expectedRevision }, { client: clientName });
+      return { ...r, revision: timelineEngine.getTimeline(args.projectId).revision };
+    }
+    case 'timeline_smooth_slow': {
+      const r = await require('../../core/clip-derive').smoothSlow(args.projectId, args.clipId, { on: typeof args.on === 'boolean' ? args.on : undefined, expectedRevision: args.expectedRevision }, { client: clientName });
+      return { ...r, revision: timelineEngine.getTimeline(args.projectId).revision };
+    }
     case 'timeline_multicam': {
       const ms = require('../../core/multicam-service');
       const mode = args.mode || (args.angle !== undefined ? 'switch' : (Array.isArray(args.clipIds) && args.clipIds.length) || (Array.isArray(args.medias) && args.medias.length) ? 'create' : args.audio !== undefined ? 'audio' : 'list');

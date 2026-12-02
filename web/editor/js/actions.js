@@ -436,6 +436,34 @@ export function toggleCompound() {
   return sel.length === 1 && sel[0].compound ? breakCompound(sel[0]) : compoundSelected();
 }
 
+/** Limpeza de imagem do clipe (ruído 0–3, tremulação, faixas de cor); tudo desligado volta à mídia original. */
+export async function cleanImage(c, opts) {
+  try {
+    const r = await api(`/projects/${state.projectId}/clips/clean-image`, { json: { clipId: c.id, ...opts } });
+    await refreshMedias();
+    await reloadTimeline(true);
+    if (r.changed) toast(r.cleaned ? 'Imagem limpa' : 'O clipe voltou à imagem original');
+    return true;
+  } catch (err) {
+    toast(err.message || 'Não deu para limpar a imagem', true);
+    return false;
+  }
+}
+/** Liga ou desliga os quadros intermediários calculados na câmera lenta. */
+export async function smoothSlow(c = primaryClip()) {
+  if (!c?.mediaName) return false;
+  try {
+    const r = await api(`/projects/${state.projectId}/clips/smooth-slow`, { json: { clipId: c.id, on: !c.smoothFrom } });
+    await refreshMedias();
+    await reloadTimeline(true);
+    toast(r.smooth ? 'Câmera lenta com movimento suave' : 'O clipe voltou aos quadros originais');
+    return true;
+  } catch (err) {
+    toast(err.message || 'Não deu para suavizar o movimento', true);
+    return false;
+  }
+}
+
 export async function reverseClip(c = primaryClip()) {
   if (!c?.mediaName || c.freeze || c.compound) return false;
   const on = Boolean(c.reversedFrom);

@@ -2599,6 +2599,21 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
         }
 
+        // limpeza de imagem e câmera lenta suave: geram a mídia tratada do trecho e trocam no clipe (ou voltam)
+        if (sub1 === 'clips' && (sub2 === 'clean-image' || sub2 === 'smooth-slow') && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          const derive = require('./src/core/clip-derive');
+          try {
+            const r = sub2 === 'clean-image'
+              ? await derive.cleanImage(projectId, String(body.clipId || ''), { denoise: body.denoise, deflicker: body.deflicker === true, deband: body.deband === true }, { client: 'web-ui' })
+              : await derive.smoothSlow(projectId, String(body.clipId || ''), { on: typeof body.on === 'boolean' ? body.on : undefined }, { client: 'web-ui' });
+            return sendJson(res, 200, { ...r, timeline: timelineEngine.getTimeline(projectId) });
+          } catch (err) {
+            if (!err.code) throw err;
+            return sendError(res, err.status || 400, err.message);
+          }
+        }
+
         // versões em outros formatos (9:16, 1:1, 4:5…), cada uma reenquadrada
         if (sub1 === 'formats' && !sub2) {
           const { formatVersions } = require('./src/core/format-versions');
