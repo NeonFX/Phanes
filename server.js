@@ -2636,6 +2636,22 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, { ...r, timeline: r.applied ? timelineEngine.getTimeline(projectId) : undefined });
         }
 
+        // multicam automático: corta para a câmera de quem fala (pelo volume de cada câmera ou pelos turnos de fala)
+        if (sub1 === 'multicam' && sub2 === 'auto' && req.method === 'POST') {
+          const body = await readJsonBody(req);
+          try {
+            const r = await require('./src/core/multicam-auto').autoSwitch(projectId, {
+              multicamId: body.multicamId ? String(body.multicamId) : undefined, clipId: body.clipId ? String(body.clipId) : undefined,
+              method: body.method, minShot: body.minShot, lead: body.lead, wide: body.wide, map: body.map,
+              clipIds: Array.isArray(body.clipIds) ? body.clipIds.map(String) : undefined, dryRun: body.dryRun === true, expectedRevision: body.expectedRevision
+            }, { client: 'web-ui' });
+            return sendJson(res, 200, r);
+          } catch (err) {
+            if (!err.code) throw err;
+            return sendError(res, err.status || 400, err.message);
+          }
+        }
+
         // multicam: sincroniza as câmeras pelo som e cria o grupo (trocar de câmera é uma operação comum de timeline)
         if (sub1 === 'multicam' && req.method === 'POST' && !sub2) {
           const body = await readJsonBody(req);

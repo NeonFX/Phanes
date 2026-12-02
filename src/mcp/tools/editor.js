@@ -72,10 +72,14 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
         const r = await ms.createMulticam(args.projectId, { clipIds: args.clipIds, medias: args.medias, sync: args.sync, audio: args.audio, name: args.name, at: args.at, expectedRevision: args.expectedRevision }, { client: clientName });
         return { multicamId: r.multicamId, clipId: r.clipId, audio: r.audio, angles: r.angles, unsynced: r.unsynced, summary: r.summary, revision: r.timeline?.revision };
       }
+      if (mode === 'auto') {
+        const { timeline, ...r } = await require('../../core/multicam-auto').autoSwitch(args.projectId, { multicamId: args.multicamId, clipId: args.clipId, method: args.method, minShot: args.minShot, lead: args.lead, wide: args.wide, map: args.map, clipIds: args.clipIds, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision }, { client: clientName });
+        return r;
+      }
       const op = mode === 'switch' ? { type: 'switchAngle', clipId: args.clipId, angle: args.angle, at: args.at }
         : mode === 'audio' ? { type: 'setMulticam', multicamId: args.multicamId, clipId: args.clipId, audio: args.audio, name: args.name }
           : mode === 'break' ? { type: 'breakMulticam', multicamId: args.multicamId, clipId: args.clipId } : null;
-      if (!op) throw Object.assign(new Error('mode deve ser create, switch, audio, list ou break'), { code: 'INVALID_ARGUMENT' });
+      if (!op) throw Object.assign(new Error('mode deve ser create, switch, auto, audio, list ou break'), { code: 'INVALID_ARGUMENT' });
       const r = timelineEngine.applyOperations(args.projectId, [op], { ...meta, expectedRevision: args.expectedRevision });
       const tl = r.timeline || timelineEngine.getTimeline(args.projectId);
       return { summary: r.summaries?.[0], revision: tl.revision, multicams: ms.describeMulticams(tl) };

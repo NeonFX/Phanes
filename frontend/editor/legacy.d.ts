@@ -190,6 +190,7 @@ declare module 'legacy:actions' {
   export function breakMulticam(clip?: import('legacy:store').Clip): Promise<unknown> | null;
   export function switchAngle(clip: import('legacy:store').Clip, angle: string): Promise<unknown> | null;
   export function setMulticam(multicamId: string, patch: Record<string, unknown>): Promise<unknown>;
+  export function autoMulticam(multicamId: string, opts?: { minShot?: number; wide?: string }): Promise<{ applied?: boolean; cuts?: number } | null>;
   export function compoundSelected(): Promise<boolean | unknown>;
 }
 

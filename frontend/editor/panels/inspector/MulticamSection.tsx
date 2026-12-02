@@ -1,17 +1,21 @@
 // Multicam: as câmeras do grupo (clicar troca o trecho inteiro), de onde vem o som e o acerto fino da sincronia.
 // O corte ao vivo é no visor de câmeras embaixo do monitor (web/editor/js/multicam.js).
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Section, Badge } from '../../ds/components';
 import { state, type Clip } from 'legacy:store';
-import { breakMulticam, switchAngle, setMulticam } from 'legacy:actions';
+import { breakMulticam, switchAngle, setMulticam, autoMulticam } from 'legacy:actions';
 
 type Angle = { id: string; name: string; mediaName: string; video: boolean; offset: number; synced: string; mediaDuration: number };
 type Group = { id: string; name: string; audio: string; angles: Angle[] };
 
 const COLORS = ['#eeb879', '#7fb8e6', '#9bd08a', '#e58fa8', '#b79be8', '#e6c46a', '#6fd0c4', '#e89a6a', '#a9b4c2'];
+const PACE: [string, number][] = [['Calmo', 3], ['Normal', 1.5], ['Rápido', 0.8]];
 const SYNC: Record<string, string> = { audio: 'pelo som', position: 'pela posição', start: 'pelo começo', manual: 'acertada à mão' };
 
 export function MulticamSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [pace, setPace] = useState(1.5);
+  const [wide, setWide] = useState('');
   const tag = (clip as any).multicam as { id: string; angle: string; audio?: boolean } | undefined;
   const mc = tag ? (state.timeline as unknown as { multicams?: Record<string, Group> })?.multicams?.[tag.id] : undefined;
   if (!tag || !mc) return null;
@@ -48,6 +52,32 @@ export function MulticamSection({ clip, locked }: { clip: Clip; locked: boolean 
           <button type="button" aria-label="Atrasar a câmera um quadro" onClick={() => nudge(-1)}>−1 q</button>
           <button type="button" aria-label="Adiantar a câmera um quadro" onClick={() => nudge(1)}>+1 q</button>
         </div>
+      )}
+      {cams.length >= 2 && (
+        <>
+          <div className="mc-line" title="Plano mínimo: quanto tempo uma câmera fica antes de trocar">
+            <label htmlFor="mc-pace">Ritmo</label>
+            <select id="mc-pace" value={pace} disabled={locked || busy} onChange={ev => setPace(Number(ev.target.value))}>
+              {PACE.map(([label, v]) => <option key={v} value={v}>{label}</option>)}
+            </select>
+          </div>
+          {cams.length >= 3 && (
+            <div className="mc-line" title="Câmera que mostra todos: entra nas trocas rápidas de fala">
+              <label htmlFor="mc-wide">Plano aberto</label>
+              <select id="mc-wide" value={wide} disabled={locked || busy} onChange={ev => setWide(ev.target.value)}>
+                <option value="">Nenhum</option>
+                {cams.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </div>
+          )}
+          <div className="vfx-chips">
+            <button type="button" className="vfx-chip" disabled={locked || busy} aria-busy={busy}
+              title="Troca de câmera sozinho, acompanhando quem está falando. Desfaz com Ctrl+Z."
+              onClick={() => { setBusy(true); void autoMulticam(mc.id, { minShot: pace, wide: wide || undefined }).finally(() => setBusy(false)); }}>
+              {busy ? 'Ouvindo as câmeras…' : 'Cortar por quem fala'}
+            </button>
+          </div>
+        </>
       )}
       <div className="vfx-chips">
         <button type="button" className="vfx-chip" disabled={locked}

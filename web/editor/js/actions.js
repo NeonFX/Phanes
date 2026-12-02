@@ -418,6 +418,16 @@ export const breakMulticam = (c = primaryClip()) => (c?.multicam ? commit([{ typ
 /** Troca a câmera do trecho inteiro (o corte no playhead é pelo visor de câmeras ou pelas teclas 1 a 9). */
 export const switchAngle = (c, angle) => (c?.multicam ? commit([{ type: 'switchAngle', clipId: c.id, angle }], 'Trocar de câmera') : null);
 export const setMulticam = (multicamId, patch) => commit([{ type: 'setMulticam', multicamId, ...patch }], 'Ajustar multicam');
+/** Corta o multicam para a câmera de quem fala. opts: { minShot, wide }. Uma entrada no histórico. */
+export async function autoMulticam(multicamId, opts = {}) {
+  try {
+    const r = await api(`/projects/${state.projectId}/multicam/auto`, { json: { multicamId, ...opts, expectedRevision: state.timeline?.revision } });
+    if (!r.applied) { toast(r.note || 'Nada a cortar'); return r; }
+    await reloadTimeline(true);
+    toast(`${r.cuts} corte${r.cuts === 1 ? '' : 's'} por quem fala · ${r.method === 'level' ? 'pelo som de cada câmera' : 'pelos turnos de fala'}`);
+    return r;
+  } catch (err) { toast(err.message, true); return null; }
+}
 
 /** Abre o composto para editar por dentro (o conteúdo vira a timeline do editor até "Concluir"). */
 export const editCompound = clipId => storeEditCompound(clipId);
