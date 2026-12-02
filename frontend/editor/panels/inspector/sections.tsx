@@ -18,7 +18,9 @@ import { cutoutJob, toggleCutout } from 'legacy:cutout';
 
 export const KIND_LABEL: Record<string, string> = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Cena motion', adjustment: 'Camada de Ajuste' };
 const TRANSITIONS: Array<[string, string]> = [['none', 'Corte seco'], ...(((window as any).CSCompositor?.TRANSITIONS || []) as Array<{ id: string; label: string }>).map(t => [t.id, t.label] as [string, string])];
-const ANIMS: Array<[string, string]> = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
+const csList = (key: string) => ((((window as any).CSCompositor || {})[key] || []) as Array<{ id: string; label: string }>).map(a => [a.id, a.label] as [string, string]);
+const ANIMS: Array<[string, string]> = [['none', 'Nenhuma'], ...csList('ANIMATIONS')];
+const LOOPS: Array<[string, string]> = [['none', 'Nenhuma'], ...csList('LOOP_ANIMATIONS')];
 // só em títulos: o texto entra (ou sai) por partes — o compositor desenha cada palavra ou letra com o próprio tempo
 const TEXT_ANIMS: Array<[string, string]> = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];
 const isUnitAnim = (t?: string) => TEXT_ANIMS.some(([id]) => id === t);
@@ -427,8 +429,19 @@ export function AnimationSection({ clip, locked }: { clip: Clip; locked: boolean
       </div>
     );
   };
-  const has = (['in', 'out'] as const).some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
-  return <Section id="insp-animation" title="Animação de entrada e saída" defaultOpen={has}>{side('in', 'Entrada')}{side('out', 'Saída')}</Section>;
+  const has = (['in', 'out', 'loop'] as const).some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
+  const loop = clip.animation?.loop || { type: 'none', speed: 1, duration: 0 };
+  const setLoop = (patch: Record<string, unknown>) => setClip(clip, { animation: { ...(clip.animation || {}), loop: { ...loop, ...patch } } }, 'Animação contínua');
+  return (
+    <Section id="insp-animation" title="Animação" defaultOpen={has}>
+      {side('in', 'Entrada')}{side('out', 'Saída')}
+      <SelectRow label="Contínua" value={loop.type || 'none'} options={LOOPS} onChange={v => void setLoop({ type: v })} />
+      {loop.type && loop.type !== 'none' && <NumRow label="Velocidade" value={loop.speed || 1} disabled={locked}
+        spec={{ min: 0.1, max: 4, step: 0.05, digits: 2, unit: '×', hardMin: 0.1, hardMax: 8 }}
+        onLive={v => { clip.animation = { ...(clip.animation || {}), loop: { ...loop, speed: v } }; liveRender(clip); }}
+        onSend={(_v, final) => send(`${clip.id}:anim.loop`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação contínua', final)} />}
+    </Section>
+  );
 }
 
 /* ---------- Efeitos: mesclagem e filtros ---------- */

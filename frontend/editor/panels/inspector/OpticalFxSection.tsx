@@ -1,5 +1,5 @@
 // Seção profissional de Efeitos Ópticos & Mesclagem no Inspetor React.
-// Reutiliza o catálogo único em window.CSOpticalFx (6 efeitos clássicos + 9 ópticos)
+// Reutiliza o catálogo único em window.CSOpticalFx (clássicos, ópticos e de estilo)
 // mantendo ordem explícita da pilha, presets, keyframes de intensidade e paridade com export.
 import { useState } from 'react';
 import { Section, IconButton, Badge } from '../../ds/components';
@@ -27,7 +27,7 @@ interface ParamDef {
 
 interface EffectDef {
   label: string;
-  category: 'classic' | 'optical';
+  category: 'classic' | 'optical' | 'stylize';
   defaults: Record<string, any>;
   params: Record<string, ParamDef>;
 }
@@ -46,7 +46,8 @@ export function OpticalFxSection({ clip, locked }: { clip: Clip; locked: boolean
   const fxApi = (window as any).CSOpticalFx;
   const defs: Record<string, EffectDef> = fxApi?.EFFECT_DEFS || {};
   const presets: Record<string, { label: string; type: string; amount: number; params: Record<string, any> }> = fxApi?.OPTICAL_PRESETS || {};
-  const opticalTypes: string[] = fxApi?.OPTICAL_EFFECT_TYPES || [];
+  const styleTypes: string[] = fxApi?.STYLE_EFFECT_TYPES || [];
+  const opticalTypes: string[] = ((fxApi?.OPTICAL_EFFECT_TYPES || []) as string[]).filter(t => !styleTypes.includes(t));
   const legacyTypes: string[] = fxApi?.LEGACY_EFFECT_TYPES || C.EFFECT_TYPES || [];
 
   const fx: FxItem[] = (clip.effects || []).map((item, idx) => ({
@@ -132,6 +133,11 @@ export function OpticalFxSection({ clip, locked }: { clip: Clip; locked: boolean
           {opticalTypes.length > 0 && (
             <optgroup label="Ópticos & Cinema">
               {opticalTypes.map(t => <option key={t} value={t}>{defs[t]?.label || t}</option>)}
+            </optgroup>
+          )}
+          {styleTypes.length > 0 && (
+            <optgroup label="Estilo & Digital">
+              {styleTypes.map(t => <option key={t} value={t}>{defs[t]?.label || t}</option>)}
             </optgroup>
           )}
           {presetEntries.length > 0 && (

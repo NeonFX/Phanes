@@ -18,7 +18,7 @@ const motionLib = require('./motion');
 const motionGraph = require('./motion-graph');
 const motionComponents = require('./motion-components');
 
-const { TRANSITION_TYPES, ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
+const { TRANSITION_TYPES, ANIMATION_TYPES, LOOP_ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
 const round = v => Math.max(0, Math.round((Number(v) || 0) * 1e9) / 1e9);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -27,7 +27,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 const HEX = /^#[0-9a-fA-F]{3,8}$/;
 const color = (v, d) => (typeof v === 'string' && HEX.test(v.trim()) ? v.trim() : d);
 
-const TRANSITION_ALIASES = { cut: 'none', corte: 'none', slide: 'slideleft', wipe: 'wipeleft', crossfade: 'dissolve' };
+const TRANSITION_ALIASES = { cut: 'none', corte: 'none', slide: 'slideleft', wipe: 'wipeleft', crossfade: 'dissolve', dip: 'dipblack', diptoblack: 'dipblack', diptowhite: 'dipwhite', whip: 'whipleft', burn: 'filmburn', mosaic: 'pixelate', rgb: 'rgbsplit' };
 
 /** Marca de música ajustada ao vídeo: grupo, posição, início original e a mídia (music-fit.js). */
 function normMusicFit(v) {
@@ -120,7 +120,11 @@ function normAnimation(input = {}, prev = {}) {
     const type = ANIMATION_TYPES.includes(src.type) ? src.type : 'none';
     return { type, duration: type === 'none' ? 0 : clamp(fin(src.duration, 0.4), 0.05, 5) };
   };
-  return { in: side(input.in, prev.in), out: side(input.out, prev.out) };
+  const out = { in: side(input.in, prev.in), out: side(input.out, prev.out) };
+  // contínua (pulsar, flutuar…): só fica gravada quando existe, para não mudar clipes antigos
+  const lp = input.loop === null ? null : { ...(prev.loop || {}), ...(input.loop || {}) };
+  if (lp && LOOP_ANIMATION_TYPES.includes(lp.type) && lp.type !== 'none') out.loop = { type: lp.type, speed: Math.round(clamp(fin(lp.speed, 1), 0.1, 8) * 100) / 100 };
+  return out;
 }
 
 // LUT de cor 3D (.cube na pasta luts/ do projeto): { name, intensity 0..1 }; null remove

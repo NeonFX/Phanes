@@ -24,22 +24,35 @@
   // [id, nome, grupo, letra na timeline, usa o final do clipe anterior]. O desenho de cada uma está em transitionPose.
   const TRANSITIONS = [
     ['dissolve', 'Dissolver', 'Suaves', 'D', 1], ['blurdissolve', 'Desfoque', 'Suaves', 'B', 1], ['fade', 'Fade (preto)', 'Suaves', 'F', 0], ['flash', 'Flash', 'Suaves', 'L', 0],
+    ['dipblack', 'Passar pelo preto', 'Suaves', 'P', 1], ['dipwhite', 'Passar pelo branco', 'Suaves', 'P', 1], ['glow', 'Clarão suave', 'Suaves', 'L', 1], ['filmburn', 'Queima de filme', 'Suaves', 'Q', 1],
     ['slideleft', 'Deslizar ←', 'Deslizar', 'S', 1], ['slideright', 'Deslizar →', 'Deslizar', 'S', 1], ['slideup', 'Deslizar ↑', 'Deslizar', 'S', 1], ['slidedown', 'Deslizar ↓', 'Deslizar', 'S', 1],
     ['pushleft', 'Empurrar ←', 'Deslizar', 'P', 1], ['pushright', 'Empurrar →', 'Deslizar', 'P', 1], ['pushup', 'Empurrar ↑', 'Deslizar', 'P', 1], ['pushdown', 'Empurrar ↓', 'Deslizar', 'P', 1],
     ['wipeleft', 'Cortina ←', 'Cortinas', 'W', 1], ['wiperight', 'Cortina →', 'Cortinas', 'W', 1], ['wipeup', 'Cortina ↑', 'Cortinas', 'W', 1], ['wipedown', 'Cortina ↓', 'Cortinas', 'W', 1],
     ['wipediag', 'Diagonal', 'Cortinas', 'W', 1], ['barn', 'Portas', 'Cortinas', 'W', 1], ['blinds', 'Persianas', 'Cortinas', 'W', 1], ['iris', 'Íris', 'Cortinas', 'I', 1], ['clock', 'Relógio', 'Cortinas', 'R', 1],
-    ['zoom', 'Zoom', 'Movimento', 'Z', 1], ['zoomout', 'Zoom para fora', 'Movimento', 'Z', 1], ['spin', 'Girar', 'Movimento', 'G', 1], ['whipleft', 'Chicote ←', 'Movimento', 'C', 1], ['whipright', 'Chicote →', 'Movimento', 'C', 1]
+    ['barnv', 'Portas ↕', 'Cortinas', 'W', 1], ['blindsv', 'Persianas ↕', 'Cortinas', 'W', 1], ['irisbox', 'Caixa', 'Cortinas', 'I', 1], ['diamond', 'Losango', 'Cortinas', 'I', 1],
+    ['wedge', 'Leque', 'Cortinas', 'R', 1], ['checker', 'Xadrez', 'Cortinas', 'W', 1], ['star', 'Estrela', 'Cortinas', 'I', 1], ['heart', 'Coração', 'Cortinas', 'I', 1],
+    ['zoom', 'Zoom', 'Movimento', 'Z', 1], ['zoomout', 'Zoom para fora', 'Movimento', 'Z', 1], ['spin', 'Girar', 'Movimento', 'G', 1], ['whipleft', 'Chicote ←', 'Movimento', 'C', 1], ['whipright', 'Chicote →', 'Movimento', 'C', 1],
+    ['whipup', 'Chicote ↑', 'Movimento', 'C', 1], ['whipdown', 'Chicote ↓', 'Movimento', 'C', 1], ['crosszoom', 'Zoom cruzado', 'Movimento', 'Z', 1], ['shake', 'Tremor', 'Movimento', 'T', 1],
+    ['glitch', 'Glitch', 'Digital', 'X', 1], ['rgbsplit', 'Separação RGB', 'Digital', 'X', 1], ['pixelate', 'Mosaico', 'Digital', 'X', 1]
   ].map(([id, label, group, letter, overlap]) => ({ id, label, group, letter, overlap: Boolean(overlap) }));
   const OVERLAP_TRANSITIONS = TRANSITIONS.filter(t => t.overlap).map(t => t.id);
   const TRANSITION_TYPES = ['none', ...TRANSITIONS.map(t => t.id)];
   // words/letters/typewriter animam o texto por partes (palavra, letra) dentro do bloco: só valem em texto
   const TEXT_UNIT_ANIMS = ['words', 'letters', 'typewriter'];
-  const ANIMATION_TYPES = ['none', 'fade', 'scale', 'slide-left', 'slide-right', 'slide-up', 'slide-down', ...TEXT_UNIT_ANIMS];
+  // Lista única das animações de entrada/saída e das contínuas: inspetor, biblioteca, validação e MCP leem daqui.
+  const ANIMATIONS = [
+    ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓'],
+    ['pop', 'Pop'], ['zoom', 'Zoom'], ['bounce', 'Quicar'], ['spin', 'Girar'], ['blur', 'Desfoque'], ['wipe', 'Revelar'], ['flicker', 'Piscar'], ['shake', 'Tremor']
+  ].map(([id, label]) => ({ id, label }));
+  const LOOP_ANIMATIONS = [['pulse', 'Pulsar'], ['float', 'Flutuar'], ['swing', 'Balançar'], ['wiggle', 'Agitar'], ['blink', 'Piscar'], ['spin', 'Girar']].map(([id, label]) => ({ id, label }));
+  const LOOP_ANIMATION_TYPES = ['none', ...LOOP_ANIMATIONS.map(a => a.id)];
+  const ANIMATION_TYPES = ['none', ...ANIMATIONS.map(a => a.id), ...TEXT_UNIT_ANIMS];
   const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'lighter'];
   const KEYFRAME_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather', 'depth', 'tiltX', 'tiltY'];
   const EFFECT_TYPES = [
     'blur', 'grayscale', 'sepia', 'invert', 'hue', 'vignette',
-    'film-grain', 'halation', 'bloom', 'chromatic-aberration', 'vignette-pro', 'light-leak', 'motion-blur', 'lens-distortion', 'vhs-crt'
+    'film-grain', 'halation', 'bloom', 'chromatic-aberration', 'vignette-pro', 'light-leak', 'motion-blur', 'lens-distortion', 'vhs-crt',
+    'glitch', 'rgb-split', 'pixelate', 'shake', 'zoom-blur', 'tilt-shift', 'sharpen', 'posterize', 'duotone', 'neon-edges', 'mirror', 'strobe', 'letterbox'
   ];
 
   const TEXT_PRESETS = {
@@ -506,10 +519,39 @@
    * Devolve só o desvio em relação ao clipe parado; o mesmo cálculo serve ao preview, à exportação e às miniaturas.
    */
   function transitionPose(type, p, W, H, tail) {
+    // flash cobre a camada com flashColor (branco se ausente); burn é o clarão quente da queima de filme;
+    // fx são efeitos de pixel (optical-fx) que valem só durante a transição
     const o = { alpha: 1, dx: 0, dy: 0, sm: 1, rot: 0, blur: 0, wipe: null, flash: 0 };
     const e = easeInOut(p);
+    const tri = 1 - Math.abs(2 * p - 1); // 0 nas pontas, 1 no meio
+    const fx = (kind, amount, params) => { if (amount > 0.5) o.fx = [{ id: 'tr', type: kind, amount: Math.min(100, amount), enabled: true, params }]; };
     if (tail) {
       switch (type) {
+        case 'whipup': case 'whipdown':
+          o.dy = (type === 'whipup' ? -1 : 1) * Math.pow(p, 2.2) * H * 0.9;
+          o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+          break;
+        case 'dipblack': case 'dipwhite':
+          if (p >= 0.5) o.alpha = 0; else { o.flash = easeInOut(p * 2); if (type === 'dipblack') o.flashColor = '#000000'; }
+          break;
+        case 'glow': o.blur = tri * 6; break;
+        // o clarão é pintado por uma camada só: aqui até o clipe novo aparecer, depois por ele
+        case 'filmburn': if (p < 0.305) o.burn = 4 * p * (1 - p); break;
+        case 'crosszoom':
+          o.sm = 1 + 1.6 * p * p; o.alpha = clamp((0.62 - p) / 0.24);
+          fx('zoom-blur', 100 * Math.min(1, p * 2), { centerX: 0.5, centerY: 0.5, samples: 10 });
+          break;
+        case 'shake':
+          o.dx = Math.sin(p * 46) * W * 0.035 * tri; o.dy = Math.cos(p * 39) * H * 0.035 * tri; o.sm = 1 + 0.12 * tri;
+          o.blur = tri * 5; o.alpha = clamp((0.6 - p) / 0.2);
+          break;
+        case 'glitch':
+          // os dois se sobrepõem um instante no meio (imagem fantasma), como num corte com falha de sinal
+          if (p >= 0.6) o.alpha = 0;
+          else fx('glitch', 200 * p, { density: 0.75, shift: 160, rgb: 0.9, speed: 24, seed: 7 });
+          break;
+        case 'rgbsplit': fx('rgb-split', 100 * tri, { distance: 46, angle: 0 }); break;
+        case 'pixelate': fx('pixelate', 100 * tri, { size: 72 }); break;
         case 'whipleft': case 'whipright':
           o.dx = (type === 'whipleft' ? -1 : 1) * Math.pow(p, 2.2) * W * 0.9;
           o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
@@ -527,6 +569,30 @@
     }
     switch (type) {
       case 'dissolve': case 'fade': o.alpha = p; break;
+      case 'dipblack': case 'dipwhite':
+        if (p < 0.5) o.alpha = 0; else { o.flash = 1 - easeInOut(p * 2 - 1); if (type === 'dipblack') o.flashColor = '#000000'; }
+        break;
+      case 'glow': { const k = 4 * p * (1 - p); o.alpha = p; o.flash = k * k * 0.62; o.blur = tri * 6; break; }
+      case 'filmburn': o.alpha = clamp((p - 0.3) / 0.4); o.burn = 4 * p * (1 - p); break;
+      case 'crosszoom':
+        o.sm = 1 + 1.6 * (1 - p) * (1 - p); o.alpha = clamp((p - 0.38) / 0.24);
+        fx('zoom-blur', 100 * Math.min(1, (1 - p) * 2), { centerX: 0.5, centerY: 0.5, samples: 10 });
+        break;
+      case 'shake':
+        o.dx = Math.sin(p * 46) * W * 0.035 * tri; o.dy = Math.cos(p * 39) * H * 0.035 * tri; o.sm = 1 + 0.12 * tri;
+        o.blur = tri * 5; o.alpha = clamp((p - 0.4) / 0.2);
+        break;
+      case 'glitch':
+        o.alpha = p < 0.4 ? 0 : p < 0.6 ? 0.55 : 1;
+        if (p >= 0.4) fx('glitch', 200 * (1 - p), { density: 0.75, shift: 160, rgb: 0.9, speed: 24, seed: 11 });
+        break;
+      case 'rgbsplit': o.alpha = p; fx('rgb-split', 100 * tri, { distance: 46, angle: 0 }); break;
+      case 'pixelate': o.alpha = clamp((p - 0.35) / 0.3); fx('pixelate', 100 * tri, { size: 72 }); break;
+      case 'whipup': case 'whipdown':
+        o.dy = (type === 'whipup' ? 1 : -1) * Math.pow(1 - p, 4) * H * 0.9;
+        o.blur = Math.sin(Math.PI * Math.min(1, p * 1.1)) * 26;
+        break;
+      case 'barnv': case 'blindsv': case 'irisbox': case 'diamond': case 'wedge': case 'checker': case 'star': case 'heart': o.wipe = { dir: type, p: e }; break;
       case 'slideleft': case 'pushleft': o.dx = (1 - e) * W; break;
       case 'slideright': case 'pushright': o.dx = -(1 - e) * W; break;
       case 'slideup': case 'pushup': o.dy = (1 - e) * H; break;
@@ -546,6 +612,33 @@
     return o;
   }
 
+  /** O que a transição pinta por cima da camada (clarão, passagem pelo preto/branco, queima de filme), no quadro W×H. */
+  function transitionOverlay(c, pose, W, H) {
+    if (pose.flash > 0) {
+      c.globalCompositeOperation = 'source-over';
+      c.globalAlpha = clamp(pose.flash);
+      c.fillStyle = pose.flashColor || '#ffffff';
+      c.fillRect(0, 0, W, H);
+    }
+    if (pose.burn > 0) {
+      // manchas quentes que atravessam o quadro e somam luz; no auge estouram quase tudo
+      const b = clamp(pose.burn), R = Math.hypot(W, H);
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = 1;
+      for (const [fx0, fy, rad, col] of [[-0.25, 0.3, 0.75, '255,90,10'], [1.2, 0.75, 0.85, '255,40,10'], [0.5, 0.05, 0.6, '255,150,50']]) {
+        const x = (fx0 + (0.5 - fx0) * b) * W, y = fy * H;
+        const g = c.createRadialGradient(x, y, 0, x, y, rad * R * (0.35 + 0.65 * b));
+        g.addColorStop(0, `rgba(${col},${(0.85 * b).toFixed(3)})`);
+        g.addColorStop(0.55, `rgba(${col},${(0.4 * b).toFixed(3)})`);
+        g.addColorStop(1, `rgba(${col},0)`);
+        c.fillStyle = g;
+        c.fillRect(0, 0, W, H);
+      }
+    }
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
+  }
+
   /** Traça no contexto (em coordenadas do quadro W×H) a área já revelada de uma cortina; quem chama faz o clip(). */
   function wipePath(c, wipe, W, H) {
     const p = wipe.p;
@@ -559,6 +652,36 @@
       case 'blinds': { const n = 8, hh = H / n; for (let i = 0; i < n; i++) c.rect(0, i * hh, W, hh * p + (p >= 1 ? 1 : 0)); break; }
       case 'iris': c.arc(W / 2, H / 2, p * Math.hypot(W, H) / 2, 0, Math.PI * 2); break;
       case 'clock': c.moveTo(W / 2, H / 2); c.arc(W / 2, H / 2, Math.hypot(W, H), -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p); c.closePath(); break;
+      case 'barnv': c.rect(0, (H / 2) * (1 - p), W, H * p); break;
+      case 'blindsv': { const n = 12, ww = W / n; for (let i = 0; i < n; i++) c.rect(i * ww, 0, ww * p + (p >= 1 ? 1 : 0), H); break; }
+      case 'irisbox': c.rect((W / 2) * (1 - p), (H / 2) * (1 - p), W * p, H * p); break;
+      case 'diamond': { const rx = W * p * 1.1, ry = H * p * 1.1; c.moveTo(W / 2, H / 2 - ry); c.lineTo(W / 2 + rx, H / 2); c.lineTo(W / 2, H / 2 + ry); c.lineTo(W / 2 - rx, H / 2); c.closePath(); break; }
+      case 'wedge': { const R = Math.hypot(W, H), a = Math.PI * p; c.moveTo(W / 2, H / 2); c.arc(W / 2, H / 2, R, -Math.PI / 2 - a, -Math.PI / 2 + a); c.closePath(); break; }
+      case 'checker': {
+        // casas alternadas: metade abre na primeira parte, a outra metade na segunda
+        const nx = 8, ny = Math.max(2, Math.round((nx * H) / W)), cw = W / nx, ch = H / ny;
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const q = clamp((i + j) % 2 ? p * 2 - 1 : p * 2);
+          if (q > 0) c.rect(i * cw, j * ch, cw * q + (q >= 1 ? 1 : 0), ch + 1);
+        }
+        break;
+      }
+      case 'star': {
+        const R = p * Math.hypot(W, H) * 1.05, r = R * 0.5;
+        for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, q = i % 2 ? r : R; c[i ? 'lineTo' : 'moveTo'](W / 2 + Math.cos(a) * q, H / 2 + Math.sin(a) * q); }
+        c.closePath();
+        break;
+      }
+      case 'heart': {
+        // coração paramétrico (16 sen³, 13 cos − …), crescendo do centro até cobrir o quadro
+        const k = (p * Math.hypot(W, H)) / 13;
+        for (let i = 0; i <= 48; i++) {
+          const a = (i / 48) * Math.PI * 2, sx = 16 * Math.pow(Math.sin(a), 3), sy = 13 * Math.cos(a) - 5 * Math.cos(2 * a) - 2 * Math.cos(3 * a) - Math.cos(4 * a);
+          c[i ? 'lineTo' : 'moveTo'](W / 2 + sx * k, H / 2 - (sy + 2.5) * k);
+        }
+        c.closePath();
+        break;
+      }
       default: c.rect(0, 0, W, H * p);
     }
   }
@@ -756,6 +879,20 @@
       st.sm = prop(c, 'camera.zoom', lt);
       st.rotation += prop(c, 'camera.roll', lt);
     }
+    const an = c.animation || {};
+    // animação contínua: vale o clipe inteiro, com fase contada do início do clipe
+    const loop = an.loop && an.loop.type && an.loop.type !== 'none' ? an.loop : null;
+    if (loop) {
+      const ph = lt * Math.PI * 2 * clamp(num(loop.speed, 1), 0.1, 8);
+      switch (loop.type) {
+        case 'pulse': st.sm *= 1 + 0.05 * (1 - Math.cos(ph)); break; // só cresce: clipe de quadro cheio não mostra borda
+        case 'float': st.dy += Math.sin(ph * 0.5) * H * 0.014; break;
+        case 'swing': st.rotation += Math.sin(ph) * 7; break;
+        case 'wiggle': st.rotation += Math.sin(ph * 2) * 2.5; st.dx += Math.sin(ph * 1.3) * W * 0.004; st.dy += Math.sin(ph * 1.7) * H * 0.004; break;
+        case 'blink': st.alpha *= 0.6 + 0.4 * Math.cos(ph); break;
+        case 'spin': st.rotation += (ph / (Math.PI * 2)) * 90; break;
+      }
+    }
 
     const vf = c.video || {};
     if (num(vf.fadeIn) > 0) st.alpha *= clamp(lt / vf.fadeIn);
@@ -772,9 +909,25 @@
         case 'slide-right': st.alpha *= e; st.dx += (entering ? -1 : 1) * off * W * 0.22; break;
         case 'slide-up': st.alpha *= e; st.dy += (entering ? 1 : -1) * off * H * 0.22; break;
         case 'slide-down': st.alpha *= e; st.dy += (entering ? -1 : 1) * off * H * 0.22; break;
+        case 'pop': { const q = clamp(p) - 1, back = 1 + 2.7 * q * q * q + 1.7 * q * q; st.alpha *= clamp(p * 3); st.sm *= 0.4 + 0.6 * back; break; }
+        case 'zoom': st.alpha *= e; st.sm *= 1 + 0.9 * off; break;
+        case 'bounce': {
+          // cai de cima e quica até assentar
+          let q = clamp(p), b;
+          if (q < 1 / 2.75) b = 7.5625 * q * q;
+          else if (q < 2 / 2.75) { q -= 1.5 / 2.75; b = 7.5625 * q * q + 0.75; }
+          else if (q < 2.5 / 2.75) { q -= 2.25 / 2.75; b = 7.5625 * q * q + 0.9375; }
+          else { q -= 2.625 / 2.75; b = 7.5625 * q * q + 0.984375; }
+          st.alpha *= clamp(p * 5); st.dy -= (1 - b) * H * 0.3;
+          break;
+        }
+        case 'spin': st.alpha *= e; st.rotation += (entering ? -1 : 1) * off * 180; st.sm *= 0.5 + 0.5 * e; break;
+        case 'blur': st.alpha *= e; st.blur += off * 26; break;
+        case 'wipe': st.wipe = { dir: 'right', p: e, local: true }; break;
+        case 'flicker': { const k = Math.floor(clamp(p) * 9); st.alpha *= k % 2 === 1 || p > 0.86 ? 1 : 0.12 + 0.2 * p; break; }
+        case 'shake': st.alpha *= clamp(p * 5); st.dx += Math.sin(p * 40) * W * 0.022 * off; st.dy += Math.cos(p * 33) * H * 0.022 * off; break;
       }
     };
-    const an = c.animation || {};
     if (an.in && num(an.in.duration) > 0 && lt < an.in.duration) applyAnim(an.in, lt / an.in.duration, true);
     if (an.out && num(an.out.duration) > 0 && !layer.tail && d - lt < an.out.duration) applyAnim(an.out, (d - lt) / an.out.duration, false);
 
@@ -782,9 +935,11 @@
     const pose = tr ? transitionPose(tr.type, tr.p, W, H, false) : layer.tail ? transitionPose(layer.tailType, layer.tailP, W, H, true) : null;
     if (pose) {
       st.alpha *= pose.alpha; st.dx += pose.dx; st.dy += pose.dy; st.sm *= pose.sm; st.rotation += pose.rot;
-      if (pose.blur) st.blur = pose.blur;
+      if (pose.blur) st.blur += pose.blur;
       if (pose.wipe) st.wipe = pose.wipe;
-      if (pose.flash) st.flash = pose.flash;
+      if (pose.flash) { st.flash = pose.flash; st.flashColor = pose.flashColor; }
+      if (pose.burn) st.burn = pose.burn;
+      if (pose.fx) st.fx = pose.fx;
     }
     const to = c.transitionOut;
     if (!layer.tail && to && to.type && to.type !== 'none' && to.duration > 0 && d - lt < to.duration) {
@@ -1652,12 +1807,10 @@
     if (samples) drawBlurred(ctx, env, vp, samples, L);
     else paintLayer(ctx, env, vp, L, st, lt);
 
-    if (st.flash > 0) {
+    if (st.flash > 0 || st.burn > 0) {
       ctx.save();
       ctx.setTransform(S, 0, 0, S, ox, oy);
-      ctx.globalAlpha = st.flash;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, W, H);
+      transitionOverlay(ctx, st, W, H);
       ctx.restore();
     }
     return box;
@@ -1927,7 +2080,7 @@
     const cy = H / 2 + st.y + st.dy;
     const mask = clip.mask && clip.mask.enabled !== false && clip.mask.type ? clip.mask : null;
     const effectiveColor = evalClipColor(clip, lt);
-    const evaluatedEffects = evalClipEffects(clip, lt);
+    const evaluatedEffects = st.fx ? [...evalClipEffects(clip, lt), ...st.fx] : evalClipEffects(clip, lt);
     const hasColorGrade = needsColorGrade(clip, effectiveColor, env);
     const oxLib = opticalFx();
     const hasOptical = !env.bypassAllVisual && Boolean(oxLib && oxLib.hasOpticalEffects(evaluatedEffects));
@@ -2004,12 +2157,22 @@
       if (deco.borderWidth > 0) { outline(); dc.strokeStyle = deco.borderColor || "#ffffff"; dc.lineWidth = deco.borderWidth / sc; dc.stroke(); }
     };
 
+    // cortina da transição: no quadro inteiro; animação "revelar": na caixa da própria camada (com folga para sombra e contorno)
+    const clipWipe = c2 => {
+      if (!st.wipe) return;
+      if (st.wipe.local) {
+        setLayerTransform(c2);
+        const lw = bw * 1.2, lh = bh * 1.6;
+        c2.beginPath();
+        c2.rect(-lw / 2, -lh / 2, lw * st.wipe.p, lh);
+      } else {
+        c2.setTransform(S, 0, 0, S, ox, oy);
+        wipePath(c2, st.wipe, W, H);
+      }
+      c2.clip();
+    };
     tc.save();
-    if (st.wipe) {
-      tc.setTransform(S, 0, 0, S, ox, oy);
-      wipePath(tc, st.wipe, W, H);
-      tc.clip();
-    }
+    clipWipe(tc);
     if (!iso) {
       tc.globalAlpha = st.alpha;
       tc.globalCompositeOperation = blend;
@@ -2098,11 +2261,7 @@
           bc.globalCompositeOperation = 'source-over';
           bc.clearRect(0, 0, env.width, env.height);
           bc.save();
-          if (st.wipe) {
-            bc.setTransform(S, 0, 0, S, ox, oy);
-            wipePath(bc, st.wipe, W, H);
-            bc.clip();
-          }
+          clipWipe(bc);
           setLayerTransform(bc);
           paintMedia(bc);
           bc.restore();
@@ -2286,7 +2445,7 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
+    VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, transitionOverlay, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATIONS, LOOP_ANIMATIONS, LOOP_ANIMATION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,

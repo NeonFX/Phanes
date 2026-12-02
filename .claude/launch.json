@@ -143,6 +143,15 @@
         "server.js"
       ],
       "port": 4231
+    },
+    {
+      "name": "phanes-inventory-qa",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/inventory-20261202/qa.env",
+        "server.js"
+      ],
+      "port": 4196
     }
   ]
 }

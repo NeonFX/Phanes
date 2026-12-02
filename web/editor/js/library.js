@@ -51,7 +51,8 @@ const MOTION_PALETTES = [
 // a lista vem do compositor (uma só para biblioteca, inspetor, timeline e MCP)
 const TRANSITIONS = window.CSCompositor.TRANSITIONS;
 const EFFECTS = [['blur', 'Desfoque', 30], ['grayscale', 'Preto e branco', 100], ['sepia', 'Sépia', 80], ['invert', 'Inverter', 100], ['hue', 'Matiz', 40], ['vignette', 'Vinheta', 60]];
-const ANIMS = [['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
+const ANIMS = window.CSCompositor.ANIMATIONS.map(a => [a.id, a.label]);
+const LOOPS = window.CSCompositor.LOOP_ANIMATIONS.map(a => [a.id, a.label]);
 
 let tabsEl, subEl, bodyEl, openTab;
 let importMsg = null;
@@ -532,44 +533,111 @@ function hoverPreview(el, clip, make, span = null) {
   return el;
 }
 
-/** Miniatura de uma transição: A (quente) → B (frio), com a mesma conta do preview e da exportação. Parada mostra o meio. */
-function txStage(type) {
-  const C = window.CSCompositor, W = 160, H = 90, meta = TRANSITIONS.find(t => t.id === type);
-  const cv = h('canvas', { class: 'tx', width: W, height: H });
+/* ---------- Miniaturas vivas: a grade mostra o que cada transição e efeito faz, sem depender do nome ---------- */
+// Imagem: o quadro do clipe selecionado (e do anterior na faixa) quando existe; senão duas cenas desenhadas.
+const SW = 160, SH = 90;
+const sampleScenes = {};
+function sampleScene(kind) {
+  if (sampleScenes[kind]) return sampleScenes[kind];
+  const cv = document.createElement('canvas'); cv.width = SW; cv.height = SH;
   const c = cv.getContext('2d');
-  const side = (c0, c1, pose) => {
+  if (kind === 'a') {
+    const g = c.createLinearGradient(0, 0, 0, SH); g.addColorStop(0, '#22386c'); g.addColorStop(0.55, '#e37d50'); g.addColorStop(1, '#f6cf8f');
+    c.fillStyle = g; c.fillRect(0, 0, SW, SH);
+    c.fillStyle = '#fff4d6'; c.beginPath(); c.arc(SW * 0.69, SH * 0.5, 11, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#241c33'; c.beginPath(); c.moveTo(0, SH); c.lineTo(0, SH * 0.72); c.lineTo(SW * 0.24, SH * 0.48); c.lineTo(SW * 0.44, SH * 0.75); c.lineTo(SW * 0.62, SH * 0.6); c.lineTo(SW, SH * 0.8); c.lineTo(SW, SH); c.fill();
+  } else {
+    const g = c.createLinearGradient(0, 0, SW, SH); g.addColorStop(0, '#0e4f52'); g.addColorStop(1, '#7fe0b0');
+    c.fillStyle = g; c.fillRect(0, 0, SW, SH);
+    for (let i = 0; i < 7; i++) { c.fillStyle = i % 2 ? '#0a2f3d' : '#f2f7c4'; c.fillRect(16 + i * 19, 28 + (i % 3) * 8, 12, 46 - (i % 3) * 8); }
+    c.fillStyle = '#f2f7c4'; c.beginPath(); c.arc(SW * 0.86, SH * 0.22, 6, 0, Math.PI * 2); c.fill();
+  }
+  return (sampleScenes[kind] = cv);
+}
+const stagePictures = new Map();
+function clipPicture(clip, fallback) {
+  const name = clip && clip.type !== 'audio' ? clip.mediaName : null;
+  if (!name) return sampleScene(fallback);
+  const url = thumbUrl(name);
+  let e = stagePictures.get(url);
+  if (!e) {
+    e = { img: new Image(), ok: false };
+    try { if (new URL(url, location.href).origin !== location.origin) e.img.crossOrigin = 'anonymous'; } catch {}
+    e.img.onload = () => { e.ok = e.img.naturalWidth > 0; redrawStages(); };
+    e.img.src = url;
+    stagePictures.set(url, e);
+  }
+  return e.ok ? e.img : sampleScene(fallback);
+}
+function drawCover(c, src, x, y, w, h2) {
+  const sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
+  const k = Math.max(w / sw, h2 / sh);
+  c.drawImage(src, x + (w - sw * k) / 2, y + (h2 - sh * k) / 2, sw * k, sh * k);
+}
+
+// Um relógio só para todas as miniaturas: desenha as que estão à vista, a ~20 quadros por segundo.
+// Com "reduzir movimento" ligado elas ficam paradas num quadro que já explica o efeito.
+const stages = new Set();
+const calmMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+const stageSeen = typeof IntersectionObserver === 'function' ? new IntersectionObserver(es => { for (const e of es) e.target._seen = e.isIntersecting; }) : null;
+let stageRaf = 0, stageLast = 0;
+function stageTick(now) {
+  stageRaf = 0;
+  for (const cv of stages) if (!cv.isConnected && now - cv._born > 3000) { stages.delete(cv); if (stageSeen) stageSeen.unobserve(cv); }
+  if (!stages.size) return;
+  if (now - stageLast >= 48 && !document.hidden && !(calmMotion && calmMotion.matches)) {
+    stageLast = now;
+    for (const cv of stages) if (cv._seen && cv.isConnected) { try { cv._draw(now / 1000); } catch { /* imagem de outra origem: fica o quadro parado */ } }
+  }
+  stageRaf = requestAnimationFrame(stageTick);
+}
+function redrawStages() {
+  const t = calmMotion && calmMotion.matches ? null : performance.now() / 1000;
+  for (const cv of stages) { try { cv._draw(t); } catch {} }
+}
+function liveStage(cv, draw) {
+  cv._draw = draw; cv._born = performance.now(); cv._seen = !stageSeen;
+  stages.add(cv);
+  if (stageSeen) stageSeen.observe(cv);
+  try { draw(null); } catch {}
+  if (!stageRaf) stageRaf = requestAnimationFrame(stageTick);
+  return cv;
+}
+
+/** Miniatura de uma transição: sai a imagem A, entra a B, com a mesma conta do preview e da exportação. */
+function txStage(type, clipA, clipB) {
+  const C = window.CSCompositor, W = SW, H = SH, meta = TRANSITIONS.find(t => t.id === type);
+  const cv = h('canvas', { class: 'tx', width: W, height: H });
+  const c = cv.getContext('2d', { willReadFrequently: true }); // lido a cada quadro nas transições com efeito de pixel
+  const side = (src, pose, time) => {
     if (pose.alpha <= 0) return;
     c.save();
     if (pose.wipe) { C.wipePath(c, pose.wipe, W, H); c.clip(); }
     c.globalAlpha = Math.min(1, pose.alpha);
     c.filter = pose.blur ? `blur(${(pose.blur * W / 1280).toFixed(2)}px)` : 'none';
     c.translate(W / 2 + pose.dx, H / 2 + pose.dy); c.rotate(pose.rot * Math.PI / 180); c.scale(pose.sm, pose.sm);
-    const g = c.createLinearGradient(-W / 2, -H / 2, W / 2, H / 2); g.addColorStop(0, c0); g.addColorStop(1, c1);
-    c.fillStyle = g; c.fillRect(-W / 2, -H / 2, W, H);
+    drawCover(c, src, -W / 2, -H / 2, W, H);
     c.restore();
+    C.transitionOverlay(c, pose, W, H);
+    if (pose.fx && window.CSOpticalFx) {
+      const img = c.getImageData(0, 0, W, H);
+      window.CSOpticalFx.applyEffectsToImageData(img, pose.fx, { frameTime: time, fps: 30, scale: W / 1280 });
+      c.putImageData(img, 0, 0);
+    }
   };
   const still = { alpha: 1, dx: 0, dy: 0, sm: 1, rot: 0, blur: 0, wipe: null };
-  const draw = p => {
+  return liveStage(cv, t => {
+    // parada: o meio da transição; em movimento: 0,6 s em A, 1,3 s de transição, 0,7 s em B
+    const p = t == null ? (type === 'flash' ? 0.25 : 0.5) : Math.min(1, Math.max(0, ((t % 2.6) - 0.6) / 1.3));
+    const a = clipPicture(clipA, 'a'), b = clipPicture(clipB, 'b'), time = t == null ? 0.2 : t;
     c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = 'none'; c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
     // fade: o clipe anterior some no preto e só então o novo aparece; flash: corte seco com clarão
     const pIn = type === 'fade' ? Math.max(0, p * 2 - 1) : p;
-    if (meta.overlap) side('#8a5a33', '#d9a161', C.transitionPose(type, p, W, H, true));
-    else if (type === 'fade') side('#8a5a33', '#d9a161', { ...still, alpha: 1 - Math.min(1, p * 2) });
-    const pose = C.transitionPose(type, pIn, W, H, false);
-    side('#1d4470', '#58a0d8', pose);
-    if (pose.flash) { c.globalAlpha = pose.flash; c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); c.globalAlpha = 1; }
-  };
-  let raf = 0;
-  cv.play = () => {
-    cancelAnimationFrame(raf);
-    const t0 = performance.now();
-    // 0,3 s parado em A, 1,1 s de transição, 0,6 s parado em B
-    const tick = () => { const t = ((performance.now() - t0) / 1000) % 2; draw(Math.min(1, Math.max(0, (t - 0.3) / 1.1))); raf = requestAnimationFrame(tick); };
-    tick();
-  };
-  cv.stop = () => { cancelAnimationFrame(raf); draw(type === 'flash' ? 0.25 : 0.5); };
-  cv.stop();
-  return cv;
+    if (meta.overlap) side(a, C.transitionPose(type, p, W, H, true), time);
+    else if (type === 'fade') side(a, { ...still, alpha: 1 - Math.min(1, p * 2) }, time);
+    else if (p <= 0) side(a, still, time);
+    side(b, C.transitionPose(type, pIn, W, H, false), time);
+  });
 }
 
 function transitionsTab() {
@@ -581,11 +649,12 @@ function transitionsTab() {
   const num = h('input', { type: 'number', min: 0.1, max: 3, step: 0.05, value: dur, 'aria-label': 'Duração em segundos', onchange: e => { transDur = Math.max(0.1, +e.target.value || 0.5); apply(); } });
   const curLabel = TRANSITIONS.find(t => t.id === cur)?.label;
   const groups = [...new Set(TRANSITIONS.map(t => t.group))];
+  // as miniaturas usam o corte de verdade: o clipe que termina onde este começa (se for outra mídia) e este
+  const prev = canApply ? state.timeline.clips.find(o => o !== clip && o.trackId === clip.trackId && o.type !== 'audio' && Math.abs(o.start + o.duration - clip.start) < 0.05) : null;
+  const before = prev && prev.mediaName && prev.mediaName !== clip.mediaName ? prev : null;
   const one = ({ id: type, label }) => {
-    const stage = txStage(type);
+    const stage = txStage(type, before, canApply ? clip : null);
     const el = tile({ stage, name: label, on: Boolean(canApply) && cur === type, title: 'Passe o mouse para ver no seu vídeo · clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) });
-    el.addEventListener('mouseenter', stage.play); el.addEventListener('focus', stage.play);
-    el.addEventListener('mouseleave', stage.stop); el.addEventListener('blur', stage.stop);
     return draggable(hoverPreview(el, canApply ? clip : null,
       c => ({ ...c, transitionIn: { ...(c.transitionIn || {}), type, duration: Math.min(transDur, c.duration) } }),
       c => [c.start, Math.min(transDur, c.duration) + 0.3]), { kind: 'transition', type });
@@ -598,6 +667,50 @@ function transitionsTab() {
     h('div', { class: 'pn-slider' }, h('span', {}, 'Duração'),
       h('input', { type: 'range', min: 0.1, max: 2, step: 0.05, value: dur, 'aria-label': 'Duração da transição', oninput: e => { transDur = +e.target.value; num.value = transDur; }, onchange: apply }), num),
     h('div', { class: 'tile-grid c3' }, groups.flatMap(g => [h('div', { class: 'tile-group' }, g), ...TRANSITIONS.filter(t => t.group === g).map(one)])));
+}
+
+// filtros clássicos: o mesmo filtro CSS que o compositor aplica
+const CLASSIC_FILTER = { blur: 'blur(3px)', grayscale: 'grayscale(1)', sepia: 'sepia(0.9)', invert: 'invert(1)', hue: 'hue-rotate(150deg)' };
+const MOVING_FX = ['glitch', 'shake', 'strobe'];
+/** Miniatura de um efeito: uma linha varre o quadro e troca a imagem original pela tratada (antes → depois). */
+function fxStage(type, clip) {
+  const W = SW, H = SH, cv = h('canvas', { class: 'tx', width: W, height: H });
+  const c = cv.getContext('2d');
+  const off = document.createElement('canvas'); off.width = W; off.height = H;
+  const oc = off.getContext('2d', { willReadFrequently: true });
+  const fxApi = window.CSOpticalFx;
+  let made = null;
+  const render = (src, time) => {
+    oc.setTransform(1, 0, 0, 1, 0, 0); oc.globalAlpha = 1; oc.filter = 'none'; oc.clearRect(0, 0, W, H);
+    if (CLASSIC_FILTER[type]) {
+      oc.filter = CLASSIC_FILTER[type];
+      drawCover(oc, src, -8, -8, W + 16, H + 16);
+      oc.filter = 'none';
+    } else if (type === 'vignette') {
+      drawCover(oc, src, 0, 0, W, H);
+      const g = oc.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, Math.hypot(W, H) / 2);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.9)');
+      oc.fillStyle = g; oc.fillRect(0, 0, W, H);
+    } else {
+      drawCover(oc, src, 0, 0, W, H);
+      if (fxApi && fxApi.EFFECT_DEFS[type]) {
+        const img = oc.getImageData(0, 0, W, H);
+        fxApi.applyEffectsToImageData(img, fxApi.normalizeEffects([{ type, amount: Math.max(80, fxApi.EFFECT_DEFS[type].defaults.amount || 0) }]), { frameTime: time, fps: 30, scale: 0.45 });
+        oc.putImageData(img, 0, 0);
+      }
+    }
+  };
+  return liveStage(cv, t => {
+    const src = clipPicture(clip, 'a');
+    if (made !== src || (t != null && MOVING_FX.includes(type))) { render(src, t == null ? 0.05 : t); made = src; }
+    // ciclo de 3,4 s: original, a linha entra, efeito, a linha volta
+    let d = 0.5;
+    if (t != null) { const u = t % 3.4; d = u < 0.5 ? 0 : u < 1.3 ? (u - 0.5) / 0.8 : u < 2.7 ? 1 : 1 - (u - 2.7) / 0.7; d = d * d * (3 - 2 * d); }
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    drawCover(c, src, 0, 0, W, H);
+    if (d > 0) { c.save(); c.beginPath(); c.rect(0, 0, W * d, H); c.clip(); c.drawImage(off, 0, 0); c.restore(); }
+    if (d > 0.005 && d < 0.995) { c.fillStyle = 'rgba(255,255,255,.9)'; c.fillRect(Math.round(W * d) - 1, 0, 1.5, H); }
+  });
 }
 
 function effectsTab() {
@@ -613,6 +726,18 @@ function effectsTab() {
     if (!clip) return toast('Selecione um clipe');
     commit(clips.map(c => ({ type: 'setClip', clipId: c.id, animation: { ...(c.animation || {}), [side]: { type, duration: c.animation?.[side]?.duration || 0.5 } } })), 'Animação');
   };
+  const setLoop = type => {
+    if (!clip) return toast('Selecione um clipe');
+    commit(clips.map(c => ({ type: 'setClip', clipId: c.id, animation: { ...(c.animation || {}), loop: { type, speed: c.animation?.loop?.speed || 1 } } })), 'Animação contínua');
+  };
+  const loopGrid = () => h('div', { class: 'tile-grid c4' }, [['none', 'Nenhuma'], ...LOOPS].map(([type, label]) =>
+    hoverPreview(
+      tile({ stage: h('span', { class: 'an', dataset: { a: type === 'none' ? 'none' : `loop-${type}`, side: 'loop' } }, h('i')), name: label, badge: 'none', on: Boolean(clip) && (clip.animation?.loop?.type || 'none') === type, onclick: () => setLoop(type) }),
+      clip,
+      c => ({ ...c, animation: { ...(c.animation || {}), loop: { type, speed: c.animation?.loop?.speed || 1 } } }),
+      c => [c.start, Math.min(c.duration, 2.5) - 0.04])));
+  const fxApi = window.CSOpticalFx;
+  const STYLE = (fxApi?.STYLE_EFFECT_TYPES || []).map(t => [t, fxApi.EFFECT_DEFS[t].label, fxApi.EFFECT_DEFS[t].defaults.amount]);
   const animGrid = side => h('div', { class: 'tile-grid c4' }, [['none', 'Nenhuma'], ...ANIMS].map(([type, label]) =>
     hoverPreview(
       tile({ stage: h('span', { class: 'an', dataset: { a: type, side } }, h('i')), name: label, badge: 'none', on: Boolean(clip) && (clip.animation?.[side]?.type || 'none') === type, onclick: () => setAnim(side, type) }),
@@ -626,12 +751,19 @@ function effectsTab() {
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Filtros'),
       h('div', { class: 'tile-grid c3' }, EFFECTS.map(([type, label, amount]) =>
         hoverPreview(
-          tile({ stage: h('span', { class: 'fx', dataset: { f: type } }), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
+          tile({ stage: fxStage(type, clip), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
           clip,
           // já aplicado: a prévia mostra o clipe sem ele (é o que o clique faz)
           c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }))))),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Estilo'),
+      h('div', { class: 'tile-grid c3' }, STYLE.map(([type, label, amount]) =>
+        hoverPreview(
+          tile({ stage: fxStage(type, clip), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
+          clip,
+          c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }))))),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Entrada'), animGrid('in')),
-    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Saída'), animGrid('out')));
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Saída'), animGrid('out')),
+    h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Contínua'), loopGrid()));
 }
 
 function motionTab() {

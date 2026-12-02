@@ -2,9 +2,11 @@
  * Creative Studio — Shared Optical & Analog FX Engine (Browser + Node UMD).
  *
  * Deterministic, frame-accurate pixel effects shared by Web Editor preview and Node export.
- * Supports legacy effects (blur, grayscale, sepia, invert, hue, vignette) and 9 optical FX:
- *   film-grain, halation, bloom, chromatic-aberration, vignette-pro, light-leak,
- *   motion-blur, lens-distortion, vhs-crt.
+ * Supports legacy effects (blur, grayscale, sepia, invert, hue, vignette), 9 optical FX
+ * (film-grain, halation, bloom, chromatic-aberration, vignette-pro, light-leak, motion-blur,
+ * lens-distortion, vhs-crt) and 13 style FX (glitch, rgb-split, pixelate, shake, zoom-blur,
+ * tilt-shift, sharpen, posterize, duotone, neon-edges, mirror, strobe, letterbox).
+ * Transitions with pixel effects (glitch, pixelate, cross zoom…) run these same kernels.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -22,8 +24,12 @@
     'light-leak',
     'motion-blur',
     'lens-distortion',
-    'vhs-crt'
+    'vhs-crt',
+    'glitch', 'rgb-split', 'pixelate', 'shake', 'zoom-blur', 'tilt-shift', 'sharpen',
+    'posterize', 'duotone', 'neon-edges', 'mirror', 'strobe', 'letterbox'
   ];
+  // os de estilo (categoria 'stylize') entram na mesma passada de pixels; a lista serve só para agrupar na interface
+  const STYLE_EFFECT_TYPES = ['glitch', 'rgb-split', 'pixelate', 'shake', 'zoom-blur', 'tilt-shift', 'sharpen', 'posterize', 'duotone', 'neon-edges', 'mirror', 'strobe', 'letterbox'];
   const ALL_EFFECT_TYPES = [...LEGACY_EFFECT_TYPES, ...OPTICAL_EFFECT_TYPES];
 
   const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -165,6 +171,121 @@
         curvature: { label: 'Curvatura CRT', min: 0, max: 1, step: 0.05, def: 0.15 },
         noise: { label: 'Ruído Fita', min: 0, max: 1, step: 0.05, def: 0.25 }
       }
+    },
+    glitch: {
+      label: 'Glitch',
+      category: 'stylize',
+      defaults: { amount: 55, density: 0.45, shift: 70, rgb: 0.6, speed: 12, seed: 7 },
+      params: {
+        density: { label: 'Faixas', min: 0, max: 1, step: 0.05, def: 0.45 },
+        shift: { label: 'Deslocamento', min: 0, max: 240, step: 2, def: 70 },
+        rgb: { label: 'Separar cores', min: 0, max: 1, step: 0.05, def: 0.6 },
+        speed: { label: 'Trocas por segundo', min: 1, max: 30, step: 1, def: 12 },
+        seed: { label: 'Semente', min: 1, max: 9999, step: 1, def: 7 }
+      }
+    },
+    'rgb-split': {
+      label: 'Separação RGB',
+      category: 'stylize',
+      defaults: { amount: 50, distance: 14, angle: 0 },
+      params: {
+        distance: { label: 'Distância', min: 0, max: 80, step: 1, def: 14 },
+        angle: { label: 'Ângulo', min: -180, max: 180, step: 5, def: 0 }
+      }
+    },
+    pixelate: {
+      label: 'Mosaico',
+      category: 'stylize',
+      defaults: { amount: 60, size: 28 },
+      params: { size: { label: 'Tamanho do bloco', min: 4, max: 160, step: 1, def: 28 } }
+    },
+    shake: {
+      label: 'Tremor de câmera',
+      category: 'stylize',
+      defaults: { amount: 40, speed: 6, travel: 36, roll: 1.2, seed: 5 },
+      params: {
+        speed: { label: 'Velocidade', min: 0.5, max: 24, step: 0.5, def: 6 },
+        travel: { label: 'Percurso', min: 2, max: 160, step: 2, def: 36 },
+        roll: { label: 'Giro (°)', min: 0, max: 8, step: 0.1, def: 1.2 },
+        seed: { label: 'Semente', min: 1, max: 9999, step: 1, def: 5 }
+      }
+    },
+    'zoom-blur': {
+      label: 'Desfoque de zoom',
+      category: 'stylize',
+      defaults: { amount: 45, centerX: 0.5, centerY: 0.5, samples: 12 },
+      params: {
+        centerX: { label: 'Centro X', min: 0, max: 1, step: 0.01, def: 0.5 },
+        centerY: { label: 'Centro Y', min: 0, max: 1, step: 0.01, def: 0.5 },
+        samples: { label: 'Amostras', min: 4, max: 24, step: 1, def: 12 }
+      }
+    },
+    'tilt-shift': {
+      label: 'Tilt-shift',
+      category: 'stylize',
+      defaults: { amount: 70, focus: 0.5, width: 0.22, radius: 16 },
+      params: {
+        focus: { label: 'Faixa nítida', min: 0, max: 1, step: 0.01, def: 0.5 },
+        width: { label: 'Largura', min: 0.04, max: 0.8, step: 0.01, def: 0.22 },
+        radius: { label: 'Desfoque', min: 2, max: 48, step: 1, def: 16 }
+      }
+    },
+    sharpen: {
+      label: 'Nitidez',
+      category: 'stylize',
+      defaults: { amount: 40, radius: 1 },
+      params: { radius: { label: 'Raio', min: 1, max: 4, step: 1, def: 1 } }
+    },
+    posterize: {
+      label: 'Posterizar',
+      category: 'stylize',
+      defaults: { amount: 100, levels: 5 },
+      params: { levels: { label: 'Tons', min: 2, max: 16, step: 1, def: 5 } }
+    },
+    duotone: {
+      label: 'Duotone',
+      category: 'stylize',
+      defaults: { amount: 100, shadows: '#1b1464', highlights: '#ff6b81' },
+      params: {
+        shadows: { label: 'Sombras', type: 'color', def: '#1b1464' },
+        highlights: { label: 'Luzes', type: 'color', def: '#ff6b81' }
+      }
+    },
+    'neon-edges': {
+      label: 'Contorno neon',
+      category: 'stylize',
+      defaults: { amount: 100, color: '#22e5ff', gain: 2.2, keep: 0.15 },
+      params: {
+        color: { label: 'Cor', type: 'color', def: '#22e5ff' },
+        gain: { label: 'Força do traço', min: 0.5, max: 6, step: 0.1, def: 2.2 },
+        keep: { label: 'Imagem por baixo', min: 0, max: 1, step: 0.05, def: 0.15 }
+      }
+    },
+    mirror: {
+      label: 'Espelho',
+      category: 'stylize',
+      defaults: { amount: 100, mode: 'left' },
+      params: {
+        mode: { label: 'Lado', type: 'select', options: [['left', 'Esquerda → direita'], ['right', 'Direita → esquerda'], ['top', 'Cima → baixo'], ['bottom', 'Baixo → cima'], ['quad', 'Quatro cantos']], def: 'left' }
+      }
+    },
+    strobe: {
+      label: 'Estrobo',
+      category: 'stylize',
+      defaults: { amount: 60, rate: 6, color: '#ffffff' },
+      params: {
+        rate: { label: 'Piscadas por segundo', min: 1, max: 15, step: 1, def: 6 },
+        color: { label: 'Cor', type: 'color', def: '#ffffff' }
+      }
+    },
+    letterbox: {
+      label: 'Barras de cinema',
+      category: 'stylize',
+      defaults: { amount: 100, ratio: '2.39', color: '#000000' },
+      params: {
+        ratio: { label: 'Proporção', type: 'select', options: [['2.39', '2.39:1'], ['2.0', '2:1'], ['1.85', '1.85:1'], ['1.33', '4:3'], ['1.0', '1:1']], def: '2.39' },
+        color: { label: 'Cor', type: 'color', def: '#000000' }
+      }
     }
   };
 
@@ -175,7 +296,14 @@
     'dream-bloom': { label: 'Glow Suave', type: 'bloom', amount: 36, params: { threshold: 0.62, radius: 26, softness: 0.65, tint: '#fff7ea', desaturate: 0.2 } },
     'anamorphic-fringe': { label: 'Fringe Anamórfico', type: 'chromatic-aberration', amount: 40, params: { shift: 8, mode: 'radial', edgeFalloff: 0.85, angle: 0 } },
     'cinema-shutter-180': { label: 'Obturador 180°', type: 'motion-blur', amount: 75, params: { shutterAngle: 180, samples: 7 } },
-    'crt-broadcast': { label: 'CRT Retro', type: 'vhs-crt', amount: 55, params: { scanlines: 0.45, chromaBleed: 0.6, jitter: 0.2, curvature: 0.25, noise: 0.2 } }
+    'crt-broadcast': { label: 'CRT Retro', type: 'vhs-crt', amount: 55, params: { scanlines: 0.45, chromaBleed: 0.6, jitter: 0.2, curvature: 0.25, noise: 0.2 } },
+    'glitch-hit': { label: 'Glitch forte', type: 'glitch', amount: 85, params: { density: 0.7, shift: 140, rgb: 0.9, speed: 18, seed: 7 } },
+    'handheld': { label: 'Câmera na mão', type: 'shake', amount: 30, params: { speed: 2.5, travel: 24, roll: 0.8, seed: 5 } },
+    'earthquake': { label: 'Impacto', type: 'shake', amount: 85, params: { speed: 16, travel: 60, roll: 2.4, seed: 9 } },
+    'censor': { label: 'Censura', type: 'pixelate', amount: 100, params: { size: 44 } },
+    'miniature': { label: 'Miniatura', type: 'tilt-shift', amount: 85, params: { focus: 0.55, width: 0.16, radius: 22 } },
+    'duotone-sunset': { label: 'Duotone pôr do sol', type: 'duotone', amount: 100, params: { shadows: '#2b1055', highlights: '#ffb347' } },
+    'duotone-mint': { label: 'Duotone menta', type: 'duotone', amount: 100, params: { shadows: '#0b2b3a', highlights: '#7dffc3' } }
   };
 
   function normEffectParams(type, rawParams = {}) {
@@ -700,6 +828,273 @@
     }
   }
 
+  /* ---------- Efeitos de estilo (glitch, mosaico, tremor…) ---------- */
+  // Todos levam o alfa junto: valem em vídeo de quadro cheio e em camadas com transparência (texto, PiP).
+
+  const frameIndex = opts => Math.round(fin(opts.frameTime, 0) * fin(opts.fps, 30));
+
+  function applyGlitch(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS.glitch.defaults;
+    const amt = clamp(fin(fx.amount, 55) / 100, 0, 1);
+    if (amt < 0.01) return;
+    const k = opts.scale || 1;
+    const seed = Math.round(fin(p.seed, 7));
+    const step = Math.floor(fin(opts.frameTime, 0) * clamp(fin(p.speed, 12), 1, 30) + 1e-6);
+    const density = clamp(fin(p.density, 0.45), 0, 1) * amt;
+    const maxShift = fin(p.shift, 70) * amt * k;
+    const split = Math.round(clamp(fin(p.rgb, 0.6), 0, 1) * amt * 14 * k * (0.4 + hash3i(step, 3, seed) * 0.9));
+    const src = new Uint8ClampedArray(d);
+    let y = 0, band = 0;
+    while (y < h) {
+      const bh = Math.max(2, Math.round((0.012 + hash3i(band, step, seed) * 0.11) * h));
+      const hit = hash3i(band, step + 101, seed) < density;
+      const off = hit ? Math.round((hash3i(band, step + 211, seed) - 0.5) * 2 * maxShift) : 0;
+      const end = Math.min(h, y + bh);
+      if (off || split) {
+        for (let yy = y; yy < end; yy++) {
+          const row = yy * w * 4;
+          for (let x = 0; x < w; x++) {
+            const sx = ((x - off) % w + w) % w;
+            const i = row + x * 4, g = row + sx * 4;
+            const rr = row + (sx - split < 0 ? 0 : sx - split) * 4, bb = row + (sx + split >= w ? w - 1 : sx + split) * 4;
+            const a = Math.max(src[g + 3], src[rr + 3], src[bb + 3]);
+            if (!a) { d[i + 3] = 0; continue; }
+            d[i] = src[rr] * src[rr + 3] / a;
+            d[i + 1] = src[g + 1] * src[g + 3] / a;
+            d[i + 2] = src[bb + 2] * src[bb + 3] / a;
+            d[i + 3] = a;
+          }
+        }
+      }
+      y = end; band++;
+    }
+  }
+
+  function applyRgbSplit(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS['rgb-split'].defaults;
+    const amt = clamp(fin(fx.amount, 50) / 100, 0, 1);
+    const dist = fin(p.distance, 14) * amt * (opts.scale || 1);
+    if (dist < 0.5) return;
+    const ang = (fin(p.angle, 0) * Math.PI) / 180;
+    const dx = Math.round(Math.cos(ang) * dist), dy = Math.round(Math.sin(ang) * dist);
+    if (!dx && !dy) return;
+    const src = new Uint8ClampedArray(d);
+    for (let y = 0; y < h; y++) {
+      const yr = clamp(y - dy, 0, h - 1), yb = clamp(y + dy, 0, h - 1);
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const r = (yr * w + clamp(x - dx, 0, w - 1)) * 4, b = (yb * w + clamp(x + dx, 0, w - 1)) * 4;
+        const a = Math.max(src[i + 3], src[r + 3], src[b + 3]);
+        if (!a) continue;
+        d[i] = src[r] * src[r + 3] / a;
+        d[i + 1] = src[i + 1] * src[i + 3] / a;
+        d[i + 2] = src[b + 2] * src[b + 3] / a;
+        d[i + 3] = a;
+      }
+    }
+  }
+
+  function applyPixelate(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS.pixelate.defaults;
+    const amt = clamp(fin(fx.amount, 60) / 100, 0, 1);
+    const size = Math.round(fin(p.size, 28) * amt * (opts.scale || 1));
+    if (size < 2) return;
+    // blocos contados a partir do centro: o mosaico não "anda" quando o tamanho muda
+    const x0 = ((Math.floor(w / 2) % size) + size) % size - size, y0 = ((Math.floor(h / 2) % size) + size) % size - size;
+    for (let by = y0; by < h; by += size) {
+      for (let bx = x0; bx < w; bx += size) {
+        const xa = Math.max(0, bx), xb = Math.min(w, bx + size), ya = Math.max(0, by), yb = Math.min(h, by + size);
+        if (xa >= xb || ya >= yb) continue;
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) { const i = (y * w + x) * 4, al = d[i + 3]; r += d[i] * al; g += d[i + 1] * al; b += d[i + 2] * al; a += al; }
+        const n = (xb - xa) * (yb - ya), inv = a > 0 ? 1 / a : 0;
+        r *= inv; g *= inv; b *= inv; a /= n;
+        for (let y = ya; y < yb; y++) for (let x = xa; x < xb; x++) { const i = (y * w + x) * 4; d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = a; }
+      }
+    }
+  }
+
+  function applyShake(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS.shake.defaults;
+    const amt = clamp(fin(fx.amount, 40) / 100, 0, 1);
+    if (amt < 0.01) return;
+    const t = fin(opts.frameTime, 0) * clamp(fin(p.speed, 6), 0.5, 24) * Math.PI * 2;
+    const s = Math.round(fin(p.seed, 5)) * 1.618;
+    const wob = (a, b, ph) => (Math.sin(t * a + s + ph) + 0.55 * Math.sin(t * b + s * 2.3 + ph * 1.7)) / 1.55;
+    const travel = fin(p.travel, 36) * amt * (opts.scale || 1);
+    const dx = wob(1, 2.31, 0) * travel, dy = wob(0.83, 1.93, 2.1) * travel * 0.8;
+    const rot = (wob(0.61, 1.37, 4.2) * fin(p.roll, 1.2) * amt * Math.PI) / 180;
+    // aproxima o bastante para a borda nunca aparecer
+    const zoom = 1 + (2 * travel + Math.abs(Math.sin(rot)) * Math.max(w, h)) / Math.min(w, h);
+    const cs = Math.cos(rot) / zoom, sn = Math.sin(rot) / zoom, cx = w / 2, cy = h / 2;
+    const src = new Uint8ClampedArray(d);
+    const sample = [0, 0, 0, 0];
+    for (let y = 0; y < h; y++) {
+      const ry = y - cy;
+      for (let x = 0; x < w; x++) {
+        const rx = x - cx, i = (y * w + x) * 4;
+        sampleBilinear(src, w, h, cx + rx * cs - ry * sn - dx, cy + rx * sn + ry * cs - dy, sample);
+        d[i] = sample[0]; d[i + 1] = sample[1]; d[i + 2] = sample[2]; d[i + 3] = sample[3];
+      }
+    }
+  }
+
+  function applyZoomBlur(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS['zoom-blur'].defaults;
+    const amt = clamp(fin(fx.amount, 45) / 100, 0, 1);
+    if (amt < 0.01) return;
+    const n = Math.max(4, Math.round(opts.interactive ? Math.min(8, fin(p.samples, 12)) : fin(p.samples, 12)));
+    if (opts.interactive && opts.qualityReport && fin(p.samples, 12) > 8) opts.qualityReport.reduced = true;
+    const cx = clamp(fin(p.centerX, 0.5), 0, 1) * (w - 1), cy = clamp(fin(p.centerY, 0.5), 0, 1) * (h - 1);
+    const reach = amt * 0.42;
+    const src = new Uint8ClampedArray(d);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        // cada pixel começa num ponto diferente do raio: as cópias viram grão fino em vez de faixas
+        const jit = hash3i(x, y, 91);
+        for (let k = 0; k < n; k++) {
+          const f = 1 - (reach * (k + jit)) / n;
+          const sx = (cx + (x - cx) * f + 0.5) | 0, sy = (cy + (y - cy) * f + 0.5) | 0;
+          const j = (sy * w + sx) * 4, al = src[j + 3];
+          r += src[j] * al; g += src[j + 1] * al; b += src[j + 2] * al; a += al;
+        }
+        const i = (y * w + x) * 4;
+        if (!a) { d[i + 3] = 0; continue; }
+        d[i] = r / a; d[i + 1] = g / a; d[i + 2] = b / a; d[i + 3] = a / n;
+      }
+    }
+  }
+
+  function applyTiltShift(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS['tilt-shift'].defaults;
+    const amt = clamp(fin(fx.amount, 70) / 100, 0, 1);
+    const radius = fin(p.radius, 16) * amt * (opts.scale || 1);
+    if (radius < 0.6) return;
+    const soft = new Float32Array(d.length);
+    for (let i = 0; i < d.length; i += 4) { const a = d[i + 3]; soft[i] = d[i] * a; soft[i + 1] = d[i + 1] * a; soft[i + 2] = d[i + 2] * a; soft[i + 3] = a; }
+    separableBlurRGBA(soft, w, h, radius, opts.interactive ? 1 : 2);
+    const focus = clamp(fin(p.focus, 0.5), 0, 1), half = clamp(fin(p.width, 0.22), 0.04, 0.8) / 2;
+    for (let y = 0; y < h; y++) {
+      const m = smoothstep(half, half + 0.22, Math.abs(y / (h - 1 || 1) - focus));
+      if (m <= 0) continue;
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4, a = soft[i + 3];
+        if (a < 0.5 && d[i + 3] < 1) continue;
+        const inv = a > 0 ? 1 / a : 0;
+        d[i] += (soft[i] * inv - d[i]) * m; d[i + 1] += (soft[i + 1] * inv - d[i + 1]) * m; d[i + 2] += (soft[i + 2] * inv - d[i + 2]) * m;
+        d[i + 3] += (a - d[i + 3]) * m;
+      }
+    }
+  }
+
+  function applySharpen(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS.sharpen.defaults;
+    const k = clamp(fin(fx.amount, 40) / 100, 0, 1) * 1.6;
+    if (k < 0.01) return;
+    const r = Math.max(1, Math.round(clamp(fin(p.radius, 1), 1, 4) * (opts.scale || 1)));
+    const src = new Uint8ClampedArray(d);
+    for (let y = 0; y < h; y++) {
+      const yu = (y - r < 0 ? 0 : y - r) * w, yd = (y + r >= h ? h - 1 : y + r) * w;
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (src[i + 3] < 4) continue;
+        const l = (y * w + (x - r < 0 ? 0 : x - r)) * 4, rt = (y * w + (x + r >= w ? w - 1 : x + r)) * 4, u = (yu + x) * 4, dn = (yd + x) * 4;
+        for (let c = 0; c < 3; c++) d[i + c] = src[i + c] + k * (src[i + c] - (src[l + c] + src[rt + c] + src[u + c] + src[dn + c]) * 0.25);
+      }
+    }
+  }
+
+  function applyPosterize(d, w, h, fx) {
+    const p = fx.params || EFFECT_DEFS.posterize.defaults;
+    const amt = clamp(fin(fx.amount, 100) / 100, 0, 1);
+    if (amt < 0.01) return;
+    const levels = Math.max(2, Math.round(fin(p.levels, 5)));
+    const lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) { const q = Math.min(levels - 1, Math.floor((v / 256) * levels)) * (255 / (levels - 1)); lut[v] = v + (q - v) * amt; }
+    for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 4) continue; d[i] = lut[d[i]]; d[i + 1] = lut[d[i + 1]]; d[i + 2] = lut[d[i + 2]]; }
+  }
+
+  function applyDuotone(d, w, h, fx) {
+    const p = fx.params || EFFECT_DEFS.duotone.defaults;
+    const amt = clamp(fin(fx.amount, 100) / 100, 0, 1);
+    if (amt < 0.01) return;
+    const lo = parseHexRgb(p.shadows, [27, 20, 100]), hi = parseHexRgb(p.highlights, [255, 107, 129]);
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 4) continue;
+      const l = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+      for (let c = 0; c < 3; c++) d[i + c] += (lo[c] + (hi[c] - lo[c]) * l - d[i + c]) * amt;
+    }
+  }
+
+  function applyNeonEdges(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS['neon-edges'].defaults;
+    const amt = clamp(fin(fx.amount, 100) / 100, 0, 1);
+    if (amt < 0.01) return;
+    const col = parseHexRgb(p.color, [34, 229, 255]);
+    const gain = fin(p.gain, 2.2), keep = clamp(fin(p.keep, 0.15), 0, 1);
+    const r = Math.max(1, Math.round(opts.scale || 1));
+    const lum = new Float32Array(w * h);
+    for (let i = 0, j = 0; j < lum.length; i += 4, j++) lum[j] = (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) * (d[i + 3] / 255);
+    for (let y = 0; y < h; y++) {
+      const yu = (y - r < 0 ? 0 : y - r) * w, yd = (y + r >= h ? h - 1 : y + r) * w, ym = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = (ym + x) * 4;
+        if (d[i + 3] < 4) continue;
+        const xl = x - r < 0 ? 0 : x - r, xr = x + r >= w ? w - 1 : x + r;
+        const gx = lum[yu + xr] + 2 * lum[ym + xr] + lum[yd + xr] - lum[yu + xl] - 2 * lum[ym + xl] - lum[yd + xl];
+        const gy = lum[yd + xl] + 2 * lum[yd + x] + lum[yd + xr] - lum[yu + xl] - 2 * lum[yu + x] - lum[yu + xr];
+        const e = clamp((Math.hypot(gx, gy) / 255) * gain * 0.5, 0, 1);
+        for (let c = 0; c < 3; c++) d[i + c] += (clamp(d[i + c] * keep + col[c] * e, 0, 255) - d[i + c]) * amt;
+      }
+    }
+  }
+
+  function applyMirror(d, w, h, fx) {
+    const p = fx.params || EFFECT_DEFS.mirror.defaults;
+    if (fin(fx.amount, 100) < 50) return;
+    const mode = p.mode || 'left';
+    const flipX = mode === 'left' || mode === 'right' || mode === 'quad', flipY = mode === 'top' || mode === 'bottom' || mode === 'quad';
+    for (let y = 0; y < h; y++) {
+      const sy = flipY && (mode === 'bottom' ? y < h / 2 : y >= h / 2) ? h - 1 - y : y;
+      for (let x = 0; x < w; x++) {
+        const sx = flipX && (mode === 'right' ? x < w / 2 : x >= w / 2) ? w - 1 - x : x;
+        if (sx === x && sy === y) continue;
+        const i = (y * w + x) * 4, j = (sy * w + sx) * 4;
+        d[i] = d[j]; d[i + 1] = d[j + 1]; d[i + 2] = d[j + 2]; d[i + 3] = d[j + 3];
+      }
+    }
+  }
+
+  function applyStrobe(d, w, h, fx, opts) {
+    const p = fx.params || EFFECT_DEFS.strobe.defaults;
+    const amt = clamp(fin(fx.amount, 60) / 100, 0, 1);
+    if (amt < 0.01) return;
+    // aceso na primeira metade de cada ciclo; quadro inteiro, sem estado entre quadros
+    const phase = (fin(opts.frameTime, 0) * clamp(fin(p.rate, 6), 1, 15)) % 1;
+    if (phase >= 0.5) return;
+    const col = parseHexRgb(p.color, [255, 255, 255]);
+    const k = amt * (1 - phase * 1.2);
+    for (let i = 0; i < d.length; i += 4) { if (d[i + 3] < 4) continue; d[i] += (col[0] - d[i]) * k; d[i + 1] += (col[1] - d[i + 1]) * k; d[i + 2] += (col[2] - d[i + 2]) * k; }
+  }
+
+  function applyLetterbox(d, w, h, fx) {
+    const p = fx.params || EFFECT_DEFS.letterbox.defaults;
+    const amt = clamp(fin(fx.amount, 100) / 100, 0, 1);
+    const ratio = fin(p.ratio, 2.39) || 2.39;
+    const col = parseHexRgb(p.color, [0, 0, 0]);
+    const fill = (xa, ya, xb, yb) => {
+      for (let y = Math.max(0, ya); y < Math.min(h, yb); y++) for (let x = Math.max(0, xa); x < Math.min(w, xb); x++) { const i = (y * w + x) * 4; d[i] = col[0]; d[i + 1] = col[1]; d[i + 2] = col[2]; d[i + 3] = 255; }
+    };
+    if (ratio > w / h) {
+      const bar = Math.round(((h - w / ratio) / 2) * amt);
+      if (bar > 0) { fill(0, 0, w, bar); fill(0, h - bar, w, h); }
+    } else {
+      const bar = Math.round(((w - h * ratio) / 2) * amt);
+      if (bar > 0) { fill(0, 0, bar, h); fill(w - bar, 0, w, h); }
+    }
+  }
+
   /* ---------- Main Pipeline Runner ---------- */
 
   function applyEffectsToImageData(imageData, effects, opts = {}) {
@@ -723,6 +1118,19 @@
         case 'vhs-crt': applyVhsCrt(d, w, h, fx, opts); break;
         case 'vignette-pro': applyVignettePro(d, w, h, fx); break;
         case 'film-grain': applyFilmGrain(d, w, h, fx, opts); break;
+        case 'glitch': applyGlitch(d, w, h, fx, opts); break;
+        case 'rgb-split': applyRgbSplit(d, w, h, fx, opts); break;
+        case 'pixelate': applyPixelate(d, w, h, fx, opts); break;
+        case 'shake': applyShake(d, w, h, fx, opts); break;
+        case 'zoom-blur': applyZoomBlur(d, w, h, fx, opts); break;
+        case 'tilt-shift': applyTiltShift(d, w, h, fx, opts); break;
+        case 'sharpen': applySharpen(d, w, h, fx, opts); break;
+        case 'posterize': applyPosterize(d, w, h, fx); break;
+        case 'duotone': applyDuotone(d, w, h, fx); break;
+        case 'neon-edges': applyNeonEdges(d, w, h, fx, opts); break;
+        case 'mirror': applyMirror(d, w, h, fx); break;
+        case 'strobe': applyStrobe(d, w, h, fx, opts); break;
+        case 'letterbox': applyLetterbox(d, w, h, fx); break;
       }
     }
     return imageData;
@@ -731,6 +1139,7 @@
   return {
     LEGACY_EFFECT_TYPES,
     OPTICAL_EFFECT_TYPES,
+    STYLE_EFFECT_TYPES,
     ALL_EFFECT_TYPES,
     EFFECT_DEFS,
     OPTICAL_PRESETS,

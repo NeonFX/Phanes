@@ -80,6 +80,8 @@ function getStudioCapabilities(forceRefresh = false) {
       kineticCaptionModes: require('../core/compositor').KINETIC_MODES.filter(m => m !== 'none'),
       cameraMoves: ['push-in', 'pull-out', 'punch-in', 'focus', 'pan-left', 'pan-right', 'ken-burns', 'drift'],
       transitions: require('../core/compositor').TRANSITION_TYPES,
+      animations: { inOut: require('../core/compositor').ANIMATION_TYPES, loop: require('../core/compositor').LOOP_ANIMATION_TYPES },
+      effects: require('../core/optical-fx').ALL_EFFECT_TYPES,
       speechEditing: 'hesitações, gaguejos, correções ("quer dizer"), retomadas — heurísticas locais para PT e EN (speech_find_edit_candidates)',
       internalModel: false
     },

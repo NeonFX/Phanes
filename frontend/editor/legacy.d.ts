@@ -48,7 +48,7 @@ declare module 'legacy:store' {
     video?: { fadeIn?: number; fadeOut?: number; radius?: number; borderWidth?: number; shadow?: number; [k: string]: any };
     color?: Record<string, any>;
     style?: Record<string, any>;
-    animation?: Record<string, { type: string; duration: number }>;
+    animation?: Record<string, { type: string; duration: number; speed?: number }>;
     transitionIn?: { type: string; duration: number } | null;
     effects?: Array<{ id?: string; type: string; amount: number; enabled?: boolean; params?: Record<string, any>; preset?: string }>;
     adjustment?: { intensity?: number };

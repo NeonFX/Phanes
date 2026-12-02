@@ -12,7 +12,8 @@ import { depthSourceSection, depthLayerSection, directionSection } from './depth
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Motion' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)', motion: 'var(--c-graphic)' };
 const TRANSITIONS = [['none', 'Corte seco'], ...window.CSCompositor.TRANSITIONS.map(t => [t.id, t.label])];
-const ANIMS = [['none', 'Nenhuma'], ['fade', 'Fade'], ['scale', 'Escala'], ['slide-left', 'Deslizar ←'], ['slide-right', 'Deslizar →'], ['slide-up', 'Deslizar ↑'], ['slide-down', 'Deslizar ↓']];
+const ANIMS = [['none', 'Nenhuma'], ...window.CSCompositor.ANIMATIONS.map(a => [a.id, a.label])];
+const LOOPS = [['none', 'Nenhuma'], ...window.CSCompositor.LOOP_ANIMATIONS.map(a => [a.id, a.label])];
 // só em texto: animam o bloco por partes (compositor.TEXT_UNIT_ANIMS)
 const TEXT_ANIMS = [['words', 'Palavra a palavra'], ['letters', 'Letra a letra'], ['typewriter', 'Máquina de escrever']];
 /** Duração inicial que deixa cada parte com tempo de ser lida. */
@@ -473,8 +474,13 @@ function animationSection(clip) {
       a.type && a.type !== 'none' ? ctl('Duração (s)', { min: 0.1, max: unitOpt ? 6 : 3, step: 0.05, digits: 2, get: () => clip.animation?.[key]?.duration || 0.5, set: v => { clip.animation = { ...(clip.animation || {}), [key]: { ...a, duration: v } }; live(clip); commitSoon(`${clip.id}:anim.${key}`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação'); } }) : null
     ];
   };
-  const has = ['in', 'out'].some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
-  return section('animation', 'Animação', [...side('in', 'Entrada'), ...side('out', 'Saída')], { open: has });
+  const has = ['in', 'out', 'loop'].some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
+  const loop = clip.animation?.loop || { type: 'none', speed: 1 };
+  const loopRows = [
+    row2('Contínua', selectEl(LOOPS, loop.type || 'none', v => setClip(clip, { animation: { ...(clip.animation || {}), loop: { ...loop, type: v } } }, 'Animação contínua'))),
+    loop.type && loop.type !== 'none' ? ctl('Velocidade', { min: 0.1, max: 4, step: 0.05, digits: 2, get: () => clip.animation?.loop?.speed || 1, set: v => { clip.animation = { ...(clip.animation || {}), loop: { ...loop, speed: v } }; live(clip); commitSoon(`${clip.id}:anim.loop`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação contínua'); } }) : null
+  ];
+  return section('animation', 'Animação', [...side('in', 'Entrada'), ...side('out', 'Saída'), ...loopRows], { open: has });
 }
 
 function compositeSection(clip) {

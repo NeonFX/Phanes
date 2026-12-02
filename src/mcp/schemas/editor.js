@@ -42,7 +42,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_trim_edge', 'Apara a borda esquerda ou direita de um clipe até o instante "to" da timeline. ripple fecha (ou abre) o espaço: o que vem depois anda junto; com sync as outras faixas desbloqueadas e os marcadores também andam.', {
     clipId: CLIP, edge: { type: 'string', enum: ['left', 'right'] }, to: { type: 'number' }, ripple: { type: 'boolean' }, sync: { type: 'boolean', description: 'com ripple: leva as outras faixas e os marcadores' }, expectedRevision: REV
   }, ['clipId', 'edge', 'to']),
-  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {enabled,lookId,exposure,brightness,contrast,temperature,tint,saturation,vibrance,highlights,shadows,whites,blacks,gamma,lift,gammaWheel,gain,lut}, style (texto), animation {in:{type,duration},out}, blendMode, effects.', {
+  def('timeline_set_clip_properties', 'Altera propriedades de um clipe: text, label, duration, transform {x,y,scale,rotation,opacity,crop*,fit}, audio {volume,muted,fadeIn,fadeOut,pan,levelLocked,voice} (voice = tratamento de voz não destrutivo {enabled,hpf,mudFreq,mudGain,deess,ratio,thresholdDb,attackMs,releaseMs,presenceFreq,presenceGain,airGain,makeupDb}; prefira voice_narration treat, que deriva os valores da medida), video {fadeIn,fadeOut}, color {enabled,lookId,exposure,brightness,contrast,temperature,tint,saturation,vibrance,highlights,shadows,whites,blacks,gamma,lift,gammaWheel,gain,lut}, style (texto), animation {in:{type,duration},out,loop:{type,speed}} (tipos em capabilities.director.animations), blendMode, effects.', {
     clipId: CLIP, properties: { type: 'object' }, expectedRevision: REV
   }, ['clipId', 'properties']),
   def('timeline_set_volume', 'Define volume, mudo, fades e balanço de áudio de um clipe.', {
@@ -99,7 +99,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_set_chroma_key', 'Chroma key: color (#rrggbb), tolerance, softness e spill (0-100). chromaKey=null remove.', {
     clipId: CLIP, chromaKey: { type: ['object', 'null'] }, expectedRevision: REV
   }, ['clipId']),
-  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: blur|grayscale|sepia|invert|hue|vignette|film-grain|halation|bloom|chromatic-aberration|vignette-pro|light-leak|motion-blur|lens-distortion|vhs-crt, amount 0-100, enabled, params, preset}].', {
+  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: ' + require('../../core/optical-fx').ALL_EFFECT_TYPES.join('|') + ', amount 0-100, enabled, params, preset}].', {
     clipId: CLIP, blendMode: { type: 'string' }, opacity: { type: 'number' }, effects: { type: 'array', items: { type: 'object' } }, expectedRevision: REV
   }, ['clipId']),
   def('timeline_group_clips', 'Agrupa clipes (movem e são selecionados juntos) ou desagrupa com ungroup=true.', {
