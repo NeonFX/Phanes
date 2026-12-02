@@ -16,6 +16,7 @@ import { Icon } from '../ds/Icon';
 import { VoiceRecorder } from './VoiceRecorder';
 import { SoundCard } from './SoundCard';
 import { StockBrowser } from './StockBrowser';
+import { VisualSearch } from './VisualSearch';
 
 export interface MediaLibraryProps {
   variant: 'visual' | 'audio';
@@ -336,10 +337,12 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
                 {isAudio ? 'Solte aqui trilhas, narrações e efeitos.' : 'Solte vídeos e imagens aqui, ou busque no banco.'}
               </EmptyState>
             : items.shown.length === 0
-              ? <EmptyState icon={query ? 'search' : 'folder'} title={query ? 'Nada encontrado' : 'Vazia'}>{query ? <>Nenhum item corresponde a “{query}”.</> : 'Arraste mídias para cá.'}</EmptyState>
+              ? query && !isAudio ? <div className="cs-vsearch__empty">Nenhum nome com “{query}”</div>
+              : <EmptyState icon={query ? 'search' : 'folder'} title={query ? 'Nada encontrado' : 'Vazia'}>{query ? <>Nenhum nome corresponde a “{query}”.</> : 'Arraste mídias para cá.'}</EmptyState>
               : <div className={listView ? 'cs-asset-list' : 'cs-asset-grid'} role="list" aria-label={isAudio ? 'Áudios do projeto' : 'Mídias do projeto'}>
                   {items.shown.map(m => listView ? <MediaRow key={m.name} m={m} folders={allFolders} /> : <MediaCard key={m.name} m={m} folders={allFolders} />)}
                 </div>}
+          {!isAudio && items.all.length > 0 && <VisualSearch query={query} />}
           {isAudio && <>
             <Button size="sm" icon="detach" disabled={!canDetach} onClick={() => detachAudio()} title={canDetach ? undefined : 'Selecione um clipe de vídeo na timeline'}>Separar áudio do vídeo selecionado</Button>
             <VoiceRecorder open={recorderOpen} onOpenChange={setRecorderOpen} />

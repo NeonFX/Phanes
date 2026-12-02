@@ -97,6 +97,8 @@ const AREAS = [
       clip: { tool: 'media_get_clip', hint: 'trecho curto em MP4 para ouvir ou assistir' },
       transcript: { tool: 'media_get_transcript_range' },
       search: { tool: 'media_search_transcript' },
+      'visual-search': { tool: 'media_visual_search', fixed: { action: 'search' }, hint: 'acha trechos pelo que aparece na imagem (modelo local opcional)' },
+      'visual-index': { tool: 'media_visual_search', hint: 'action=index|status|cancel' },
       'correct-transcript': { tool: 'media_correct_transcript' },
       'audio-events': { tool: 'media_get_audio_events' },
       'visual-events': { tool: 'media_get_visual_events' },

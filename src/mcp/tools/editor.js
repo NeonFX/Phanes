@@ -108,6 +108,14 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
     }
     case 'timeline_fit_music':
       return require('../../core/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });
+    case 'media_visual_search': {
+      const vs = require('../../core/visual-search');
+      if (args.action === 'search') return vs.search(args.projectId, { query: args.query, limit: args.limit, perMedia: args.perMedia, mediaNames: args.mediaNames });
+      if (args.action === 'index') return vs.start(args.projectId, { mediaNames: args.mediaNames });
+      if (args.action === 'status') return vs.status(args.projectId);
+      if (args.action === 'cancel') { vs.cancel(args.projectId); return vs.status(args.projectId); }
+      throw Object.assign(new Error('action deve ser search, index, status ou cancel'), { code: 'INVALID_ARGUMENT' });
+    }
     case 'audio_match_timbre':
       return require('../../core/audio-match').matchTimbre(args.projectId, {
         referenceClipId: String(args.referenceClipId || ''), clipIds: Array.isArray(args.clipIds) ? args.clipIds.map(String) : [], off: args.off === true,

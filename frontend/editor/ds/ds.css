@@ -176,6 +176,13 @@
 .cs-thumb.is-loading { background: linear-gradient(100deg, var(--cs-gray-2) 30%, var(--cs-gray-4) 50%, var(--cs-gray-2) 70%) 0 0 / 300% 100%; animation: cs-shimmer 1.4s linear infinite; }
 @keyframes cs-shimmer { to { background-position: -150% 0; } }
 .cs-thumb__fallback { color: var(--cs-text-3); }
+.cs-vsearch { display: flex; flex-direction: column; gap: 6px; }
+.cs-vsearch__head { display: flex; align-items: center; gap: 8px; color: var(--cs-text-3); font-size: var(--cs-fs-xs); text-transform: uppercase; letter-spacing: .06em; }
+.cs-vsearch__prog { flex: 1; min-width: 40px; }
+.cs-vsearch__empty { color: var(--cs-text-3); font-size: var(--cs-fs-xs); padding: 2px 0 6px; }
+.cs-vsearch__hit { cursor: pointer; }
+.cs-vsearch__hit.is-fraca { opacity: .62; }
+.cs-vsearch__hit.is-fraca:hover, .cs-vsearch__hit.is-fraca:focus-visible { opacity: 1; }
 .cs-asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .cs-asset { position: relative; border-radius: var(--cs-radius); overflow: hidden; background: var(--cs-surface-2); border: 1px solid var(--cs-border); cursor: grab; outline: none;
   transition: border-color var(--cs-dur-fast) var(--cs-ease), transform var(--cs-dur-fast) var(--cs-ease), box-shadow var(--cs-dur-fast) var(--cs-ease); }

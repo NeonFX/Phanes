@@ -2707,6 +2707,23 @@ function createHttpServer(options = {}) {
           return sendJson(res, 200, r);
         }
 
+        // busca por conteúdo da imagem (recurso opcional "search"): buscar, indexar em segundo plano e miniatura do instante
+        if (sub1 === 'visual-search') {
+          const vs = require('./src/core/visual-search');
+          if (!sub2 && req.method === 'POST') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, await vs.search(projectId, { query: body.query, limit: body.limit, mediaNames: body.mediaNames, perMedia: body.perMedia }));
+          }
+          if (sub2 === 'index' && req.method === 'POST') { const body = await readJsonBody(req); return sendJson(res, 202, await vs.start(projectId, { mediaNames: body.mediaNames })); }
+          if (sub2 === 'index' && req.method === 'GET') return sendJson(res, 200, await vs.status(projectId));
+          if (sub2 === 'index' && req.method === 'DELETE') { vs.cancel(projectId); return sendJson(res, 200, await vs.status(projectId)); }
+          if (sub2 === 'thumb' && req.method === 'GET') {
+            const file = await vs.thumb(projectId, String(url.searchParams.get('name') || ''), Number(url.searchParams.get('t')) || 0);
+            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
+            return fs.createReadStream(file).pipe(res);
+          }
+        }
+
         // desfocar rostos: análise em segundo plano (recurso opcional "faces"), miniaturas de cada rosto
         if (sub1 === 'faces') {
           const { faceBlur } = require('./src/core/face-blur');
