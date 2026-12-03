@@ -1,7 +1,7 @@
-// Cortes verticais: trechos do vídeo longo que fecham sozinhos viram projetos 9:16 reenquadrados pelo rosto,
-// com legendas e um cartão com data no Quadro (aparece no Calendário). Mesma ferramenta do MCP (vertical_cuts).
-import { h, put, api, apiUrl, toast, cleanUiErrorMessage } from './store.js';
-import { icon } from './icons.js';
+// Shorts: trechos do vídeo longo que fecham sozinhos viram projetos 9:16, com a câmera acompanhando quem fala,
+// volume ajustado, legendas e, se a pessoa quiser, uma data no Calendário. Exporta daqui mesmo.
+// É o único fluxo de Shorts do editor e usa a mesma ferramenta do MCP (vertical_cuts, ações shorts-*).
+import { h, put, api, apiUrl, toast, cleanUiErrorMessage, desktopOpenFile, desktopOpenPath } from './store.js';
 import { openModal, hint, iconEl, chip } from './ui.js';
 
 const call = (action, args = {}) => api('/finishing', { json: { tool: 'vertical_cuts', action, ...args } });
@@ -14,7 +14,8 @@ const LENGTHS = [
   ['long', 'Longos', { minSeconds: 45, maxSeconds: 90, targetSeconds: 65 }]
 ];
 const CADENCE = [[1, 'Todo dia'], [2, 'Dia sim, dia não'], [3, 'A cada 3 dias'], [7, 'Toda semana'], [0, 'Sem data']];
-const HELP = 'Trechos que começam depois de uma pausa e terminam no fim de uma frase. Cada um vira um projeto 9:16 com a câmera seguindo o rosto, legendas e um cartão com data no Calendário. Nada é publicado: revise e exporte cada corte.';
+const HELP = 'Trechos que começam e terminam em frases completas. Cada um vira um projeto 9:16 com a câmera acompanhando quem fala, volume ajustado e legendas. Nada é publicado: confira, exporte daqui mesmo ou abra o projeto para ajustar.';
+const ACTIVE = new Set(['queued', 'running']);
 
 const clock = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -24,88 +25,102 @@ const shortDay = ymd => { const [, m, d] = ymd.split('-').map(Number); return `$
 const tomorrow = () => { const d = new Date(); d.setDate(d.getDate() + 1); return dayKey(d); };
 const openProject = pid => { location.hash = `#/project/${pid}`; };
 const openCalendar = () => { lsSet('cs.board.view', 'calendar'); location.hash = '#/board'; };
+const noSpeech = err => ['SHORTS_TRANSCRIPT', 'NO_TRANSCRIPT'].includes(err?.code) || /transcri/i.test(err?.message || '');
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /**
- * @param {{ projectId: string }} opts
+ * @param {{ projectId: string, autoTranscribe?: boolean }} opts
  */
 export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {}) {
   if (!projectId) return;
   let transcribing = null;
   let len = LENGTHS.some(l => l[0] === lsGet('cs.vcuts.len', 'mid')) ? lsGet('cs.vcuts.len', 'mid') : 'mid';
-  let data = null, error = null, loading = false, closed = false, creating = false, done = false;
+  let data = null, error = null, loading = false, closed = false, creating = false, done = false, polling = false;
   let cuts = [], startTouched = false;
   const sel = new Set(), titles = new Map(), results = new Map();
-  const plan = { start: tomorrow(), every: Number(lsGet('cs.vcuts.every', '1')), captions: false, board: lsGet('cs.vcuts.board', '1') !== '0' };
+  const plan = { start: tomorrow(), every: Number(lsGet('cs.vcuts.every', '1')), captions: lsGet('cs.vcuts.captions', '1') !== '0', board: lsGet('cs.vcuts.board', '1') !== '0' };
   if (!CADENCE.some(c => c[0] === plan.every)) plan.every = 1;
 
   const body = h('div', { class: 'vc' });
   const footer = h('div', { class: 'vc-foot' });
-  const dlg = openModal({ title: 'Cortes verticais', width: 'min(720px, 95vw)', body, footer, onClose: () => { closed = true; } });
+  const dlg = openModal({ title: 'Shorts', width: 'min(720px, 95vw)', body, footer, onClose: () => { closed = true; } });
   dlg.modal.classList.add('pb-modal', 'vc-modal');
-  dlg.modal.querySelector('header > b')?.after(hint(HELP, 'Cortes verticais'));
+  dlg.modal.querySelector('header > b')?.after(hint(HELP, 'Shorts'));
 
-  const segBtn = ([id, label]) => h('button', { type: 'button', class: `seg-btn${len === id ? ' on' : ''}`, 'aria-pressed': String(len === id), disabled: creating,
-    onclick: () => { if (len === id || creating) return; len = id; lsSet('cs.vcuts.len', id); load(); } }, label);
-  const chosen = () => (data?.segments || []).filter(s => sel.has(s.index) && !s.alreadyCut);
-  const dueOf = k => (plan.every ? addDays(plan.start, k * plan.every) : null);
+  const candidates = () => data?.candidates || [];
+  const madeOf = c => c.projectId || c.alreadyCut || results.get(c.id)?.projectId || null;
+  const segBtn = ([id, label]) => h('button', { type: 'button', class: `seg-btn${len === id ? ' on' : ''}`, 'aria-pressed': String(len === id), disabled: creating || done,
+    onclick: () => { if (len === id || creating || done) return; len = id; lsSet('cs.vcuts.len', id); load(); } }, label);
+  const chosen = () => candidates().filter(c => sel.has(c.id) && !madeOf(c));
+  const dueOf = k => (plan.board && plan.every ? addDays(plan.start, k * plan.every) : null);
+  const created = () => candidates().filter(c => c.status === 'ready' && c.projectId);
+  const exports = () => created().filter(c => c.export);
 
-  function row(s, total) {
-    const r = results.get(s.index), made = s.alreadyCut || r?.projectId;
-    const on = sel.has(s.index) && !s.alreadyCut;
-    const k = chosen().findIndex(x => x.index === s.index);
-    const due = r?.due || (on && k >= 0 ? dueOf(k) : null);
-    const poster = h('img', { class: 'vc-poster', alt: '', loading: 'lazy', draggable: false, src: apiUrl(`/vertical-cuts/poster?project=${encodeURIComponent(projectId)}&t=${(s.start + Math.min(2.5, s.duration * 0.15)).toFixed(2)}`) });
+  function side(c) {
+    const r = results.get(c.id), made = madeOf(c), x = c.export;
+    const open = made ? h('button', { type: 'button', class: 'btn sm', title: r?.reframe ? reframeLine(r.reframe) : 'Abrir o projeto do Short', onclick: () => { dlg.close(); openProject(made); } }, r?.state === 'ok' && !x ? iconEl('check', 13) : null, 'Abrir') : null;
+    if (r?.state === 'run') return h('span', { class: 'vc-state' }, h('span', { class: 'spin sm' }));
+    if (r?.state === 'err') return h('span', { class: 'vc-state err', title: r.error }, iconEl('alert', 14));
+    if (x && ACTIVE.has(x.status)) return h('span', { class: 'vc-side' }, h('span', { class: 'vc-state mono', title: x.step || 'Exportando' }, `${Math.round(x.progress || 0)}%`));
+    if (x?.status === 'completed' && x.verified) return h('span', { class: 'vc-side' }, open,
+      h('button', { type: 'button', class: 'btn sm primary', title: x.outputName || 'Abrir o vídeo', onclick: () => desktopOpenFile({ jobId: x.id, targetPath: x.outputPath || undefined }).catch(e => toast(cleanUiErrorMessage(e), true)) }, iconEl('play', 12), 'Ver'));
+    if (x && ['failed', 'cancelled'].includes(x.status)) return h('span', { class: 'vc-side' }, open, h('span', { class: 'vc-state err', title: x.error || 'A exportação parou' }, iconEl('alert', 14)));
+    return open;
+  }
+
+  function row(c, total) {
+    const r = results.get(c.id), made = madeOf(c);
+    const on = sel.has(c.id) && !made;
+    const k = chosen().findIndex(x => x.id === c.id);
+    const due = r?.due || c.due || (on && k >= 0 ? dueOf(k) : null);
+    const poster = h('img', { class: 'vc-poster', alt: '', loading: 'lazy', draggable: false, src: apiUrl(`/vertical-cuts/poster?project=${encodeURIComponent(projectId)}&t=${(c.start + Math.min(2.5, c.duration * 0.15)).toFixed(2)}`) });
     poster.addEventListener('error', () => poster.classList.add('is-off'));
-    const pick = h('input', { type: 'checkbox', class: 'vc-pick', checked: on, disabled: creating || done || Boolean(s.alreadyCut), 'aria-label': `Incluir o trecho ${clock(s.start)}–${clock(s.end)}`,
-      onchange: e => { e.target.checked ? sel.add(s.index) : sel.delete(s.index); paint(); } });
-    const name = h('input', { class: 'vc-title', value: titles.get(s.index) ?? s.hook, maxlength: 120, spellcheck: false, disabled: creating || Boolean(made), 'aria-label': 'Título do corte',
-      oninput: e => titles.set(s.index, e.target.value) });
-    const pos = h('span', { class: 'vc-pos', 'aria-hidden': 'true' }, h('i', { style: { left: `${(s.start / total) * 100}%`, width: `${Math.max(1.2, (s.duration / total) * 100)}%` } }));
-    let side = null;
-    if (r?.state === 'run') side = h('span', { class: 'vc-state' }, h('span', { class: 'spin sm' }));
-    else if (r?.state === 'err') side = h('span', { class: 'vc-state err', title: r.error }, iconEl('alert', 14));
-    else if (made) side = h('button', { type: 'button', class: 'btn sm', title: r?.reframe ? reframeLine(r.reframe) : 'Abrir o corte', onclick: () => { dlg.close(); openProject(made); } }, r ? iconEl('check', 13) : null, 'Abrir');
-    return h('div', { class: `vc-row${on ? ' on' : ''}${made ? ' made' : ''}`, dataset: { index: s.index } },
-      h('label', { class: 'vc-media' }, pick, poster, h('span', { class: 'vc-dur mono' }, `${Math.round(s.duration)}s`)),
+    const pick = h('input', { type: 'checkbox', class: 'vc-pick', checked: on, disabled: creating || done || Boolean(made), 'aria-label': `Incluir o trecho ${clock(c.start)}–${clock(c.end)}`,
+      onchange: e => { e.target.checked ? sel.add(c.id) : sel.delete(c.id); paint(); } });
+    const name = h('input', { class: 'vc-title', value: titles.get(c.id) ?? c.title, maxlength: 120, spellcheck: false, disabled: creating || Boolean(made), 'aria-label': 'Título do Short',
+      oninput: e => titles.set(c.id, e.target.value) });
+    const pos = h('span', { class: 'vc-pos', 'aria-hidden': 'true' }, h('i', { style: { left: `${(c.start / total) * 100}%`, width: `${Math.max(1.2, (c.duration / total) * 100)}%` } }));
+    return h('div', { class: `vc-row${on ? ' on' : ''}${made ? ' made' : ''}`, dataset: { id: c.id } },
+      h('label', { class: 'vc-media' }, pick, poster, h('span', { class: 'vc-dur mono' }, `${Math.round(c.duration)}s`)),
       h('div', { class: 'vc-main' },
         name,
-        h('div', { class: 'vc-meta' }, h('span', { class: 'mono' }, `${clock(s.start)}–${clock(s.end)}`), pos,
-          s.alreadyCut ? chip('Feito', 'ok') : due ? h('span', { class: 'vc-due' }, iconEl('calendar', 12), shortDay(due)) : null),
-        h('p', { class: 'vc-text', title: s.text }, s.text)),
-      side);
+        h('div', { class: 'vc-meta' }, h('span', { class: 'mono' }, `${clock(c.start)}–${clock(c.end)}`), pos,
+          c.alreadyCut ? chip('Feito', 'ok') : due ? h('span', { class: 'vc-due' }, iconEl('calendar', 12), shortDay(due)) : null),
+        h('p', { class: 'vc-text', title: c.text }, c.text || c.hook)),
+      side(c));
   }
   const reframeLine = rf => {
-    const moves = rf.moves ? ` · ${rf.moves} ${rf.moves === 1 ? 'movimento' : 'movimentos'}` : ' · câmera parada';
-    if (rf.method === 'rosto' || rf.method === 'misto') return `Enquadrado no rosto${moves}`;
-    if (rf.method === 'pele') return `Enquadrado pelo tom de pele${moves}`;
-    return 'Enquadramento central';
+    const n = (rf.clips || []).filter(x => !x.error).length;
+    return n ? 'Câmera acompanhando quem fala' : 'Quadro inteiro preservado para você ajustar';
   };
 
   function paint() {
     if (closed) return;
-    const segs = data?.segments || [];
+    const list = candidates();
+    const free = list.filter(c => !madeOf(c));
     const top = h('div', { class: 'vc-top' },
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Duração' }, LENGTHS.map(segBtn)),
       h('span', { class: 'sp' }),
-      segs.length ? h('span', { class: 'vc-count' }, `${chosen().length} de ${segs.filter(s => !s.alreadyCut).length}`) : null);
-    let list;
-    if (loading && !data) list = h('div', { class: 'vc-list' }, [0, 1, 2].map(() => h('div', { class: 'vc-row is-skel' }, h('i'), h('div', {}, h('b'), h('b'), h('b')))));
-    else if (transcribing) list = h('div', { class: 'pn-empty' }, h('span', { class: 'spin' }), h('b', {}, 'Transcrevendo a fala…'), transcribing);
-    else if (error) list = h('div', { class: 'pn-empty' }, h('b', {}, error.title), error.message, error.transcribe ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => transcribe() }, 'Transcrever agora') : null);
-    else if (!segs.length) list = h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhum trecho fecha sozinho'), 'Tente outra duração.');
-    else list = h('div', { class: `vc-list${loading ? ' is-busy' : ''}` }, segs.map(s => row(s, data.sourceDuration || 1)));
-    const plans = segs.length && !error ? h('div', { class: 'vc-plan' },
+      free.length && !done ? h('span', { class: 'vc-count' }, `${chosen().length} de ${free.length}`) : null);
+    let rows;
+    if (loading && !data) rows = h('div', { class: 'vc-list' }, [0, 1, 2].map(() => h('div', { class: 'vc-row is-skel' }, h('i'), h('div', {}, h('b'), h('b'), h('b')))));
+    else if (transcribing) rows = h('div', { class: 'pn-empty' }, h('span', { class: 'spin' }), h('b', {}, 'Transcrevendo a fala…'), transcribing);
+    else if (error) rows = h('div', { class: 'pn-empty' }, h('b', {}, error.title), error.message, error.transcribe ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => transcribe() }, 'Transcrever agora') : null);
+    else if (!list.length) rows = h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhum trecho fecha sozinho'), 'Tente outra duração.');
+    else rows = h('div', { class: `vc-list${loading ? ' is-busy' : ''}` }, list.map(c => row(c, data.sourceDuration || 1)));
+    const options = list.length && !error && !done ? h('div', { class: 'vc-plan' },
       h('div', { class: 'vc-when' }, iconEl('calendar', 14),
-        h('input', { type: 'date', class: 'field', value: plan.start, min: dayKey(new Date()), disabled: creating || done || !plan.every || !plan.board, 'aria-label': 'Primeiro dia', onchange: e => { if (e.target.value) { plan.start = e.target.value; startTouched = true; } paint(); } }),
-        h('select', { class: 'field', 'aria-label': 'Frequência', disabled: creating || done || !plan.board, onchange: e => { plan.every = Number(e.target.value); lsSet('cs.vcuts.every', String(plan.every)); paint(); } },
+        h('input', { type: 'date', class: 'field', value: plan.start, min: dayKey(new Date()), disabled: creating || !plan.every || !plan.board, 'aria-label': 'Primeiro dia', onchange: e => { if (e.target.value) { plan.start = e.target.value; startTouched = true; } paint(); } }),
+        h('select', { class: 'field', 'aria-label': 'Frequência', disabled: creating || !plan.board, onchange: e => { plan.every = Number(e.target.value); lsSet('cs.vcuts.every', String(plan.every)); paint(); } },
           CADENCE.map(([v, l]) => h('option', { value: v, selected: plan.every === v }, l)))),
       h('span', { class: 'sp' }),
-      toggle('captions', 'Legendas'), toggle('board', 'Cartão no Quadro')) : null;
-    const old = cuts.filter(c => c.exists && !(data?.segments || []).some(s => s.alreadyCut === c.projectId) && ![...results.values()].some(r => r.projectId === c.projectId));
+      toggle('captions', 'Legendas'), toggle('board', 'Data no Calendário')) : null;
+    const shown = new Set(list.map(madeOf).filter(Boolean));
+    const old = cuts.filter(c => c.exists && !shown.has(c.projectId));
     const madeList = old.length ? h('details', { class: 'vc-made' }, h('summary', {}, 'Já feitos ', h('span', { class: 'pn-count' }, String(old.length))),
       h('div', { class: 'vc-made-list' }, old.map(c => h('button', { type: 'button', class: 'vc-made-row', onclick: () => { dlg.close(); openProject(c.projectId); } },
         iconEl('vertical', 14), h('span', { class: 'grow' }, c.title), c.due ? h('span', { class: 'vc-due' }, shortDay(c.due)) : null, iconEl('right', 13))))) : null;
-    put(body, top, list, plans, madeList);
+    put(body, top, rows, options, madeList);
     paintFooter();
   }
   const toggle = (key, label) => h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: plan[key], disabled: creating || done,
@@ -114,42 +129,63 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   function paintFooter() {
     if (closed) return;
     const list = chosen(), n = list.length;
-    const okN = [...results.values()].filter(r => r.state === 'ok').length, errN = [...results.values()].filter(r => r.state === 'err').length;
-    let info = null;
+    const vals = [...results.values()];
+    const okN = vals.filter(r => r.state === 'ok').length, errN = vals.filter(r => r.state === 'err').length;
+    const btn = (label, cls, onclick, ic) => h('button', { type: 'button', class: `btn${cls ? ` ${cls}` : ''}`, onclick }, ic ? iconEl(ic, 14) : null, label);
+    const close = label => btn(label, 'ghost', () => dlg.close());
     if (creating) {
-      const at = [...results.values()].filter(r => r.state !== 'wait').length;
-      info = h('div', { class: 'vc-progress' }, h('span', {}, `Criando ${Math.min(at, n)} de ${n}`), h('div', { class: 'pn-progress' }, h('i', { style: { width: `${(okN + errN) / Math.max(1, n) * 100}%` } })));
-    } else if (done) info = h('span', { class: 'vc-sum' }, errN ? `${okN} criados · ${errN} com erro` : `${okN} ${okN === 1 ? 'corte criado' : 'cortes criados'}`);
-    else if (n) {
-      const first = dueOf(0), last = dueOf(n - 1);
-      info = h('span', { class: 'vc-sum' }, plan.board && first ? (n > 1 ? `${shortDay(first)} → ${shortDay(last)}` : shortDay(first)) : `${Math.round(list.reduce((a, s) => a + s.duration, 0))} s no total`);
+      const at = vals.filter(r => r.state !== 'wait').length;
+      return put(footer, h('div', { class: 'vc-progress' }, h('span', {}, `Criando ${Math.min(at, n || at)} de ${vals.length}`), h('div', { class: 'pn-progress' }, h('i', { style: { width: `${(okN + errN) / Math.max(1, vals.length) * 100}%` } }))));
     }
-    put(footer, info, h('span', { class: 'sp' }),
-      done ? (plan.board && okN ? h('button', { type: 'button', class: 'btn', onclick: () => { dlg.close(); openCalendar(); } }, iconEl('calendar', 14), 'Ver no Calendário') : null)
-        : h('button', { type: 'button', class: 'btn ghost', onclick: () => dlg.close() }, 'Cancelar'),
-      done ? h('button', { type: 'button', class: 'btn primary', onclick: () => dlg.close() }, 'Concluir')
-        : h('button', { type: 'button', class: 'btn primary', disabled: !n || creating || loading, onclick: create },
-          creating ? h('span', { class: 'spin sm' }) : iconEl('vertical', 14), n > 1 ? `Criar ${n} cortes` : 'Criar corte'));
+    if (done) {
+      const xs = exports(), running = xs.filter(c => ACTIVE.has(c.export.status)), ready = xs.filter(c => c.export.status === 'completed' && c.export.verified);
+      const calendar = plan.board && created().some(c => c.due) ? btn('Ver no Calendário', '', () => { dlg.close(); openCalendar(); }, 'calendar') : null;
+      if (running.length) {
+        const pct = xs.reduce((a, c) => a + (c.export.status === 'completed' ? 100 : Number(c.export.progress) || 0), 0) / Math.max(1, xs.length);
+        return put(footer, h('div', { class: 'vc-progress' }, h('span', {}, `Exportando ${plural(xs.length, 'vídeo', 'vídeos')} · continua se você fechar`), h('div', { class: 'pn-progress' }, h('i', { style: { width: `${pct}%` } }))),
+          h('span', { class: 'sp' }), btn('Parar', 'ghost', stopExport), btn('Fechar', 'primary', () => dlg.close()));
+      }
+      if (xs.length) {
+        const first = ready[0]?.export;
+        return put(footer, h('span', { class: 'vc-sum' }, ready.length === xs.length ? `${plural(ready.length, 'vídeo pronto', 'vídeos prontos')}` : `${ready.length} de ${xs.length} exportados`),
+          h('span', { class: 'sp' }), calendar,
+          first ? btn('Mostrar na pasta', '', () => desktopOpenPath({ projectId: ready[0].projectId, jobId: first.id, targetPath: first.outputPath || undefined, reveal: true }).catch(e => toast(cleanUiErrorMessage(e), true)), 'folder') : null,
+          ready.length < xs.length ? btn('Tentar de novo', '', () => startExport()) : null,
+          btn('Concluir', 'primary', () => dlg.close()));
+      }
+      const ready2 = created().length;
+      return put(footer, h('span', { class: 'vc-sum' }, errN ? `${okN} criados · ${errN} com erro` : plural(okN, 'Short criado', 'Shorts criados')),
+        h('span', { class: 'sp' }), calendar, close('Concluir'),
+        ready2 ? btn(ready2 > 1 ? `Exportar ${ready2} vídeos` : 'Exportar vídeo', 'primary', () => startExport(), 'export') : null);
+    }
+    let info = null;
+    if (n) {
+      const first = dueOf(0), last = dueOf(n - 1);
+      info = h('span', { class: 'vc-sum' }, first ? (n > 1 ? `${shortDay(first)} → ${shortDay(last)}` : shortDay(first)) : `${Math.round(list.reduce((a, c) => a + c.duration, 0))} s no total`);
+    }
+    put(footer, info, h('span', { class: 'sp' }), close('Cancelar'),
+      h('button', { type: 'button', class: 'btn primary', disabled: !n || loading, onclick: create }, iconEl('vertical', 14), n > 1 ? `Criar ${n} Shorts` : 'Criar Short'));
   }
+
+  const analyzeArgs = () => ({ projectId, count: 6, ...LENGTHS.find(l => l[0] === len)[2] });
 
   async function load() {
     loading = true; error = null; paint();
     try {
-      const args = LENGTHS.find(l => l[0] === len)[2];
-      const [p, l] = await Promise.all([call('propose', { projectId, count: 6, ...args }), call('list', { projectId }).catch(() => ({ cuts: [] }))]);
+      const [p, l] = await Promise.all([call('shorts-analyze', analyzeArgs()), call('list', { projectId }).catch(() => ({ cuts: [] }))]);
       if (closed) return;
       data = p; cuts = l.cuts || [];
-      // a série continua depois do último corte já agendado (não empilha no mesmo dia)
+      // a série continua depois do último Short já agendado (não empilha no mesmo dia)
       const last = cuts.filter(c => c.due && c.exists !== false).map(c => c.due).sort().pop();
       if (!startTouched) plan.start = last && addDays(last, 1) > tomorrow() ? addDays(last, 1) : tomorrow();
       sel.clear(); titles.clear(); results.clear();
-      // pré-seleciona os três de maior pontuação (a pessoa ajusta)
-      [...p.segments].filter(s => !s.alreadyCut).sort((a, b) => b.score - a.score).slice(0, 3).forEach(s => sel.add(s.index));
+      // pré-seleciona os três mais fortes (a pessoa ajusta)
+      [...p.candidates].filter(c => !madeOf(c)).sort((a, b) => (a.rank || 99) - (b.rank || 99)).slice(0, 3).forEach(c => sel.add(c.id));
     } catch (err) {
       data = null;
-      error = err?.code === 'NO_TRANSCRIPT' || /transcri/i.test(err?.message || '')
-        ? { title: 'Sem fala transcrita', message: 'Os trechos saem da fala.', transcribe: true }
-        : { title: 'Não deu para ler a timeline', message: cleanUiErrorMessage(err) };
+      error = noSpeech(err)
+        ? { title: 'Sem fala transcrita', message: 'Os Shorts saem da fala do vídeo.', transcribe: true }
+        : { title: 'Não deu para ler o vídeo', message: cleanUiErrorMessage(err) };
       if (error.transcribe && autoTranscribe && !transcribing) { loading = false; return transcribe(); }
     }
     loading = false; paint();
@@ -175,13 +211,15 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
         if (job?.status === 'failed') throw new Error(job.error || 'A transcrição falhou');
         paint();
         if (ov && ov.status !== 'running') {
-          const args = LENGTHS.find(l => l[0] === len)[2];
-          await call('propose', { projectId, count: 1, ...args });
-          transcribing = null; await load(); return;
+          const p = await call('shorts-analyze', analyzeArgs());
+          const l = await call('list', { projectId }).catch(() => ({ cuts: [] }));
+          transcribing = null; data = p; cuts = l.cuts || [];
+          sel.clear(); [...p.candidates].filter(c => !madeOf(c)).sort((a, b) => (a.rank || 99) - (b.rank || 99)).slice(0, 3).forEach(c => sel.add(c.id));
+          paint(); return;
         }
       } catch (err) {
         // análise parada e ainda sem fala: depois de duas tentativas, a gravação não tem fala para cortar
-        if (err?.code === 'NO_TRANSCRIPT' || /transcri/i.test(err?.message || '')) { if (++misses < 2) continue; transcribing = null; error = { title: 'Não encontrei fala', message: 'Os cortes verticais saem da fala; esta gravação não tem fala transcrita.' }; paint(); return; }
+        if (noSpeech(err)) { if (++misses < 2) continue; transcribing = null; error = { title: 'Não encontrei fala', message: 'Os Shorts saem da fala; esta gravação não tem fala transcrita.' }; paint(); return; }
         transcribing = null; error = { title: 'Não deu para transcrever', message: cleanUiErrorMessage(err) }; paint(); return;
       }
     }
@@ -189,27 +227,60 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
 
   async function create() {
     const list = chosen();
-    if (!list.length || creating) return;
+    if (!list.length || creating || !data) return;
     creating = true;
-    for (const s of list) results.set(s.index, { state: 'wait' });
+    for (const c of list) results.set(c.id, { state: 'wait' });
     paint();
     let k = 0;
-    for (const s of list) {
+    for (const c of list) {
       if (closed) break;
-      results.set(s.index, { state: 'run' }); paint();
-      const due = plan.board ? dueOf(k) : null; k++;
-      const name = (titles.get(s.index) ?? s.hook).trim() || s.hook;
+      results.set(c.id, { state: 'run' }); paint();
+      const due = dueOf(k); k++;
+      const name = (titles.get(c.id) ?? c.title).trim() || c.title;
       try {
-        const r = await call('create', { projectId, segments: [{ start: s.start, end: s.end, title: name, hook: s.hook, ...(due ? { due } : {}) }], schedule: due ? { start: due, everyDays: 1 } : false, captions: plan.captions, board: plan.board });
-        const c = r.cuts?.[0] || {};
-        results.set(s.index, { state: 'ok', projectId: c.projectId, due: c.due, reframe: c.reframe });
-      } catch (err) { results.set(s.index, { state: 'err', error: cleanUiErrorMessage(err) }); }
+        const p = await call('shorts-create', { projectId, planId: data.id, expectedRevision: data.revision, candidateIds: [c.id], titles: { [c.id]: name },
+          captions: plan.captions, board: plan.board, schedule: due ? { start: due, everyDays: 1 } : false });
+        data = p;
+        const now = p.candidates.find(x => x.id === c.id) || {};
+        results.set(c.id, now.status === 'ready'
+          ? { state: 'ok', projectId: now.projectId, due: now.due, reframe: now.reframe }
+          : { state: 'err', error: now.error || 'Não foi possível criar este Short.' });
+      } catch (err) {
+        const stale = err?.code === 'SHORTS_STALE';
+        results.set(c.id, { state: 'err', error: stale ? 'O vídeo mudou desde a busca. Feche e abra os Shorts de novo.' : cleanUiErrorMessage(err) });
+      }
       paint();
     }
     creating = false; done = true;
     const okN = [...results.values()].filter(r => r.state === 'ok').length;
-    if (closed && okN) toast(`${okN} ${okN === 1 ? 'corte vertical criado' : 'cortes verticais criados'}${plan.board ? ' · no Calendário' : ''}`);
+    if (closed && okN) toast(`${plural(okN, 'Short criado', 'Shorts criados')}${plan.board ? ' · no Calendário' : ''}`);
     paint();
+  }
+
+  async function startExport() {
+    const ids = created().filter(c => !c.export || !(ACTIVE.has(c.export.status) || (c.export.status === 'completed' && c.export.verified))).map(c => c.id);
+    if (!ids.length || !data) return;
+    try { data = await call('shorts-export', { projectId, planId: data.id, candidateIds: ids, resolution: '1080p' }); }
+    catch (err) { toast(cleanUiErrorMessage(err, 'Não foi possível exportar.'), true); return; }
+    paint(); poll();
+  }
+  async function stopExport() {
+    const ids = exports().filter(c => ACTIVE.has(c.export.status)).map(c => c.id);
+    if (!ids.length || !data) return;
+    try { data = await call('shorts-cancel', { projectId, planId: data.id, candidateIds: ids }); } catch (err) { toast(cleanUiErrorMessage(err), true); }
+    paint();
+  }
+  /** Acompanha a exportação enquanto o diálogo está aberto (fechar não para os vídeos). */
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      while (!closed && data && exports().some(c => ACTIVE.has(c.export.status))) {
+        await new Promise(r => setTimeout(r, 1200));
+        if (closed) break;
+        try { data = await call('shorts-list', { projectId, planId: data.id }); paint(); } catch {}
+      }
+    } finally { polling = false; }
   }
 
   load();

@@ -10,7 +10,7 @@ const { mediaIntelligenceService: intelligence } = require('./media-intelligence
 const { renderService } = require('./render-service');
 const { sceneSemantics } = require('./scene-semantics');
 const { editorialPreferences } = require('./editorial-preferences');
-const { sentencesOf, createOne, clipsIn } = require('./vertical-cuts');
+const { sentencesOf, createOne, clipsIn, register: registerCut, list: listCuts } = require('./vertical-cuts');
 const compositor = require('./compositor');
 
 const BEGIN_DEPENDENT = /^(?:e|mas|então|isso|esse|essa|porque|portanto|também|aí|ou seja|por isso|além disso|nesse caso|dessa forma|como eu (?:disse|falei)|and|but|so|this|that|because|also|in other words|in that case|for that reason|as i said)\b/iu;
@@ -23,6 +23,7 @@ const terms = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ||
 const common = (a, b) => [...a].filter(w => b.has(w)).length;
 const similarity = (a, b) => common(a, b) / Math.max(1, Math.min(a.size, b.size));
 const overlaps = (a, b) => a.start < b.end && a.end > b.start;
+const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00`); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
 function directory(pid) {
   if (!storage.getProject(pid)) fail('SHORTS_PROJECT', 'Projeto de origem não encontrado.', 404);
@@ -153,6 +154,7 @@ function candidates(words, timeline, context, args) {
     if (selected.some(p => overlaps(p, option) || similarity(p.topic, option.topic) > .60)) continue;
     selected.push(option);
   }
+  selected.forEach((option, i) => { option.rank = i + 1; });
   return selected.sort((a, b) => a.start - b.start).map(({ score, topic, connection, questionResolved, quality, ...r }) => ({
     ...r, id: uid('candidate'), start: seconds(r.start), end: seconds(r.end), duration: seconds(r.end - r.start),
     topics: [...topic].slice(0, 12), reasons: [
@@ -197,7 +199,7 @@ function storePlan(pid, timeline, sequence, args, found) {
     fingerprints: Object.fromEntries(media.map(name => [name, mediaService.fingerprintOf(pid, name)])), direction: String(args.direction || '').slice(0, 600),
     candidates: found, results: {}, decisions: {}, createdAt: new Date().toISOString() };
   save(pid, plan);
-  return present(plan);
+  return present(pid, plan);
 }
 
 async function propose(pid, args) {
@@ -218,9 +220,13 @@ async function propose(pid, args) {
   return storePlan(pid, timeline, sequence, args, found);
 }
 
-function present(plan) {
+function present(pid, plan) {
+  // trecho que já virou Short (por este plano ou por outro) aparece como feito, com o projeto para abrir
+  const made = listCuts(pid).cuts.filter(cut => cut.exists && Array.isArray(cut.range));
   return { ...plan, candidates: plan.candidates.map(c => {
     const result = plan.results[c.id];
+    const done = !result?.projectId && made.find(cut => Math.abs(cut.range[0] - c.start) < 1 && Math.abs(cut.range[1] - c.end) < 1);
+    if (done) c = { ...c, alreadyCut: done.projectId };
     const job = result?.jobId ? renderService.getJob(result.jobId) : null;
     return { ...c, ...result, decision: plan.decisions?.[c.id]?.decision, ...(job ? { export: { id: job.id, status: job.status, progress: job.progress, step: job.step,
       outputName: job.outputName, outputPath: job.outputPath, verified: job.status === 'completed' && Boolean(job.outputPath && fs.existsSync(job.outputPath)),
@@ -229,7 +235,7 @@ function present(plan) {
 }
 
 function list(pid, args) {
-  if (args.planId) return present(load(pid, args.planId));
+  if (args.planId) return present(pid, load(pid, args.planId));
   const dir = directory(pid);
   return { plans: fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^shorts-[a-f0-9]{12}\.json$/.test(name)).map(name => {
     const p = load(pid, name.slice(0, -5));
@@ -266,7 +272,7 @@ function decide(pid, args, who) {
     else plan.decisions[c.id] = { decision: 'reject', by: who.client, at: new Date().toISOString() };
   }
   save(pid, plan);
-  return present(plan);
+  return present(pid, plan);
 }
 
 async function derive(pid, args, who) {
@@ -276,14 +282,21 @@ async function derive(pid, args, who) {
   if (activeCreates.has(lock)) fail('SHORTS_BUSY', 'Este plano já está em processamento.', 409);
   const base = verifySource(pid, plan, args.expectedRevision);
   if (args.captions === true) {
-    const blocked = editorialPreferences.captionBlock(pid, 'full', { reason: args.captionReason });
+    const blocked = editorialPreferences.captionBlock(pid, 'full', { reason: args.captionReason, userAction: who.transport === 'web' });
     if (blocked) fail(blocked.code, blocked.message, 409);
   }
   activeCreates.add(lock);
   try {
     const timeline = await sourceTimeline(pid, base, plan.mediaName);
+    // cartão no Quadro só quando pedido; datas a partir de schedule.start, a cada schedule.everyDays
+    const board = args.board === true;
+    const sch = args.schedule && typeof args.schedule === 'object' ? args.schedule : null;
+    const every = Math.max(1, Math.min(30, Math.round(+sch?.everyDays || 1)));
+    let k = 0;
     for (const item of items) {
       if (item.id in plan.results) continue;
+      const title = String(args.titles?.[item.id] || '').trim().slice(0, 90) || item.title;
+      const due = board && sch && /^\d{4}-\d{2}-\d{2}$/.test(sch.start || '') ? addDays(sch.start, k++ * every) : null;
       verifySource(pid, plan, args.expectedRevision);
       const projectId = 'proj-' + createHash('sha256').update(`${pid}:${plan.id}:${item.id}`).digest('hex').slice(0, 20);
       const origin = { projectId: pid, sequence: plan.sequence || 'main', revision: plan.revision, planId: plan.id, candidateId: item.id, from: item.start, to: item.end,
@@ -294,7 +307,7 @@ async function derive(pid, args, who) {
       catch (error) { if (error.code === 'EEXIST') fail('SHORTS_BUSY', 'Já existe uma geração em andamento para este trecho.', 409); throw error; }
       try {
         if (storage.getProject(projectId)) fail('SHORTS_INTERRUPTED', 'A geração anterior foi interrompida. Abra o projeto parcial para revisar.', 409);
-        const output = await createOne(pid, item, { projectId, sourceTimeline: timeline, origin, continuous: true, board: false, audioNormalize: args.audioNormalize,
+        const output = await createOne(pid, { ...item, title, due }, { projectId, sourceTimeline: timeline, origin, continuous: true, board, audioNormalize: args.audioNormalize,
           captions: args.captions === true, reframe: { content: args.content || 'auto', layout: args.layout || 'auto' } }, who);
         const settings = editorialPreferences.digest(pid);
         editorialPreferences.set(projectId, { captions: settings.captions, goal: settings.goal, pace: settings.pace, style: settings.style,
@@ -302,6 +315,7 @@ async function derive(pid, args, who) {
         const current = load(pid, plan.id);
         current.results[item.id] = { ...output, status: 'ready' };
         save(pid, current); Object.assign(plan.results, current.results);
+        registerCut(pid, output, who);
         require('./change-feed').publish(pid, 'creative', { kind: 'short-derived', planId: plan.id, projectId });
       } catch (error) {
         const current = load(pid, plan.id);
@@ -312,7 +326,7 @@ async function derive(pid, args, who) {
         fs.unlinkSync(receipt);
       }
     }
-    return present(load(pid, plan.id));
+    return present(pid, load(pid, plan.id));
   } finally { activeCreates.delete(lock); }
 }
 
@@ -336,7 +350,7 @@ function batch(pid, args, who) {
     }
   }
   save(pid, plan);
-  return present(plan);
+  return present(pid, plan);
 }
 
 module.exports = { analyze, propose, decide, derive, batch, list };

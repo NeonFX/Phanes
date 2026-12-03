@@ -268,7 +268,7 @@ async function placeDropped(projectId, seq) {
   if (spoken) { select([]); emit('open-tab', 'transcript'); }
 }
 
-/** A tela inicial pediu para abrir o projeto num painel (Revisar) ou direto nos cortes verticais. */
+/** A tela inicial pediu para abrir o projeto num painel (Revisar) ou direto nos Shorts. */
 function openAtFromHub(projectId, seq) {
   let at = null;
   try { at = JSON.parse(sessionStorage.getItem(OPEN_AT_KEY) || 'null'); sessionStorage.removeItem(OPEN_AT_KEY); } catch {}

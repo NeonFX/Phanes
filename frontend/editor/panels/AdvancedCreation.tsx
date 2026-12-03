@@ -5,7 +5,6 @@ import { Button, Input, Select, SegmentedTabs, Spinner } from '../ds/components'
 import { Modal } from '../ds/overlays';
 
 const ContinuousReframe = lazy(() => import('./ContinuousReframe').then(m => ({ default: m.ContinuousReframe })));
-const MultiShorts = lazy(() => import('./MultiShorts').then(m => ({ default: m.MultiShorts })));
 
 type Backend = 'software' | 'auto' | 'hardware';
 type ShaderSpec = { id: string; name: string; sourceHash: string; duration: number; parameters: Record<string, unknown>; proceduralShader?: {
@@ -29,18 +28,18 @@ function advancedCall<T>(tool: string, projectId: string, args: Record<string, u
 }
 
 // Ferramentas de uso raro: abrem pelo item "Ferramentas avançadas" do menu "Mais", sem ícone próprio na barra.
-// A gravação de tela saiu daqui: tem o próprio botão "Gravar" na barra (RecordButton).
+// A gravação de tela saiu daqui: tem o próprio botão "Gravar" na barra (RecordButton). Shorts também: o único fluxo é o
+// botão "Shorts" da barra (web/editor/js/vertical-cuts.js), com o mesmo motor shorts-* do MCP.
 export function AdvancedToolsDialog({ projectId, close }: { projectId: string; close: () => void }) {
-  const [tab, setTab] = useState<'shader' | 'reframe' | 'shorts'>('reframe');
+  const [tab, setTab] = useState<'shader' | 'reframe'>('reframe');
   return <Modal open onOpenChange={o => { if (!o) close(); }} title="Ferramentas avançadas" width={800}>
     <div className="cs-advanced">
       <SegmentedTabs label="Ferramentas avançadas" value={tab} onChange={setTab} items={[
-        { value: 'reframe', label: 'Reenquadrar clipe' }, { value: 'shorts', label: 'Shorts em lote' }, { value: 'shader', label: 'Efeito GLSL' }
+        { value: 'reframe', label: 'Reenquadrar clipe' }, { value: 'shader', label: 'Efeito GLSL' }
       ]} />
       <Suspense fallback={<Spinner />}>
         {tab === 'shader' && <ShaderPanel projectId={projectId} />}
         {tab === 'reframe' && <ContinuousReframe projectId={projectId} close={close} />}
-        {tab === 'shorts' && <MultiShorts projectId={projectId} close={close} />}
       </Suspense>
     </div>
   </Modal>;

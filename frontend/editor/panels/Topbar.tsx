@@ -60,7 +60,7 @@ export function Topbar(props: TopbarProps) {
   const save = useEditorState(['save'], s => s.saveState);
   const savedAt = useEditorState(['timeline', 'save'], s => s.timeline?.updatedAt);
   const fmt = useEditorState(['timeline'], s => s.timeline ? `${s.timeline.settings.aspectRatio} · ${s.timeline.settings.fps} fps` : '');
-  // cortes verticais saem de um vídeo deitado com duração para isso
+  // Shorts saem de um vídeo deitado com duração para isso
   const canCut = useEditorState(['timeline'], s => Boolean(s.timeline && s.timeline.settings.width > s.timeline.settings.height && (s.timeline.duration || 0) >= 30));
   const [draft, setDraft] = useState(title);
   const syncStatus = useSyncStatus();
@@ -131,7 +131,7 @@ export function Topbar(props: TopbarProps) {
       </Popover>
       {recipesOpen && <RecipesDialog open={recipesOpen} onOpenChange={setRecipesOpen} />}
       {advancedOpen && projectId && <AdvancedToolsDialog key={projectId} projectId={projectId} close={() => setAdvancedOpen(false)} />}
-      {canCut && props.onVerticalCuts && <Button size="sm" icon="vertical" onClick={props.onVerticalCuts} title="Cortes verticais 9:16 a partir deste vídeo">Cortes</Button>}
+      {canCut && props.onVerticalCuts && <Button size="sm" icon="vertical" onClick={props.onVerticalCuts} title="Shorts 9:16 a partir deste vídeo, com legenda e exportação">Shorts</Button>}
       <Button variant="primary" icon="export" onClick={props.onExport} title="Exportar vídeo (MP4)">Exportar</Button>
     </div>
   );

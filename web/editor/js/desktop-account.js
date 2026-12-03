@@ -15,8 +15,8 @@ export function accountPage() {
   function render() {
     const { state, user, code, verificationUrl, license, receipt } = account;
     const messages = {
-      loading: 'Consultando o vínculo…', disabled: 'Contas estão disponíveis no ambiente local configurado.',
-      guest: 'Vincule esta instalação à sua conta no site do Phanes.',
+      loading: 'Consultando o vínculo…', disabled: 'A conta Phanes ainda não está disponível nesta instalação.',
+      guest: 'Vincule esta instalação à sua conta no site do Phanes para usar os recursos do seu plano.',
       revoked: 'O acesso deste dispositivo foi revogado. Você pode vincular a conta novamente.',
       ended: 'O código expirou ou foi recusado. Solicite outro código.',
       waiting: 'Digite no site o código exibido abaixo e volte para verificar o vínculo.',
@@ -36,7 +36,8 @@ export function accountPage() {
       actions.push(button('Sair desta instalação', () => update('sign-out')));
     }
     if (state !== 'waiting') actions.push(button('Verificar status', () => update('status')));
-    put(el, h('p', {}, messages[state]), code ? h('p', {}, h('strong', { class: 'mono' }, code)) : null,
+    put(el, h('p', {}, messages[state]),
+      state !== 'linked' ? h('p', { class: 'muted' }, 'Editar, exportar e abrir seus projetos não dependem de conta.') : null, code ? h('p', {}, h('strong', { class: 'mono' }, code)) : null,
       state === 'linked' && license ? h('p', { 'data-license-plan': license.plan },
         h('strong', {}, planLabels[license.plan]),
         license.expiresAt ? ' · Válido até ' + new Date(license.expiresAt).toLocaleString('pt-BR') : null) : null,

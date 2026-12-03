@@ -100,7 +100,7 @@ const FINISHING_TOOL_DEFINITIONS = [{
   name: 'vertical_cuts',
   description:
     'Multi-Shorts: shorts-analyze combina narrativa, contexto, observações visuais e áudio existentes. Use analyzeMedia=true para iniciar análise de mídia ou shorts-propose com trechos justificados. ' +
-    'shorts-create exige expectedRevision, planId e candidateIds ou delegate=true, usa Auto-Reframe e cria projetos independentes. shorts-decide rejeita ou restaura candidatos. shorts-list acompanha os projetos e shorts-export enfileira ou retoma itens escolhidos; shorts-cancel cancela itens individuais. Legendas exigem captions=true e decisão editorial. ' +
+    'shorts-create exige expectedRevision, planId e candidateIds ou delegate=true, usa Auto-Reframe e cria projetos independentes; titles renomeia por candidato, board=true põe um cartão no Quadro e schedule distribui as datas. Cada Short criado entra em list e aparece como alreadyCut em análises futuras. shorts-decide rejeita ou restaura candidatos. shorts-list acompanha os projetos e shorts-export enfileira ou retoma itens escolhidos; shorts-cancel cancela itens individuais. Legendas exigem captions=true e decisão editorial. ' +
     'Cortes verticais (9:16) derivados do vídeo longo, já distribuídos no Calendário. ' +
     'propose lê a fala da timeline e devolve trechos que fecham sozinhos (começam numa frase depois de pausa, terminam no fim de frase), com o gancho (primeira frase), o texto e uma pontuação declarada (sinais de gancho no texto, densidade, fim fechado, pausas, hesitações). A pontuação NÃO entende o assunto: leia os ganchos e escolha, ou mande os seus trechos. ' +
     'create faz um projeto 9:16 com mídia vinculada quando possível, reenquadramento e cartão no Quadro. Legendas são opcionais. ' +
@@ -119,7 +119,7 @@ const FINISHING_TOOL_DEFINITIONS = [{
       schedule: { type: ['object', 'boolean'], description: 'create: { start: AAAA-MM-DD (padrão amanhã), everyDays (padrão 1) } ou false para não pôr data' },
       captions: { ...B, description: 'Legendas completas apenas por decisão explícita (padrão false).' },
       captionReason: S,
-      board: { ...B, description: 'create: cartão no Quadro (padrão true)' },
+      board: { ...B, description: 'create: cartão no Quadro (padrão true); shorts-create: só com board=true' },
       planId: S, expectedRevision: S, mediaName: S, direction: S, analyzeMedia: B, delegate: B,
       decision: { type: 'string', enum: ['reject', 'restore'] },
       audioNormalize: { ...B, description: 'Normalização no derivado. Padrão true em shorts-create.' },
@@ -128,7 +128,8 @@ const FINISHING_TOOL_DEFINITIONS = [{
       layout: { type: 'string', enum: ['auto', 'crop', 'contain'] },
       resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
       fps: { type: 'integer', minimum: 12, maximum: 120 },
-      names: { type: 'object', additionalProperties: { type: 'string', maxLength: 150 } }
+      names: { type: 'object', additionalProperties: { type: 'string', maxLength: 150 } },
+      titles: { type: 'object', description: 'shorts-create: título por candidateId', additionalProperties: { type: 'string', maxLength: 120 } }
     }
   }
 }, {

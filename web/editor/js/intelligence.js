@@ -19,9 +19,8 @@ import {
   mediaByName,
   snapFrame,
   openDesktopSettings,
-  desktopOpenPath,
-  desktopOpenFile,
   cleanUiErrorMessage,
+  emit,
 } from './store.js';
 import { directorPanel } from './director.js';
 import { productionRunView } from './production-run.js';
@@ -45,13 +44,11 @@ const INTEL_FILTERS = [
   { id: 'review', label: 'Revisar' },
 ];
 
+// Plano, revisão e vídeos já têm casa: Revisar (check-up e "Plano do agente") e Exportar (exportações recentes).
 const AGENT_TABS = [
   { id: 'overview', label: 'Resumo' },
   { id: 'run', label: 'Produção' },
-  { id: 'plan', label: 'Plano' },
   { id: 'activity', label: 'Atividade' },
-  { id: 'qa', label: 'Revisão' },
-  { id: 'exports', label: 'Vídeos' },
 ];
 
 const TYPE_META = {
@@ -133,7 +130,6 @@ const agent = {
   jobs: [],
   expandedActivity: new Set(),
   loading: false,
-  runningQa: false,
   error: null,
   pollTimer: null,
 };
@@ -1152,7 +1148,7 @@ function buildIntelScaffold() {
       h(
         'div',
         { class: 'intel-header-top' },
-        h('span', { class: 'intel-title' }, 'Inteligência'),
+        h('span', { class: 'intel-title' }, 'Análise'),
         makeExpandButton(),
       ),
       h('div', { class: 'intel-controls-row' }, mediaSelect, analyzeBtn, cancelBtn),
@@ -1321,23 +1317,10 @@ async function loadAgent(silent = false) {
   renderAgentView();
 }
 
-async function runManualQa() {
-  if (!state.projectId || agent.runningQa) return;
-  agent.runningQa = true;
-  agent.error = null;
-  renderAgentView();
-  try {
-    await api(`/projects/${pidPath()}/qa`, { method: 'POST', json: {} });
-    toast('Revisão QA executada');
-    agent.subTab = 'qa';
-    await loadAgent(true);
-  } catch (err) {
-    agent.error = cleanError(err);
-    toast(agent.error, true);
-  } finally {
-    agent.runningQa = false;
-    renderAgentView();
-  }
+/** "Revisar agora" abre o check-up (Revisar), que já mostra o que corrigir com uma ação por item. */
+function openReview() {
+  state.libraryTab = 'review';
+  emit('library-tab', 'review');
 }
 
 // Quantidade real de ferramentas MCP (GET /api/status), lida uma vez; enquanto não chega, o rótulo não inventa número.
@@ -1410,11 +1393,10 @@ function buildAgentEmptyCard() {
         {
           type: 'button',
           class: 'btn sm primary',
-          disabled: agent.runningQa,
-          onclick: runManualQa,
+          onclick: openReview,
         },
         svgIcon(SVG.play, 12),
-        h('span', {}, agent.runningQa ? 'Revisando…' : 'Revisar agora'),
+        h('span', {}, 'Revisar agora'),
       ),
     ),
   );
@@ -1423,7 +1405,7 @@ function buildAgentEmptyCard() {
 // O servidor descreve o próximo passo na língua do agente (nomes de ferramentas MCP). No painel, a mesma fase em palavras de quem edita.
 const PHASE_NEXT = {
   empty: 'Importe mídia para começar.',
-  needs_analysis: 'Analise as mídias na aba Inteligência.',
+  needs_analysis: 'Analise as mídias em Mídia → Análise.',
   analyzing: 'Análise em andamento.',
   needs_plan: 'Peça um plano ao agente ou edite na timeline.',
   needs_apply: 'Plano pronto: o agente pode montar a timeline.',
@@ -1532,63 +1514,6 @@ function buildOverviewTab() {
   );
 }
 
-function buildPlanTab() {
-  const plan = agent.activePlan || agent.plans[0] || agent.status?.plans?.active || null;
-  if (!plan) {
-    return h('div', { class: 'intel-empty' }, 'Nenhum plano ainda.');
-  }
-  const beats = Array.isArray(plan.beats) ? plan.beats : [];
-  const metaPills = [
-    plan.format || plan.aspectRatio,
-    plan.platform,
-    beats.length ? `${beats.length} beats` : (plan.beatCount ? `${plan.beatCount} beats` : null),
-    plan.targetDuration ? fmtDur(plan.targetDuration) : null,
-  ].filter(Boolean);
-
-  return h(
-    'div',
-    { class: 'agent-plan-card' },
-    h('div', { class: 'agent-plan-title' }, plan.title || plan.name || 'Plano Criativo'),
-    plan.objective || plan.goal ? h('p', { class: 'agent-plan-obj' }, plan.objective || plan.goal) : null,
-    metaPills.length
-      ? h('div', { class: 'agent-plan-meta' }, ...metaPills.map((m) => h('span', { class: 'agent-spec-pill' }, m)))
-      : null,
-    beats.length
-      ? h(
-          'div',
-          { class: 'agent-beats' },
-          ...beats.map((b, i) => {
-            const start = Number(b.start ?? b.at ?? 0);
-            const dur = Number(b.duration ?? (Number(b.end) > start ? Number(b.end) - start : 0));
-            return h(
-              'button',
-              {
-                type: 'button',
-                class: 'agent-beat',
-                title: `Ir para ${fmtTc(start)}`,
-                onclick: () => setPlayhead(snapFrame(start)),
-              },
-              h('span', { class: 'agent-beat-num' }, String(i + 1)),
-              h(
-                'div',
-                { class: 'agent-beat-body' },
-                h(
-                  'div',
-                  { class: 'agent-beat-top' },
-                  h('span', { class: 'agent-beat-title' }, b.title || b.name || b.role || `Beat ${i + 1}`),
-                  h('span', { class: 'agent-beat-dur mono' }, `${fmtTc(start)}${dur ? ` · ${fmtDur(dur)}` : ''}`),
-                ),
-                b.purpose || b.description || b.notes
-                  ? h('div', { class: 'agent-beat-desc' }, b.purpose || b.description || b.notes)
-                  : null,
-              ),
-            );
-          }),
-        )
-      : h('div', { class: 'intel-empty' }, 'Este plano não contém beats narrativos cadastrados.'),
-  );
-}
-
 function buildActivityTab() {
   const list = Array.isArray(agent.status?.recentActivity) ? agent.status.recentActivity : [];
   if (!list.length) {
@@ -1651,160 +1576,6 @@ function buildActivityTab() {
   );
 }
 
-function buildQaTab() {
-  const review = agent.status?.review || {};
-  const cyclesUsed = review.cyclesUsed ?? 0;
-  const maxCycles = Math.max(1, review.maxCycles ?? 3);
-  const pct = Math.min(100, Math.round((cyclesUsed / maxCycles) * 100));
-  const report = review.lastReport || null;
-  const issues = Array.isArray(report?.issues) ? report.issues : [];
-
-  const statusBadge = !report
-    ? { cls: 'is-idle', label: 'Não executado' }
-    : (report.approved ? { cls: 'is-pass', label: 'Aprovado' } : { cls: 'is-warn', label: `${issues.length} ajustes` });
-
-  return h(
-    'div',
-    { class: 'agent-qa-sec' },
-    h(
-      'div',
-      { class: 'agent-qa-header' },
-      h(
-        'div',
-        { class: 'agent-qa-gauge' },
-        h(
-          'div',
-          { class: 'agent-qa-gauge-meta' },
-          h('span', {}, `Revisões: ${cyclesUsed} de ${maxCycles}`),
-          h('span', { class: `agent-qa-badge ${statusBadge.cls}` }, statusBadge.label),
-        ),
-        h('div', { class: 'agent-qa-gauge-bar' }, h('div', { class: 'agent-qa-gauge-fill', style: `width:${pct}%` })),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'btn sm primary',
-          disabled: agent.runningQa,
-          onclick: runManualQa,
-        },
-        agent.runningQa ? 'Revisando…' : 'Revisar agora',
-      ),
-    ),
-    report?.summary ? h('div', { class: 'agent-qa-summary' }, report.summary) : null,
-    issues.length
-      ? h(
-          'div',
-          { class: 'agent-qa-list' },
-          ...issues.map((iss) => {
-            const sev = String(iss.severity || iss.level || 'warn').toLowerCase();
-            const sevInfo = sev === 'error' || sev === 'critical'
-              ? { cls: 'is-error', label: 'Erro' }
-              : (sev === 'info' ? { cls: 'is-info', label: 'Info' } : { cls: 'is-warn', label: 'Aviso' });
-            const atTime = Number.isFinite(Number(iss.time ?? iss.at ?? iss.start)) ? Number(iss.time ?? iss.at ?? iss.start) : null;
-            return h(
-              'article',
-              { class: 'agent-qa-issue' },
-              h(
-                'div',
-                { class: 'agent-qa-issue-top' },
-                h('span', { class: `agent-sev-badge ${sevInfo.cls}` }, sevInfo.label),
-                iss.category ? h('span', { class: 'agent-spec-pill' }, iss.category) : null,
-                atTime !== null
-                  ? h(
-                      'button',
-                      {
-                        type: 'button',
-                        class: 'agent-qa-time',
-                        onclick: () => setPlayhead(snapFrame(atTime)),
-                      },
-                      fmtTc(atTime),
-                    )
-                  : null,
-              ),
-              h('div', { class: 'agent-qa-msg' }, iss.message || iss.description || iss.title || 'Pendência identificada'),
-              iss.suggestion || iss.fix || iss.remediation
-                ? h('div', { class: 'agent-qa-fix' }, `Sugestão: ${iss.suggestion || iss.fix || iss.remediation}`)
-                : null,
-            );
-          }),
-        )
-      : h('div', { class: 'intel-empty' }, report ? 'Nenhum problema encontrado.' : 'Nenhuma revisão ainda.'),
-  );
-}
-
-function buildExportsTab() {
-  const jobs = agent.jobs.length ? agent.jobs : (agent.status?.renders || []);
-  if (!jobs.length) {
-    return h('div', { class: 'intel-empty' }, 'Nenhuma exportação ainda.');
-  }
-  return h(
-    'div',
-    { class: 'agent-exports-list' },
-    ...jobs.map((job) => {
-      const name = job.outputName || job.outputFileName || job.targetFileName || (job.outputPath ? job.outputPath.split(/[\\/]/).pop() : null) || `export-${job.id || 'video'}.mp4`;
-      const width = job.width || job.outputMeta?.width;
-      const height = job.height || job.outputMeta?.height;
-      const resLabel = width && height ? `${width}x${height}` : (job.preset || job.presetId || 'HD');
-      const fpsVal = job.fps || job.outputMeta?.fps || fps();
-      const enc = resolveEncoderBadge(job);
-      const sizeBytes = job.outputBytes || job.outputMeta?.sizeBytes;
-      const isDone = job.status === 'completed' || job.status === 'done';
-      const isErr = job.status === 'error' || job.status === 'failed' || job.status === 'cancelled';
-      const statusCls = isDone ? 'is-ok' : (isErr ? 'is-err' : 'is-running');
-      const statusText = isDone ? 'Concluído' : (job.status === 'cancelled' ? 'Cancelado' : (isErr ? 'Erro' : (job.status === 'queued' ? 'Na fila' : 'Renderizando')));
-      const timeIso = job.completedAt || job.finishedAt || job.createdAt;
-
-      return h(
-        'article',
-        { class: 'agent-export-card' },
-        h(
-          'div',
-          { class: 'agent-export-top' },
-          h('span', { class: 'agent-export-name', title: job.outputPath || name }, name),
-          h('span', { class: `agent-ok-badge ${statusCls}` }, statusText),
-        ),
-        h(
-          'div',
-          { class: 'agent-export-specs' },
-          h('span', { class: 'agent-spec-pill' }, resLabel),
-          fpsVal ? h('span', { class: 'agent-spec-pill' }, `${fpsVal} fps`) : null,
-          h('span', { class: `agent-enc-badge ${enc.cls}` }, enc.label),
-          sizeBytes ? h('span', { class: 'agent-spec-pill' }, fmtBytes(sizeBytes)) : null,
-          timeIso ? h('span', { class: 'muted' }, fmtRelTime(timeIso)) : null,
-        ),
-        isErr && job.error ? h('div', { class: 'intel-error-banner' }, cleanError(job.error)) : null,
-        isDone && (job.outputPath || job.id)
-          ? h(
-              'div',
-              { class: 'agent-export-actions' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn sm primary',
-                  onclick: () => desktopOpenFile({ targetPath: job.outputPath, jobId: job.id }),
-                },
-                svgIcon(SVG.play, 12),
-                h('span', {}, 'Abrir vídeo'),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn sm',
-                  onclick: () => desktopOpenPath({ targetPath: job.outputPath, jobId: job.id, reveal: true }),
-                },
-                svgIcon(SVG.folder, 12),
-                h('span', {}, 'Mostrar na pasta'),
-              ),
-            )
-          : null,
-      );
-    }),
-  );
-}
-
 function renderAgentView() {
   if (!agentHost) return;
   const st = agent.status;
@@ -1846,13 +1617,10 @@ function renderAgentView() {
   } else if (showEmptyOnly) {
     bodyNode = buildAgentEmptyCard();
   } else {
-    const expCount = agent.jobs.length || st?.renders?.length || 0;
-    const qaCount = st?.review?.lastReport?.issues?.length || 0;
     const tabsBar = h(
       'div',
       { class: 'agent-tabs' },
       ...AGENT_TABS.map((t) => {
-        const badge = t.id === 'exports' && expCount ? expCount : (t.id === 'qa' && qaCount ? qaCount : null);
         return h(
           'button',
           {
@@ -1864,17 +1632,13 @@ function renderAgentView() {
             },
           },
           h('span', {}, t.label),
-          badge != null ? h('span', { class: 'agent-tab-badge' }, String(badge)) : null,
         );
       }),
     );
 
     let tabContent;
     if (agent.subTab === 'run') tabContent = productionRunView();
-    else if (agent.subTab === 'plan') tabContent = buildPlanTab();
     else if (agent.subTab === 'activity') tabContent = buildActivityTab();
-    else if (agent.subTab === 'qa') tabContent = buildQaTab();
-    else if (agent.subTab === 'exports') tabContent = buildExportsTab();
     else tabContent = buildOverviewTab();
 
     bodyNode = h(

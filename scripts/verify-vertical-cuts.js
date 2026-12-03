@@ -212,6 +212,34 @@ const SPEECH_END = WORDS[WORDS.length - 1].end;
       assert.equal((await call(decide)).candidates[0].decision, 'reject');
     });
 
+    await check('Shorts (shorts-create): título editado, data no Calendário, registro e "já feito"', async () => {
+      const before = (await call({ action: 'list', projectId: pid })).cuts.filter(c => c.exists);
+      const plan = await call({ action: 'shorts-propose', projectId: pid, segments: [
+        { start: 1, end: 12, reason: 'Abre com a pergunta dos três erros.' },
+        { start: 30, end: 42, reason: 'Fecha o terceiro erro.' }
+      ] });
+      const [first, second] = plan.candidates;
+      const earlier = before.find(c => Math.abs(c.range[0] - 30) < 1 && Math.abs(c.range[1] - 42) < 1);
+      assert.equal(second.alreadyCut, earlier?.projectId, 'trecho igual a um Short existente vem marcado');
+      assert.equal(first.alreadyCut, undefined);
+      const out = await call({ action: 'shorts-create', projectId: pid, planId: plan.id, expectedRevision: plan.revision, candidateIds: [first.id],
+        titles: { [first.id]: 'Três erros que destroem o vídeo' }, board: true, schedule: { start: '2027-02-01', everyDays: 2 },
+        captions: true, captionReason: 'Shorts pedem a fala legendada.' });
+      const made1 = out.candidates.find(c => c.id === first.id);
+      assert.equal(made1.status, 'ready', made1.error);
+      assert.equal(made1.title, 'Três erros que destroem o vídeo');
+      assert.equal(storage.getProject(made1.projectId).title, 'Três erros que destroem o vídeo');
+      assert.equal(made1.due, '2027-02-01');
+      const card = org.getBoard().columns.flatMap(c => c.cards).find(c => c.id === made1.cardId);
+      assert.ok(card && card.due === '2027-02-01' && card.projectId === made1.projectId, 'cartão com a data');
+      const listed = (await call({ action: 'list', projectId: pid })).cuts;
+      assert.ok(listed.some(c => c.projectId === made1.projectId && c.exists), 'entra no registro dos Shorts');
+      const caps = te.getTimeline(made1.projectId).clips.filter(c => c.type === 'caption');
+      assert.ok(caps.length > 0 && made1.captions === caps.length, 'legendas no Short');
+      const again = await call({ action: 'shorts-propose', projectId: pid, segments: [{ start: 1, end: 12, reason: 'De novo.' }] });
+      assert.equal(again.candidates[0].alreadyCut, made1.projectId, 'próxima análise mostra como feito');
+    });
+
     await check('corte herda o instantâneo da marca, com logo ajustado ao quadro e legenda', async () => {
       const { brandKits } = require(path.join(ROOT, 'src/core/brand-kits'));
       const logo = path.join(OUT, 'logo.png');

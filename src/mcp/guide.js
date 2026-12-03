@@ -294,7 +294,7 @@ audio action=balance nivela cada trecho de voz e põe trilha e efeitos sob ela. 
 
 ## Peças derivadas
 - Miniatura: thumbnail_studio frames (olhe a folha: expressão e olhar não são medidos) → propose com 2–3 candidatas escolhidas por você (tempo, texto de 2–5 palavras, layouts distintos). O usuário escolhe ao publicar; para pré-preencher, publishing thumbnailPath.
-- Cortes verticais: vertical_cuts propose → leia os ganchos (a pontuação não entende o assunto) → create com os trechos escolhidos. Cada corte é um projeto 9:16 com a câmera seguindo o rosto; revise o enquadramento antes de exportar. O fluxo multi-shorts (shorts-analyze → shorts-propose → shorts-create → shorts-export) faz vários de uma vez. Nada é publicado.
+- Shorts: vertical_cuts shorts-analyze → leia os ganchos e os motivos (a análise não entende o assunto) → shorts-create com os candidatos escolhidos (titles, board/schedule para datas no Calendário) → shorts-export. É o mesmo caminho do botão Shorts do editor: Auto-Reframe, volume normalizado e registro de "já feito". shorts-propose aceita trechos seus com justificativa. propose/create continuam disponíveis (reenquadramento antigo pelo rosto). Nada é publicado.
 - Outros editores: project action=interchange-export (OpenTimelineIO). O pacote completo e editável é project action=export.
 - Sobreposição para outro editor: render format=alpha (ProRes 4444 com fundo transparente) ou pngalpha (quadro sem fundo).`
   },

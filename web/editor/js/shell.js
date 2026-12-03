@@ -1,4 +1,4 @@
-// Casa do programa: navegação lateral e as telas fora do editor — Projetos, Agente, Motores, Armazenamento e Sistema —
+// Casa do programa: navegação lateral e as telas fora do editor — Projetos, Agente e Configurações (sistema, motores, armazenamento e conta) —
 // além dos primeiros passos. As mesmas telas abrem em modal quando chamadas de dentro do editor (openDesktopSettings).
 import {
   state, h, put, toast, api, apiUrl, fmtDur, fmtBytes, copyText, cleanUiErrorMessage,
@@ -156,7 +156,7 @@ function projectsPage({ openEditor }) {
         } catch (err) { toast(`${media[i].name}: ${cleanUiErrorMessage(err)}`, true); }
       }
       try { sessionStorage.setItem(PLACE_KEY, JSON.stringify({ projectId: project.id, names })); } catch {}
-      // shorts: o editor abre direto nos cortes verticais, que transcrevem e acham os trechos sozinhos
+      // shorts: o editor abre direto nos Shorts, que transcrevem e acham os trechos sozinhos
       if (shorts) try { sessionStorage.setItem(OPEN_AT_KEY, JSON.stringify({ projectId: project.id, shorts: true })); } catch {}
       setBusy(null);
       openEditor(project.id);
@@ -255,7 +255,7 @@ function projectsPage({ openEditor }) {
     '-',
     { label: 'Renomear…', icon: 'edit', kbd: 'F2', action: () => rename(p) },
     { label: 'Duplicar…', icon: 'copy', action: () => duplicate(p) },
-    { label: 'Outros formatos…', icon: 'vertical', action: () => import('./formats.js').then(m => m.openFormatsDialog({ projectId: p.formatOf?.projectId || p.id, onChange: load })) },
+    { label: 'Outros formatos…', icon: 'layers', action: () => import('./formats.js').then(m => m.openFormatsDialog({ projectId: p.formatOf?.projectId || p.id, onChange: load })) },
     { label: 'Salvar como modelo…', icon: 'layers', action: () => openSaveTemplateDialog({ projectId: p.id, title: p.title, onSaved: load }) },
     { label: 'Histórico…', icon: 'reset', action: () => openProjectHistoryModal(p.id, p.title, { onRestored: load }) },
     { label: 'Exportar pacote…', icon: 'download', action: () => openExportPackageModal(p) },
@@ -263,7 +263,7 @@ function projectsPage({ openEditor }) {
     onBoard?.has(p.id)
       ? { label: 'Ver no Quadro', icon: 'board', action: () => { location.hash = '#/board'; } }
       : { label: 'Pôr no Quadro', icon: 'board', disabled: !onBoard, action: () => putOnBoard(p) },
-    isWide(p) && p.duration >= 30 ? { label: 'Cortes verticais…', icon: 'vertical', action: () => openVerticalCutsDialog({ projectId: p.id }) } : null,
+    isWide(p) && p.duration >= 30 ? { label: 'Shorts…', icon: 'vertical', action: () => openVerticalCutsDialog({ projectId: p.id }) } : null,
     p.mediaCount ? { label: 'Reconectar mídias…', icon: 'refresh', action: () => openRelinkModal(p.id, p.title, { onRelinked: load }) } : null,
     { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ projectId: p.id, reveal: false }).catch(fail) },
     '-',
@@ -423,7 +423,7 @@ function projectsPage({ openEditor }) {
         h('span', { class: 'start-stage' }, aspectShape(t.format, 30), h('span', { class: 'start-tag' }, 'Seu modelo')),
         h('b', {}, t.name), h('span', {}, [t.has?.intro && 'vinheta', t.has?.outro && 'encerramento', t.has?.music && 'trilha'].filter(Boolean).join(' · ') || t.format))),
       h('button', { type: 'button', class: 'start-card', title: 'Escolha um vídeo longo: o Phanes acha os trechos que fecham sozinhos e cria shorts 9:16 com legenda', onclick: () => shortsIn.click() },
-        h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes verticais')));
+        h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes 9:16 com legenda')));
   }
 
   function renderList() {
@@ -1074,12 +1074,33 @@ const PAGES = [
   { id: 'publish', label: 'Publicação', svg: () => icon('send', 17) },
   { id: 'brand', label: 'Marca', svg: () => icon('palette', 17) },
   { id: 'agent', label: 'Agente', svg: () => icon('agent', 17), hint: 'Um agente de IA (Claude, Codex ou outro cliente MCP) edita seus projetos pelas mesmas ferramentas do editor. Conecte uma vez; ele passa a enxergar projetos, mídias e timeline.' },
-  { id: 'models', label: 'Motores', svg: () => desktopIcon('sparkles', 17), hint: 'Os motores locais de IA: transcrição (Faster-Whisper) e vozes. Ficam no seu computador; nada sai dele.' },
-  { id: 'storage', label: 'Armazenamento', svg: () => desktopIcon('harddrive', 17) },
-  { id: 'system', label: 'Sistema', svg: () => desktopIcon('cpu', 17) },
-  { id: 'account', label: 'Conta', svg: () => icon('user', 17) }
+  { id: 'settings', label: 'Configurações', svg: () => icon('gear', 17), hint: 'Ajustes deste computador: componentes do programa, motores de IA locais (transcrição e vozes), espaço em disco e conta. Nada disso sai do seu computador.' }
 ];
-export const HOME_PAGES = PAGES.map(p => p.id);
+// Sistema, motores, armazenamento e conta eram itens do menu; viraram abas de Configurações. Os endereços antigos
+// (#/system, #/models, #/storage, #/account) continuam valendo e abrem a aba certa.
+const SETTINGS_PAGE_TABS = [
+  { id: 'system', label: 'Sistema', view: () => systemView({ onOnboarding: () => openOnboardingWizard() }) },
+  { id: 'models', label: 'Motores de IA', view: () => modelsView() },
+  { id: 'storage', label: 'Armazenamento', view: () => storageView() },
+  { id: 'account', label: 'Conta', view: () => accountPage() }
+];
+export const HOME_PAGES = [...PAGES.map(p => p.id), ...SETTINGS_PAGE_TABS.map(t => t.id)];
+
+function settingsPage({ go }) {
+  const views = {};
+  let tab = SETTINGS_PAGE_TABS[0].id;
+  const tabs = h('div', { class: 'pn-tabs set-tabs', role: 'tablist', 'aria-label': 'Configurações' });
+  const content = h('div', { class: 'set-body', role: 'tabpanel' });
+  const show = id => {
+    tab = SETTINGS_PAGE_TABS.some(t => t.id === id) ? id : tab;
+    put(tabs, ...SETTINGS_PAGE_TABS.map(t => h('button', { type: 'button', class: `pn-tab${t.id === tab ? ' on' : ''}`, role: 'tab',
+      'aria-selected': String(t.id === tab), onclick: () => go('settings', t.id) }, t.label)));
+    if (!views[tab]) views[tab] = SETTINGS_PAGE_TABS.find(t => t.id === tab).view();
+    put(content, views[tab].el);
+    views[tab].load?.();
+  };
+  return { el: h('div', { class: 'stack set-page' }, tabs, content), load: arg => show(arg || tab) };
+}
 const pageOf = id => PAGES.find(p => p.id === id);
 
 function framed(page, view) {
@@ -1140,12 +1161,10 @@ function buildShell(openEditor) {
     publish: () => publishingPage({ go, onAttention: publishDot }),
     brand: () => brandPage({ openEditor }),
     agent: () => framed(pageOf('agent'), agentView()),
-    models: () => framed(pageOf('models'), modelsView()),
-    storage: () => framed(pageOf('storage'), storageView()),
-    system: () => framed(pageOf('system'), systemView({ onOnboarding: () => openOnboardingWizard() })),
-    account: () => framed(pageOf('account'), accountPage())
+    settings: () => framed(pageOf('settings'), settingsPage({ go }))
   };
   function show(id, arg) {
+    if (SETTINGS_PAGE_TABS.some(t => t.id === id)) { arg = id; id = 'settings'; }
     if (!builders[id]) id = 'projects';
     const changed = current !== id;
     current = id;
@@ -1160,7 +1179,7 @@ function buildShell(openEditor) {
   const signals = async () => {
     try {
       const deps = await refreshDesktopDependencies(); const n = systemAttention(deps?.manifest || state.desktop.dependencies);
-      links.system.lastChild.hidden = !n; links.system.lastChild.className = 'shell-dot warn';
+      links.settings.lastChild.hidden = !n; links.settings.lastChild.className = 'shell-dot warn';
       stSystem.v.textContent = n ? `${n} pendência${n > 1 ? 's' : ''}` : 'em ordem'; stSystem.v.className = n ? 'warn' : 'ok';
     } catch { stSystem.v.textContent = '—'; stSystem.v.className = ''; }
     await agentSignal();

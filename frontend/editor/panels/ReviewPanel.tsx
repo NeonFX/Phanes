@@ -1,25 +1,27 @@
-// Revisar: o check-up do vídeo (gancho, ritmo, fala, estrutura) com a régua do tipo de vídeo, e as edições
-// automáticas que antes só o agente alcançava pelo MCP — primeiro corte, enquadramento variado, seguir quem fala,
-// cortes na batida e o plano montado pelo agente. Mesmas ferramentas do MCP, chamadas como o usuário; cada
-// aplicação é uma transação da timeline (Ctrl+Z desfaz).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// Revisar: o check-up do vídeo (abertura, ritmo, fala, estrutura) em linguagem de quem edita: o problema, o porquê e
+// uma ação. A régua muda com o tipo de vídeo (automático pelo formato, ou o que a pessoa escolher). As edições
+// automáticas são as mesmas ferramentas do MCP, chamadas como o usuário; cada uma é uma transação (Ctrl+Z desfaz).
+// O texto técnico de cada item (números, alvos) fica em "Detalhes": é o mesmo que agentes e o QA leem.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { state, api, toast, commit, setPlayhead, reloadTimeline, flushDebounced, whenIdle } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
-import { AsyncButton, Badge, EmptyState, IconButton, Select, Spinner, StatusDot } from '../ds/components';
+import { AsyncButton, Badge, EmptyState, IconButton, Spinner, StatusDot } from '../ds/components';
 import { confirmDialog } from '../ds/overlays';
 import { Icon } from '../ds/Icon';
 import { AgentReview } from './AgentReview';
+import { plainCheck, isSlowSpeech, FAMILY_LABEL } from './review-copy';
 import './review.css';
 
 type Status = 'pass' | 'warn' | 'info' | 'na';
-interface Check { id: string; group: string; status: Status; message: string; measured?: unknown; timeRange?: [number, number]; ranges?: Array<{ start: number; end: number }> }
-interface Audit { verdict: string; summary: { pass: number; warn: number; info: number }; checks: Check[]; formatLabel?: string; duration: number }
-interface Genre { id: string; name: string; label: string; defaultLevel: string; when: string }
+interface Check { id: string; group: string; status: Status; message: string; measured?: unknown; target?: string; timeRange?: [number, number]; ranges?: Array<{ start: number; end: number }> }
+interface Audit { verdict: string; format?: string; summary: { pass: number; warn: number; info: number }; checks: Check[]; formatLabel?: string; duration: number }
+interface Genre { id: string; name: string; label: string; defaultLevel: string; when: string; family?: string }
 interface Brief { declared: boolean; brief?: { genre: string; level: string } }
 interface PlanSummary { id: string; title: string; revision: number; beatCount: number; itemCount: number; valid: boolean | null; appliedPlanRevision: number | null }
 
 const call = <T,>(tool: string, args: Record<string, unknown> = {}) => api<T>(`/creative/${tool}`, { json: { projectId: state.projectId, ...args } });
 const GROUPS: Array<[string, string]> = [['hook', 'Abertura'], ['pacing', 'Ritmo'], ['speech', 'Fala'], ['structure', 'Estrutura']];
+const FORMAT_NAME: Record<string, string> = { longform: 'Vídeo longo com apresentador', short: 'Vídeo curto com apresentador', ad: 'Anúncio ou peça animada' };
 const secs = (s: number) => `${Math.round(Math.abs(s) * 10) / 10} s`;
 const fail = (e: unknown) => toast((e as Error).message, true);
 
@@ -75,16 +77,33 @@ async function followSpeaker(): Promise<string> {
   return r.applied ? `${r.applied} trecho(s) enquadrados em quem fala · Ctrl+Z desfaz` : (r.note || 'Nada a enquadrar.');
 }
 
-// Correção direta de cada ponto do check-up
-const FIX: Record<string, { label: string; run: (c: Check) => Promise<string> }> = {
+async function trimEnd(c: Check) {
+  const total = state.timeline?.duration || 0;
+  const from = Math.min(total, Number(c.timeRange?.[0]) + 0.4);
+  if (!(total - from > 0.15)) return 'O vídeo já termina na fala.';
+  await settled();
+  const tl = await commit({ type: 'removeTimeRanges', ranges: [{ start: from, end: total }] }, 'Cortar o final depois da fala');
+  if (!tl) return '';
+  return `Final cortado depois da fala (−${secs(total - from)}) · Ctrl+Z desfaz`;
+}
+
+// Correção direta de cada ponto do check-up (só quando ela resolve o caso daquele item)
+type Fix = { label: string; run: (c: Check) => Promise<string>; when?: (c: Check, a: Audit) => boolean };
+const notAd = (_: Check, a: Audit) => a.format !== 'ad';
+const FIX: Record<string, Fix> = {
   HOOK_SPEECH_START: { label: 'Cortar até a fala', run: trimOpening },
-  HOOK_DENSITY: { label: 'Variar enquadramento', run: reframe },
+  HOOK_DENSITY: { label: 'Variar enquadramento', run: reframe, when: notAd },
+  PACE_OPENING: { label: 'Variar enquadramento', run: reframe, when: notAd },
+  PACE_BODY: { label: 'Variar enquadramento', run: reframe, when: notAd },
   STATIC_BASE: { label: 'Variar enquadramento', run: reframe },
   REFRAME_VARIETY: { label: 'Variar enquadramento', run: reframe },
-  SPEECH_PACE: { label: 'Primeiro corte', run: firstCut },
+  SPEECH_PACE: { label: 'Primeiro corte', run: firstCut, when: c => isSlowSpeech(c) },
   DEAD_AIR: { label: 'Primeiro corte', run: firstCut },
+  DEAD_TAIL: { label: 'Cortar o final', run: trimEnd },
+  SPEAKER_FRAMING: { label: 'Seguir quem fala', run: () => followSpeaker() },
   BEAT_SYNC: { label: 'Alinhar à batida', run: beatSnap }
 };
+const fixFor = (c: Check, a: Audit | null) => { const f = FIX[c.id]; return f && a && (!f.when || f.when(c, a)) ? f : null; };
 
 const AUTO: Array<{ id: string; icon: string; title: string; meta: string; run: () => Promise<string> }> = [
   { id: 'first-cut', icon: 'split', title: 'Primeiro corte', meta: 'Tira retomadas e pausas longas', run: firstCut },
@@ -111,6 +130,43 @@ function jumpTo(c: Check) {
   return Number.isFinite(t) ? () => setPlayhead(Number(t)) : null;
 }
 
+/** Um ponto do check-up: o problema, o porquê, a ação e os números em "Detalhes". */
+function CheckItem({ c, audit, apply }: { c: Check; audit: Audit | null; apply: (run: () => Promise<string>) => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const plain = plainCheck(c), go = jumpTo(c), fix = fixFor(c, audit);
+  const technical = plain.title !== c.message;
+  return (
+    <div className={`cs-review__item is-${c.status}`}>
+      <StatusDot tone={c.status === 'warn' ? 'warn' : c.status === 'pass' ? 'ok' : 'neutral'} />
+      <div className="cs-review__text">
+        <b>{plain.title}</b>
+        {plain.quote && <q>{plain.quote}</q>}
+        {plain.why && <p>{plain.why}</p>}
+        {open && <p className="cs-review__detail">{c.message}</p>}
+      </div>
+      {c.status !== 'pass' && <div className="cs-review__acts">
+        {fix && <AsyncButton size="sm" variant="subtle" onRun={() => apply(() => fix.run(c))}>{fix.label}</AsyncButton>}
+        {go && <IconButton icon="target" size="sm" label="Ir para o trecho" onClick={go} />}
+        {technical && <button type="button" className="cs-review__more" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? 'Menos' : 'Detalhes'}</button>}
+      </div>}
+    </div>
+  );
+}
+
+/** Dobra com contagem (sugestões, itens em ordem). */
+function Fold({ icon, label, count, children }: { icon: string; label: string; count: number; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if (!count) return null;
+  return (
+    <section className="cs-review__group">
+      <button type="button" className="cs-review__oktoggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        <Icon name={icon} size={13} /> {label} <span className="cs-review__count">{count}</span> <Icon name="chevron" size={12} className={open ? 'is-open' : ''} />
+      </button>
+      {open && children}
+    </section>
+  );
+}
+
 export function ReviewPanel() {
   const view = useEditorState(['timeline', 'project', 'library-tab'], () => ({ pid: state.projectId, rev: state.timeline?.revision || '', clips: state.timeline?.clips.length || 0, open: state.libraryTab === 'review' }));
   const [audit, setAudit] = useState<Audit | null>(null);
@@ -120,7 +176,7 @@ export function ReviewPanel() {
   const [brief, setBrief] = useState<Brief | null>(null);
   const [guess, setGuess] = useState<string | null>(null);
   const [plans, setPlans] = useState<PlanSummary[]>([]);
-  const [showOk, setShowOk] = useState(false);
+  const [picking, setPicking] = useState(false);
   const seq = useRef(0);
 
   const runAudit = useCallback(async () => {
@@ -145,18 +201,27 @@ export function ReviewPanel() {
   }, []);
 
   useEffect(() => { void call<{ genres: Genre[] }>('edit_brief', { action: 'genres' }).then(r => setGenres(r.genres || [])).catch(() => {}); }, []);
-  useEffect(() => { setAudit(null); setGuess(null); }, [view.pid]);
+  useEffect(() => { setAudit(null); setGuess(null); setPicking(false); }, [view.pid]);
   // o hospedeiro continua montado com a aba fechada: só trabalha com o painel aberto
   useEffect(() => { if (view.open) { void loadBrief(); void loadPlans(); } }, [view.pid, view.open, loadBrief, loadPlans]);
   // check-up ao vivo: refaz pouco depois de cada mudança na timeline (a auditoria leva menos de 1 s)
   useEffect(() => { if (!view.open || !view.pid || !view.clips) return; const t = setTimeout(() => void runAudit(), audit ? 1200 : 0); return () => clearTimeout(t); }, [view.open, view.pid, view.rev, view.clips, runAudit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const nameOf = useMemo(() => new Map(genres.map(g => [g.id, g.name])), [genres]);
+  const families = useMemo(() => {
+    const by = new Map<string, Genre[]>();
+    for (const g of genres) { const f = g.family || 'other'; by.set(f, [...(by.get(f) || []), g]); }
+    return [...by.entries()];
+  }, [genres]);
   const setGenre = async (id: string) => {
-    if (!id) return;
+    setPicking(false);
     const g = genres.find(x => x.id === id);
-    try { await call('edit_brief', { action: 'set', genre: id, level: g?.defaultLevel }); await loadBrief(); await runAudit(); toast(`Tipo de vídeo: ${g?.name || id}`); }
-    catch (e) { fail(e); }
+    try {
+      if (id) await call('edit_brief', { action: 'set', genre: id, level: g?.defaultLevel });
+      else await call('edit_brief', { action: 'clear' });
+      await loadBrief(); await runAudit();
+      toast(id ? `Tipo de vídeo: ${g?.name || id}` : 'Tipo de vídeo: automático');
+    } catch (e) { fail(e); }
   };
   const apply = async (run: () => Promise<string>) => {
     try { const msg = await run(); await reloadTimeline(true); if (msg) toast(msg); }
@@ -184,64 +249,67 @@ export function ReviewPanel() {
   if (!view.clips) return <EmptyState icon="checklist" title="Nada para revisar ainda">Coloque a gravação na timeline.</EmptyState>;
 
   const current = brief?.declared ? brief.brief?.genre || '' : '';
-  const genreOptions = [{ value: '', label: guess ? `Automático · parece ${nameOf.get(guess) || guess}` : 'Automático' }, ...genres.map(g => ({ value: g.id, label: g.name }))];
+  const ruler = current ? nameOf.get(current) || current : (audit?.format && FORMAT_NAME[audit.format]) || audit?.formatLabel?.split(' (')[0] || 'automático';
   const checks = (audit?.checks || []).filter(c => c.status !== 'na');
-  const todo = checks.filter(c => c.status === 'warn' || c.status === 'info');
+  const warns = GROUPS.flatMap(([gid]) => checks.filter(c => c.group === gid && c.status === 'warn'));
+  const tips = checks.filter(c => c.status === 'info');
   const ok = checks.filter(c => c.status === 'pass');
-  const warn = audit?.summary.warn || 0;
-  const score = checks.length ? Math.round((ok.length / Math.max(1, ok.length + (audit?.summary.warn || 0))) * 100) : 0;
+  const first = warns.find(c => fixFor(c, audit));
+  const firstFix = first ? fixFor(first, audit) : null;
 
   return (
     <div className="cs-review">
-      <header className="cs-review__head">
-        <Select aria-label="Tipo de vídeo" value={current} options={genreOptions} onChange={e => void setGenre(e.target.value)}
-          title={current ? genres.find(g => g.id === current)?.label : 'O tipo de vídeo muda a régua do check-up'} />
-        <IconButton icon="refresh" size="sm" label="Analisar de novo" onClick={() => void runAudit()} disabled={loading} />
-      </header>
-
-      <section className="cs-review__score" aria-live="polite">
-        <div className="cs-review__ring" style={{ ['--p' as string]: `${score}%` }} data-tone={warn ? (warn > 4 ? 'warn' : 'mid') : 'ok'}>
-          {loading && !audit ? <Spinner /> : <b>{audit ? score : '–'}</b>}
-        </div>
+      <section className="cs-review__summary" aria-live="polite">
         <div className="cs-review__verdict">
-          <b>{!audit ? 'Analisando…' : warn ? `${warn} ponto${warn > 1 ? 's' : ''} a melhorar` : 'Pronto para exportar'}</b>
-          <span>{audit ? `${ok.length} ok · régua ${current ? nameOf.get(current) || current : audit.formatLabel?.split(' (')[0] || 'automática'}` : ''}{loading && audit ? ' · atualizando' : ''}</span>
+          {loading && !audit ? <Spinner size={14} /> : <Icon name={warns.length ? 'alert' : 'check'} size={16} className={warns.length ? 'is-warn' : 'is-ok'} />}
+          <b>{!audit ? 'Analisando…' : warns.length ? `${warns.length} ${warns.length === 1 ? 'coisa' : 'coisas'} para melhorar antes de exportar` : 'Pronto para exportar'}</b>
+          <IconButton icon="refresh" size="sm" label="Analisar de novo" onClick={() => void runAudit()} disabled={loading} />
         </div>
+        <div className="cs-review__ruler">
+          <span>Avaliado como <b>{ruler}</b>{loading && audit ? ' · atualizando' : ''}</span>
+          <button type="button" className="cs-review__more" aria-expanded={picking} onClick={() => setPicking(v => !v)}>Trocar</button>
+        </div>
+        {picking && (
+          <span className="cs-select">
+            <select aria-label="Tipo de vídeo" value={current} autoFocus onChange={e => void setGenre(e.target.value)}>
+              <option value="">Automático (pelo formato do vídeo)</option>
+              {guess && !current && <optgroup label="Sugerido"><option value={guess}>{nameOf.get(guess) || guess}</option></optgroup>}
+              {families.map(([fam, list]) => (
+                <optgroup key={fam} label={FAMILY_LABEL[fam] || 'Outros'}>
+                  {list.map(g => <option key={g.id} value={g.id} title={g.when}>{g.name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+            <Icon name="chevron" size={12} className="cs-select__chevron" />
+          </span>
+        )}
+        {first && firstFix && (
+          <div className="cs-review__first">
+            <span>Comece por: {plainCheck(first).title.toLowerCase()}</span>
+            <AsyncButton size="sm" variant="primary" onRun={() => apply(() => firstFix.run(first))}>{firstFix.label}</AsyncButton>
+          </div>
+        )}
       </section>
       <AgentReview />
 
       {auditErr && <div className="cs-review__err"><Badge tone="danger">erro</Badge> {auditErr}</div>}
 
       {GROUPS.map(([gid, label]) => {
-        const items = todo.filter(c => c.group === gid).sort((a, b) => (a.status === 'warn' ? 0 : 1) - (b.status === 'warn' ? 0 : 1));
+        const items = warns.filter(c => c.group === gid);
         if (!items.length) return null;
         return (
           <section key={gid} className="cs-review__group">
             <h4>{label}</h4>
-            {items.map(c => {
-              const go = jumpTo(c), fix = FIX[c.id];
-              return (
-                <div key={c.id} className={`cs-review__item is-${c.status}`}>
-                  <StatusDot tone={c.status === 'warn' ? 'warn' : 'neutral'} />
-                  <p>{c.message}</p>
-                  <div className="cs-review__acts">
-                    {go && <IconButton icon="target" size="sm" label="Ir para o trecho" onClick={go} />}
-                    {fix && <AsyncButton size="sm" variant="subtle" onRun={() => apply(() => fix.run(c))}>{fix.label}</AsyncButton>}
-                  </div>
-                </div>
-              );
-            })}
+            {items.map(c => <CheckItem key={c.id} c={c} audit={audit} apply={apply} />)}
           </section>
         );
       })}
-      {ok.length > 0 && (
-        <section className="cs-review__group">
-          <button type="button" className="cs-review__oktoggle" aria-expanded={showOk} onClick={() => setShowOk(v => !v)}>
-            <Icon name="check" size={13} /> {ok.length} em ordem <Icon name="chevron" size={12} className={showOk ? 'is-open' : ''} />
-          </button>
-          {showOk && ok.map(c => <div key={c.id} className="cs-review__item is-pass"><StatusDot tone="ok" /><p>{c.message}</p></div>)}
-        </section>
-      )}
+      <Fold icon="sparkles" label="Sugestões" count={tips.length}>
+        {tips.map(c => <CheckItem key={c.id} c={c} audit={audit} apply={apply} />)}
+      </Fold>
+      <Fold icon="check" label="Em ordem" count={ok.length}>
+        {ok.map(c => <CheckItem key={c.id} c={c} audit={audit} apply={apply} />)}
+      </Fold>
 
       <section className="cs-review__group">
         <h4>Automático</h4>

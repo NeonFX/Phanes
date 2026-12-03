@@ -20,18 +20,19 @@ import { findBar, openFind } from './find-replace.js';
 const TAB_LABEL = {
   media: 'Mídia', transcript: 'Transcrição', script: 'Roteiro', captions: 'Legendas', audio: 'Áudio', sounds: 'Sons', voices: 'Vozes IA',
   text: 'Texto', graphics: 'Gráficos', stickers: 'Stickers', motion: 'Motion', transitions: 'Transições', effects: 'Efeitos',
-  review: 'Check-up', agent: 'Agente', direction: 'Direção', creative: 'Catálogo', intel: 'Inteligência'
+  review: 'Check-up', agent: 'Agente', direction: 'Direção', creative: 'Modelos', intel: 'Análise'
 };
-// A barra lateral mostra só as áreas de edição; os painéis de cada área viram abas no topo.
+// A barra lateral mostra só as áreas de edição; os painéis de cada área viram abas no topo. A análise de mídia mora
+// em Mídia e os modelos de composição em Títulos (onde se procura por eles); o grupo Agente fica só com o que é do agente.
 const GROUPS = [
-  ['media', 'media', 'Mídia', ['media']],
+  ['media', 'media', 'Mídia', ['media', 'intel']],
   ['speech', 'transcript', 'Fala', ['transcript', 'script']],
   ['captions', 'captions', 'Legendas', ['captions']],
   ['sound', 'audio', 'Áudio', ['audio', 'sounds', 'voices']],
-  ['titles', 'text', 'Títulos', ['text', 'graphics', 'stickers', 'motion']],
+  ['titles', 'text', 'Títulos', ['text', 'graphics', 'stickers', 'motion', 'creative']],
   ['fx', 'effects', 'Efeitos', ['transitions', 'effects']],
   ['review', 'checklist', 'Revisar', ['review']],
-  ['ai', 'agent', 'IA', ['agent', 'direction', 'creative', 'intel']]
+  ['ai', 'agent', 'Agente', ['agent', 'direction']]
 ];
 const groupOf = tab => GROUPS.find(g => g[3].includes(tab)) || GROUPS[0];
 const lastTab = {};
@@ -818,7 +819,7 @@ function motionTab() {
         }
       });
       await refreshCompositions();
-      toast('Composição criada. Abra Creative → Projeto para renderizar, revisar e inserir.');
+      toast('Composição criada. Abra Títulos → Modelos → Projeto para renderizar, revisar e inserir.');
     } catch (err) {
       toast(err.message, true);
     } finally {
@@ -830,7 +831,7 @@ function motionTab() {
     openModal({
       title: comp.name || comp.template,
       width: 760,
-      body: comp.renderedMediaName ? h('video', { src: mediaUrl(comp.renderedMediaName, false), controls: true, style: { width: '100%' } }) : h('div', { class: 'note' }, 'Abra Creative → Projeto para renderizar e revisar esta composição.')
+      body: comp.renderedMediaName ? h('video', { src: mediaUrl(comp.renderedMediaName, false), controls: true, style: { width: '100%' } }) : h('div', { class: 'note' }, 'Abra Títulos → Modelos → Projeto para renderizar e revisar esta composição.')
     });
   };
   const comps = state.compositions || [];
@@ -851,7 +852,7 @@ function motionTab() {
     h('button', { class: 'btn primary block', disabled: motionDraft.busy, onclick: createAndAttach }, motionDraft.busy ? 'Criando composição…' : 'Criar composição'));
   return h('div', { class: 'pn' },
     h('div', { class: 'pn-head' }, h('b', {}, 'Motion'),
-      hint('Cenas editáveis: clique para inserir no playhead (ou arraste para a timeline) e edite cada camada no preview e no Inspetor. Composições renderizadas: escolha o modelo, preencha os textos e crie; renderize e revise em Creative → Projeto.'),
+      hint('Cenas editáveis: clique para inserir no playhead (ou arraste para a timeline) e edite cada camada no preview e no Inspetor. Composições renderizadas: escolha o modelo, preencha os textos e crie; renderize e revise em Títulos → Modelos → Projeto.'),
       h('button', { class: 'btn sm icon', title: 'Atualizar lista', 'aria-label': 'Atualizar lista', html: icon('refresh', 14), onclick: refreshCompositions })),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Cenas editáveis'), scenesGallery({ setDragItem })),
     h('div', { class: 'pn-title' }, 'Composições renderizadas'),

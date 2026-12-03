@@ -512,7 +512,7 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   const { executeDepthTool } = req('src/mcp/tools/depth.js');
   const { soundDesignService } = req('src/core/sound-design-service.js');
   const { DEPTH_TOOL_DEFINITIONS, DEPTH_EDIT_ACTIONS } = req('src/mcp/schemas/depth.js');
-  assert.deepEqual(DEPTH_EDIT_ACTIONS.edit_brief, ['set', 'calibrate']); assert.deepEqual(DEPTH_EDIT_ACTIONS.montage, ['grid', 'build', 'snap']);
+  assert.deepEqual(DEPTH_EDIT_ACTIONS.edit_brief, ['set', 'clear', 'calibrate']); assert.deepEqual(DEPTH_EDIT_ACTIONS.montage, ['grid', 'build', 'snap']);
   assert.ok(DEPTH_TOOL_DEFINITIONS.find(t => t.name === 'retention').inputSchema.properties.genre.enum.includes('documentary'));
   const cat = await executeDepthTool('edit_brief', { action: 'genres' });
   assert.equal(cat.genres.length, 17); assert.equal(cat.levels.length, 4);
@@ -550,6 +550,9 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   const varied = await executeDepthTool('edit_brief', { projectId: c, action: 'set', approach: 'historia' });
   assert.equal(varied.variety, undefined);
   assert.ok((await executeDepthTool('edit_brief', { projectId: c, action: 'get' })).recentInWorkspace.length >= 2);
+  // voltar ao automático (Revisar → Trocar → Automático): o brief some e a auditoria volta ao formato inferido
+  assert.deepEqual(await executeDepthTool('edit_brief', { projectId: c, action: 'clear' }), { ok: true, cleared: true });
+  assert.equal((await executeDepthTool('edit_brief', { projectId: c, action: 'get' })).declared, false);
   // montagem: padrões, ajuste de grade a batidas detectadas, grade persistida e snap
   const { montage, fitGrid } = req('src/core/montage.js');
   assert.ok((await executeDepthTool('montage', { action: 'patterns' })).patterns.some(x => x.id === 'crescendo'));

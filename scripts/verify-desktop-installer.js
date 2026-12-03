@@ -250,7 +250,8 @@ function runTask3StaticAndPickerChecks(backendRootDir, tempDir = os.tmpdir()) {
 
   const requiredCss = ['.nav-back-btn', '.shell-rail', '.tl-head-split', '.modal.exp-modal', '.library.expanded', '.intel-seg-card', '.agent-empty-card'];
   const missingCss = requiredCss.filter(cls => !cssSrc.includes(cls));
-  const intelHasNativeActions = intelSrc.includes('desktopOpenFile') && intelSrc.includes('desktopOpenPath') && intelSrc.includes('intel-expand-btn');
+  // abrir/mostrar o vídeo exportado mora no Exportar (o painel do agente não repete a lista de vídeos)
+  const intelHasNativeActions = exporterSrc.includes('desktopOpenFile') && exporterSrc.includes('desktopOpenPath') && intelSrc.includes('intel-expand-btn');
   record(
     'Static: editor.css & intelligence.js include desktop polish classes and actions',
     missingCss.length === 0 && intelHasNativeActions,

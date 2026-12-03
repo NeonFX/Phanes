@@ -533,6 +533,8 @@ const editBrief = {
     require('./storage').atomicWriteJsonSync(briefFile(pid), next);
     return { ok: true, brief: { ...next, history: undefined, explicit: true }, raised: p.raised || undefined, profile: describe(genre, level), ...(cur.calibration && !next.calibration ? { calibrationDropped: `A calibração era do gênero ${cur.calibration.genre}; o brief agora é ${genre}.` } : {}) };
   },
+  /** Volta ao automático: sem gênero declarado, a auditoria usa o formato inferido. A calibração vai junto. */
+  clear(pid) { const had = this.get(pid).explicit; try { fs.rmSync(briefFile(pid), { force: true }); } catch {} return { ok: true, cleared: had }; },
   /**
    * Calibra o gênero do brief por uma referência medida: mediaName (vídeo de referência importado NESTE
    * projeto), fromProject (copia a calibração de outro projeto do workspace) ou clear.

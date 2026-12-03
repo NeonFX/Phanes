@@ -123,7 +123,7 @@ function draw() {
           sum.retaken ? chip(pl(sum.retaken, 'regravada'), '', { plain: true, title: 'Falas com mais de uma tomada' }) : null,
           sum.offScript ? chip(`${sum.offScript} fora do roteiro`, '', { plain: true, title: (takes.offScript || []).slice(0, 4).map(o => `“${o.text.slice(0, 60)}”`).join('\n') }) : null))
     : takes && takes.code === 'NO_TRANSCRIPT'
-      ? h('div', { class: 'rt-none' }, h('span', {}, 'Nenhuma gravação transcrita.'), hint('Importe a gravação e analise com transcrição (aba Inteligência, ou peça ao agente). As tomadas de cada fala aparecem aqui.', 'Casar gravação e roteiro'))
+      ? h('div', { class: 'rt-none' }, h('span', {}, 'Nenhuma gravação transcrita.'), hint('Importe a gravação e analise com transcrição (Mídia → Análise, ou peça ao agente). As tomadas de cada fala aparecem aqui.', 'Casar gravação e roteiro'))
       : takes ? null : h('div', { class: 'pn-meta faint' }, 'Procurando as falas na gravação…');
   put(scriptPane, head,
     h('button', { type: 'button', class: 'rt-title', title: 'Abrir em Textos', onclick: () => openInScripts(script.id) }, h('b', {}, script.title), iconEl('right', 12)),

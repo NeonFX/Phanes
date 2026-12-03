@@ -220,7 +220,7 @@ const mediaLabel = name => state.medias.find(m => m.name === name)?.displayName 
 // mídia com conteúdo novo: o resync é recusado (ANALYSIS_STALE) até a transcrição/análise ser refeita; a interface diz isso em vez de oferecer o botão
 const canResync = s => s?.stale && !s.needsAnalysis?.length;
 const syncNote = s => !s?.stale ? null
-  : s.needsAnalysis?.length ? h('div', { class: 'note err' }, `O conteúdo de ${s.needsAnalysis.map(mediaLabel).join(', ')} foi substituído. As palavras sincronizadas ainda são do arquivo antigo: refaça a transcrição/análise dessa mídia (aba Inteligência) e depois ressincronize.`)
+  : s.needsAnalysis?.length ? h('div', { class: 'note err' }, `O conteúdo de ${s.needsAnalysis.map(mediaLabel).join(', ')} foi substituído. As palavras sincronizadas ainda são do arquivo antigo: refaça a transcrição/análise dessa mídia (Mídia → Análise) e depois ressincronize.`)
   : note(`A timeline mudou sob esta composição (${s.changed.map(k => SYNC_LABEL[k] || k).join(', ')}). Ressincronize, renderize e revise antes de atualizar os clipes.`);
 const author = c => c.createdBy ? ` · criada por ${c.createdBy === 'desktop-user' ? 'você' : c.createdBy}${c.updatedBy && c.updatedBy !== c.createdBy ? `, editada por ${c.updatedBy === 'desktop-user' ? 'você' : c.updatedBy}` : ''}` : '';
 async function resync(c) { await call('creative_composition', { action: 'resync', compositionId: c.id, expectedHash: c.sourceHash }); await load(); emit('creative-changed', { compositionId: c.id }); toast('Sincronia reaplicada à timeline atual como nova versão (Versões permite voltar). Renderize e revise.'); }
@@ -338,7 +338,7 @@ function render() {
   const stale = compositions.filter(c => c.syncState?.stale).length;
   const running = [...jobs.values()].filter(j => j.active).length;
   const content = panel === 'catalog' ? catalogPanel() : panel === 'project' ? projectPanel() : panel === 'assets' ? assetsPanel() : panel === 'reference' ? referencePanel() : panel === 'preferences' ? preferencePanel() : [compositionEditor()];
-  mount.replaceChildren(...[h('div', { class: 'pn-head' }, h('b', {}, 'Catálogo'), busy ? chip('Aguarde…', '', { busy: true }) : running ? chip(`${running} render${running > 1 ? 's' : ''}`, 'accent', { busy: true }) : catalog && panel === 'catalog' ? h('span', { class: 'pn-count' }, `${catalog.total} modelos`) : null,
+  mount.replaceChildren(...[h('div', { class: 'pn-head' }, h('b', {}, 'Modelos'), busy ? chip('Aguarde…', '', { busy: true }) : running ? chip(`${running} render${running > 1 ? 's' : ''}`, 'accent', { busy: true }) : catalog && panel === 'catalog' ? h('span', { class: 'pn-count' }, `${catalog.total} modelos`) : null,
       panel === 'project' ? hint('Composições criadas aqui ou pelo agente. Renderize e revise antes de inserir: fontes, parâmetros, revisões e sincronia são os mesmos que o agente lê pelo MCP.')
         : panel === 'catalog' ? hint(() => `Modelos de composição: escolha um, preencha os campos e crie. ${catalog?.facets?.availability?.ready || 0} têm o selo “Pronto”; os demais funcionam, mas peça um render e revise antes de inserir na timeline. Passe o mouse num modelo para ver a descrição.`) : null), nav,
     stale && panel !== 'project' ? h('button', { type: 'button', class: 'pn-banner warn cr-stale-banner', onclick: () => go('project') }, h('span', { class: 'grow' }, h('b', {}, `${stale} ${stale > 1 ? 'composições fora' : 'composição fora'} de sincronia`), 'Abrir Projeto para ressincronizar')) : null,

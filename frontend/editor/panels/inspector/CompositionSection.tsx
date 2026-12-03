@@ -63,7 +63,7 @@ export function CompositionSection({ clip }: { clip: Clip }) {
         </div>
       )}
       {sync?.stale && (sync.needsAnalysis?.length
-        ? <Note tone="error">A mídia {sync.needsAnalysis.join(', ')} foi substituída: refaça a transcrição/análise (aba Inteligência) antes de ressincronizar.</Note>
+        ? <Note tone="error">A mídia {sync.needsAnalysis.join(', ')} foi substituída: refaça a transcrição/análise (Mídia → Análise) antes de ressincronizar.</Note>
         : <Note tone="warn">A timeline mudou sob esta composição ({(sync.changed || []).map(k => SYNC_LABEL[k] || k).join(', ')}). Ressincronize, renderize e revise antes de atualizar o clipe.</Note>)}
       {data.assetsChanged?.length ? <Note tone="error">Asset substituído desde a aprovação ({data.assetsChanged.join(', ')}): renderize e revise de novo.</Note> : null}
       {outdated && <Note>Este clipe usa um render anterior. "Atualizar clipe" troca a fonte preservando corte, posição e keyframes.</Note>}

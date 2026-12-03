@@ -129,6 +129,7 @@ async function executeDepthTool(name, args, context = {}) {
       if (r.brief.calibration) { r.profile = G.describe(r.brief.genre, r.brief.level, r.brief.calibration); r.brief = { ...r.brief, calibration: { ...r.brief.calibration, measured: undefined } }; }
       return { ...r, ...(reusable.length ? { calibrationAvailable: reusable } : {}), variety: same || undefined, next: `Siga profile.path (caminho do nível ${r.brief.level}). Estrutura: retention action=blueprint. A auditoria (retention action=audit) e o som (sound_design) já usam a régua de ${r.brief.genre}.` };
     }
+    if (action === 'clear') return G.editBrief.clear(pid);
     if (action === 'calibrate') return G.editBrief.calibrate(pid, { mediaName: args.mediaName, start: args.start, end: args.end, fromProject: args.fromProject, clear: args.clear === true, genre: args.genre }, { by: ctx.clientName || 'agent' });
     if (action === 'get') {
       const b = G.editBrief.get(pid), recent = G.editBrief.recent(pid);

@@ -23,7 +23,7 @@ const { storage, atomicWriteJsonSync } = require('./storage');
 const VERSION = 1;
 const r3 = v => Math.round(v * 1000) / 1000;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const fail = (code, message, status = 400, extra = {}) => { throw Object.assign(new Error(message), { code, status, ...extra }); };
+const fail = (code, message, status = 400, extra = {}) => { throw Object.assign(new Error(message), { code, status, statusCode: status, ...extra }); };
 const clock = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 const CONNECTIVE_START = new Set(['e', 'mas', 'então', 'entao', 'porque', 'aí', 'ai', 'daí', 'dai', 'isso', 'também', 'tambem', 'ou', 'que', 'pois', 'logo', 'and', 'but', 'so', 'because', 'also']);
@@ -399,7 +399,7 @@ async function createOne(pid, seg, opts, who) {
     }
     flush();
     if (chunks.length) {
-      let profile = null; try { if (!opts.continuous && !tl.brand) profile = sp.resolveProfile('shorts-vertical', null, src.workspaceId); } catch {}
+      let profile = null; try { if (!tl.brand) profile = sp.resolveProfile('shorts-vertical', null, src.workspaceId); } catch {}
       const cs = profile ? sp.captionStyle(profile, { width: W, height: H }) : null;
       const list = chunks.map(ch => {
         const s0 = Math.max(0, ch[0].start - start), e0 = Math.min(end - start, ch[ch.length - 1].end - start + 0.06);
@@ -424,6 +424,13 @@ async function createOne(pid, seg, opts, who) {
   return { projectId: npid, title, range: [r3(start), r3(end)], duration: r3(end - start), due: seg.due || null, cardId: card?.id || null, cardError: card?.error, media: linked, reframe: report, captions };
 }
 
+const cutEntry = (r, who = {}) => ({ id: `vc-${crypto.randomBytes(4).toString('hex')}`, projectId: r.projectId, title: r.title, range: r.range, due: r.due, cardId: r.cardId, createdAt: new Date().toISOString(), by: who.client || null });
+/** Registra um Short criado por outro caminho (Multi-Shorts) para aparecer como "feito" e em list. */
+function register(pid, r, who = {}) {
+  const cuts = listCuts(pid);
+  if (!cuts.some(c => c.projectId === r.projectId)) { cuts.push(cutEntry(r, who)); saveCuts(pid, cuts); }
+}
+
 async function create(pid, args = {}, who = {}) {
   const segs = Array.isArray(args.segments) ? args.segments.slice(0, 10) : [];
   if (!segs.length) fail('INVALID_ARGUMENTS', 'Informe segments: [{ start, end, title?, due? }] (use propose para sugestões).');
@@ -438,7 +445,7 @@ async function create(pid, args = {}, who = {}) {
     const s = { ...segs[i] };
     if (!s.due && args.schedule !== false) s.due = addDays(startDay, i * every);
     const r = await createOne(pid, s, { index: cuts.length + i + 1, captions: args.captions, board: args.board }, who);
-    cuts.push({ id: `vc-${crypto.randomBytes(4).toString('hex')}`, projectId: r.projectId, title: r.title, range: r.range, due: r.due, cardId: r.cardId, createdAt: new Date().toISOString(), by: who.client || null });
+    cuts.push(cutEntry(r, who));
     saveCuts(pid, cuts);
     out.push(r);
   }
@@ -494,4 +501,4 @@ async function poster(pid, t) {
   return out;
 }
 
-module.exports = { propose, create, createOne, list, poster, clipsIn, cameraPath, mergeRanges, nearestSample, faceSamples, sentencesOf, VERSION };
+module.exports = { propose, create, createOne, register, list, poster, clipsIn, cameraPath, mergeRanges, nearestSample, faceSamples, sentencesOf, VERSION };
