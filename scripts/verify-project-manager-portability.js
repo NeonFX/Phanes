@@ -3,7 +3,7 @@
 
 /**
  * Verificação isolada do Gerenciador de Projetos, Pacotes Portáteis (.zip),
- * Snapshots/Auto-recuperação, Relink em Lote, Armazenamento em 8 Categorias,
+ * Snapshots/Auto-recuperação, Relink em Lote, Inventário de Armazenamento,
  * Ferramentas MCP e Rotas REST.
  *
  * Nunca opera sobre %APPDATA% nem sobre o workspace real do repositório:
@@ -689,6 +689,7 @@ async function main() {
     'modelsAndDeps'
   ];
   assert(storageUsage.ok, 'getStorageUsage falhou');
+  assert(Object.values(storageUsage.categories).reduce((sum, category) => sum + category.bytes, 0) === storageUsage.usage.totalBytes, 'Total de armazenamento diverge das categorias');
   for (const catKey of expectedCategories) {
     assert(Boolean(storageUsage.categories[catKey]), `Categoria ausente em getStorageUsage: ${catKey}`);
   }
@@ -722,7 +723,7 @@ async function main() {
   assert(fs.existsSync(simModelBin), 'Modelo Whisper simulado foi removido indevidamente!');
   assert(fs.existsSync(dummyExportProjFile) && fs.existsSync(fullZipPath), 'Exportação não confirmada foi removida indevidamente!');
   assert(fs.existsSync(dummyTempActiveFile), 'Temp de projeto em activeProjectIds foi removido indevidamente!');
-  recordCheck('Cenário 6: 8 categorias, dry-run, limpeza segura e proteções (raw/Whisper/exports/activeProjectIds)', true, `removidos=${cleanupExec.filesRemoved}, freed=${cleanupExec.bytesFreed}B`);
+  recordCheck('Cenário 6: inventário, dry-run, limpeza segura e proteções (raw/Whisper/exports/activeProjectIds)', true, `removidos=${cleanupExec.filesRemoved}, freed=${cleanupExec.bytesFreed}B`);
 
   /* ========================================================================
    * CENÁRIO 7 + MCP + TESTES NEGATIVOS DE SEGURANÇA + SERVIDOR HTTP
@@ -883,7 +884,8 @@ async function main() {
   assert(mcpRelink.ok && mcpRelink.relinked.length === 1 && !mcpRelink.missingMedia, 'MCP media_relink falhou');
 
   const mcpUsage = await executeMcpTool('storage_get_usage', {});
-  assert(mcpUsage.ok && Object.keys(mcpUsage.categories).length === 8, 'MCP storage_get_usage falhou');
+  assert(mcpUsage.ok && Object.keys(mcpUsage.categories).some(key => key === 'optionalComponents'), 'MCP storage_get_usage falhou');
+  assert(Object.values(mcpUsage.categories).reduce((sum, category) => sum + category.bytes, 0) === mcpUsage.usage.totalBytes, 'Total MCP diverge das categorias');
 
   const mcpCleanupDry = await executeMcpTool('storage_cleanup', { categories: ['tempRenders'], dryRun: true });
   assert(mcpCleanupDry.ok && mcpCleanupDry.dryRun === true, 'MCP storage_cleanup dryRun falhou');
@@ -949,7 +951,8 @@ async function main() {
   );
 
   const rStorage = await httpJson(baseUrl, 'GET', '/api/system/storage');
-  assert(rStorage.status === 200 && rStorage.data.ok && Object.keys(rStorage.data.categories || {}).length === 8, 'GET /api/system/storage falhou');
+  assert(rStorage.status === 200 && rStorage.data.ok && Object.keys(rStorage.data.categories || {}).includes('optionalComponents') &&
+    Object.values(rStorage.data.categories).reduce((sum, category) => sum + category.bytes, 0) === rStorage.data.usage.totalBytes, 'GET /api/system/storage falhou');
 
   const rRecovery = await httpJson(baseUrl, 'GET', '/api/system/recovery');
   assert(

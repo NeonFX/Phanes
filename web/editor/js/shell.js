@@ -7,6 +7,7 @@ import {
   refreshDesktopStorage, refreshWhisperModels, refreshMcpInfo, registerDesktopUi
 } from './store.js';
 import { icon } from './icons.js';
+import { accountPage } from './desktop-account.js';
 import { currentTheme, cycleTheme, themeOf } from './theme.js';
 import { boardPage, scriptsPage, stageBadge, addProjectCard, boardProjectIds } from './organizer.js';
 import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
@@ -445,7 +446,7 @@ function projectsPage({ openEditor }) {
     listHead.hidden = tabs.length < 2;
 
     if (loadError) return put(gridHost, emptyLine(loadError, btn('Tentar de novo', load, { cls: 'sm' })));
-    if (!loaded) return put(gridHost, h('div', { class: 'pcard-grid' }, Array.from({ length: 4 }, () => h('div', { class: 'pcard ghost' }, h('div', { class: 'pcard-poster' }), h('div', { class: 'pcard-meta' }, h('b', {}, ' '), h('span', {}, ' '))))));
+    if (!loaded) return put(gridHost, h('div', { class: 'pcard-grid', 'aria-hidden': 'true' }, Array.from({ length: 4 }, () => h('div', { class: 'pcard pcard-skeleton' }, h('div', { class: 'pcard-poster' }), h('div', { class: 'pcard-meta' }, h('b', {}, ' '), h('span', {}, ' '))))));
     if (filter === 'deleted') return put(gridHost, h('div', { class: 'pcard-grid' }, deleted.map(deletedCard)));
 
     let list = projects.filter(p => (filter !== 'pinned' || p.pinned) && (filter !== 'issues' || withIssue.includes(p)) &&
@@ -754,10 +755,13 @@ function modelsView({ compact = false } = {}) {
 
 /* ══════════════ Armazenamento ══════════════ */
 
-const STORAGE_ORDER = ['projectMedia', 'proxies', 'thumbnails', 'analysisCache', 'tempRenders', 'exports', 'backups', 'modelsAndDeps'];
-const STORAGE_NAME = { projectMedia: 'Mídias dos projetos', proxies: 'Prévias e formas de onda', thumbnails: 'Miniaturas', analysisCache: 'Cache de análise', tempRenders: 'Renders temporários', exports: 'Exportações', backups: 'Backups e revisões', modelsAndDeps: 'Modelos e componentes' };
-const catName = c => STORAGE_NAME[c.key] || c.label || c.key;
-const STORAGE_COLOR = { projectMedia: '#3f7fd6', proxies: '#5fa4ff', thumbnails: '#8a63d2', analysisCache: '#a78bfa', tempRenders: '#e29a48', exports: '#3fa57a', backups: '#c7a93a', modelsAndDeps: '#eeb879' };
+const catName = c => c?.label || c?.key || '';
+const STORAGE_COLOR = {
+  projectMedia: '#3f7fd6', projectData: '#6a9db8', assets: '#4fa29e', proxies: '#5fa4ff',
+  thumbnails: '#8a63d2', analysisCache: '#a78bfa', tempRenders: '#e29a48', exports: '#3fa57a',
+  backups: '#c7a93a', modelsAndDeps: '#cf8273', optionalComponents: '#eeb879', runtime: '#b96b8d',
+  logs: '#a89b82', appData: '#8691a0'
+};
 
 function storageView() {
   let loaded = false, working = null, preview = null, scope = '';
@@ -768,8 +772,8 @@ function storageView() {
     const storage = state.desktop.storage;
     if (!loaded || !storage) return put(body, skeleton(4));
     const cats = storage.categories || {}, usage = storage.usage || {}, rows = storage.projectsBreakdown || [], paths = storage.paths || {};
-    const ordered = STORAGE_ORDER.map(k => cats[k]).filter(Boolean);
-    const total = Math.max(1, ordered.reduce((sum, c) => sum + (Number(c.bytes) || 0), 0));
+    const ordered = Object.values(cats);
+    const total = ordered.reduce((sum, c) => sum + (Number(c.bytes) || 0), 0);
     const cleanable = ordered.filter(c => !c.protected && c.cleanable);
     const selected = cleanable.filter(c => picked.has(c.key)).map(c => c.key);
     const sensitive = selected.filter(k => k === 'exports' || k === 'backups');
@@ -784,7 +788,7 @@ function storageView() {
     const clean = () => openConfirmModal({
       title: 'Liberar espaço?',
       message: preview ? `${preview.totalFilesToDelete || 0} arquivo${preview.totalFilesToDelete === 1 ? '' : 's'} · ${fmtBytes(preview.totalBytesToFree || 0)}` : `Até ${fmtBytes(selBytes)} em ${selected.length} categoria${selected.length > 1 ? 's' : ''}.`,
-      detail: sensitive.length ? `Inclui ${sensitive.map(k => STORAGE_NAME[k] || k).join(' e ')}: esses arquivos não voltam.` : 'Mídias originais e modelos não são tocados.',
+      detail: sensitive.length ? `Inclui ${sensitive.map(k => catName(cats[k])).join(' e ')}: esses arquivos não voltam.` : 'Apenas os arquivos indicados em Calcular serão candidatos à limpeza.',
       danger: Boolean(sensitive.length), confirmLabel: 'Liberar',
       onConfirm: async () => {
         const res = await api('/system/storage/cleanup', { method: 'POST', json: payload() });
@@ -797,11 +801,18 @@ function storageView() {
 
     put(body, 
       h('div', { class: 'stat-card col' },
-        h('div', { class: 'row' }, h('b', { class: 'stat-big' }, fmtBytes(usage.totalBytes ?? total)), h('span', { class: 'sp' }),
-          usage.diskFreeBytes != null ? h('span', { class: 'muted' }, `${fmtBytes(usage.diskFreeBytes)} livres no disco`) : null,
+        h('div', { class: 'row' }, h('b', { class: 'stat-big' }, fmtBytes(total)), h('span', { class: 'sp' }),
+          usage.diskFreeBytes != null ? h('span', { class: 'muted' }, `${fmtBytes(usage.diskFreeBytes)} livres na unidade da pasta de trabalho`) : null,
           paths.storageRoot ? h('button', { type: 'button', class: 'ib', title: 'Abrir a pasta de trabalho', 'aria-label': 'Abrir a pasta de trabalho', onclick: () => desktopOpenPath({ kind: 'workspace', targetPath: paths.storageRoot, reveal: false }).catch(fail) }, dIcon('folder', 14)) : null),
-        h('div', { class: 'use-bar' }, ordered.map(c => Number(c.bytes) > 0 ? h('i', { style: { width: `${Math.max(0.6, (c.bytes / total) * 100)}%`, background: STORAGE_COLOR[c.key] || '#666' }, title: `${catName(c)}: ${fmtBytes(c.bytes)}` }) : null)),
-        h('div', { class: 'use-legend' }, ordered.filter(c => Number(c.bytes) > 0).map(c => h('span', {}, h('i', { style: { background: STORAGE_COLOR[c.key] || '#666' } }), catName(c), h('b', { class: 'mono' }, fmtBytes(c.bytes)))))),
+        h('div', { class: 'use-bar', role: 'img', 'aria-label': 'Distribuição do espaço usado pelo Phanes' },
+          ordered.filter(c => c.bytes > 0).map(c => h('i', {
+            'data-bytes': c.bytes, style: { width: `${c.bytes / total * 100}%`, background: STORAGE_COLOR[c.key] || '#666' },
+            title: `${catName(c)}: ${fmtBytes(c.bytes)}`
+          }))),
+        h('div', { class: 'use-legend' }, ordered.filter(c => c.bytes > 0).map(c =>
+          h('span', {}, h('i', { style: { background: STORAGE_COLOR[c.key] || '#666' } }), catName(c), h('b', { class: 'mono' }, fmtBytes(c.bytes))))),
+        usage.unreadable ? h('p', { class: 'muted' }, 'Total parcial. Algumas pastas ou arquivos não puderam ser lidos.') : null),
+
       section('Liberar espaço', hint('Caches e arquivos temporários são recriados quando preciso. Projetos sendo exportados agora ficam de fora.', 'Liberar espaço'),
         h('div', { class: 'row-list' }, cleanable.map(c => {
           const on = picked.has(c.key);
@@ -822,7 +833,7 @@ function storageView() {
       rows.length ? section('Por projeto', null,
         h('div', { class: 'row-list' }, rows.map(p => h('button', { type: 'button', class: `row-item click${scope === p.id ? ' on' : ''}`, title: 'Limpar só este projeto', onclick: () => { scope = scope === p.id ? '' : p.id; preview = null; render(); } },
           h('div', { class: 'grow' }, h('b', {}, p.title && p.title !== p.id ? p.title : 'Sem título', p.missingMediaCount > 0 ? chipEl(`${p.missingMediaCount} ausente${p.missingMediaCount > 1 ? 's' : ''}`, 'warn') : null),
-            h('span', {}, [['Mídias', p.mediaBytes], ['Prévia', (p.proxiesBytes || 0) + (p.thumbnailsBytes || 0)], ['Cache', (p.analysisBytes || 0) + (p.tempBytes || 0)], ['Exportações', (p.exportsBytes || 0) + (p.backupsBytes || 0)]].filter(([, b]) => b > 0).map(([l, b]) => `${l} ${fmtBytes(b)}`).join(' · ') || 'Vazio')),
+            h('span', {}, [['Mídias', p.mediaBytes], ['Prévia', (p.proxiesBytes || 0) + (p.thumbnailsBytes || 0)], ['Cache', (p.analysisBytes || 0) + (p.tempBytes || 0)], ['Exportações', p.exportsBytes], ['Backups', p.backupsBytes], ['Dados', p.dataBytes]].filter(([, b]) => b > 0).map(([l, b]) => `${l} ${fmtBytes(b)}`).join(' · ') || 'Vazio')),
           h('span', { class: 'mono' }, fmtBytes(p.totalBytes || 0)))))) : null);
   };
   async function load() { try { await refreshDesktopStorage(); } catch (err) { fail(err); } loaded = true; render(); }
@@ -1065,7 +1076,8 @@ const PAGES = [
   { id: 'agent', label: 'Agente', svg: () => icon('agent', 17), hint: 'Um agente de IA (Claude, Codex ou outro cliente MCP) edita seus projetos pelas mesmas ferramentas do editor. Conecte uma vez; ele passa a enxergar projetos, mídias e timeline.' },
   { id: 'models', label: 'Motores', svg: () => desktopIcon('sparkles', 17), hint: 'Os motores locais de IA: transcrição (Faster-Whisper) e vozes. Ficam no seu computador; nada sai dele.' },
   { id: 'storage', label: 'Armazenamento', svg: () => desktopIcon('harddrive', 17) },
-  { id: 'system', label: 'Sistema', svg: () => desktopIcon('cpu', 17) }
+  { id: 'system', label: 'Sistema', svg: () => desktopIcon('cpu', 17) },
+  { id: 'account', label: 'Conta', svg: () => icon('user', 17) }
 ];
 export const HOME_PAGES = PAGES.map(p => p.id);
 const pageOf = id => PAGES.find(p => p.id === id);
@@ -1130,7 +1142,8 @@ function buildShell(openEditor) {
     agent: () => framed(pageOf('agent'), agentView()),
     models: () => framed(pageOf('models'), modelsView()),
     storage: () => framed(pageOf('storage'), storageView()),
-    system: () => framed(pageOf('system'), systemView({ onOnboarding: () => openOnboardingWizard() }))
+    system: () => framed(pageOf('system'), systemView({ onOnboarding: () => openOnboardingWizard() })),
+    account: () => framed(pageOf('account'), accountPage())
   };
   function show(id, arg) {
     if (!builders[id]) id = 'projects';

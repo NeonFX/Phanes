@@ -1795,10 +1795,10 @@ button.pchip.accent:hover { background: color-mix(in srgb, var(--accent) 22%, tr
 .pcard-issue.err { background: var(--cs-danger-subtle); color: var(--cs-danger); }
 .pcard-issue b { font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
 .pcard-issue:focus-visible { box-shadow: var(--cs-focus-ring); }
-.pcard.ghost { pointer-events: none; }
-.pcard.ghost .pcard-poster, .pcard.ghost b, .pcard.ghost span { animation: pn-pulse 1.4s ease-in-out infinite; }
-.pcard.ghost b, .pcard.ghost span { border-radius: 4px; background: rgba(255, 255, 255, .05); width: 60%; }
-.pcard.ghost span { width: 40%; }
+.pcard.pcard-skeleton { pointer-events: none; }
+.pcard.pcard-skeleton .pcard-poster, .pcard.pcard-skeleton b, .pcard.pcard-skeleton span { animation: pn-pulse 1.4s ease-in-out infinite; }
+.pcard.pcard-skeleton b, .pcard.pcard-skeleton span { border-radius: 4px; background: rgba(255, 255, 255, .05); width: 60%; }
+.pcard.pcard-skeleton span { width: 40%; }
 .pcard.deleted { cursor: default; }
 .pcard.deleted .pcard-poster { transform: none !important; }
 .pg-hero { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 58px 20px; text-align: center; border: 1px dashed var(--cs-hairline-strong); border-radius: 16px; background: var(--cs-dawn); }
@@ -1846,8 +1846,8 @@ button.pchip.accent:hover { background: color-mix(in srgb, var(--accent) 22%, tr
 .pg-sec > .row-list + .row-list { margin-top: 2px; }
 .row-item input[type=checkbox] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--cs-accent); }
 .use-dot { flex: none; width: 9px; height: 9px; border-radius: 3px; }
-.use-bar { display: flex; gap: 2px; height: 10px; border-radius: 6px; overflow: hidden; background: var(--cs-gray-0); }
-.use-bar i { min-width: 3px; border-radius: 2px; }
+.use-bar { display: flex; height: 10px; border-radius: 6px; overflow: hidden; background: var(--cs-gray-0); }
+.use-bar i { flex: 0 0 auto; }
 .use-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 11.5px; color: var(--cs-text-2); }
 .use-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .use-legend i { width: 8px; height: 8px; border-radius: 2px; }

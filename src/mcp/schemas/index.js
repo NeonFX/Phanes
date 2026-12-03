@@ -500,7 +500,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'storage_get_usage',
-    description: 'Retorna o uso detalhado de disco em 8 categorias (mídias, proxies, thumbnails, cache de análise, renders temp, exportações, backups e modelos) e por projeto.',
+    description: 'Retorna o uso local do Phanes por categoria e projeto, incluindo mídias, caches, modelos, componentes opcionais e runtime.',
     inputSchema: { type: 'object', properties: {} }
   },
   {

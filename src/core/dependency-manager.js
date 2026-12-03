@@ -67,28 +67,115 @@ async function computeFileSha256(filePath) {
   });
 }
 
-async function dirSizeBytesAsync(dirPath, depth = 0) {
-  if (!dirPath || depth > 12 || !fs.existsSync(dirPath)) return 0;
-  let total = 0;
-  let entries = [];
-  try {
-    entries = await fsp.readdir(dirPath, { withFileTypes: true });
-  } catch {
-    return 0;
+function isWithin(file, dir) {
+  if (!dir) return false;
+  const relative = path.relative(dir, file);
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
+
+function canonicalPath(target) {
+  if (!target) return null;
+  try { return fs.realpathSync.native(target); }
+  catch { return path.resolve(target); }
+}
+
+function storageInventoryPaths(paths) {
+  const { PROVIDERS, rootDir } = require('./tts-model-manager');
+  const bundled = getRuntimeDir();
+  const optionalDirs = [path.join(paths.appDataDir, 'optional'), require('./addons').addonsDir(),
+    ...Object.keys(PROVIDERS).map(rootDir)].map(canonicalPath);
+  return {
+    ...Object.fromEntries(Object.entries(paths).map(([key, dir]) => [key, canonicalPath(dir)])),
+    stateDir: canonicalPath(DB_DIR),
+    secretsDir: canonicalPath(path.join(paths.appDataDir, 'secrets')),
+    modelRoot: canonicalPath(path.join(paths.appDataDir, 'models')),
+    runtimeDir: bundled && fs.existsSync(path.join(bundled, 'manifest.json')) ? canonicalPath(bundled) : null,
+    optionalDirs
+  };
+}
+
+const isRenderIntermediate = name => /\.(tmp|part|ppm|rgba)$/i.test(name);
+
+function classifyStorageFile(paths, file) {
+  if (isWithin(file, paths.runtimeDir)) return { key: 'runtime' };
+  if (paths.optionalDirs.some(dir => isWithin(file, dir))) return { key: 'optionalComponents' };
+  if ([paths.modelsDir, paths.modelRoot, paths.toolsDir].some(dir => isWithin(file, dir))) return { key: 'modelsAndDeps' };
+  if (isWithin(file, paths.logsDir)) return { key: 'logs' };
+  if ([paths.stateDir, paths.configDir, paths.secretsDir, path.join(paths.storageRoot, 'organizer')]
+    .some(dir => isWithin(file, dir))) return { key: 'appData' };
+  if (isWithin(file, paths.projectsDir)) {
+    const [id, folder, group, ...rest] = path.relative(paths.projectsDir, file).split(path.sep);
+    if (!folder) return { key: 'appData' };
+    if (id.startsWith('.import-staging-')) return { key: 'tempRenders' };
+    const result = key => ({ key, projectId: id });
+    if (['raw', 'media'].includes(folder)) return result('projectMedia');
+    if (folder === 'analysis' && (group === 'narrations' || path.basename(file) === 'media-index.json')) return result('projectData');
+    if (folder === 'temp' ||
+        (isRenderIntermediate(path.basename(file)) && (['analysis', 'proxies', 'exports', 'outputs'].includes(folder) || group === undefined))) {
+      return result('tempRenders');
+    }
+    if (folder === 'proxies') return result(['thumbs', 'storyboard'].includes(group) ? 'thumbnails' : 'proxies');
+    if (folder === 'analysis') return result('analysisCache');
+    if (['exports', 'outputs'].includes(folder)) return result('exports');
+    if (folder === 'timeline' && ['revisions', 'snapshots'].includes(group) && rest.length) return result('backups');
+    return result('projectData');
   }
-  for (const entry of entries) {
-    const full = path.join(dirPath, entry.name);
-    try {
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isFile()) {
-        const st = await fsp.stat(full);
-        total += st.size;
-      } else if (entry.isDirectory()) {
-        total += await dirSizeBytesAsync(full, depth + 1);
+  if (isWithin(file, paths.backupsDir)) return { key: 'backups' };
+  if ([paths.assetsDir, path.join(paths.storageRoot, 'library'), path.join(paths.storageRoot, 'sound-libraries')]
+    .some(dir => isWithin(file, dir))) return { key: 'assets' };
+  const isScoped = (dir) => dir && ![paths.appDataDir, paths.storageRoot].some(root => isWithin(root, dir));
+  if (isScoped(paths.exportsDir) && isWithin(file, paths.exportsDir)) {
+    return { key: isRenderIntermediate(path.basename(file)) ? 'tempRenders' : 'exports' };
+  }
+  if (isScoped(paths.cacheDir) && isWithin(file, paths.cacheDir)) return { key: 'analysisCache' };
+  return { key: 'appData' };
+}
+
+async function scanStorage(paths, categories, visit) {
+  const roots = [
+    paths.appDataDir, paths.storageRoot, paths.projectsDir, paths.assetsDir, paths.exportsDir,
+    paths.cacheDir, paths.modelsDir, paths.runtimeDir, ...paths.optionalDirs
+  ].filter(Boolean).sort((a, b) => a.length - b.length);
+  const directories = [];
+  for (const root of roots) {
+    if (!directories.some(dir => isWithin(root, dir))) directories.push(root);
+  }
+  const hardlinks = new Map();
+  let unreadable = 0;
+  while (directories.length) {
+    const dir = directories.pop();
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
+    catch (err) {
+      if (err.code !== 'ENOENT') unreadable++;
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory() && !entry.isSymbolicLink()) { directories.push(full); continue; }
+      if (!entry.isFile()) continue;
+      try {
+        const stats = await fsp.lstat(full, { bigint: true });
+        if (!stats.isFile()) continue;
+        const location = classifyStorageFile(paths, full);
+        const item = { ...location, full, bytes: Number(stats.size) };
+        if (stats.nlink > 1n && stats.ino !== 0n) {
+          const identity = stats.dev + ':' + stats.ino;
+          const prior = hardlinks.get(identity);
+          if (!prior || (categories[item.key].protected && !categories[prior.key].protected) ||
+              (categories[item.key].protected === categories[prior.key].protected && full < prior.full)) {
+            hardlinks.set(identity, item);
+          }
+        } else {
+          visit(item);
+        }
+      } catch (err) {
+        if (err.code !== 'ENOENT') unreadable++;
       }
-    } catch {}
+    }
   }
-  return total;
+  for (const item of hardlinks.values()) visit(item);
+  return unreadable;
 }
 
 function getDiskFreeBytes(targetPath) {
@@ -886,34 +973,6 @@ class DependencyManager {
     };
   }
 
-  async _scanDirStats(dirPath, predicate = null, depth = 0) {
-    let bytes = 0;
-    let fileCount = 0;
-    if (!dirPath || depth > 12 || !fs.existsSync(dirPath)) return { bytes, fileCount };
-    let entries = [];
-    try {
-      entries = await fsp.readdir(dirPath, { withFileTypes: true });
-    } catch {
-      return { bytes, fileCount };
-    }
-    for (const entry of entries) {
-      const full = path.join(dirPath, entry.name);
-      try {
-        if (entry.isDirectory()) {
-          const sub = await this._scanDirStats(full, predicate, depth + 1);
-          bytes += sub.bytes;
-          fileCount += sub.fileCount;
-        } else if (entry.isFile()) {
-          if (predicate && !predicate(entry.name, full)) continue;
-          const st = await fsp.stat(full);
-          bytes += st.size;
-          fileCount++;
-        }
-      } catch {}
-    }
-    return { bytes, fileCount };
-  }
-
   _getStoragePaths() {
     const dirs = getDesktopDirectories();
     const settings = getDesktopSettings();
@@ -939,176 +998,86 @@ class DependencyManager {
 
   async getStorageUsage() {
     const paths = this._getStoragePaths();
-    const diskProjects = new Map();
-    for (const p of storage.listProjects()) {
-      diskProjects.set(p.id, p);
-    }
-
+    const inventory = storageInventoryPaths(paths);
     const categories = {
-      projectMedia: { key: 'projectMedia', label: 'Mídias dos projetos', bytes: 0, fileCount: 0, cleanable: false, protected: true, description: 'Vídeos, áudios e imagens originais dos projetos (nunca removidos automaticamente).' },
-      proxies: { key: 'proxies', label: 'Proxies e Waveforms', bytes: 0, fileCount: 0, cleanable: true, protected: false, description: 'Vídeos proxy e formas de onda regeneráveis.' },
-      thumbnails: { key: 'thumbnails', label: 'Thumbnails e Storyboards', bytes: 0, fileCount: 0, cleanable: true, protected: false, description: 'Miniaturas e grades de frames geradas automaticamente.' },
-      analysisCache: { key: 'analysisCache', label: 'Cache de análise', bytes: 0, fileCount: 0, cleanable: true, protected: false, description: 'Silêncios, detecção de cenas e cache global (exclui media-index.json).' },
-      tempRenders: { key: 'tempRenders', label: 'Renders temporários', bytes: 0, fileCount: 0, cleanable: true, protected: false, description: 'Arquivos .tmp, .part e buffers intermediários de renderização.' },
-      exports: { key: 'exports', label: 'Exportações', bytes: 0, fileCount: 0, cleanable: true, protected: false, requiresConfirmFlag: 'confirmExports', description: 'Vídeos finais e pacotes .zip salvos nas pastas de exportação.' },
-      backups: { key: 'backups', label: 'Backups e revisões', bytes: 0, fileCount: 0, cleanable: true, protected: false, requiresConfirmFlag: 'confirmBackups', description: 'Snapshots de projetos, revisões antigas de timeline e backups de estado.' },
-      modelsAndDeps: { key: 'modelsAndDeps', label: 'Modelos e dependências locais', bytes: 0, fileCount: 0, cleanable: false, protected: true, description: 'Modelos Faster-Whisper e binários locais (gerenciados na aba Dependências).' }
+      projectMedia: { label: 'Mídias dos projetos', protected: true },
+      projectData: { label: 'Dados dos projetos', protected: true },
+      assets: { label: 'Bibliotecas e mídias compartilhadas', protected: true },
+      proxies: { label: 'Prévias e formas de onda', cleanable: true },
+      thumbnails: { label: 'Miniaturas', cleanable: true },
+      analysisCache: { label: 'Cache de análise', cleanable: true },
+      tempRenders: { label: 'Renders temporários', cleanable: true },
+      exports: { label: 'Exportações', cleanable: true, requiresConfirmFlag: 'confirmExports' },
+      backups: { label: 'Backups e revisões', cleanable: true, requiresConfirmFlag: 'confirmBackups' },
+      modelsAndDeps: { label: 'Modelos e ferramentas locais', protected: true },
+      optionalComponents: { label: 'Motores e modelos opcionais', protected: true },
+      runtime: { label: 'Runtime do Phanes', protected: true },
+      logs: { label: 'Logs', protected: true },
+      appData: { label: 'Configurações e outros dados', protected: true }
     };
-
-    const projectsBreakdown = [];
-    const projFolderNames = new Set();
-    if (fs.existsSync(paths.projectsDir)) {
-      try {
-        for (const d of await fsp.readdir(paths.projectsDir, { withFileTypes: true })) {
-          if (!d.isDirectory() || d.name.startsWith('.import-staging-')) continue;
-          projFolderNames.add(d.name);
-        }
-      } catch {}
+    for (const [key, category] of Object.entries(categories)) {
+      category.key = key;
+      category.bytes = 0;
+      category.fileCount = 0;
+      category.protected ??= false;
+      category.cleanable ??= false;
     }
+    const projectFields = {
+      projectMedia: 'mediaBytes', projectData: 'dataBytes', proxies: 'proxiesBytes',
+      thumbnails: 'thumbnailsBytes', analysisCache: 'analysisBytes', tempRenders: 'tempBytes',
+      exports: 'exportsBytes', backups: 'backupsBytes'
+    };
+    const projectMeta = new Map(storage.listProjects().map(project => [project.id, project]));
+    const projects = new Map();
+    const rowFor = (id, meta) => ({
+      id, title: meta?.title || id, updatedAt: meta?.updatedAt || null,
+      missingMediaCount: Array.isArray(meta?.missingMediaFiles) ? meta.missingMediaFiles.length : Number(Boolean(meta?.missingMedia)),
+      totalBytes: 0, ...Object.fromEntries(Object.values(projectFields).map(field => [field, 0]))
+    });
+    for (const [id, meta] of projectMeta) projects.set(id, rowFor(id, meta));
+    let workspaceBytes = 0;
+    let projectsBytes = 0;
+    let modelsBytes = 0;
+    let toolsBytes = 0;
 
-    for (const pid of projFolderNames) {
-      const base = path.join(paths.projectsDir, pid);
-      const projMeta = diskProjects.get(pid);
-
-      const [
-        rawStat,
-        legacyMediaStat,
-        thumbsStat,
-        storyboardStat,
-        proxiesAllStat,
-        analysisAllStat,
-        tempStat,
-        exportsStat,
-        outputsStat,
-        revisionsStat,
-        snapshotsStat,
-        partTmpStat,
-        totalProjBytes
-      ] = await Promise.all([
-        this._scanDirStats(path.join(base, 'raw')),
-        this._scanDirStats(path.join(base, 'media')),
-        this._scanDirStats(path.join(base, 'proxies', 'thumbs')),
-        this._scanDirStats(path.join(base, 'proxies', 'storyboard')),
-        this._scanDirStats(path.join(base, 'proxies'), (name, full) => {
-          const rel = path.relative(path.join(base, 'proxies'), full).replace(/\\/g, '/');
-          return !rel.startsWith('thumbs/') && !rel.startsWith('storyboard/') && !/\.(tmp|part|ppm|rgba)$/i.test(name);
-        }),
-        this._scanDirStats(path.join(base, 'analysis'), name => name !== 'media-index.json' && !name.endsWith('.tmp')),
-        this._scanDirStats(path.join(base, 'temp')),
-        this._scanDirStats(path.join(base, 'exports'), name => !/\.(tmp|part|ppm|rgba)$/i.test(name)),
-        this._scanDirStats(path.join(base, 'outputs'), name => !/\.(tmp|part|ppm|rgba)$/i.test(name)),
-        this._scanDirStats(path.join(base, 'timeline', 'revisions'), name => !name.endsWith('.tmp')),
-        this._scanDirStats(path.join(base, 'timeline', 'snapshots'), name => !name.endsWith('.tmp')),
-        this._scanDirStats(base, (name, full) => {
-          if (!/\.(tmp|part|ppm|rgba)$/i.test(name)) return false;
-          const rel = path.relative(base, full).replace(/\\/g, '/');
-          return rel !== 'temp' && !rel.startsWith('temp/');
-        }),
-        dirSizeBytesAsync(base)
-      ]);
-
-      const mediaBytes = rawStat.bytes + legacyMediaStat.bytes;
-      const mediaFiles = rawStat.fileCount + legacyMediaStat.fileCount;
-      const thumbsBytes = thumbsStat.bytes + storyboardStat.bytes;
-      const thumbsFiles = thumbsStat.fileCount + storyboardStat.fileCount;
-      const proxiesBytes = proxiesAllStat.bytes;
-      const proxiesFiles = proxiesAllStat.fileCount;
-      const analysisBytes = analysisAllStat.bytes;
-      const analysisFiles = analysisAllStat.fileCount;
-      const tempBytes = tempStat.bytes + partTmpStat.bytes;
-      const tempFiles = tempStat.fileCount + partTmpStat.fileCount;
-      const exportsBytes = exportsStat.bytes + outputsStat.bytes;
-      const exportsFiles = exportsStat.fileCount + outputsStat.fileCount;
-      const backupsBytes = revisionsStat.bytes + snapshotsStat.bytes;
-      const backupsFiles = revisionsStat.fileCount + snapshotsStat.fileCount;
-
-      categories.projectMedia.bytes += mediaBytes;
-      categories.projectMedia.fileCount += mediaFiles;
-      categories.proxies.bytes += proxiesBytes;
-      categories.proxies.fileCount += proxiesFiles;
-      categories.thumbnails.bytes += thumbsBytes;
-      categories.thumbnails.fileCount += thumbsFiles;
-      categories.analysisCache.bytes += analysisBytes;
-      categories.analysisCache.fileCount += analysisFiles;
-      categories.tempRenders.bytes += tempBytes;
-      categories.tempRenders.fileCount += tempFiles;
-      categories.exports.bytes += exportsBytes;
-      categories.exports.fileCount += exportsFiles;
-      categories.backups.bytes += backupsBytes;
-      categories.backups.fileCount += backupsFiles;
-
-      projectsBreakdown.push({
-        id: pid,
-        title: projMeta?.title || pid,
-        updatedAt: projMeta?.updatedAt || null,
-        missingMediaCount: Array.isArray(projMeta?.missingMediaFiles) ? projMeta.missingMediaFiles.length : (projMeta?.missingMedia ? 1 : 0),
-        totalBytes: totalProjBytes,
-        mediaBytes,
-        proxiesBytes,
-        thumbnailsBytes: thumbsBytes,
-        analysisBytes,
-        tempBytes,
-        exportsBytes,
-        backupsBytes
-      });
-    }
-
-    const [globalCacheStat, globalExportsStat, globalBackupsStat, modelsStat, toolsStat, workspaceBytes, projectsBytes, cacheBytes, modelsBytes, logsBytes] = await Promise.all([
-      this._scanDirStats(paths.cacheDir),
-      this._scanDirStats(paths.exportsDir),
-      this._scanDirStats(paths.backupsDir),
-      this._scanDirStats(paths.modelsDir),
-      this._scanDirStats(paths.toolsDir),
-      dirSizeBytesAsync(paths.storageRoot),
-      dirSizeBytesAsync(paths.projectsDir),
-      dirSizeBytesAsync(paths.cacheDir),
-      dirSizeBytesAsync(paths.modelsDir),
-      dirSizeBytesAsync(paths.logsDir)
-    ]);
-
-    categories.analysisCache.bytes += globalCacheStat.bytes;
-    categories.analysisCache.fileCount += globalCacheStat.fileCount;
-    categories.exports.bytes += globalExportsStat.bytes;
-    categories.exports.fileCount += globalExportsStat.fileCount;
-    categories.backups.bytes += globalBackupsStat.bytes;
-    categories.backups.fileCount += globalBackupsStat.fileCount;
-    categories.modelsAndDeps.bytes += modelsStat.bytes + toolsStat.bytes;
-    categories.modelsAndDeps.fileCount += modelsStat.fileCount + toolsStat.fileCount;
-
-    projectsBreakdown.sort((a, b) => b.totalBytes - a.totalBytes);
-
-    let extraProjects = 0;
-    if (!path.resolve(paths.projectsDir).toLowerCase().startsWith(path.resolve(paths.storageRoot).toLowerCase())) {
-      extraProjects = projectsBytes;
-    }
-
-    const totalBytes = workspaceBytes + extraProjects + cacheBytes + modelsBytes + logsBytes;
-    const diskFreeBytes = getDiskFreeBytes(paths.storageRoot);
+    const unreadable = await scanStorage(inventory, categories, item => {
+      const category = categories[item.key];
+      category.bytes += item.bytes;
+      category.fileCount++;
+      if (isWithin(item.full, inventory.storageRoot)) workspaceBytes += item.bytes;
+      if (isWithin(item.full, inventory.projectsDir)) projectsBytes += item.bytes;
+      if ([inventory.modelsDir, inventory.modelRoot].some(dir => isWithin(item.full, dir))) modelsBytes += item.bytes;
+      if (isWithin(item.full, inventory.toolsDir)) toolsBytes += item.bytes;
+      if (!item.projectId) return;
+      if (!projects.has(item.projectId)) projects.set(item.projectId, rowFor(item.projectId, projectMeta.get(item.projectId)));
+      const project = projects.get(item.projectId);
+      project.totalBytes += item.bytes;
+      project[projectFields[item.key]] += item.bytes;
+    });
 
     return {
       ok: true,
       paths,
       categories,
-      projectsBreakdown,
+      projectsBreakdown: [...projects.values()].sort((a, b) => b.totalBytes - a.totalBytes),
       usage: {
-        totalBytes,
-        workspaceBytes,
-        projectsBytes,
+        totalBytes: Object.values(categories).reduce((sum, entry) => sum + entry.bytes, 0),
+        workspaceBytes, projectsBytes, modelsBytes, toolsBytes,
         exportsBytes: categories.exports.bytes,
         cacheBytes: categories.analysisCache.bytes + categories.tempRenders.bytes,
-        modelsBytes,
-        toolsBytes: toolsStat.bytes,
         backupsBytes: categories.backups.bytes,
-        logsBytes,
-        diskFreeBytes
+        logsBytes: categories.logs.bytes,
+        unreadable,
+        diskFreeBytes: getDiskFreeBytes(paths.storageRoot)
       }
     };
   }
 
   async _collectCleanupTargets(options = {}) {
     const paths = this._getStoragePaths();
+    const inventory = storageInventoryPaths(paths);
     const selectedCategories = new Set(
-      Array.isArray(options.categories) && options.categories.length
+      Array.isArray(options.categories)
         ? options.categories
         : ['tempRenders', 'analysisCache', 'thumbnails']
     );
@@ -1131,7 +1100,10 @@ class DependencyManager {
       blockedCategories.push({ category: 'projectMedia', reason: 'Mídias originais de projetos nunca podem ser apagadas como cache.' });
     }
     if (selectedCategories.has('modelsAndDeps')) {
-      blockedCategories.push({ category: 'modelsAndDeps', reason: 'Modelos Whisper e dependências locais são essenciais e protegidos.' });
+      blockedCategories.push({ category: 'modelsAndDeps', reason: 'Modelos e ferramentas locais são protegidos.' });
+    }
+    for (const category of ['projectData', 'assets', 'optionalComponents', 'runtime', 'logs', 'appData']) {
+      if (selectedCategories.has(category)) blockedCategories.push({ category, reason: 'Categoria protegida da limpeza automática.' });
     }
     if (selectedCategories.has('exports') && options.confirmExports !== true) {
       blockedCategories.push({ category: 'exports', reason: 'Requer autorização explícita (confirmExports: true) para remover exportações.' });
@@ -1146,8 +1118,8 @@ class DependencyManager {
         const resolved = path.resolve(filePath);
         const dedupKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
         if (seenTargetPaths.has(dedupKey)) return;
-        const st = await fsp.stat(resolved);
-        if (!st.isFile()) return;
+        const st = await fsp.lstat(resolved);
+        if (!st.isFile() || classifyStorageFile(inventory, await fsp.realpath(resolved)).key !== category) return;
         seenTargetPaths.add(dedupKey);
         targets.push({ category, projectId: projectId || null, path: filePath, bytes: st.size, reason });
       } catch {}
@@ -1253,6 +1225,9 @@ class DependencyManager {
     }
 
     if (!projectFilter) {
+      if (selectedCategories.has('tempRenders')) {
+        await addFilesRecursive('tempRenders', null, paths.exportsDir, isRenderIntermediate, 'Exportação temporária');
+      }
       if (selectedCategories.has('analysisCache') && fs.existsSync(paths.cacheDir)) {
         await addFilesRecursive('analysisCache', null, paths.cacheDir, null, 'Cache global do aplicativo');
       }

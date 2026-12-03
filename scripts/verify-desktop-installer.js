@@ -28,8 +28,12 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const INSTALLER_PATH = path.join(ROOT, 'dist', 'Phanes Setup.exe');
-const REPORT_PATH = path.join(ROOT, 'dist', 'verify-desktop-report.json');
+// --clean-local adds ZIP, portal and license checks in an isolated installation.
+const CLEAN_LOCAL = process.argv.includes('--clean-local');
+const SITE_DIR = path.resolve(process.env.PHANES_QA_SITE_DIR || path.join(ROOT, '..', 'Phanes-Site'));
+const INSTALLER_PATH = path.resolve(process.env.PHANES_QA_INSTALLER || path.join(ROOT, 'dist', 'Phanes Setup.exe'));
+const REPORT_PATH = path.resolve(process.env.PHANES_QA_REPORT || path.join(ROOT, 'dist', 'verify-desktop-report.json'));
+const REFERENCE_INSTALL = process.env.PHANES_QA_REFERENCE_INSTALL || null;
 const STRIPPED_WIN_PATH = 'C:\\Windows\\System32;C:\\Windows';
 const KEEP_TEMP = process.argv.includes('--keep-temp');
 const STATIC_ONLY = process.argv.includes('--static-only');
@@ -57,6 +61,14 @@ function buildStrippedEnv(extra = {}) {
     SystemRoot: process.env.SystemRoot || 'C:\\Windows',
     WINDIR: process.env.WINDIR || 'C:\\Windows',
     COMSPEC: process.env.COMSPEC || 'C:\\Windows\\System32\\cmd.exe',
+    ProgramFiles: process.env.ProgramFiles,
+    'ProgramFiles(x86)': process.env['ProgramFiles(x86)'],
+    ...(CLEAN_LOCAL ? {
+      HF_HUB_OFFLINE: '1',
+      HF_HOME: process.env.HF_HOME,
+      HUGGINGFACE_HUB_CACHE: process.env.HUGGINGFACE_HUB_CACHE,
+      PYTHONDONTWRITEBYTECODE: '1'
+    } : {}),
     LOCALAPPDATA: process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
     APPDATA: process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
     USERPROFILE: process.env.USERPROFILE || os.homedir(),
@@ -397,10 +409,112 @@ async function shutdownBackendGracefully(port, childProc) {
   }
 }
 
+function checkCleanPayload(installDir, manifest) {
+  const runtime = path.join(installDir, 'runtime');
+  const listFiles = directory => fs.readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => path.relative(directory, path.join(entry.parentPath, entry.name))).sort();
+  const installedFiles = listFiles(runtime);
+  record('Runtime file count matches manifest plus the manifest itself',
+    installedFiles.length === manifest.totalFiles + 1, String(installedFiles.length));
+  const namedFiles = Object.entries(manifest.files);
+  record('Every explicit manifest hash and length matches the installed file', namedFiles.every(([name, expected]) => {
+    const file = path.join(runtime, name);
+    return fs.statSync(file).size === expected.sizeBytes && sha256File(file) === expected.sha256;
+  }), String(namedFiles.length));
+
+  if (REFERENCE_INSTALL) {
+    const referenceRuntime = path.join(REFERENCE_INSTALL, 'runtime');
+    const referenceFiles = listFiles(referenceRuntime);
+    const mismatch = installedFiles.find((name, index) => name !== referenceFiles[index] ||
+      sha256File(path.join(runtime, name)) !== sha256File(path.join(referenceRuntime, name)));
+    record('Runtime files match the reference installation by path and SHA-256',
+      installedFiles.length === referenceFiles.length && !mismatch, mismatch || String(installedFiles.length));
+    const executables = ['Phanes.exe', 'creative-studio-sandbox.exe', 'creative-studio-mcp.exe'];
+    record('The three installed executables match the reference installation', executables.every(name =>
+      sha256File(path.join(installDir, name)) === sha256File(path.join(REFERENCE_INSTALL, name))));
+  }
+
+  const sources = [
+    'server.js', 'src/core/creative-engine.js', 'src/core/portable-evidence.js', 'src/core/publishing-vault.js',
+    'src/core/phanes-account.js', 'web/editor/js/desktop-account.js', 'web/editor/js/shell.js'
+  ];
+  record('Installed ZIP and account code matches the desktop checkout', sources.every(name =>
+    sha256File(path.join(runtime, 'backend', name)) === sha256File(path.join(ROOT, name))), String(sources.length));
+}
+
+function runCleanLocalSuites(installDir, tempRoot) {
+  const output = path.dirname(REPORT_PATH);
+  fs.mkdirSync(output, { recursive: true });
+  const runtime = path.join(installDir, 'runtime');
+  const nodeExe = path.join(runtime, 'node', 'node.exe');
+  const backend = path.join(runtime, 'backend');
+  const scratch = path.join(tempRoot, 'sidecar');
+  fs.mkdirSync(scratch, { recursive: true });
+  const common = { TEMP: scratch, TMP: scratch };
+  const creativeEnv = buildStrippedEnv({
+    ...common,
+    CREATIVE_STUDIO_INSTALL_DIR: installDir,
+    CREATIVE_STUDIO_RUNTIME_DIR: runtime,
+    CREATIVE_STUDIO_APPDATA_DIR: path.join(scratch, 'creative-appdata'),
+    CREATIVE_STUDIO_LEGACY_WORKSPACE: path.join(scratch, 'empty-legacy'),
+    PHANES_QA_BACKEND: backend,
+    PHANES_QA_CREATIVE_STORAGE: path.join(scratch, 'creative-workspace'),
+    PHANES_QA_CREATIVE_REPORT: path.join(output, 'zip-report.json'),
+    PHANES_QA_MCP_DIR: path.join(scratch, 'mcp-creative')
+  });
+
+  function runSuite(label, args, cwd, env, logName, timeout) {
+    const result = spawnSync(nodeExe, args, {
+      cwd, env, windowsHide: true, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024
+    });
+    const log = [result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n');
+    fs.writeFileSync(path.join(output, logName), log);
+    if (result.status !== 0) console.log(log.slice(-9000));
+    record(label, result.status === 0, result.error?.message || 'exit=' + result.status);
+  }
+
+  console.log('\nVerifying ZIP and local account flows from the installed payload...');
+  runSuite('Creative Engine checks use the installed backend and bundled Node',
+    [path.join(__dirname, 'verify-creative-engine.js')], backend, creativeEnv, 'zip.log', 175000);
+  const zip = JSON.parse(fs.readFileSync(creativeEnv.PHANES_QA_CREATIVE_REPORT, 'utf8'));
+  record('Installed ZIP round trip exercises full, prior format, lightweight and changed output',
+    zip.checks.some(check => check.passed && check.name.startsWith('ZIP round trip')),
+    zip.checks.length + ' Creative Engine checks');
+
+  runSuite('HyperFrames ZIP preserves review through the installed native MCP',
+    [path.join(__dirname, 'verify-packaged-creative.js')], backend, creativeEnv, 'zip-mcp.log', 120000);
+  const mcp = JSON.parse(fs.readFileSync(path.join(creativeEnv.PHANES_QA_MCP_DIR, 'report.json'), 'utf8'));
+  record('Installed HyperFrames output is deterministic', mcp.nativeWrapper && mcp.render.deterministic && mcp.render.frames === 12,
+    mcp.render.frames + ' frames');
+  fs.writeFileSync(path.join(output, 'zip-mcp-report.json'), JSON.stringify(mcp, null, 2));
+
+  const siteEnv = buildStrippedEnv({
+    ...common,
+    PHANES_DESKTOP_CHECKOUT: backend,
+    PHANES_TEST_NATIVE_EXE: path.join(installDir, 'Phanes.exe'),
+    PHANES_QA_REQUIRE_BUNDLED: '1'
+  });
+  runSuite('Portal and two installed desktop profiles apply all three licenses',
+    ['--test', 'accounts/desktop-e2e.mjs'], SITE_DIR, siteEnv, 'account-licenses.log', 190000);
+  runSuite('Account API enforces ownership, device revocation and license expiry',
+    ['--test', 'accounts/server.test.mjs'], SITE_DIR, siteEnv, 'account-api.log', 35000);
+}
+
 async function main() {
   const startedAt = new Date().toISOString();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-desktop-qa-'));
   const installDir = path.join(tempRoot, 'install');
+  if (CLEAN_LOCAL) {
+    // Preserve USERPROFILE so Chrome can resolve the default Windows user-data path.
+    // Isolate AppData, model caches and browser profiles without changing the user's home.
+    for (const key of ['LOCALAPPDATA', 'APPDATA']) {
+      process.env[key] = path.join(tempRoot, 'profile', key);
+      fs.mkdirSync(process.env[key], { recursive: true });
+    }
+    process.env.HF_HOME = path.join(tempRoot, 'huggingface');
+    process.env.HUGGINGFACE_HUB_CACHE = path.join(process.env.HF_HOME, 'hub');
+  }
   const appDataDir = path.join(tempRoot, 'appdata');
   const legacyWorkspaceDir = path.join(tempRoot, 'legacy-workspace');
   const sampleDir = path.join(tempRoot, 'samples');
@@ -470,7 +584,7 @@ async function main() {
 
     // 3. Silent installation
     console.log('\n[1/8] Running silent installation...');
-    const installRes = spawnSync(INSTALLER_PATH, ['/S', `/D=${installDir}`], {
+    const installRes = spawnSync(INSTALLER_PATH, ['/S', ...(CLEAN_LOCAL ? ['/QA'] : []), `/D=${installDir}`], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 180000
@@ -486,6 +600,11 @@ async function main() {
     const expectedFiles = [
       'Phanes.exe',
       'creative-studio-mcp.exe',
+      ...(CLEAN_LOCAL ? [
+        'creative-studio-sandbox.exe',
+        'runtime/backend/src/core/phanes-account.js',
+        'runtime/backend/web/editor/js/desktop-account.js'
+      ] : []),
       'Uninstall Phanes.exe',
       'runtime/node/node.exe',
       'runtime/ffmpeg/ffmpeg.exe',
@@ -510,24 +629,30 @@ async function main() {
       `version=${manifest.version}, files=${manifest.totalFiles}`
     );
 
-    const folders = getShellFolders();
-    const smAppLnk = path.join(folders.programs, 'Phanes', 'Phanes.lnk');
-    const smUninstLnk = path.join(folders.programs, 'Phanes', 'Desinstalar Phanes.lnk');
-    const deskLnk = path.join(folders.desktop, 'Phanes.lnk');
-    const smTargetOk = fs.existsSync(smAppLnk) && resolveShortcutTarget(smAppLnk).toLowerCase() === path.join(installDir, 'Phanes.exe').toLowerCase();
-    const deskTargetOk = fs.existsSync(deskLnk) && resolveShortcutTarget(deskLnk).toLowerCase() === path.join(installDir, 'Phanes.exe').toLowerCase();
-    record(
-      'Start Menu and Desktop shortcuts created & targeted',
-      smTargetOk && fs.existsSync(smUninstLnk) && deskTargetOk,
-      `Desktop=${deskLnk}`
-    );
+    let smAppLnk, deskLnk;
+    if (CLEAN_LOCAL) {
+      record('NSIS isolated QA marker exists', fs.existsSync(path.join(installDir, 'qa-install.marker')));
+      checkCleanPayload(installDir, manifest);
+    } else {
+      const folders = getShellFolders();
+      smAppLnk = path.join(folders.programs, 'Phanes', 'Phanes.lnk');
+      const smUninstLnk = path.join(folders.programs, 'Phanes', 'Desinstalar Phanes.lnk');
+      deskLnk = path.join(folders.desktop, 'Phanes.lnk');
+      const smTargetOk = fs.existsSync(smAppLnk) && resolveShortcutTarget(smAppLnk).toLowerCase() === path.join(installDir, 'Phanes.exe').toLowerCase();
+      const deskTargetOk = fs.existsSync(deskLnk) && resolveShortcutTarget(deskLnk).toLowerCase() === path.join(installDir, 'Phanes.exe').toLowerCase();
+      record(
+        'Start Menu and Desktop shortcuts created & targeted',
+        smTargetOk && fs.existsSync(smUninstLnk) && deskTargetOk,
+        `Desktop=${deskLnk}`
+      );
 
-    const arp = readUninstallRegistry();
-    record(
-      'HKCU ARP Uninstall registry entry registered',
-      Boolean(arp && arp.InstallLocation && path.resolve(arp.InstallLocation).toLowerCase() === path.resolve(installDir).toLowerCase()),
-      arp ? `${arp.DisplayName} ${arp.DisplayVersion}` : 'missing'
-    );
+      const arp = readUninstallRegistry();
+      record(
+        'HKCU ARP Uninstall registry entry registered',
+        Boolean(arp && arp.InstallLocation && path.resolve(arp.InstallLocation).toLowerCase() === path.resolve(installDir).toLowerCase()),
+        arp ? `${arp.DisplayName} ${arp.DisplayVersion}` : 'missing'
+      );
+    }
 
     // 5. Test Phanes.exe --smoke-test under stripped PATH
     console.log('\n[3/8] Running Phanes.exe --smoke-test under stripped PATH...');
@@ -549,7 +674,8 @@ async function main() {
     } catch {}
     record(
       'Phanes.exe --smoke-test succeeded under stripped PATH',
-      smokeRes.status === 0 && Boolean(smokeJson?.ok),
+      smokeRes.status === 0 && Boolean(smokeJson?.ok && (!CLEAN_LOCAL || (smokeJson.bundledMode &&
+        path.resolve(smokeJson.nodePath || '') === path.join(installDir, 'runtime', 'node', 'node.exe')))),
       smokeJson ? `port=${smokeJson.port}, pid=${smokeJson.pid}` : `exit=${smokeRes.status} stdout=${smokeRes.stdout} stderr=${smokeRes.stderr}`
     );
 
@@ -578,6 +704,16 @@ async function main() {
     const statusJson = await waitForBackend(activePort, 30000);
     record('Installed backend healthy (/api/status)', Boolean(statusJson), `port=${activePort}`);
 
+    if (CLEAN_LOCAL) {
+      const request = { action: 'status' };
+      const headers = { Origin: 'http://127.0.0.1:' + activePort, 'X-Phanes-Account': '1' };
+      const account = await httpRequest(activePort, 'POST', '/api/desktop/account', request, headers);
+      record('Clean desktop is usable before configuring the account service', account.status === 200 && account.json?.state === 'disabled');
+      const crossOrigin = await httpRequest(activePort, 'POST', '/api/desktop/account', request, {
+        ...headers, Origin: 'http://localhost:' + activePort
+      });
+      record('Desktop account route rejects the wrong local origin', crossOrigin.status === 403, 'HTTP ' + crossOrigin.status);
+    }
     const depsRes = await httpRequest(activePort, 'GET', '/api/system/dependencies');
     const diagRes = await httpRequest(activePort, 'POST', '/api/system/dependencies/diagnose', {});
     const manifestList = diagRes.json?.manifest || depsRes.json?.manifest || [];
@@ -647,14 +783,24 @@ async function main() {
     console.log('\n[5/8] Verifying Whisper model detection & Faster-Whisper transcription...');
     const whisperRes = await httpRequest(activePort, 'GET', '/api/whisper/models');
     const smallModel = (whisperRes.json?.models || []).find(m => m.id === 'small');
-    record(
-      'Whisper small model detected',
-      whisperRes.status === 200 && Boolean(smallModel && smallModel.status === 'ready'),
-      smallModel ? `status=${smallModel.status}, source=${smallModel.sourceType}` : 'missing'
-    );
+    if (CLEAN_LOCAL) {
+      record('Clean profile reports Whisper checkpoint missing', whisperRes.status === 200 && smallModel?.status === 'not_installed',
+        smallModel?.status || 'missing from catalog');
+      const addonsRes = await httpRequest(activePort, 'GET', '/api/addons');
+      const addons = addonsRes.json?.addons || [];
+      record('The five optional add-on models are absent in the clean profile',
+        addonsRes.status === 200 && addons.length === 5 && addons.every(model => model.state === 'absent' && model.diskBytes === 0),
+        addons.map(model => model.id + '=' + model.state).join(', '));
+      const optionalTts = require('./verify-tts-package').verifyOptionalTtsExcluded(path.join(installDir, 'runtime'));
+      record('Qwen and Chatterbox optional runtimes and weights are excluded', optionalTts.ok);
+    } else {
+      record(
+        'Whisper small model detected',
+        whisperRes.status === 200 && Boolean(smallModel && smallModel.status === 'ready'),
+        smallModel ? `status=${smallModel.status}, source=${smallModel.sourceType}` : 'missing'
+      );
+    }
 
-    const speechWav = path.join(sampleDir, 'speech.wav');
-    generateSpeechWav(speechWav);
     const bundledPython = path.join(installDir, 'runtime', 'python', 'python.exe');
     const transcribeScript = path.join(installDir, 'runtime', 'backend', 'transcribe_json.py');
     const pyCheckRes = spawnSync(bundledPython, [transcribeScript, '--check-only'], {
@@ -671,31 +817,35 @@ async function main() {
       pyCheckJson ? `device=${pyCheckJson.recommendedDevice}/${pyCheckJson.recommendedComputeType}` : pyCheckRes.stderr
     );
 
-    const directTranscriptJson = path.join(sampleDir, 'speech_transcript.json');
-    const transcribeArgs = [transcribeScript, speechWav, directTranscriptJson, 'en', 'small'];
-    if (smallModel?.path) {
-      transcribeArgs.push('--model-dir', smallModel.path, '--local-files-only');
-    }
-    const pyTransRes = spawnSync(
-      bundledPython,
-      transcribeArgs,
-      {
-        cwd: installDir,
-        env: buildStrippedEnv({
-          PYTHONIOENCODING: 'utf-8',
-          CREATIVE_STUDIO_FFMPEG: path.join(installDir, 'runtime', 'ffmpeg', 'ffmpeg.exe')
-        }),
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 120000
+    if (!CLEAN_LOCAL) {
+      const speechWav = path.join(sampleDir, 'speech.wav');
+      generateSpeechWav(speechWav);
+      const directTranscriptJson = path.join(sampleDir, 'speech_transcript.json');
+      const transcribeArgs = [transcribeScript, speechWav, directTranscriptJson, 'en', 'small'];
+      if (smallModel?.path) {
+        transcribeArgs.push('--model-dir', smallModel.path, '--local-files-only');
       }
-    );
-    const parsedTranscript = fs.existsSync(directTranscriptJson) ? JSON.parse(fs.readFileSync(directTranscriptJson, 'utf8')) : null;
-    record(
-      'Bundled Python Faster-Whisper transcription succeeded',
-      pyTransRes.status === 0 && Boolean(parsedTranscript && Array.isArray(parsedTranscript.segments) && parsedTranscript.segments.length > 0),
-      parsedTranscript ? `segments=${parsedTranscript.segments.length}, text="${parsedTranscript.segments.map(s => s.text).join(' ').slice(0, 60)}"` : pyTransRes.stderr
-    );
+      const pyTransRes = spawnSync(
+        bundledPython,
+        transcribeArgs,
+        {
+          cwd: installDir,
+          env: buildStrippedEnv({
+            PYTHONIOENCODING: 'utf-8',
+            CREATIVE_STUDIO_FFMPEG: path.join(installDir, 'runtime', 'ffmpeg', 'ffmpeg.exe')
+          }),
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 120000
+        }
+      );
+      const parsedTranscript = fs.existsSync(directTranscriptJson) ? JSON.parse(fs.readFileSync(directTranscriptJson, 'utf8')) : null;
+      record(
+        'Bundled Python Faster-Whisper transcription succeeded',
+        pyTransRes.status === 0 && Boolean(parsedTranscript && Array.isArray(parsedTranscript.segments) && parsedTranscript.segments.length > 0),
+        parsedTranscript ? `segments=${parsedTranscript.segments.length}, text="${parsedTranscript.segments.map(s => s.text).join(' ').slice(0, 60)}"` : pyTransRes.stderr
+      );
+    }
 
     // 8. Project, media import, timeline edit, preview frame, 1080p MP4 export, ffprobe
     console.log('\n[6/8] Testing project creation, timeline edit, preview frame & 1080p MP4 export...');
@@ -950,7 +1100,7 @@ async function main() {
     await new Promise(r => setTimeout(r, 400));
 
     // 10. Persistence across restart & zero orphan processes
-    console.log('\n[8/8] Verifying restart persistence, zero orphans & clean uninstall...');
+    console.log('\n[8/8] Verifying restart persistence and zero orphans...');
     await shutdownBackendGracefully(activePort, backendProc.child);
     backendProc = null;
 
@@ -977,16 +1127,23 @@ async function main() {
     const orphansAfterStop2 = listProcessesInsideDir(installDir);
     record('Zero orphan processes after second shutdown', orphansAfterStop2.length === 0, `${orphansAfterStop2.length} running`);
 
+    if (CLEAN_LOCAL) {
+      runCleanLocalSuites(installDir, tempRoot);
+      const remaining = listProcessesInsideDir(installDir);
+      record('Zero installed app processes after ZIP and account suites', remaining.length === 0, String(remaining.length));
+    }
+
     // 11. Silent uninstall & user data preservation
     const uninstExe = path.join(installDir, 'Uninstall Phanes.exe');
-    spawnSync(uninstExe, ['/S'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    const uninstall = spawnSync(uninstExe, ['/S'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    if (CLEAN_LOCAL) record('Silent uninstaller exited with 0', uninstall.status === 0, uninstall.error?.message || `exit=${uninstall.status}`);
     const uninstDeadline = Date.now() + 25000;
     while (Date.now() < uninstDeadline) {
       if (
         !fs.existsSync(path.join(installDir, 'Phanes.exe')) &&
         !fs.existsSync(path.join(installDir, 'runtime')) &&
         !fs.existsSync(uninstExe) &&
-        readUninstallRegistry() === null
+        (CLEAN_LOCAL ? !fs.existsSync(path.join(installDir, 'qa-install.marker')) : readUninstallRegistry() === null)
       ) {
         break;
       }
@@ -998,13 +1155,19 @@ async function main() {
       !fs.existsSync(path.join(installDir, 'creative-studio-mcp.exe')) &&
       !fs.existsSync(path.join(installDir, 'runtime')) &&
       !fs.existsSync(uninstExe);
-    const shortcutsRemoved = !fs.existsSync(smAppLnk) && !fs.existsSync(deskLnk);
-    const arpRemoved = readUninstallRegistry() === null;
-    record(
-      'Silent uninstall removed binaries, shortcuts & ARP entry',
-      binsRemoved && shortcutsRemoved && arpRemoved,
-      `binsRemoved=${binsRemoved}, shortcutsRemoved=${shortcutsRemoved}, arpRemoved=${arpRemoved}`
-    );
+    if (CLEAN_LOCAL) {
+      record('Isolated uninstall removed all installed binaries and runtime', binsRemoved &&
+        !fs.existsSync(path.join(installDir, 'creative-studio-sandbox.exe')) &&
+        !fs.existsSync(path.join(installDir, 'qa-install.marker')));
+    } else {
+      const shortcutsRemoved = !fs.existsSync(smAppLnk) && !fs.existsSync(deskLnk);
+      const arpRemoved = readUninstallRegistry() === null;
+      record(
+        'Silent uninstall removed binaries, shortcuts & ARP entry',
+        binsRemoved && shortcutsRemoved && arpRemoved,
+        `binsRemoved=${binsRemoved}, shortcutsRemoved=${shortcutsRemoved}, arpRemoved=${arpRemoved}`
+      );
+    }
 
     const stateFile = path.join(appDataDir, 'workspace', 'db', 'studio-state.json');
     const qaProjDir = path.join(appDataDir, 'workspace', 'projects', qaProjectId);
@@ -1024,6 +1187,10 @@ async function main() {
       failedChecks: results.filter(r => !r.ok).length,
       results
     };
+    if (CLEAN_LOCAL) {
+      report.mode = 'clean-local';
+      report.installerSha256 = sha256File(INSTALLER_PATH);
+    }
     fs.mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
     fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
     console.log(`\nALL ${report.passedChecks}/${report.totalChecks} DESKTOP VERIFICATION CHECKS PASSED!`);
@@ -1054,11 +1221,14 @@ async function main() {
       await shutdownBackendGracefully(activePort, backendProc.child);
     }
     if (!KEEP_TEMP) {
-      await fsp.rm(tempRoot, { recursive: true, force: true }).catch(() => {});
+      await fsp.rm(tempRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
     } else {
       console.log(`[verify-desktop-installer] Preserved temp root (--keep-temp): ${tempRoot}`);
     }
   }
 }
 
-main();
+main().catch(error => {
+  console.error('[verify-desktop-installer]', error);
+  process.exitCode = 1;
+});

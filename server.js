@@ -1268,6 +1268,19 @@ function createHttpServer(options = {}) {
       // Validação de Host/Origin para todas as rotas locais
       validateHttpOriginAndHost(req);
 
+      if (pathname === '/api/desktop/account' && req.method === 'POST') {
+        res.setHeader('Cache-Control', 'no-store');
+        if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
+            req.headers.origin !== 'http://' + req.headers.host ||
+            req.headers['x-phanes-account'] !== '1' ||
+            String(req.headers['content-type']).split(';')[0] !== 'application/json') {
+          return sendError(res, 403, 'Abra a conta na interface local do Phanes.');
+        }
+        const body = await readJsonBody(req, 2048);
+        const result = await require('./src/core/phanes-account').accountAction(body?.action, body?.deviceName);
+        return sendJson(res, 200, result);
+      }
+
       // The capture process lives in Tauri. This route only consumes its
       // completed, project-bound manifest from the app data directory.
       if (pathname === '/api/screen-studio' && req.method === 'POST') {

@@ -27,6 +27,30 @@ const validId = value => { if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-
 const number = (n, min, max, label) => { if (!Number.isFinite(n) || n < min || n > max) fail('INVALID_SPEC', `${label}: expected ${min}–${max}`); return n; };
 const clone = o => JSON.parse(JSON.stringify(o));
 const compositionHash = (spec, html) => sha(stable(Object.fromEntries(['version', 'mode', 'duration', 'fps', 'width', 'height', 'parameters', 'parameterSchema', 'assets', 'seed', ...(spec.adapter ? ['adapter', 'componentVersion', 'provenance'] : []), ...(spec.context ? ['context'] : [])].map(k => [k, spec[k]]).concat([['html', html]]))));
+function renderKeyRuntime(engine) {
+  const contract = engine.capabilities().contract;
+  const browser = browserPath();
+  return {
+    worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))),
+    adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))),
+    libraries: contract.libraries,
+    shaderRuntime: contract.shaderRuntimeHash,
+    browserBuild: browser ? fs.statSync(browser).mtimeMs : undefined
+  };
+}
+
+function renderEvidenceKey(input, runtime, renderer) {
+  const { mediaFrames, ...identity } = renderer || {};
+  return sha(stable({
+    ...input,
+    ...identity,
+    ...(mediaFrames ? { mediaFrames: true } : {}),
+    worker: runtime.worker,
+    adapter: runtime.adapter,
+    libraries: runtime.libraries,
+    ...(renderer ? { shaderRuntime: runtime.shaderRuntime } : {})
+  }));
+}
 // Render em blocos: cada bloco roda num worker/navegador novo (memória zerada), tem cache próprio
 // (uma falha retoma do bloco que faltou) e blocos independentes podem rodar em paralelo.
 const CHUNK_SECONDS = 4;
@@ -564,11 +588,12 @@ class CreativeEngine {
     if (compositionHash(spec, html) !== spec.sourceHash) fail('SOURCE_CHANGED', 'Composition source changed outside the editor. Save a new version and review it before rendering.', 409);
     // look: instantes escolhidos (só com stillsOnly); entram na chave de cache
     const lookTimes = opts.stillsOnly && Array.isArray(opts.times) && opts.times.length ? opts.times.map(Number).filter(Number.isFinite).slice(0, 16) : null;
-    const runtime = this.capabilities().contract;
-    const workerHash = sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js')));
-    const adapterHash = sha(fs.readFileSync(path.join(__dirname, 'creative-source.js')));
-    const keyOf = (a, b, stills) => sha(stable({ hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b, stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {}), ...(opts.mediaFrames === true ? { mediaFrames: true } : {}),
-      backend, choice, browserBuild: fs.statSync(browserPath()).mtimeMs, worker: workerHash, adapter: adapterHash, libraries: runtime.libraries, shaderRuntime: runtime.shaderRuntimeHash }));
+    const runtime = renderKeyRuntime(this);
+    const renderer = { backend, choice, browserBuild: runtime.browserBuild, mediaFrames: opts.mediaFrames === true };
+    const keyOf = (a, b, stills) => renderEvidenceKey({
+      hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b,
+      stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {})
+    }, runtime, renderer);
     const key = keyOf(start, end, opts.stillsOnly);
     const renderSpec = draft ? { ...spec, fps: spec.fps / 2, fpsRate: spec.fpsRate ? { num: spec.fpsRate.num, den: spec.fpsRate.den * 2 } : undefined } : spec;
     const dir = path.join(compDir(pid, id), 'cache', key); fs.mkdirSync(dir, { recursive: true });
@@ -713,7 +738,7 @@ class CreativeEngine {
           }
         }
         live.phase = 'finalize';
-        const result = { ...readJson(resultFile, {}), evidenceId: key, sourceHash: spec.sourceHash, jobId, start, end, width, draft, fps: renderSpec.fps, videoPath: opts.stillsOnly ? null : outputFile, renderSeconds: (Date.now() - t0) / 1000 };
+        const result = { ...readJson(resultFile, {}), evidenceId: key, sourceHash: spec.sourceHash, jobId, start, end, width, draft, renderer, fps: renderSpec.fps, videoPath: opts.stillsOnly ? null : outputFile, renderSeconds: (Date.now() - t0) / 1000 };
         if (fallback) result.diagnostics.backend = { ...result.diagnostics.backend, fallback };
         job.backend = result.diagnostics.backend;
         if (job.backend?.mode) this.graphics[job.backend.mode] = { ...job.backend, observedAt: new Date().toISOString() };
@@ -807,4 +832,4 @@ class CreativeEngine {
   }
 }
 const creativeEngine = new CreativeEngine();
-module.exports = { creativeEngine, CreativeEngine, validId, projectDir, sha, stable, readJson, fail, compositionHash, fileHashSync };
+module.exports = { creativeEngine, CreativeEngine, validId, projectDir, sha, stable, readJson, fail, compositionHash, fileHashSync, renderKeyRuntime, renderEvidenceKey };

@@ -142,4 +142,4 @@ function info() {
   return { dir, protection, expected: process.platform === 'win32' ? 'dpapi' : 'file' };
 }
 
-module.exports = { put, get, remove, info, vaultDir };
+module.exports = { put, get, remove, info, vaultDir, dpapi };

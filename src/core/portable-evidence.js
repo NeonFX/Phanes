@@ -17,20 +17,43 @@ function portableMetadata(value, key = '') {
   return value;
 }
 
-// Rebuild the original render key: source, exact asset bytes, runtime libraries,
-// adapter, worker and render interval must all still match the reviewed evidence.
+const RENDER_MODES = [
+  { backend: 'software', choice: 'software' },
+  { backend: 'software', choice: 'auto' },
+  { backend: 'hardware', choice: 'auto' },
+  { backend: 'hardware', choice: 'hardware' }
+];
+
+function matchingRenderKey(expected, input, runtime, renderer, renderEvidenceKey) {
+  if (renderer !== undefined) {
+    if (!renderer || typeof renderer.mediaFrames !== 'boolean' || !Number.isFinite(renderer.browserBuild) ||
+        !RENDER_MODES.some(mode => mode.backend === renderer.backend && mode.choice === renderer.choice)) return false;
+    const { backend, choice, browserBuild, mediaFrames } = renderer;
+    return renderEvidenceKey(input, runtime, { backend, choice, browserBuild, mediaFrames }) === expected;
+  }
+  // Older evidence either predates the renderer fields or omitted them from the
+  // result even though the render key already included them.
+  if (renderEvidenceKey(input, runtime) === expected) return true;
+  return Number.isFinite(runtime.browserBuild) && RENDER_MODES.some(mode => [false, true].some(mediaFrames =>
+    renderEvidenceKey(input, runtime, { ...mode, browserBuild: runtime.browserBuild, mediaFrames }) === expected));
+}
+
 function verifyReview(projectId, spec, evidence, engine) {
-  const { sha, stable, compositionHash, fileHashSync } = require('./creative-engine');
+  const { compositionHash, fileHashSync, renderKeyRuntime, renderEvidenceKey } = require('./creative-engine');
   const { storage } = require('./storage');
   const { mediaService } = require('./media-service');
   try {
-    if (!spec.review?.approved || !evidence?.ok || !evidence.diagnostics?.deterministic || evidence.start !== 0 || evidence.end !== spec.duration) return false;
+    if (!spec.review?.approved || !evidence?.ok || evidence.draft || !evidence.diagnostics?.deterministic ||
+        evidence.start !== 0 || evidence.end !== spec.duration) return false;
     const html = engine.source(projectId, spec.id);
     if (compositionHash(spec, html) !== spec.sourceHash || evidence.sourceHash !== spec.sourceHash || spec.review.sourceHash !== spec.sourceHash) return false;
     const assets = (spec.assets || []).map(a => fileHashSync(mediaService.resolveMediaFile(projectId, a.mediaName)));
-    const key = sha(stable({ hash: spec.sourceHash, html, assets, width: evidence.width, start: evidence.start, end: evidence.end, stillsOnly: false, worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))), adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))), libraries: engine.capabilities().contract.libraries }));
+    const key = spec.review.evidenceId;
+    const input = { hash: spec.sourceHash, html, assets, width: evidence.width, start: evidence.start, end: evidence.end, stillsOnly: false };
+    if (key !== evidence.evidenceId || key !== spec.renderEvidenceId ||
+        !matchingRenderKey(key, input, renderKeyRuntime(engine), evidence.renderer, renderEvidenceKey)) return false;
     const output = path.join(storage.projectPaths(projectId).raw, path.basename(spec.renderedMediaName || ''));
-    return key === spec.review.evidenceId && key === spec.renderEvidenceId && spec.review.renderedMediaName === spec.renderedMediaName && spec.review.outputHash === evidence.outputHash && fileHashSync(output) === evidence.outputHash;
+    return spec.review.renderedMediaName === spec.renderedMediaName && spec.review.outputHash === evidence.outputHash && fileHashSync(output) === evidence.outputHash;
   } catch { return false; }
 }
 module.exports = { portableMetadata, verifyReview };

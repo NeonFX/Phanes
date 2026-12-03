@@ -3,13 +3,15 @@
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-const root = path.resolve(__dirname, '..'), qa = path.join(root, '.qa/open-engine/packaged');
+const root = path.resolve(__dirname, '..');
+const qa = process.env.PHANES_QA_MCP_DIR || path.join(root, '.qa/open-engine/packaged');
+const installDir = process.env.CREATIVE_STUDIO_INSTALL_DIR || path.join(root, 'build-runtime');
 // armazenamento novo a cada execução: o pacote exportado não colide com o de uma execução anterior
 const run = path.join(qa, `run-${Date.now()}`);
 fs.mkdirSync(run, { recursive: true });
 async function main() {
  const client = new Client({ name: 'bundled-creative-verifier', version: '1' });
- const transport = new StdioClientTransport({command:path.join(root,'build-runtime/creative-studio-mcp.exe'),args:[],env:{...process.env,PATH:'C:\\Windows\\System32;C:\\Windows',Path:'C:\\Windows\\System32;C:\\Windows',CREATIVE_STUDIO_APPDATA_DIR:path.join(run,'appdata'),CREATIVE_STUDIO_STORAGE:path.join(run,'workspace'),CREATIVE_STUDIO_DISABLE_SESSION_LOCK:'1'},stderr:'pipe'});
+ const transport = new StdioClientTransport({command:path.join(installDir,'creative-studio-mcp.exe'),args:[],env:{...process.env,PATH:'C:\\Windows\\System32;C:\\Windows',Path:'C:\\Windows\\System32;C:\\Windows',CREATIVE_STUDIO_APPDATA_DIR:path.join(run,'appdata'),CREATIVE_STUDIO_STORAGE:path.join(run,'workspace'),CREATIVE_STUDIO_DISABLE_SESSION_LOCK:'1'},stderr:'pipe'});
  transport.stderr?.on('data',b=>fs.appendFileSync(path.join(qa,'stderr.log'),b));
  const call=async(name,args)=>{const r=await client.callTool({name,arguments:args},undefined,{timeout:120000});assert(!r.isError,JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text)};
  try {
