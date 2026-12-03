@@ -379,7 +379,8 @@ export function graphicSections(clip, section) {
         h('input', { type: 'color', value: /^#[0-9a-f]{6}$/i.test(theme[k] || lib.DEFAULT_THEME[k] || '') ? (theme[k] || lib.DEFAULT_THEME[k]) : '#ffffff', onchange: e => commit({ type: 'updateGraphic', clipId: clip.id, theme: { [k]: e.target.value } }, 'Cor do componente') })))),
       h('div', { class: 'ctl2' }, h('label', {}, 'Fonte'), h('div', { class: 'row' },
         h('select', { class: 'field', onchange: e => commit({ type: 'updateGraphic', clipId: clip.id, theme: { fontDisplay: e.target.value } }, 'Fonte do componente') },
-          ['Inter', 'EB Garamond', 'JetBrains Mono'].map(f => h('option', { value: f, selected: (theme.fontDisplay || lib.DEFAULT_THEME.fontDisplay) === f }, f)))))
+          // a fonte de títulos da marca (e a que o clipe já usa) aparecem junto das três da casa
+          [...new Set(['Inter', 'EB Garamond', 'JetBrains Mono', state.timeline?.brand?.fonts?.heading, theme.fontDisplay].filter(Boolean))].map(f => h('option', { value: f, selected: (theme.fontDisplay || lib.DEFAULT_THEME.fontDisplay) === f }, f)))))
     ], { open: false })
   ];
 }
@@ -402,8 +403,9 @@ async function loadEvidence() {
 }
 
 /**
- * Bloco do Diretor para a aba de produção: direção do plano ativo, passagens A–E, perfil de estilo
- * (aplicável à timeline) e a evidência objetiva da revisão.
+ * Bloco do Diretor para a aba de produção: direção do plano ativo (o estilo aparece só para leitura: quem
+ * escolhe é o agente, pelo gênero do vídeo), passagens A–E e a evidência objetiva da revisão. Para quem edita,
+ * cor fica no Look do inspetor e fonte/cores de texto no kit de marca.
  */
 export function directorPanel(production) {
   if (!state.projectId) return null;
@@ -412,15 +414,6 @@ export function directorPanel(production) {
   const dir = plan?.direction || null;
   const passes = production?.passes || [];
   const ev = ui.evidence && ui.evidenceRev === state.timeline?.revision ? ui.evidence : null;
-  let chosen = dir?.styleProfile || ui.chosenStyle || 'youtube-dynamic';
-  const applyStyle = async () => {
-    try {
-      const r = await api(`/projects/${state.projectId}/director/style_apply_profile`, { method: 'POST', json: { profileId: chosen } });
-      toast(r.applied ? `Estilo "${r.profile.name}" aplicado (${r.operations} alteração(ões))` : r.note);
-      const { reloadTimeline } = await import('./store.js');
-      await reloadTimeline(true);
-    } catch (err) { toast(err.message, true); }
-  };
   const kv = (k, v) => (v ? [h('dt', {}, k), h('dd', {}, String(v))] : []);
   return h('div', { class: 'dir-panel' },
     h('div', { class: 'lib-head' }, h('b', {}, 'Direção')),
@@ -428,11 +421,6 @@ export function directorPanel(production) {
       ? h('dl', { class: 'dir-kv' }, ...kv('Estilo', (ui.styles || []).find(s => s.id === dir.styleProfile)?.name || dir.styleProfile), ...kv('Objetivo', dir.goal || plan.objective), ...kv('Público', dir.audience), ...kv('Ritmo', dir.pace))
       : h('div', { class: 'note' }, plan ? 'O plano ativo não define direção.' : 'Nenhum plano ainda.'),
     passes.length ? h('div', { class: 'dir-passes' }, passes.map(p => h('div', { class: `dir-pass${p.done ? ' done' : ''}`, title: p.at ? `Aplicada em ${new Date(p.at).toLocaleString('pt-BR')}` : 'Pendente' }, h('b', {}, p.id), p.label))) : null,
-    h('div', { class: 'lib-head' }, h('b', {}, 'Perfil de estilo')),
-    h('div', { class: 'row', style: { gap: '6px', marginBottom: '10px' } },
-      h('select', { class: 'field', style: { flex: 1 }, onchange: e => { chosen = e.target.value; ui.chosenStyle = chosen; } },
-        (ui.styles || []).map(s => h('option', { value: s.id, selected: s.id === chosen, title: s.description }, `${s.name}${s.source === 'workspace' ? ' (workspace)' : ''}`))),
-      h('button', { class: 'btn sm', title: 'Restiliza legendas, componentes e cor da timeline atual', onclick: applyStyle }, 'Aplicar')),
     h('div', { class: 'lib-head' }, h('b', {}, 'Medições da timeline'), h('button', { class: 'btn sm', disabled: ui.busy, title: 'Mede cortes, ritmo, silêncios, repetições, densidade de gráficos e efeitos, e a música contra a voz', onclick: loadEvidence }, ui.busy ? 'Medindo…' : ev ? 'Atualizar' : 'Medir')),
     ev ? h('div', {},
       h('dl', { class: 'dir-kv' },

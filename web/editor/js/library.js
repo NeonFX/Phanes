@@ -44,12 +44,8 @@ const MOTION_TEMPLATES = [
   { id: 'lower-third-minimal', glyph: 'lower', name: 'Lower-third editorial', category: '2D · Sobreposição', defaultDuration: 3.5 },
   { id: 'chapter-card', glyph: 'chapter', name: 'Cartão de capítulo', category: '2D · Estrutura', defaultDuration: 3.0 }
 ];
-const MOTION_PALETTES = [
-  ['warm-dark', 'Dourado', '#241b13', '#eeb879'],
-  ['cyber-blue', 'Azul', '#132238', '#68b5ff'],
-  ['emerald-tech', 'Verde', '#14291e', '#8fd694'],
-  ['crimson-boss', 'Vermelho', '#2e1212', '#f08c7a']
-];
+// composições renderizadas vestem a marca do projeto (cores e fonte de títulos do kit; sem marca, o dourado do Phanes)
+const DEFAULT_ACCENT = '#eeb879';
 // a lista vem do compositor (uma só para biblioteca, inspetor, timeline e MCP)
 const TRANSITIONS = window.CSCompositor.TRANSITIONS;
 const EFFECTS = [['blur', 'Desfoque', 30], ['grayscale', 'Preto e branco', 100], ['sepia', 'Sépia', 80], ['invert', 'Inverter', 100], ['hue', 'Matiz', 40], ['vignette', 'Vinheta', 60]];
@@ -70,7 +66,6 @@ const motionDraft = {
   afterLabel: 'DEPOIS',
   metricDelta: '+42%',
   chapterNumber: '01',
-  palette: 'warm-dark',
   duration: 4.0,
   busy: false
 };
@@ -814,8 +809,7 @@ function motionTab() {
           afterLabel: motionDraft.afterLabel,
           metricDelta: motionDraft.metricDelta,
           chapterNumber: motionDraft.chapterNumber,
-          duration: Math.max(0.5, Math.min(30, Number(motionDraft.duration) || tpl.defaultDuration)),
-          style: { palette: motionDraft.palette }
+          duration: Math.max(0.5, Math.min(30, Number(motionDraft.duration) || tpl.defaultDuration))
         }
       });
       await refreshCompositions();
@@ -836,7 +830,7 @@ function motionTab() {
   };
   const comps = state.compositions || [];
   const text = (key, placeholder) => h('input', { type: 'text', placeholder, value: motionDraft[key], oninput: e => { motionDraft[key] = e.target.value; } });
-  const accent = (MOTION_PALETTES.find(p => p[0] === motionDraft.palette) || MOTION_PALETTES[0])[3];
+  const brand = state.timeline?.brand, accent = brand?.colors?.primary || DEFAULT_ACCENT;
   const form = h('div', { class: 'pn-card' },
     field('Título', text('text', 'Texto principal')),
     motionDraft.template === 'before-after-comparison'
@@ -846,8 +840,8 @@ function motionTab() {
       ? field('Etiqueta acima do título', text('eyebrow', 'Ex.: DESTAQUE'))
       : motionDraft.template === 'chapter-card' ? field('Número do capítulo', text('chapterNumber', 'Ex.: 01')) : null,
     h('div', { class: 'motion-opts' },
-      h('div', { class: 'pn-field' }, h('span', {}, 'Cores'), h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Cores' }, MOTION_PALETTES.map(([v, l, bg, ac]) =>
-        h('button', { type: 'button', class: `swatch${v === motionDraft.palette ? ' on' : ''}`, role: 'radio', 'aria-checked': String(v === motionDraft.palette), title: l, 'aria-label': l, style: `background:${bg};--sw-accent:${ac}`, onclick: () => { motionDraft.palette = v; render(); } })))),
+      h('div', { class: 'pn-field' }, h('span', {}, 'Cores'), h('div', { class: 'motion-brand', title: brand ? 'Cores e fonte de títulos do kit de marca do projeto' : 'Escolha uma marca no Inspetor do projeto (Marca e modelo) para usar suas cores e fonte' },
+        h('i', { style: `background:${accent}` }), brand ? `Marca ${brand.name || 'do projeto'}` : 'Padrão do Phanes')),
       field('Duração (s)', h('input', { type: 'number', min: 0.5, max: 30, step: 0.5, value: motionDraft.duration, onchange: e => { motionDraft.duration = Math.max(0.5, Math.min(30, +e.target.value || tpl.defaultDuration)); } }))),
     h('button', { class: 'btn primary block', disabled: motionDraft.busy, onclick: createAndAttach }, motionDraft.busy ? 'Criando composição…' : 'Criar composição'));
   return h('div', { class: 'pn' },

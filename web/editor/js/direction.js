@@ -4,6 +4,8 @@
 // a interface não tem modelo próprio: os pedidos ficam registrados para o agente conectado.
 // Ordem da tela: primeiro o pedido (o que se faz aqui o tempo todo), depois os pedidos em andamento;
 // preferências, trechos protegidos e o plano do agente ficam em seções recolhíveis.
+// Preferências moram só aqui: as deste projeto (editorial_preferences) e as que valem para todos os vídeos do
+// workspace (creative_preferences: o que o usuário ensinou ou aceitou de uma sugestão do agente).
 import { state, h, api, toast, reloadTimeline, selectedClips, snapFrame, fmtTime, on, commit, whenIdle } from './store.js';
 import { openModal, openMenu, chip, field, hint, iconEl } from './ui.js';
 
@@ -15,7 +17,8 @@ const CAPTION_LABELS = { free: 'A IA decide', none: 'Sem legendas', selective: '
 const CAPTION_HINT = { none: 'Nenhuma legenda. A transcrição continua servindo para entender, buscar e cortar.', selective: 'Só frases ou palavras escolhidas aparecem na tela.', full: 'A fala inteira é legendada.', free: 'A IA escolhe o tratamento de texto; legenda completa só com justificativa.' };
 const INTENSITY_LABELS = { '': 'A IA decide', minimal: 'Mínima', restrained: 'Contida', balanced: 'Equilibrada', expressive: 'Expressiva', bold: 'Intensa' };
 const NL = String.fromCharCode(10);
-let prefs = null, prefsDraft = null;
+const SCOPE_LABEL = { project: 'só neste projeto', user: 'em todos os vídeos', style: 'num estilo', technical: 'correção técnica', 'general-proposal': 'sugestão geral' };
+let prefs = null, prefsDraft = null, learned = null, lesson = '';
 let mount, projectId = null, data = { requests: [], takes: [], protections: [], plan: null, auditions: [] }, range = null, instruction = '', busy = false, revising = null, revision = '';
 const openSections = new Set();
 
@@ -30,6 +33,7 @@ async function load() {
   const [req, takes, prot, plan, pr, visual] = await Promise.all([call('creative_direction', { action: 'requests' }), call('creative_direction', { action: 'takes' }), call('creative_direction', { action: 'protections' }), call('creative_direction', { action: 'plan' }), call('editorial_preferences', { action: 'get' }).catch(() => null), call('visual_pipeline', { action: 'direction-list' }).catch(() => null)]);
   if (pid !== state.projectId) return;
   if (pr?.preferences) { prefs = pr.preferences; if (!prefsDraft) prefsDraft = { ...prefs, restrictionsText: (prefs.restrictions || []).join(NL) }; }
+  learned = pr?.learned || null;
   data = { requests: req.requests.slice().reverse(), takes: takes.takes, protections: prot.protectedRanges, plan, auditions: visual?.auditions || [] };
   render();
 }
@@ -139,7 +143,36 @@ function prefsSection() {
     field('Ritmo', txt('pace', 'Ex.: alta retenção sem efeitos exagerados')),
     field('Texto na tela', txt('textPolicy', 'Ex.: só em informações importantes')),
     field('O que evitar', h('textarea', { rows: 2, placeholder: 'Uma restrição por linha. Ex.: sem fundos escuros', value: d.restrictionsText || '', oninput: e => { d.restrictionsText = e.target.value; } })),
-    h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', disabled: busy, onclick: save }, 'Salvar preferências'), prefs?.updatedAt ? h('span', { class: 'pn-meta faint' }, `salvas em ${new Date(prefs.updatedAt).toLocaleDateString()}`) : null));
+    h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', disabled: busy, onclick: save }, 'Salvar preferências'), prefs?.updatedAt ? h('span', { class: 'pn-meta faint' }, `salvas em ${new Date(prefs.updatedAt).toLocaleDateString()}`) : null),
+    learnedBlock());
+}
+
+// Para todos os vídeos: lições do workspace (creative_preferences). O que a pessoa escreve aqui já vale (proposta +
+// ativação); o que o agente sugeriu espera um Aceitar. Uma sugestão geral vira lição de todos os vídeos ao ser aceita.
+function learnedBlock() {
+  if (!learned) return null;
+  const L = (action, args) => call('creative_preferences', { action, ...args });
+  const keep = (feedback, category, rev) => L('propose', { feedback, category, scope: 'user', expectedRevision: rev }).then(p => L('activate', { preferenceId: p.entries[p.entries.length - 1].id, expectedRevision: p.revision }));
+  const add = () => work(async () => {
+    const text = lesson.trim(); if (!text) { toast('Escreva o que o agente deve seguir.', true); return; }
+    await keep(text, undefined, learned.revision); lesson = '';
+    toast('Guardado: o agente segue isso em todos os seus vídeos.');
+  });
+  const accept = e => work(async () => {
+    if (e.scope !== 'general-proposal') await L('activate', { preferenceId: e.id, expectedRevision: learned.revision });
+    else { const a = await keep(e.feedback, e.category, learned.revision); await L('reject', { preferenceId: e.id, expectedRevision: a.revision }); }
+    toast('Aceito: o agente passa a seguir isso.');
+  });
+  const item = (e, ...actions) => h('div', { class: 'pn-row' }, h('span', { class: 'pn-meta grow' }, e.feedback, h('span', { class: 'faint' }, ` · ${SCOPE_LABEL[e.scope] || e.scope}`)), ...actions);
+  return h('div', { class: 'pn-section dir-learned' },
+    h('div', { class: 'pn-title' }, 'Para todos os seus vídeos', learned.active.length ? h('span', { class: 'pn-count' }, String(learned.active.length)) : null),
+    h('div', { class: 'pn-meta faint' }, 'O que você ensinar aqui vale em todos os projetos deste espaço de trabalho.'),
+    learned.pending.length ? [h('div', { class: 'pn-meta' }, h('b', {}, 'Sugestões do agente')), learned.pending.map(e => item(e,
+      h('button', { class: 'btn sm', disabled: busy, onclick: () => accept(e) }, 'Aceitar'),
+      h('button', { class: 'btn sm ghost', disabled: busy, onclick: () => work(() => L('reject', { preferenceId: e.id, expectedRevision: learned.revision })) }, 'Recusar')))] : null,
+    learned.active.map(e => item(e, h('button', { class: 'btn sm ghost', disabled: busy, title: 'O agente deixa de seguir isto', onclick: () => work(() => L('retire', { preferenceId: e.id, expectedRevision: learned.revision })) }, 'Remover'))),
+    h('div', { class: 'pn-row' }, h('input', { type: 'text', class: 'grow', placeholder: 'Ex.: prefiro títulos discretos e a trilha mais baixa', 'aria-label': 'Preferência para todos os vídeos', value: lesson, oninput: e => { lesson = e.target.value; }, onkeydown: e => { if (e.key === 'Enter') { e.target.blur(); add(); } } }),
+      h('button', { class: 'btn sm', disabled: busy, onclick: add }, 'Guardar')));
 }
 
 function render() {
@@ -180,7 +213,7 @@ function render() {
 
 export function directionTab() {
   mount = h('div', { class: 'pn direction-panel' });
-  if (projectId !== state.projectId) { projectId = state.projectId; range = null; prefs = null; prefsDraft = null; data = { requests: [], takes: [], protections: [], plan: null, auditions: [] }; }
+  if (projectId !== state.projectId) { projectId = state.projectId; range = null; prefs = null; prefsDraft = null; learned = null; lesson = ''; data = { requests: [], takes: [], protections: [], plan: null, auditions: [] }; }
   load().catch(e => toast(e.message, true));
   render();
   return [mount];

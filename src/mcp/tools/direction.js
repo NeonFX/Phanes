@@ -92,7 +92,7 @@ async function executeDirectionTool(name, args, context = {}) {
   }
   if (name === 'editorial_preferences') {
     const prefs = require('../../core/editorial-preferences').editorialPreferences;
-    if (action === 'get') return { preferences: prefs.get(pid) };
+    if (action === 'get') return { preferences: prefs.get(pid), learned: prefs.learned(pid) }; // learned: lições do workspace (creative_preferences) que valem aqui
     if (action === 'set') return prefs.set(pid, args.preferences || {}, { source: context.transport === 'web' ? 'user' : 'agent', by, userInstruction: args.userInstruction, expectedRevision: args.expectedRevision });
   }
   if (name === 'creative_world') {

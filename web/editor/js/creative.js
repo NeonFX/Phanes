@@ -314,30 +314,20 @@ function provenance(m) {
   const license = h('input', { class: 'field', placeholder: 'Licença e titular dos direitos' }), url = h('input', { class: 'field', placeholder: 'URL de origem (opcional para arquivo próprio)' }), desc = h('textarea', { class: 'field', placeholder: 'Descrição e relação com o assunto' });
   openModal({ title: `Origem · ${m.name}`, body: h('div', { class: 'creative-form' }, license, url, desc, button('Confirmar direitos e registrar', async () => { await call('creative_assets', { action: 'register', mediaName: m.name, origin: 'local', license: license.value, sourceUrl: url.value, description: desc.value, rightsConfirmed: true }); toast('Origem registrada.'); }, true)) });
 }
-function referencePanel() {
-  const select = h('select', { class: 'field' }, state.medias.filter(m => m.video).map(m => h('option', { value: m.name }, m.displayName || m.name)));
-  const result = h('div'), observations = h('textarea', { class: 'field creative-json', rows: 8, value: JSON.stringify([{ start: 0, end: 2, kind: 'visual', observation: '', technique: '' }], null, 2) }), direction = h('textarea', { class: 'field', rows: 4, placeholder: 'Direção original para este projeto' });
-  return [note('Importe a referência como mídia. Observe técnicas e crie uma direção própria.'), select, button('Inspecionar frames', () => work(async () => { const r = await call('creative_reference', { action: 'inspect', mediaName: select.value }); result.replaceChildren(previewImages(r), note(`${r.evidence.duration.toFixed(1)}s · ${r.evidence.width}×${r.evidence.height}`)); })), result,
-    h('label', { class: 'creative-label' }, 'Observações com timestamps', observations), direction, button('Salvar direção criativa', async () => { await call('creative_reference', { action: 'save', mediaName: select.value, observations: JSON.parse(observations.value), direction: { brief: direction.value }, reviewer: 'desktop-user' }); toast('Direção salva.'); }, true)];
-}
-function preferencePanel() {
-  const feedback = h('textarea', { class: 'field', rows: 3, placeholder: 'Ex.: prefiro títulos discretos e a trilha mais baixa.' }), entries = h('div');
-  const refresh = async () => { const r = await call('creative_preferences', { action: 'get' }); entries.replaceChildren(...r.entries.map(e => h('div', { class: 'creative-project-item' }, h('b', {}, e.feedback), h('span', {}, e.state), h('div', { class: 'row' }, button('Ativar', async () => { await call('creative_preferences', { action: 'activate', preferenceId: e.id, expectedRevision: r.revision }); await refresh(); }), button('Retirar', async () => { await call('creative_preferences', { action: 'retire', preferenceId: e.id, expectedRevision: r.revision }); await refresh(); })))), ...r.history.slice(-5).reverse().map(e => h('div', { class: 'row' }, note(`${e.action} · ${e.at.slice(0, 16)}`), button('Desfazer', async () => { await call('creative_preferences', { action: 'undo', historyId: e.id, expectedRevision: r.revision }); await refresh(); })))); };
-  return [note('Cada observação começa como proposta; ative para o agente seguir.'), feedback, button('Guardar proposta', async () => { await call('creative_preferences', { action: 'propose', feedback: feedback.value }); feedback.value = ''; await refresh(); }), button('Ver preferências e histórico', refresh), entries];
-}
 const MAIN_PANELS = [['catalog', 'Biblioteca'], ['project', 'Projeto'], ['code', 'Código']];
-const MORE_PANELS = [['modular', 'Camadas'], ['assets', 'Recursos'], ['reference', 'Referências'], ['preferences', 'Preferências']];
+// referências moram em Agente → Produção → Referência; preferências em Agente → Direção → Preferências
+const MORE_PANELS = [['modular', 'Camadas'], ['assets', 'Recursos']];
 function render() {
   if (!mount) return;
   const go = key => { panel = key; selected = null; render(); };
   const more = MORE_PANELS.find(([k]) => k === panel);
   const nav = h('div', { class: 'pn-tabs creative-nav', role: 'tablist' },
     MAIN_PANELS.map(([key, label]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(panel === key), class: `pn-tab${panel === key ? ' on' : ''}`, onclick: () => go(key) }, label, key === 'project' && compositions.length ? h('i', {}, String(compositions.length)) : null)),
-    h('button', { type: 'button', class: `pn-tab${more ? ' on' : ''}`, 'aria-haspopup': 'menu', title: 'Camadas, recursos, referências e preferências',
+    h('button', { type: 'button', class: `pn-tab${more ? ' on' : ''}`, 'aria-haspopup': 'menu', title: 'Camadas e recursos',
       onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, MORE_PANELS.map(([key, label]) => ({ label, icon: panel === key ? 'check' : '', action: () => go(key) }))); } }, more ? more[1] : 'Mais', iconEl('chevron', 11)));
   const stale = compositions.filter(c => c.syncState?.stale).length;
   const running = [...jobs.values()].filter(j => j.active).length;
-  const content = panel === 'catalog' ? catalogPanel() : panel === 'project' ? projectPanel() : panel === 'assets' ? assetsPanel() : panel === 'reference' ? referencePanel() : panel === 'preferences' ? preferencePanel() : [compositionEditor()];
+  const content = panel === 'catalog' ? catalogPanel() : panel === 'project' ? projectPanel() : panel === 'assets' ? assetsPanel() : [compositionEditor()];
   mount.replaceChildren(...[h('div', { class: 'pn-head' }, h('b', {}, 'Modelos'), busy ? chip('Aguarde…', '', { busy: true }) : running ? chip(`${running} render${running > 1 ? 's' : ''}`, 'accent', { busy: true }) : catalog && panel === 'catalog' ? h('span', { class: 'pn-count' }, `${catalog.total} modelos`) : null,
       panel === 'project' ? hint('Composições criadas aqui ou pelo agente. Renderize e revise antes de inserir: fontes, parâmetros, revisões e sincronia são os mesmos que o agente lê pelo MCP.')
         : panel === 'catalog' ? hint(() => `Modelos de composição: escolha um, preencha os campos e crie. ${catalog?.facets?.availability?.ready || 0} têm o selo “Pronto”; os demais funcionam, mas peça um render e revise antes de inserir na timeline. Passe o mouse num modelo para ver a descrição.`) : null), nav,

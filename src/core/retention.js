@@ -19,7 +19,8 @@ const r3 = v => Math.round(v * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const clean = s => fold(s).replace(/[^a-z0-9%$#? ]+/g, ' ').replace(/\s+/g, ' ').trim();
-const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+// message é para quem edita (aparece no app); agentHint leva o caminho de ferramenta para o agente
+const fail = (code, message, agentHint) => { throw Object.assign(new Error(message), { code }, agentHint ? { agentHint } : {}); };
 const quantile = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : null;
 
 /* ------------------------------------------------------------------ referências medidas */
@@ -319,7 +320,7 @@ const mergeTargets = (base, over) => { const out = JSON.parse(JSON.stringify(bas
  */
 function analyze({ timeline, words = [], events = [], windows = null, format, targets, genre, level, profile, speakers = null } = {}) {
   if (!timeline || !(timeline.duration > 0)) fail('EMPTY_TIMELINE', 'A timeline está vazia: monte a edição antes de auditar a retenção.');
-  const prof = profile || (genre ? profileOf(genre, level) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`) : null);
+  const prof = profile || (genre ? profileOf(genre, level) || fail('UNKNOWN_GENRE', 'Tipo de vídeo desconhecido.', `genre: use ${genres.GENRE_IDS.join(', ')}`) : null);
   const X = prof?.extra || {};
   const model = attentionModel(timeline, events, windows, { footageCuts: Boolean(X.footageCuts) });
   const total = model.total;
@@ -372,7 +373,7 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
       check('CHAPTER_MAP', 'structure', map ? 'pass' : 'info', map ? 'A contagem anunciada tem apoio visual (mapa do conteúdo).' : `A fala anuncia ${chapters.announced.count} itens em ${r2(chapters.announced.at)} s sem mostrar o mapa do conteúdo.`, { timeRange: [r2(chapters.announced.at), r2(chapters.announced.at + 6)] });
       if (chapters.announced.count !== chapters.chapters.length) check('CHAPTER_COUNT', 'structure', 'info', `A fala anuncia ${chapters.announced.count} e ${chapters.chapters.length} marcadores foram encontrados${chapters.missing.length ? ` (faltam: ${chapters.missing.join(', ')})` : ''}. Confira a transcrição nesses pontos.`);
     }
-    if (chapters.chapters.some(c => c.inferred)) check('CHAPTER_INFERRED', 'structure', 'info', `Capítulo(s) ${chapters.chapters.filter(c => c.inferred).map(c => c.n).join(', ')} inferido(s) pela posição: o ordinal não foi reconhecido na transcrição (media_correct_transcript).`);
+    if (chapters.chapters.some(c => c.inferred)) check('CHAPTER_INFERRED', 'structure', 'info', `Capítulo(s) ${chapters.chapters.filter(c => c.inferred).map(c => c.n).join(', ')} inferido(s) pela posição: o ordinal não foi reconhecido na transcrição. Corrija a transcrição nesses pontos.`, { agentHint: 'media_correct_transcript corrige o ordinal na transcrição.' });
   }
   const loops = detectOpenLoops(sents);
   for (const l of loops.filter(x => x.kind === 'promise' && !x.paid)) check('OPEN_LOOP_UNPAID', 'structure', 'warn', `Promessa aberta em ${r2(l.at)} s ("${l.text.slice(0, 80)}") sem pagamento identificado depois. Promessa não cumprida custa confiança.`, { timeRange: [r2(l.at), r2(l.at + 4)] });
@@ -463,7 +464,7 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
     const beats = model.raw.filter(e => e.type === 'beat');
     const known = beats.some(e => e.origin || e.source !== 'composition');
     const compCount = (timeline.clips || []).filter(c => !c.disabled && (c.compositionId || c.type === 'composition')).length, hasSwap = model.raw.some(e => e.type === 'beat' && e.kind === 'swap');
-    if ((durs.length <= 1 || (compCount <= 1 && !hasSwap)) && total > S.max) check('SCENE_CADENCE', 'pacing', 'info', `A peça é uma cena única de ${r2(total)} s para a auditoria. Declare as trocas de cena (creative_composition action=events, kind=swap) para medir a cadência; a referência tem 13 cenas em 32 s.`, { fix: { tool: 'creative_composition', action: 'events' } });
+    if ((durs.length <= 1 || (compCount <= 1 && !hasSwap)) && total > S.max) check('SCENE_CADENCE', 'pacing', 'info', `A peça é uma cena única de ${r2(total)} s para a auditoria. Divida a animação em cenas para medir a cadência; a referência tem 13 cenas em 32 s.`, { fix: { tool: 'creative_composition', action: 'events' }, agentHint: 'Declare as trocas de cena com creative_composition action=events (kind=swap).' });
     else {
       const bad = scenes.median > S.medianMax || scenes.max > S.max;
       check('SCENE_CADENCE', 'pacing', bad ? 'warn' : 'pass', `${scenes.count} cenas, mediana ${scenes.median} s, maior ${scenes.max} s (alvo: mediana ≤ ${S.medianMax} s, maior ≤ ${S.max} s; referência: mediana 1,7 s, maior 6,25 s com sub-beats a cada ~1 s).`, { measured: scenes, target: `mediana ≤ ${S.medianMax}, máx ≤ ${S.max}` });
@@ -516,7 +517,7 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
         const tol = Math.min(0.09, (beatLen || 0.5) * 0.2), on = shots.cuts.filter(t => dist(t) <= tol).length, share = r2(on / shots.cuts.length);
         beatSync = { cuts: shots.cuts.length, onBeat: on, share, bpm: grid?.bpm || null, tolerance: r3(tol), ...(grid?.times ? { variableTempo: true } : {}) };
         const ok = share >= X.beatSync;
-        check('BEAT_SYNC', 'pacing', ok ? 'pass' : X.beatSync >= 0.5 ? 'warn' : 'info', `${on}/${shots.cuts.length} cortes caem numa batida (±${Math.round(tol * 1000)} ms${grid?.bpm ? `, ${grid.bpm} BPM` : ''}); alvo ≥ ${Math.round(X.beatSync * 100)}%.${ok ? '' : ' Mova os cortes para a grade (montage action=snap) ou remonte com action=build.'}`, { measured: share, target: `≥ ${X.beatSync}`, ...(ok ? {} : { fix: { tool: 'montage', action: 'snap' } }) });
+        check('BEAT_SYNC', 'pacing', ok ? 'pass' : X.beatSync >= 0.5 ? 'warn' : 'info', `${on}/${shots.cuts.length} cortes caem numa batida (±${Math.round(tol * 1000)} ms${grid?.bpm ? `, ${grid.bpm} BPM` : ''}); alvo ≥ ${Math.round(X.beatSync * 100)}%.${ok ? '' : ' Leve os cortes para a batida ou remonte os planos na grade da música.'}`, { measured: share, target: `≥ ${X.beatSync}`, ...(ok ? {} : { fix: { tool: 'montage', action: 'snap' }, agentHint: 'montage action=snap move os cortes para a grade; action=build remonta os planos nela.' }) });
       }
     }
   }
@@ -562,7 +563,10 @@ function analyze({ timeline, words = [], events = [], windows = null, format, ta
   const warns = checks.filter(c => c.status === 'warn');
   return {
     ok: true, format: fmt, formatLabel: prof ? prof.label : FORMATS[fmt].label, duration: r2(total),
-    ...(prof ? { genre: prof.genre, level: prof.level, levelLabel: prof.levelLabel, staysFor: prof.staysFor, targetBasis: prof.basis === 'measured' ? 'medido em referência' : prof.basis === 'calibrated' ? `calibrado pela referência do projeto (${prof.calibration?.source?.name || 'referência'}: ${(prof.calibration?.fields || []).join(', ')}); o resto é convenção de ofício` : 'convenção de ofício (edit_brief action=calibrate mede uma referência sua)' } : {}),
+    // targetBasis é texto para quem edita; o caminho de ferramenta (e os campos calibrados) vai em agentHint
+    ...(prof ? { genre: prof.genre, level: prof.level, levelLabel: prof.levelLabel, staysFor: prof.staysFor,
+      targetBasis: prof.basis === 'measured' ? 'medido em referência' : prof.basis === 'calibrated' ? `calibrado pela referência do projeto (${prof.calibration?.source?.name || 'referência'}); o resto é convenção de ofício` : 'convenção de ofício; dá para calibrar com um vídeo de referência seu',
+      ...(prof.basis === 'measured' ? {} : { agentHint: prof.basis === 'calibrated' ? `Campos calibrados: ${(prof.calibration?.fields || []).join(', ')}.` : 'edit_brief action=calibrate mede uma referência do usuário e ajusta estes alvos.' }) } : {}),
     verdict: warns.length ? 'needs-work' : 'ready',
     summary: { pass: checks.filter(c => c.status === 'pass').length, warn: warns.length, info: checks.filter(c => c.status === 'info').length },
     measured: {
@@ -618,7 +622,7 @@ const BLUEPRINTS = {
  */
 function blueprint({ format = 'ad', genre, level, duration, chapters, wpm } = {}) {
   if (genre) {
-    const prof = profileOf(genre, level) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`);
+    const prof = profileOf(genre, level) || fail('UNKNOWN_GENRE', 'Tipo de vídeo desconhecido.', `genre: use ${genres.GENRE_IDS.join(', ')}`);
     const info = genres.describe(prof.genre, prof.level);
     const extra = { genre: prof.genre, genreLabel: prof.label, level: prof.level, levelLabel: prof.levelLabel, staysFor: prof.staysFor, moves: info.moves, avoid: info.avoid, approaches: info.approaches, path: info.path, sound: info.sound };
     const own = genres.BEATS[prof.genre];
@@ -677,7 +681,7 @@ function blueprint({ format = 'ad', genre, level, duration, chapters, wpm } = {}
 
 /** Checagem do roteiro antes de gravar/gerar a locução (texto) ou da fala já na timeline (words com tempo). */
 function scriptCheck({ text, words, format = 'ad', genre, level, duration, wpm } = {}) {
-  const prof = genre ? profileOf(genre, level) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`) : null;
+  const prof = genre ? profileOf(genre, level) || fail('UNKNOWN_GENRE', 'Tipo de vídeo desconhecido.', `genre: use ${genres.GENRE_IDS.join(', ')}`) : null;
   const fmt = prof ? prof.base : formatKey(format) || fail('UNKNOWN_FORMAT', `format: use ${Object.keys(FORMATS).join(', ')}`);
   const timed = Array.isArray(words) && words.length > 0;
   let sents;
@@ -749,7 +753,7 @@ function formatForProject(pid, timeline, override) {
 function projectProfile(pid, { format, genre, level } = {}) {
   const b = pid ? genres.editBrief.get(pid) : { explicit: false };
   // a calibração do brief vale para o gênero em que foi medida (resolve confere)
-  if (genre) return profileOf(genre, level, b.calibration) || fail('UNKNOWN_GENRE', `genre: use ${genres.GENRE_IDS.join(', ')}`);
+  if (genre) return profileOf(genre, level, b.calibration) || fail('UNKNOWN_GENRE', 'Tipo de vídeo desconhecido.', `genre: use ${genres.GENRE_IDS.join(', ')}`);
   if (formatKey(format)) return null; // formato explícito vence o brief
   return b.explicit ? profileOf(b.genre, level || b.level, b.calibration) : null;
 }
@@ -763,7 +767,7 @@ function audit(pid, { format, targets, genre, level } = {}) {
     speakers = { detected: r.data.length > 0, turns: r.turns, withFace: r.speakers.filter(x => x.face).length };
   } catch {}
   const report = analyze({ ...g, format: formatForProject(pid, g.timeline, format), targets, profile: prof, speakers });
-  return { ...report, revision: g.timeline.revision, ...(prof ? {} : { brief: { declared: false, hint: 'Sem gênero declarado: a régua usada é a do formato inferido. Declare o tipo e a profundidade (edit_brief action=suggest → set) para auditar pelo gênero certo.' } }) };
+  return { ...report, revision: g.timeline.revision, ...(prof ? {} : { brief: { declared: false, hint: 'Sem gênero declarado: a régua usada é a do formato inferido. Escolha o tipo de vídeo e a profundidade para revisar pelo gênero certo.', agentHint: 'edit_brief action=suggest propõe o gênero; action=set grava.' } }) };
 }
 
 /**

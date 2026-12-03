@@ -7,7 +7,7 @@ import { reverseClip, cleanImage, smoothSlow, deriveJob, cancelDerive } from './
 import { VOICE_FX, cleanState, derivedSpec } from './clean-audio.js';
 import { graphicSections } from './director.js';
 import { compositionSection } from './creative.js';
-import { depthSourceSection, depthLayerSection, directionSection } from './depth.js';
+import { depthSourceSection, depthLayerSection } from './depth.js';
 
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Motion' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)', motion: 'var(--c-graphic)' };
@@ -806,7 +806,6 @@ function projectPanel() {
       row2('Quadros/s', selectEl(window.CSTimebase.PRESETS.map(v => [v, `${(window.CSTimebase.value(v)).toFixed(v.endsWith('/1001') ? 3 : 0)}`]), window.CSTimebase.ffmpeg(st.fpsRate || st.fps), v => commit({ type: 'setSettings', fps: v }, `${v} fps`))),
       h('div', { class: 'note', style: { margin: 0 } }, `${st.width}×${st.height} · duração ${fmtTime(tl.duration, fps())} · ${tl.clips.length} clipes`)
     ]),
-    directionSection(section, render),
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
       h('div', { class: 'row' }, toggleEl('Abaixar a música quando houver narração (preview e exportação)', Boolean(duck.enabled), on => commit({ type: 'configureDucking', enabled: on }, 'Ducking'))),
@@ -932,7 +931,6 @@ export function legacySlot(name, clip, rerender) {
     case 'graphic': return graphicSections(clip, slotSection);
     case 'depth-source': return depthSourceSection(clip, slotSection, rerender);
     case 'depth-layer': return depthLayerSection(clip, slotSection, ctl);
-    case 'direction': return directionSection(slotSection, rerender);
     default: return null;
   }
 }

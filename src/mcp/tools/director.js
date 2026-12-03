@@ -259,7 +259,9 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
     case 'style_list_profiles': {
       const ws = pid ? styleProfiles.workspaceOf(pid) : null;
       if (args.profileId) return { ok: true, profile: styleProfiles.resolveProfile(args.profileId, args.overrides, ws) };
-      return { ok: true, profiles: styleProfiles.listProfiles(ws), note: 'Use o id em direction.styleProfile do plano (com direction.styleOverrides para ajustes pontuais) ou style_apply_profile numa edição pronta. Perfis combinam via "extends".' };
+      // o gênero declarado (edit_brief) indica os perfis: na interface o estilo não é escolhido à parte, vem do tipo de vídeo
+      let recommended; try { const G = require('../../core/edit-genres'), b = pid ? G.editBrief.get(pid) : null; if (b?.explicit && b.genre) recommended = G.describe(b.genre, b.level).styleProfiles; } catch {}
+      return { ok: true, profiles: styleProfiles.listProfiles(ws), ...(recommended?.length ? { recommended } : {}), note: 'Use o id em direction.styleProfile do plano (com direction.styleOverrides para ajustes pontuais) ou style_apply_profile numa edição pronta. Perfis combinam via "extends". recommended: os perfis do gênero declarado em edit_brief.' };
     }
 
     case 'style_save_profile': {

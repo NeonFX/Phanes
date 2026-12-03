@@ -65,6 +65,21 @@ const PALETTES = {
   'crimson-boss': { bg: '#120808', bg2: '#2e1212', primary: '#f9ecec', accent: '#f08c7a', secondary: '#c94a38', muted: '#a88782' }
 };
 
+// Paleta 'brand': as cores e a fonte de títulos da marca do projeto (timeline.brand, o mesmo kit que já veste
+// legendas e títulos). Sem palette e com marca no projeto, a composição nasce na marca; as quatro paletas fixas
+// continuam para o agente e para composições antigas.
+const HEX6 = /^#[0-9a-f]{6}$/i;
+const mix = (a, b, t) => '#' + [1, 3, 5].map(i => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16).padStart(2, '0')).join('');
+function brandStyle(brand) {
+  const c = brand?.colors || {};
+  if (![c.primary, c.text, c.background].every(v => HEX6.test(v || ''))) return null;
+  const font = String(brand.fonts?.heading || '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60);
+  return { primary: c.primary, secondary: HEX6.test(c.secondary || '') ? c.secondary : c.primary, text: c.text, background: c.background, ...(font ? { font } : {}) };
+}
+function brandPalette(b) {
+  return { bg: b.background, bg2: mix(b.background, b.primary, 0.16), primary: b.text, accent: b.primary, secondary: b.secondary, muted: mix(b.text, b.background, 0.4) };
+}
+
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
@@ -83,7 +98,7 @@ class MotionService {
   listTemplates() {
     return {
       templates: MOTION_TEMPLATES,
-      palettes: Object.keys(PALETTES),
+      palettes: [...Object.keys(PALETTES), 'brand'],
       engines: ['isolated-chromium', 'shared-canvas-compositor'], creativeEngine: require('./creative-engine').creativeEngine.capabilities()
     };
   }
@@ -109,7 +124,9 @@ class MotionService {
   }
 
   buildCompositionHtml(spec) {
-    const palette = PALETTES[spec.style?.palette] || PALETTES['warm-dark'];
+    const brand = spec.style?.palette === 'brand' ? spec.style.brand : null;
+    const palette = brand ? brandPalette(brand) : PALETTES[spec.style?.palette] || PALETTES['warm-dark'];
+    const fontStack = `${brand?.font ? `'${brand.font}', ` : ''}Inter, 'Segoe UI', Arial, sans-serif`;
     const w = spec.width || 1920;
     const h = spec.height || 1080;
     const fps = spec.fps || 30;
@@ -206,7 +223,7 @@ class MotionService {
 <title>${title}</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: ${palette.bg}; color: ${palette.primary}; font-family: Inter, 'Segoe UI', Arial, sans-serif; overflow: hidden; }
+  body { background: ${palette.bg}; color: ${palette.primary}; font-family: ${fontStack}; overflow: hidden; }
   #composition-root {
     position: relative;
     width: ${w}px;
@@ -322,7 +339,13 @@ class MotionService {
     const template = params.template || params.templateId || 'cinematic-title';
     if (!MOTION_TEMPLATES.some(t => t.id === template)) throw new Error('Template desconhecido');
     const [width, height] = resolveDimensions(params.aspectRatio || project.format || '16:9', params.resolution || project.resolution || '1080p');
-    const spec = { ...params, template, width, height, duration: params.duration || 4, fps: params.fps || project.fps || 30, style: params.style || {} };
+    const style = { ...(params.style || {}) };
+    // marca: sem palette (ou palette='brand'), usa o kit do projeto; o recorte das cores fica na spec (re-criar é determinístico)
+    if (!style.palette || style.palette === 'brand') {
+      let brand = null; try { brand = brandStyle(require('./timeline-engine').timelineEngine.getTimeline(projectId).brand); } catch {}
+      if (brand) { style.palette = 'brand'; style.brand = brand; } else if (style.palette === 'brand') { style.palette = 'warm-dark'; delete style.brand; }
+    }
+    const spec = { ...params, template, width, height, duration: params.duration || 4, fps: params.fps || project.fps || 30, style };
     const html = this.buildCompositionHtml(spec).replace('</body>', '<script>window.__creativeRender=()=>{};</script></body>');
     return creativeEngine.create(projectId, { ...spec, compositionId: input.compositionId || input.id, mode: 'code', html, classic: spec, parameters: params.parameters || {}, name: params.name || params.text || params.title || template });
   }

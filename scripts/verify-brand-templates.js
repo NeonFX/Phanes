@@ -109,6 +109,35 @@ const agent = { clientName: 'agente-teste', transport: 'stdio', scopes: ['read',
       assert.equal(te.getTimeline(pid).clips.find(c => c.brandLogo).duration, 17);
     });
 
+    await check('composição Motion nova veste a marca (cores e fonte de títulos); paleta fixa pedida continua valendo', async () => {
+      const { motionService } = require(path.join(ROOT, 'src/core/motion-service'));
+      const { creativeEngine } = require(path.join(ROOT, 'src/core/creative-engine'));
+      const a = await motionService.createComposition(pid, { template: 'cinematic-title', text: 'Na marca', duration: 2 });
+      const html = creativeEngine.source(pid, a.composition.id);
+      assert.equal(a.composition.classic?.style?.palette, 'brand');
+      assert.ok(html.includes('#ff3366') && html.includes('#111122'), 'cor principal e fundo do kit');
+      assert.ok(html.includes("font-family: 'EB Garamond', Inter"), 'fonte de títulos do kit');
+      const b = await motionService.createComposition(pid, { template: 'cinematic-title', text: 'Azul', duration: 2, style: { palette: 'cyber-blue' } });
+      assert.ok(creativeEngine.source(pid, b.composition.id).includes('#68b5ff') && !creativeEngine.source(pid, b.composition.id).includes('#ff3366'));
+      assert.ok(motionService.listTemplates().palettes.includes('brand'));
+    });
+
+    await check('gráfico novo nasce na marca (acento, fundo, fonte); tema pedido vence; brand:false fica no padrão', async () => {
+      te.applyOperations(pid, [
+        { type: 'addGraphic', clipId: 'gfx-marca', component: 'callout', params: { text: 'Na marca' }, start: 1, duration: 2 },
+        { type: 'addGraphic', clipId: 'gfx-pedido', component: 'callout', params: { text: 'Verde' }, start: 1, duration: 2, theme: { accent: '#00ff00' } },
+        { type: 'addGraphic', clipId: 'gfx-sem', component: 'callout', params: { text: 'Padrão' }, start: 1, duration: 2, brand: false }
+      ], { client: 'web-ui' });
+      const tl = te.getTimeline(pid), by = id => tl.clips.find(c => c.id === id);
+      assert.equal(by('gfx-marca').theme.accent, '#ff3366');
+      assert.equal(by('gfx-marca').theme.panel, '#111122');
+      assert.equal(by('gfx-marca').theme.fontDisplay, 'EB Garamond');
+      assert.equal(by('gfx-pedido').theme.accent, '#00ff00');
+      assert.equal(by('gfx-pedido').theme.panel, '#111122');
+      assert.equal(by('gfx-sem').theme, undefined);
+      te.applyOperations(pid, [{ type: 'deleteClips', clipIds: ['gfx-marca', 'gfx-pedido', 'gfx-sem'] }], { client: 'web-ui' });
+    });
+
     await check('tirar a marca limpa o logo e a faixa; desfazer traz de volta', async () => {
       await brandKits.applyToProject(pid, null);
       let tl = te.getTimeline(pid);

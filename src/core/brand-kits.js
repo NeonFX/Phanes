@@ -289,6 +289,24 @@ function styleFor(timeline, presetKey) {
   return timeline?.brand?.styles?.[presetKey] || null;
 }
 
+/**
+ * Tema dos componentes gráficos na marca do projeto: acento = cor principal, acento 2 = secundária, texto e
+ * painel = texto e fundo do kit, fonte de títulos. Gráficos novos nascem com ele; o tema pedido vence.
+ */
+function graphicTheme(timeline) {
+  const b = timeline?.brand;
+  if (!b) return null;
+  const c = b.colors || {}, t = {};
+  if (HEX.test(c.primary || '')) t.accent = c.primary;
+  if (HEX.test(c.secondary || '')) t.accent2 = c.secondary;
+  if (HEX.test(c.text || '')) t.ink = c.text;
+  if (HEX.test(c.background || '')) t.panel = c.background;
+  // texto secundário entre o texto e o painel, para funcionar em marca clara ou escura
+  if (t.ink && t.panel) t.inkSoft = '#' + [1, 3, 5].map(i => Math.round(parseInt(t.ink.slice(i, i + 2), 16) * 0.7 + parseInt(t.panel.slice(i, i + 2), 16) * 0.3).toString(16).padStart(2, '0')).join('');
+  if (b.fonts?.heading) t.fontDisplay = b.fonts.heading;
+  return Object.keys(t).length ? t : null;
+}
+
 function cleanBrand(b) {
   if (!b || typeof b !== 'object') return null;
   const styles = {};
@@ -400,5 +418,5 @@ function summary(timeline) {
 }
 
 module.exports = {
-  brandKits: { list, get, save, remove, setLogo, clearLogo, logoPath, defaultKit, applyToProject, applyDefault, snapshot, fontList, addFont, fontPath, registerFonts, styleFor, setBrand, followLogo, summary, cleanBrand }
+  brandKits: { list, get, save, remove, setLogo, clearLogo, logoPath, defaultKit, applyToProject, applyDefault, snapshot, fontList, addFont, fontPath, registerFonts, styleFor, graphicTheme, setBrand, followLogo, summary, cleanBrand }
 };

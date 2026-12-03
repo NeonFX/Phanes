@@ -36,7 +36,7 @@ async function firstCut() {
 }
 async function reframe() {
   const r = await call<{ applied: number; note?: string }>('retention', { action: 'reframe', expectedRevision: await settled() });
-  return r.applied ? `${r.applied} corte(s) com punch-in · Ctrl+Z desfaz` : (r.note || 'Os cortes já variam o enquadramento.');
+  return r.applied ? `${r.applied} corte(s) com aproximação · Ctrl+Z desfaz` : (r.note || 'Os cortes já variam o enquadramento.');
 }
 async function trimOpening(c: Check) {
   const to = Math.max(0, Number(c.measured) - 0.1);
@@ -107,7 +107,7 @@ const fixFor = (c: Check, a: Audit | null) => { const f = FIX[c.id]; return f &&
 
 const AUTO: Array<{ id: string; icon: string; title: string; meta: string; run: () => Promise<string> }> = [
   { id: 'first-cut', icon: 'split', title: 'Primeiro corte', meta: 'Tira retomadas e pausas longas', run: firstCut },
-  { id: 'reframe', icon: 'zoomin', title: 'Variar enquadramento', meta: 'Punch-in nos cortes secos', run: reframe },
+  { id: 'reframe', icon: 'zoomin', title: 'Variar enquadramento', meta: 'Aproxima a câmera nos cortes secos', run: reframe },
   { id: 'speaker', icon: 'user', title: 'Seguir quem fala', meta: 'Enquadra cada pessoa na vez dela', run: followSpeaker },
   { id: 'beat', icon: 'wave', title: 'Cortes na batida', meta: 'Alinha os cortes à música', run: beatSnap }
 ];

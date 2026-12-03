@@ -17,6 +17,11 @@
  *   full      → legendas completas da fala.
  * O resto (intensidade, ritmo, estilo, restrições, materiais obrigatórios) é texto/enum curto que o
  * agente lê em creative_direction context e respeita; preservação de trechos usa range-protection.
+ *
+ * Para quem edita, as preferências moram num lugar só (Agente → Direção → Preferências): as deste projeto
+ * (este arquivo) e, logo abaixo, as que valem para todos os vídeos do workspace (editorial-learning,
+ * tool creative_preferences). get/digest devolvem as duas leituras juntas em `learned`, sem mudar os
+ * contratos: cada store continua com sua tool e seu histórico.
  */
 const path = require('node:path');
 const fs = require('node:fs');
@@ -26,6 +31,14 @@ const CAPTIONS = ['free', 'none', 'selective', 'full'];
 const INTENSITY = ['minimal', 'restrained', 'balanced', 'expressive', 'bold'];
 const fail = (code, message, status = 400) => { throw Object.assign(new Error(message), { code, status }); };
 const str = (v, n) => v === undefined || v === null ? null : String(v).trim().slice(0, n) || null;
+
+/** Lições do workspace (creative_preferences) que valem para este projeto, e as propostas à espera do usuário. */
+function learnedOf(pid) {
+  try {
+    const L = require('./editorial-learning').editorialLearning, all = L.get(pid), slim = e => ({ id: e.id, feedback: e.feedback, scope: e.scope, category: e.category, origin: e.origin?.kind || null });
+    return { revision: all.revision, active: L.applicable(pid).map(slim), pending: all.pending.map(slim) };
+  } catch { return null; }
+}
 
 function file(pid) {
   const { projectDir } = require('./creative-engine');
@@ -40,6 +53,7 @@ const editorialPreferences = {
     let p = null; try { p = JSON.parse(fs.readFileSync(file(pid), 'utf8')); } catch {}
     return { ...DEFAULTS, ...(p || {}), explicit: Boolean(p) };
   },
+  learned: learnedOf,
   /**
    * patch parcial. source: 'user' (interface do editor) ou 'agent' (agente registrando uma instrução do
    * usuário — exige userInstruction, a frase do usuário que motivou a mudança).
@@ -77,8 +91,8 @@ const editorialPreferences = {
   },
   /** Resumo curto para contexto do agente. */
   digest(pid) {
-    const p = this.get(pid);
-    return { captions: p.captions, captionsNote: p.captionsNote || undefined, intensity: p.intensity || undefined, pace: p.pace || undefined, style: p.style || undefined, goal: p.goal || undefined, audience: p.audience || undefined, format: p.format || undefined, textPolicy: p.textPolicy || undefined, restrictions: p.restrictions?.length ? p.restrictions : undefined, required: p.required?.length ? p.required : undefined, revision: p.revision, explicit: p.explicit };
+    const p = this.get(pid), learned = learnedOf(pid)?.active.map(e => e.feedback).slice(0, 20);
+    return { captions: p.captions, captionsNote: p.captionsNote || undefined, intensity: p.intensity || undefined, pace: p.pace || undefined, style: p.style || undefined, goal: p.goal || undefined, audience: p.audience || undefined, format: p.format || undefined, textPolicy: p.textPolicy || undefined, restrictions: p.restrictions?.length ? p.restrictions : undefined, required: p.required?.length ? p.required : undefined, revision: p.revision, explicit: p.explicit, ...(learned?.length ? { learned } : {}) };
   }
 };
 

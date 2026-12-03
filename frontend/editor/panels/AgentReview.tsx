@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { state, api, toast, reloadTimeline, fmtTime, flushDebounced, whenIdle } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
-import { AsyncButton, Badge, IconButton } from '../ds/components';
+import { AsyncButton, Badge, Button, IconButton } from '../ds/components';
 import { confirmDialog } from '../ds/overlays';
 import { Icon } from '../ds/Icon';
 
@@ -53,23 +53,26 @@ function SessionCard({ s, onUndone }: { s: AgentSession; onUndone: () => void })
 export function AgentReview() {
   const view = useEditorState(['timeline', 'project', 'library-tab'], () => ({ pid: state.projectId, rev: state.timeline?.revision || '', open: state.libraryTab === 'review' }));
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  // as 3 últimas sessões bastam no check-up; "Mostrar mais" traz o histórico (é o único lugar dele no projeto)
+  const [limit, setLimit] = useState(3);
   const seq = useRef(0);
   const load = useCallback(async () => {
     if (!state.projectId) return;
     const n = ++seq.current;
     try {
-      const r = await api<{ sessions: AgentSession[] }>(`/projects/${encodeURIComponent(state.projectId)}/agent-sessions?limit=3`);
+      const r = await api<{ sessions: AgentSession[] }>(`/projects/${encodeURIComponent(state.projectId)}/agent-sessions?limit=${limit}`);
       if (n === seq.current) setSessions(r.sessions || []);
     } catch { if (n === seq.current) setSessions([]); }
-  }, []);
-  useEffect(() => { setSessions([]); }, [view.pid]);
-  useEffect(() => { if (!view.open) return; const t = setTimeout(() => void load(), 400); return () => clearTimeout(t); }, [view.open, view.pid, view.rev, load]);
+  }, [limit]);
+  useEffect(() => { setSessions([]); setLimit(3); }, [view.pid]);
+  useEffect(() => { if (!view.open) return; const t = setTimeout(() => void load(), limit > 3 ? 0 : 400); return () => clearTimeout(t); }, [view.open, view.pid, view.rev, load, limit]);
 
   if (!sessions.length) return null;
   return (
     <section className="cs-review__group cs-agent">
       <h4>Do agente</h4>
       {sessions.map(s => <SessionCard key={s.id} s={s} onUndone={() => void load()} />)}
+      {limit === 3 && sessions.length >= 3 ? <Button size="sm" variant="ghost" className="cs-agent__more" onClick={() => setLimit(20)}>Mostrar mais</Button> : null}
     </section>
   );
 }

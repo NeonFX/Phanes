@@ -2,7 +2,7 @@
 const { DEPTH_TOOL_DEFINITIONS, DEPTH_EDIT_ACTIONS } = require('../schemas/depth');
 
 const names = new Set(DEPTH_TOOL_DEFINITIONS.map(t => t.name));
-const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const fail = (code, message, agentHint) => { throw Object.assign(new Error(message), { code }, agentHint ? { agentHint } : {}); };
 const image = (buffer, mimeType = 'image/jpeg') => ({ data: buffer.toString('base64'), mimeType });
 
 function depthActionScope(name, action) {
@@ -17,7 +17,7 @@ async function executeDepthTool(name, args, context = {}) {
   const action = args.action, pid = args.projectId;
   if (!def.inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', `Ação desconhecida em ${name}`);
   const GLOBAL = ['list', 'modes', 'looks', 'libraries', 'register-library', 'remove-library', 'status', 'install-models', 'art', 'sources', 'source-detect', 'source-import', 'index-status', 'blueprint', 'targets', 'script-check', 'genres', 'suggest', 'patterns'];
-  if (!pid && !GLOBAL.includes(action)) fail('PROJECT_REQUIRED', `${name} action=${action} exige projectId`);
+  if (!pid && !GLOBAL.includes(action)) fail('PROJECT_REQUIRED', 'Abra um projeto primeiro.', `${name} action=${action} exige projectId`);
   if (depthActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
   const ctx = { clientName: context.clientName, transport: context.transport, expectedRevision: args.expectedRevision };
 
@@ -81,7 +81,7 @@ async function executeDepthTool(name, args, context = {}) {
       if (words.length < 3) fail('NO_TRANSCRIPT', 'Não há fala transcrita na timeline (voice_narration align ou media_transcribe).');
       return retention.scriptCheck({ words, format: args.format || retention.inferFormat(tl, null, words), genre: briefGenre, level: args.level, duration: args.duration, wpm: args.wpm });
     }
-    if (!pid) fail('PROJECT_REQUIRED', `retention action=${action} exige projectId`);
+    if (!pid) fail('PROJECT_REQUIRED', 'Abra um projeto primeiro.', `retention action=${action} exige projectId`);
     if (action === 'audit') return retention.audit(pid, { format: args.format, targets: args.targets, genre: args.genre, level: args.level });
     if (action === 'emphasis') return require('../../core/speech-emphasis').emphasis(pid, { from: args.start ?? 0, to: args.end ?? Infinity, limit: args.limit ?? 40, minScore: args.minScore ?? 0.35 });
     if (action === 'hook') return require('../../core/speech-emphasis').hook(pid, { limit: args.limit ?? 6 });

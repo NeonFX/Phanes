@@ -4,7 +4,7 @@
 const { MOTION_TOOL_DEFINITIONS, MOTION_EDIT_ACTIONS } = require('../schemas/motion');
 
 const names = new Set(MOTION_TOOL_DEFINITIONS.map(t => t.name));
-const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const fail = (code, message, agentHint) => { throw Object.assign(new Error(message), { code }, agentHint ? { agentHint } : {}); };
 const image = (buffer, mimeType = 'image/jpeg') => ({ data: buffer.toString('base64'), mimeType });
 const r1 = v => Math.round(v * 10) / 10;
 
@@ -119,7 +119,7 @@ async function executeMotionTool(name, args, context = {}) {
   const C = require('../../core/motion-components');
   if (action === 'capabilities') return { ...G.capabilities(), components: C.catalog().map(c => c.id), clip: 'type=motion, graph em px do projeto; tempos locais da cena (s).' };
   if (action === 'components') return { components: C.catalog().map(c => ({ ...c, params: C.build(c.id, {}, { W: 1920, H: 1080 }).schema })) };
-  if (!pid) fail('PROJECT_REQUIRED', `${name} action=${action} exige projectId`);
+  if (!pid) fail('PROJECT_REQUIRED', 'Abra um projeto primeiro.', `${name} action=${action} exige projectId`);
   if (motionActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
   const { timelineEngine } = require('../../core/timeline-engine');
   const who = { client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: 'motion_scene', expectedRevision: args.expectedRevision };

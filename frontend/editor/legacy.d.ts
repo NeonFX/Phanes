@@ -310,7 +310,7 @@ declare module 'legacy:stabilize' {
 
 declare module 'legacy:inspector' {
   import type { Clip } from 'legacy:store';
-  export type SlotName = 'speed' | 'tracking' | 'graphic' | 'depth-source' | 'depth-layer' | 'direction' | 'image-clean';
+  export type SlotName = 'speed' | 'tracking' | 'graphic' | 'depth-source' | 'depth-layer' | 'image-clean';
   export function legacySlot(name: SlotName, clip: Clip | null, rerender: () => void): Node | Node[] | null;
   export function refreshLegacySlots(): void;
 }

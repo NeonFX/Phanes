@@ -90,7 +90,9 @@ function createMcpServerInstance(sessionMeta = {}) {
         message: toPublicText(err.message || String(err)),
         expectedRevision: err.expectedRevision || undefined,
         currentRevision: err.currentRevision || undefined,
-        errors: Array.isArray(err.errors) ? err.errors.slice(0, 30) : undefined
+        errors: Array.isArray(err.errors) ? err.errors.slice(0, 30) : undefined,
+        // message é texto para quem edita; agentHint (quando houver) diz ao agente qual ferramenta/ação resolve
+        agentHint: err.agentHint ? toPublicText(String(err.agentHint)) : undefined
       };
       return {
         isError: true,

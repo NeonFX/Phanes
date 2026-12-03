@@ -44,11 +44,11 @@ const INTEL_FILTERS = [
   { id: 'review', label: 'Revisar' },
 ];
 
-// Plano, revisão e vídeos já têm casa: Revisar (check-up e "Plano do agente") e Exportar (exportações recentes).
+// Plano, revisão e vídeos já têm casa: Revisar (check-up, "Plano do agente" e "Do agente", o que cada sessão
+// do agente fez, com desfazer) e Exportar (exportações recentes).
 const AGENT_TABS = [
   { id: 'overview', label: 'Resumo' },
   { id: 'run', label: 'Produção' },
-  { id: 'activity', label: 'Atividade' },
 ];
 
 const TYPE_META = {
@@ -81,28 +81,6 @@ const PHASE_LABELS = {
   done: 'Concluído',
 };
 
-const TOOL_CATEGORY_RULES = [
-  { re: /^(timeline|clip|track|edit|cut|split)/i, id: 'timeline', label: 'Timeline', cls: 'cat-timeline' },
-  { re: /^(media|import|asset|project_media)/i, id: 'media', label: 'Mídia', cls: 'cat-media' },
-  { re: /^(intel|intelligence|transcri|analy[sz]|segment|tag)/i, id: 'intel', label: 'Inteligência', cls: 'cat-intel' },
-  { re: /^(render|export|job|encode)/i, id: 'render', label: 'Render', cls: 'cat-render' },
-  { re: /^(qa|review|audit|inspect)/i, id: 'qa', label: 'QA', cls: 'cat-qa' },
-  { re: /^(motion|effect|caption|subtitle|transition|text)/i, id: 'motion', label: 'Motion', cls: 'cat-motion' },
-  { re: /^(plan|creative|beat|script)/i, id: 'plan', label: 'Plano', cls: 'cat-plan' },
-];
-
-const TOOL_LABEL_MAP = {
-  creative_plan_create: 'Criar plano criativo',
-  creative_plan_update: 'Atualizar plano criativo',
-  intelligence_analyze: 'Analisar mídias do projeto',
-  intelligence_annotate: 'Atualizar tags editoriais',
-  timeline_apply: 'Aplicar edição na timeline',
-  timeline_add_clip: 'Adicionar clipe à timeline',
-  qa_review: 'Executar revisão QA',
-  render_start: 'Iniciar renderização',
-  export_video: 'Exportar vídeo final',
-};
-
 const intel = {
   projectId: null,
   selectedMedia: 'all',
@@ -128,7 +106,6 @@ const agent = {
   plans: [],
   activePlan: null,
   jobs: [],
-  expandedActivity: new Set(),
   loading: false,
   error: null,
   pollTimer: null,
@@ -256,7 +233,6 @@ function syncProjectCaches() {
     agent.plans = [];
     agent.activePlan = null;
     agent.jobs = [];
-    agent.expandedActivity.clear();
     agent.error = null;
   }
 }
@@ -264,20 +240,6 @@ function syncProjectCaches() {
 function fmtTc(sec) {
   const s = Math.max(0, Number(sec) || 0);
   return fmtTime(s, fps());
-}
-
-function fmtRelTime(iso) {
-  if (!iso) return '';
-  const ts = new Date(iso).getTime();
-  if (!Number.isFinite(ts)) return '';
-  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
-  if (diffSec < 10) return 'agora';
-  if (diffSec < 60) return `${diffSec}s atrás`;
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m atrás`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h atrás`;
-  return new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
 }
 
 function segHasTag(seg, tagId) {
@@ -1216,38 +1178,6 @@ export function intelligenceTab() {
  * 2. PRODUÇÃO POR AGENTE (PRODUCTION MONITOR)
  * ========================================================================== */
 
-function categorizeTool(toolName) {
-  const name = String(toolName || '');
-  for (const rule of TOOL_CATEGORY_RULES) {
-    if (rule.re.test(name)) return rule;
-  }
-  return { id: 'sys', label: 'Sistema', cls: 'cat-sys' };
-}
-
-function humanizeTool(toolName) {
-  const raw = String(toolName || '').trim();
-  if (!raw) return 'Operação';
-  if (TOOL_LABEL_MAP[raw]) return TOOL_LABEL_MAP[raw];
-  const cleaned = raw.replace(/^(timeline|media|intelligence|intel|render|qa|motion|creative_plan)_/i, '').replace(/[_-]+/g, ' ').trim();
-  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : raw;
-}
-
-function cleanSummaryText(summary) {
-  if (!summary) return '';
-  const text = String(summary).trim();
-  if (text.startsWith('{') && text.endsWith('}')) {
-    try {
-      const obj = JSON.parse(text);
-      const pairs = Object.entries(obj)
-        .filter(([, v]) => v != null && typeof v !== 'object')
-        .slice(0, 4)
-        .map(([k, v]) => `${k}: ${v}`);
-      if (pairs.length) return pairs.join(' · ');
-    } catch {}
-  }
-  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
-}
-
 function isProductionCompletelyEmpty() {
   const st = agent.status;
   if (!st) return false;
@@ -1510,69 +1440,18 @@ function buildOverviewTab() {
         h('button', { type: 'button', class: 'btn sm', title: 'Configurar o cliente MCP (Claude, Codex ou outro agente)', onclick: () => openDesktopSettings('mcp') }, 'Configurar'),
       ),
     ),
-    h('div', { class: 'agent-section-card' }, directorPanel(st)),
-  );
-}
-
-function buildActivityTab() {
-  const list = Array.isArray(agent.status?.recentActivity) ? agent.status.recentActivity : [];
-  if (!list.length) {
-    return h('div', { class: 'intel-empty' }, 'Nenhuma atividade ainda.');
-  }
-  return h(
-    'div',
-    { class: 'agent-activity-list' },
-    ...list.map((item, idx) => {
-      const key = `${item.ts || idx}_${item.tool || idx}`;
-      const cat = categorizeTool(item.tool);
-      const isOpen = agent.expandedActivity.has(key);
-      const summary = cleanSummaryText(item.summary || item.error || '');
-      const detailEntries = [
-        ['Ferramenta', item.tool],
-        ['Transporte', item.transport],
-        ['Duração', Number.isFinite(Number(item.ms)) ? `${item.ms} ms` : null],
-        ['Revisão', item.revision != null ? `rev. ${item.revision}` : null],
-        ['Erro', item.error ? cleanError(item.error) : null],
-      ].filter(([, v]) => v != null && v !== '');
-
-      return h(
-        'article',
-        { class: 'agent-op-card' },
-        h(
-          'div',
-          { class: 'agent-op-top' },
-          h('span', { class: `agent-cat-badge ${cat.cls}` }, cat.label),
-          h('span', { class: 'agent-op-tool' }, humanizeTool(item.tool)),
-          item.client ? h('span', { class: 'agent-client-badge' }, item.client) : null,
-          h('span', { class: 'agent-op-time' }, fmtRelTime(item.ts)),
-          h('span', { class: `agent-ok-badge ${item.ok !== false ? 'is-ok' : 'is-err'}` }, item.ok !== false ? 'OK' : 'Erro'),
-        ),
-        summary ? h('div', { class: 'agent-op-summary' }, summary) : null,
-        detailEntries.length
-          ? h(
-              'button',
-              {
-                type: 'button',
-                class: 'agent-details-toggle',
-                onclick: () => {
-                  if (agent.expandedActivity.has(key)) agent.expandedActivity.delete(key);
-                  else agent.expandedActivity.add(key);
-                  renderAgentView();
-                },
-              },
-              svgIcon(isOpen ? SVG.chevronDown : SVG.chevronRight, 11),
-              h('span', {}, isOpen ? 'Ocultar detalhes' : 'Detalhes'),
-            )
-          : null,
-        isOpen
-          ? h(
-              'div',
-              { class: 'agent-op-details' },
-              ...detailEntries.map(([k, v]) => h('div', { class: 'agent-detail-kv' }, h('span', { class: 'muted' }, k), h('span', { class: 'mono' }, String(v)))),
-            )
-          : null,
-      );
-    }),
+    h(
+      'div',
+      { class: 'agent-section-card' },
+      h('span', { class: 'agent-metric-label' }, 'O que o agente fez'),
+      h(
+        'div',
+        { class: 'agent-id-row' },
+        h('span', { class: 'agent-metric-sub grow' }, 'Cada sessão do agente aparece no Revisar com o que mudou e um botão para desfazer.'),
+        h('button', { type: 'button', class: 'btn sm', onclick: openReview }, 'Abrir no Revisar'),
+      ),
+    ),
+    h('div', { class: 'agent-section-card' }, directorPanel(st)),
   );
 }
 
@@ -1638,7 +1517,6 @@ function renderAgentView() {
 
     let tabContent;
     if (agent.subTab === 'run') tabContent = productionRunView();
-    else if (agent.subTab === 'activity') tabContent = buildActivityTab();
     else tabContent = buildOverviewTab();
 
     bodyNode = h(

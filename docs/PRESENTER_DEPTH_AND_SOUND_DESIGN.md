@@ -161,11 +161,7 @@ Quatro tools, com parâmetros validados por Ajv. Ações de leitura exigem o esc
   - lista de efeitos do clipe, com ir para, ativar/desativar, revisar máscara e remover;
   - uso do cache.
 - **Camada de efeito.** Seção com profundidade e inclinação (com keyframes), status do som e camada ativa.
-- **Sem seleção.** Seção *Direção, som e revisão* com:
-  - modo e look;
-  - gerar e aplicar storyboard, com a lista de cenas (ignorar cena);
-  - sound design;
-  - revisar, com a lista de problemas (clique leva ao instante) e a folha de contato.
+- **Sem seleção.** Só o atalho *Revisar o vídeo*. Storyboard, look e sound design por cena ficam com o agente (`direction_storyboard`, `sound_design`); o check-up e as correções automáticas de quem edita moram no Revisar.
 - **Biblioteca.** As mattes e os fundos gerados ficam ocultos na lista de mídia, para não serem apagados por engano.
 
 ## Dependências e termos

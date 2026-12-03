@@ -56,6 +56,7 @@
 .cs-agent__session { padding: 6px; border-radius: var(--cs-radius-sm); }
 .cs-agent__session:hover { background: var(--cs-surface-2); }
 .cs-agent__session.is-undone { opacity: .6; }
+.cs-agent__more { align-self: flex-start; }
 .cs-agent__shead { display: flex; align-items: center; gap: 8px; }
 .cs-agent__shead > .cs-icon:first-child { flex: none; color: var(--cs-accent); }
 .cs-agent__sname { flex: 1; display: flex; flex-direction: column; gap: 1px; min-width: 0; }

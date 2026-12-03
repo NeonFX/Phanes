@@ -21,7 +21,8 @@
 const path = require('node:path');
 const fs = require('node:fs');
 
-const fail = (code, message, status = 400) => { throw Object.assign(new Error(message), { code, status }); };
+// message é para quem edita (aparece no app); agentHint leva o caminho de ferramenta para o agente
+const fail = (code, message, status = 400, agentHint) => { throw Object.assign(new Error(message), { code, status }, agentHint ? { agentHint } : {}); };
 const str = (v, n) => v === undefined || v === null ? null : String(v).trim().slice(0, n) || null;
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const r2 = v => Math.round(v * 100) / 100;
@@ -453,7 +454,7 @@ function steps(genre, level) {
 }
 
 function describe(genre, level, calibration = null) {
-  const g = genreKey(genre) || fail('UNKNOWN_GENRE', `genre: use ${GENRE_IDS.join(', ')}`);
+  const g = genreKey(genre) || fail('UNKNOWN_GENRE', 'Tipo de vídeo desconhecido.', 400, `genre: use ${GENRE_IDS.join(', ')}`);
   const def = GENRES[g], p = resolve({ genre: g, level, calibration });
   return {
     id: g, label: def.label, when: def.when, staysFor: def.staysFor,
@@ -520,10 +521,10 @@ const editBrief = {
   profile(pid, baseTargetsOf) { try { const b = this.get(pid); if (!b.explicit) return null; const p = resolve(b); return baseTargetsOf ? resolve(b, baseTargetsOf(p.base)) : p; } catch { return null; } },
   set(pid, patch = {}, { by = 'agent' } = {}) {
     const cur = this.get(pid);
-    const genre = patch.genre !== undefined ? (genreKey(patch.genre) || fail('UNKNOWN_GENRE', `genre: use ${GENRE_IDS.join(', ')}`)) : cur.genre;
-    if (!genre) fail('GENRE_REQUIRED', `Informe genre (${GENRE_IDS.join(', ')}). edit_brief action=suggest ajuda a decidir.`);
+    const genre = patch.genre !== undefined ? (genreKey(patch.genre) || fail('UNKNOWN_GENRE', 'Tipo de vídeo desconhecido.', 400, `genre: use ${GENRE_IDS.join(', ')}`)) : cur.genre;
+    if (!genre) fail('GENRE_REQUIRED', 'Escolha o tipo de vídeo.', 400, `Informe genre (${GENRE_IDS.join(', ')}). edit_brief action=suggest ajuda a decidir.`);
     const def = GENRES[genre];
-    let level = patch.level !== undefined ? (levelKey(patch.level) || fail('UNKNOWN_LEVEL', `level: use ${LEVEL_IDS.join(', ')}`)) : (patch.genre !== undefined && cur.genre !== genre ? def.defaultLevel : cur.level || def.defaultLevel);
+    let level = patch.level !== undefined ? (levelKey(patch.level) || fail('UNKNOWN_LEVEL', 'Profundidade desconhecida.', 400, `level: use ${LEVEL_IDS.join(', ')}`)) : (patch.genre !== undefined && cur.genre !== genre ? def.defaultLevel : cur.level || def.defaultLevel);
     const p = resolve({ genre, level }); level = p.level;
     let approach = patch.approach !== undefined ? str(patch.approach, 60) : (cur.genre === genre ? cur.approach : null);
     const next = { version: 1, genre, level, approach: approach || null, goal: patch.goal !== undefined ? str(patch.goal, 400) : cur.goal || null, audience: patch.audience !== undefined ? str(patch.audience, 300) : cur.audience || null, platform: patch.platform !== undefined ? str(patch.platform, 80) : cur.platform || null, look: patch.look !== undefined ? str(patch.look, 120) : cur.look || null, notes: patch.notes !== undefined ? str(patch.notes, 600) : cur.notes || null, revision: (cur.revision || 0) + 1, updatedAt: new Date().toISOString(), updatedBy: by };
@@ -541,7 +542,7 @@ const editBrief = {
    */
   async calibrate(pid, { mediaName, start, end, fromProject, clear = false, genre } = {}, { by = 'agent' } = {}) {
     const cur = this.get(pid);
-    const g = genreKey(genre) || cur.genre || fail('GENRE_REQUIRED', 'Declare o gênero antes de calibrar (edit_brief action=set) ou informe genre.');
+    const g = genreKey(genre) || cur.genre || fail('GENRE_REQUIRED', 'Escolha o tipo de vídeo antes de calibrar.', 400, 'edit_brief action=set grava o gênero; ou informe genre.');
     const write = calibration => { const base = cur.explicit && cur.genre === g ? {} : { genre: g }; return this.set(pid, { ...base, calibration }, { by }); };
     if (clear) { const r = write(null); delete r.brief.calibration; const raw = JSON.parse(fs.readFileSync(briefFile(pid), 'utf8')); delete raw.calibration; require('./storage').atomicWriteJsonSync(briefFile(pid), raw); return { ok: true, cleared: true, profile: describe(g, r.brief.level) }; }
     if (fromProject) {
@@ -552,7 +553,7 @@ const editBrief = {
       return { ok: true, copied: true, calibration: r.brief.calibration, profile: describe(g, r.brief.level, r.brief.calibration) };
     }
     const { mediaService, computeFileSha256 } = require('./media-service');
-    const m = (await mediaService.listMedia(pid)).find(x => x.name === mediaName) || fail('REFERENCE_NOT_FOUND', 'Informe mediaName: um vídeo de referência importado neste projeto (media_import). Ele serve só de medida — não entra na edição.');
+    const m = (await mediaService.listMedia(pid)).find(x => x.name === mediaName) || fail('REFERENCE_NOT_FOUND', 'Importe o vídeo de referência neste projeto e escolha-o. Ele serve só de medida: não entra na edição.', 400, 'Informe mediaName: um vídeo importado neste projeto (media_import).');
     if (!m.video || m.isImage) fail('REFERENCE_NOT_VIDEO', 'A referência precisa ser um vídeo.');
     const file = mediaService.resolveMediaFile(pid, m.name);
     let words = null; try { const mi = require('./media-intelligence-service').mediaIntelligenceService, rec = mi.loadRecord(pid, m.name), t = rec ? mi.loadTranscript(pid, rec) : null; words = (t?.segments || []).flatMap(x => (x.words || []).map(w => ({ start: +w.start, end: +w.end }))).filter(w => Number.isFinite(w.start)); } catch {}

@@ -22,7 +22,7 @@ const DIRECTION_TOOL_DEFINITIONS = [
     'What the USER wants from the edit, separate from what the agent decides. Transcript ≠ captions ≠ editorial typography: the transcript always exists for understanding/search/cutting and never becomes on-screen text by itself. ' +
     'captions: free (default: agent decides; full-speech captions need an explicit editorial reason) | none (no captions; occasional authored typography in compositions is still allowed) | selective (only chosen phrases/keywords: creative_plan captions.mode="phrases" or authored text) | full (full captions expected). ' +
     'Also intensity (minimal|restrained|balanced|expressive|bold), pace, style (free text, e.g. "documental e elegante"), goal, audience, format, textPolicy, restrictions[], required[{mediaName,note}]. Preserve ranges with creative_direction request-create preserve=true. ' +
-    'get returns them; set is a patch — agents must pass userInstruction (the user sentence being recorded); the editor UI sets them directly. Read them before planning and whenever the user gives direction ("não coloque legenda nenhuma", "menos animação").',
+    'get returns them, plus learned: the workspace lessons from creative_preferences that apply to this project (active) and proposals awaiting the user (pending) — read-only here, change them with creative_preferences. set is a patch — agents must pass userInstruction (the user sentence being recorded); the editor UI sets them directly. Read them before planning and whenever the user gives direction ("não coloque legenda nenhuma", "menos animação").',
     ['get', 'set'],
     { preferences: O, userInstruction: S, expectedRevision: N }),
   def('creative_direction',

@@ -31,7 +31,7 @@ const VERSION = 2, RATE = 16000, FRAME = 512, HOP = 320, FPS = RATE / HOP; // 50
 const MELS = 26, CEPS = 12, WIN = 1.6, STEP = 0.4;
 const r3 = v => Math.round((Number(v) || 0) * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
+const fail = (code, message, agentHint) => { throw Object.assign(new Error(message), { code }, agentHint ? { agentHint } : {}); };
 
 /* ------------------------------------------------------------------ voz: características por quadro */
 
@@ -329,7 +329,7 @@ const speakerTurns = {
    */
   async detect(pid, { mediaName, speakers, maxSpeakers = 4, faces = true, start = 0, duration = 0, force = false } = {}) {
     const { mediaService } = require('./media-service');
-    const name = mediaName || await this.defaultMedia(pid) || fail('MEDIA_REQUIRED', 'Informe mediaName (a gravação da conversa).');
+    const name = mediaName || await this.defaultMedia(pid) || fail('MEDIA_REQUIRED', 'Importe a gravação da conversa antes de separar quem fala.', 'Informe mediaName (a gravação da conversa).');
     const m = (await mediaService.listMedia(pid)).find(x => x.name === name) || fail('MEDIA_NOT_FOUND', `Mídia "${name}" não está no projeto.`);
     if (!m.audio) fail('NO_AUDIO', `"${name}" não tem áudio: não há voz para separar.`);
     const cached = load(pid, name);
@@ -513,7 +513,7 @@ const speakerTurns = {
       if (c.cameraMove) ops.push({ type: 'applyCameraMove', clipId: c.id, preset: 'none' });
       ops.push({ type: 'applyKeyframes', clipId: c.id, keyframes: K, replaceProperty: true });
     }
-    if (!ops.length) return { ok: true, applied: 0, plan: [], skipped, note: skipped.length ? 'Nada a enquadrar por falante — veja skipped.' : 'Nenhum clipe de conversa na faixa principal.' };
+    if (!ops.length) return { ok: true, applied: 0, plan: [], skipped, note: skipped.length ? 'Nada a enquadrar por falante: nenhum clipe tem falas longas de pessoas diferentes, com rosto reconhecido e resolução para um plano individual.' : 'Nenhum clipe de conversa na faixa principal.', ...(skipped.length ? { agentHint: 'O motivo de cada clipe está em skipped.' } : {}) };
     const warn = [];
     if (plan.some(p => p.soft)) warn.push('A fonte tem poucos pixels para este recorte (o limite é 1,5× os pixels originais): a imagem pode amolecer. Grave em resolução maior ou aceite um plano mais aberto.');
     if (plan.some(p => p.shared)) warn.push('Em alguns planos individuais a outra pessoa ainda aparece em parte: as pessoas estão próximas demais para isolar sem passar do limite de ampliação (zoom maior força; confira com render_frame).');

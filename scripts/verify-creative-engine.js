@@ -111,6 +111,21 @@ async function main() {
     const b = prefs.apply(p.id, { action: 'activate', preferenceId: a.entries[0].id, expectedRevision: a.revision }); assert.equal(b.active.length, 1);
     const c = prefs.apply(p.id, { action: 'undo', historyId: b.history.at(-1).id, expectedRevision: b.revision }); assert.equal(c.active.length, 0);
   });
+  await check('Preferences live in one place: editorial_preferences get and digest read the workspace lessons through', async () => {
+    const a = prefs.apply(p.id, { action: 'propose', feedback: 'Títulos discretos.', scope: 'user' });
+    const b = prefs.apply(p.id, { action: 'activate', preferenceId: a.entries.at(-1).id, expectedRevision: a.revision });
+    const c = prefs.apply(p.id, { action: 'propose', feedback: 'Trilha mais baixa.', scope: 'general-proposal', expectedRevision: b.revision });
+    const got = await executeMcpTool('editorial_preferences', { projectId: p.id, action: 'get' });
+    assert.ok(got.preferences && got.learned, 'get keeps preferences and adds learned');
+    assert.deepEqual(got.learned.active.map(x => x.feedback), ['Títulos discretos.']);
+    assert.ok(got.learned.pending.some(x => x.feedback === 'Trilha mais baixa.' && x.scope === 'general-proposal'), 'proposals awaiting the user are listed');
+    assert.equal(got.learned.revision, c.revision);
+    const { editorialPreferences } = requireRuntime('./src/core/editorial-preferences');
+    assert.deepEqual(editorialPreferences.digest(p.id).learned, ['Títulos discretos.'], 'agents reading the digest see the lesson');
+    const d = prefs.apply(p.id, { action: 'retire', preferenceId: b.active.at(-1).id, expectedRevision: c.revision });
+    prefs.apply(p.id, { action: 'reject', preferenceId: c.entries.at(-1).id, expectedRevision: d.revision });
+    assert.equal(editorialPreferences.digest(p.id).learned, undefined, 'no lessons, no field');
+  });
   await check('Color-only edits preserve the effect chain; explicit no-grade direction is retained', async () => {
     const { creativePlanService } = requireRuntime('./src/core/creative-plan-service');
     assert.equal(creativePlanService.normDirection({ colorGrade: false }).colorGrade, false);

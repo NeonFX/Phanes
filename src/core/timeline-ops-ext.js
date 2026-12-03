@@ -2021,13 +2021,16 @@ function executeExtendedOperation(engine, timeline, op) {
       if (!track) track = freeOverlayTrack(timeline, start, duration);
       if (track.locked) throw new Error(`A faixa "${track.name}" está bloqueada para edição`);
       const params = graphicsLib.normalizeParams(op.component, op.params || {});
+      // marca do projeto por baixo do tema pedido (como nos textos); brand:false cria sem a marca
+      const brandTheme = op.brand !== false ? require('./brand-kits').brandKits.graphicTheme(timeline) : null;
+      const themeIn = { ...(brandTheme || {}), ...(op.theme && typeof op.theme === 'object' ? op.theme : {}) };
       const clip = {
         id: safeId(op.clipId || op.id) || uid('gfx'),
         trackId: track.id,
         type: 'graphic',
         component: comp.id,
         params,
-        theme: op.theme && typeof op.theme === 'object' ? normTheme(op.theme) : undefined,
+        theme: Object.keys(themeIn).length ? normTheme(themeIn) : undefined,
         mediaName: null,
         label: String(op.label || params.title || params.name || params.text || params.label || comp.label).replace(/\s+/g, ' ').slice(0, 60),
         start, duration, inPoint: 0, speed: 1,

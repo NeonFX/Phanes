@@ -85,6 +85,10 @@ function presenterTimeline({ duration = 210, cut = 6, inserts = [], transforms =
   return { duration, settings: { width: 1920, height: 1080, fps: 30 }, tracks: [{ id: 'v1', type: 'video', role: 'main' }, { id: 'sc1', type: 'overlay', role: 'scenes' }], clips };
 }
 const byId = (r, id) => r.checks.find(c => c.id === id);
+// o que aparece para quem edita (mensagem do check, base dos alvos, erros) não carrega sintaxe de ferramenta;
+// o caminho de ferramenta para o agente vai em agentHint
+const TOOL_SYNTAX = /action=|[a-z]+_[a-z_]+/;
+const plainChecks = r => r.checks.filter(c => TOOL_SYNTAX.test(c.message)).map(c => `${c.id}: ${c.message}`);
 
 ok('auditoria (vídeo longo cru): aponta gancho fraco, capítulos sem marcador, cortes sem reenquadre e trecho parado', () => {
   const tl = presenterTimeline({ cut: 40, duration: 240 });
@@ -100,6 +104,8 @@ ok('auditoria (vídeo longo cru): aponta gancho fraco, capítulos sem marcador, 
   assert.equal(r.structure.chapters.count, 4);
   assert.ok(r.topFixes.length && r.topFixes.every(f => f.tool), 'cada correção aponta uma tool');
   assert.ok(/não prevê/i.test(r.notJudged));
+  assert.ok(byId(r, 'CHAPTER_INFERRED') && /media_correct_transcript/.test(byId(r, 'CHAPTER_INFERRED').agentHint), 'capítulo inferido: correção de ferramenta em agentHint');
+  assert.deepEqual(plainChecks(r), [], 'mensagens dos checks sem sintaxe de ferramenta');
 });
 
 ok('auditoria (vídeo longo editado): marcadores, inserts no começo e reenquadre passam', () => {
@@ -130,6 +136,8 @@ ok('auditoria (anúncio motion): cadência de cenas, beats e cauda muda', () => 
   // uma cena só, sem beats declarados: pede a declaração em vez de inventar um veredito
   const flat = R.analyze({ timeline: { ...tl, duration: 20, clips: [{ id: 'one', trackId: 'ov1', type: 'composition', compositionId: 'c', start: 0, duration: 14 }] }, words, events: [{ t: 0.05, kind: 'reveal', source: 'composition' }] });
   assert.equal(byId(flat, 'SCENE_CADENCE').status, 'info');
+  assert.ok(!TOOL_SYNTAX.test(byId(flat, 'SCENE_CADENCE').message) && /creative_composition action=events/.test(byId(flat, 'SCENE_CADENCE').agentHint), 'cena única: texto simples, caminho de ferramenta em agentHint');
+  assert.deepEqual([...plainChecks(good), ...plainChecks(flat)], []);
   assert.equal(byId(flat, 'DEAD_TAIL').status, 'warn', '20 s de peça com fala até ~12 s');
 });
 
@@ -260,7 +268,22 @@ ok('MCP: tool retention exposta, ações de edição protegidas, guia e catálog
   assert.ok(tg.formats.ad && tg.reference.longform && tg.visual.reference.occupancy);
   const sc = await executeDepthTool('retention', { action: 'script-check', format: 'ad', text: 'Quanto custa um vídeo? Menos de 5 minutos. Link na bio.' });
   assert.equal(sc.sentences, 3);
-  await assert.rejects(() => executeDepthTool('retention', { action: 'audit' }), /projectId/);
+  await assert.rejects(() => executeDepthTool('retention', { action: 'audit' }), e => e.code === 'PROJECT_REQUIRED' && !/projectId/.test(e.message) && /projectId/.test(e.agentHint));
+  // pelo protocolo MCP o agente recebe a mensagem simples e o agentHint no mesmo erro
+  {
+    const { createMcpServerInstance } = req('src/mcp/server.js');
+    const { InMemoryTransport } = require(path.join(ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/cjs/inMemory.js'));
+    const { Client } = require(path.join(ROOT, 'node_modules/@modelcontextprotocol/sdk/dist/cjs/client/index.js'));
+    const [ct, st] = InMemoryTransport.createLinkedPair(), srv = createMcpServerInstance({ transport: 'test', clientName: 'verify-retention' });
+    const client = new Client({ name: 'verify-retention', version: '1.0.0' });
+    await srv.connect(st); await client.connect(ct);
+    try {
+      const res = await client.callTool({ name: 'retention', arguments: { action: 'audit' } });
+      const body = JSON.parse(res.content[0].text);
+      assert.equal(res.isError, true); assert.equal(body.code, 'PROJECT_REQUIRED');
+      assert.ok(!/projectId/.test(body.message) && /retention action=audit exige projectId/.test(body.agentHint), JSON.stringify(body));
+    } finally { await client.close(); await srv.close(); }
+  }
   await assert.rejects(() => executeDepthTool('retention', { action: 'script-check' }), /text/);
   const guide = req('src/mcp/guide.js');
   assert.match(guide.SERVER_INSTRUCTIONS, /retention audit/);
@@ -472,6 +495,7 @@ ok('auditoria por gênero: a mesma timeline muda de veredito conforme a régua; 
   assert.ok(pod.checks.filter(c => c.status === 'na').every(c => /^\(/.test(c.message) && !c.fix), 'o que não se aplica diz por quê e não sugere correção');
   assert.ok(pod.checks.every(c => !/refer[êe]ncia/i.test(c.message)), 'gênero sem peça medida não cita a referência');
   assert.equal(pod.reference, null); assert.match(pod.targetBasis, /convenção/);
+  assert.ok(!TOOL_SYNTAX.test(pod.targetBasis) && /edit_brief action=calibrate/.test(pod.agentHint), 'base dos alvos em texto simples; calibrate fica em agentHint');
   const pol = R.analyze({ timeline: talk, words, genre: 'podcast', level: 'polished' });
   assert.equal(st(pol, 'SPEAKER_ID'), 'info'); assert.equal(st(pol, 'HOOK_FIRST_VISUAL'), 'warn', 'no nível acabado a abertura precisa de imagem');
   const named = R.analyze({ timeline: { ...talk, clips: [...talk.clips, { id: 'lt', trackId: 'ov1', type: 'graphic', component: 'lower-third', start: 3, duration: 4 }] }, words, genre: 'podcast', level: 'polished' });
@@ -486,6 +510,7 @@ ok('auditoria por gênero: a mesma timeline muda de veredito conforme a régua; 
   assert.equal(good.verdict, 'ready'); assert.equal(st(good, 'CTA'), undefined, 'montagem sem fala não é cobrada por CTA');
   const off = R.analyze({ timeline: mk(on.map((s, i) => i ? +(s + 0.21).toFixed(2) : 0)), genre: 'montage' });
   assert.equal(st(off, 'BEAT_SYNC'), 'warn'); assert.equal(off.checks.find(c => c.id === 'BEAT_SYNC').fix.action, 'snap');
+  assert.match(off.checks.find(c => c.id === 'BEAT_SYNC').agentHint, /montage action=snap/);
   const shifted = R.analyze({ timeline: mk(on.map((s, i) => i ? +(s + 0.21).toFixed(2) : 0), { bpm: 120, offset: 0.21 }), genre: 'montage' });
   assert.equal(st(shifted, 'BEAT_SYNC'), 'pass', 'a fase da grade conta');
   const metro = R.analyze({ timeline: mk(Array.from({ length: 10 }, (_, i) => i * 4), null), genre: 'montage' });
@@ -503,7 +528,8 @@ ok('auditoria por gênero: a mesma timeline muda de veredito conforme a régua; 
   assert.equal(st(flat, 'FOCUS_ZOOM'), 'warn'); assert.equal(st(flat, 'REFRAME_VARIETY'), 'na'); assert.equal(st(flat, 'INSERT_SHARE'), 'na');
   assert.equal(st(R.analyze({ timeline: tut(8), words: tw, genre: 'tutorial' }), 'FOCUS_ZOOM'), 'pass');
   assert.equal(st(R.analyze({ timeline: tut(0), words: tw, genre: 'tutorial', level: 'clean' }), 'FOCUS_ZOOM'), undefined, 'corte limpo não cobra zoom');
-  assert.throws(() => R.analyze({ timeline: talk, genre: 'inexistente' }), /genre: use/);
+  assert.deepEqual([raw, pod, pol, named, exp, good, off, shifted, metro, marks, flat].flatMap(plainChecks), [], 'mensagens dos checks sem sintaxe de ferramenta');
+  assert.throws(() => R.analyze({ timeline: talk, genre: 'inexistente' }), e => e.code === 'UNKNOWN_GENRE' && !TOOL_SYNTAX.test(e.message) && /genre: use/.test(e.agentHint));
 });
 
 ok('brief do projeto e montagem na batida: persistência, régua em audit e som, variedade, grade, snap e MCP', async () => {
@@ -540,7 +566,10 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   await executeDepthTool('edit_brief', { projectId: pid, action: 'set', genre: 'motion-ad', level: 'clean' });
   assert.equal(G.editBrief.get(pid).level, 'produced', 'nível abaixo do mínimo do gênero é elevado');
   assert.equal(G.editBrief.get(pid).approach, null, 'a abordagem não vaza de um gênero para outro');
-  assert.throws(() => G.editBrief.set(pid, { genre: 'xyz' }), /genre: use/);
+  // estilo vem do tipo de vídeo: style_list_profiles indica os perfis do gênero declarado
+  const styles = await req('src/mcp/tools').executeMcpTool('style_list_profiles', { projectId: pid }, { scopes: ['read'] });
+  assert.deepEqual(styles.recommended, G.describe('motion-ad').styleProfiles); assert.ok(styles.recommended.every(id => styles.profiles.some(p => p.id === id)));
+  assert.throws(() => G.editBrief.set(pid, { genre: 'xyz' }), e => e.code === 'UNKNOWN_GENRE' && !/genre:/.test(e.message) && /genre: use/.test(e.agentHint));
   // variedade: a terceira peça igual no workspace recebe o aviso
   const mkP = name => { const q = storage.createProject({ name, workspaceId: p.workspaceId }); return q.id; };
   const a = mkP('serie-1'), b = mkP('serie-2'), c = mkP('serie-3');

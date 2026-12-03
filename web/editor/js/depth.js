@@ -1,6 +1,8 @@
-// Profundidade com apresentador, sound design e direção por cena no inspetor (mesmo editor, mesma timeline).
-// Tudo passa pelas mesmas tools do MCP (/api/creative/<tool>), então UI e agente produzem o mesmo dado.
-import { state, h, api, toast, reloadTimeline, commit, commitSoon, valueNow, setLocal, hasKeyframes, toggleKeyframe, keyframeAt, select, setPlayhead, emit } from './store.js';
+// Profundidade com apresentador no inspetor (mesmo editor, mesma timeline): efeitos 2.5D no clipe de vídeo base e
+// controle das camadas de cada efeito. Tudo passa pelas mesmas tools do MCP (/api/creative/<tool>), então UI e agente
+// produzem o mesmo dado. Storyboard, look e sound design por cena ficam com o agente (direction_storyboard,
+// sound_design); para quem edita, o check-up e as correções automáticas moram no Revisar.
+import { state, h, api, toast, reloadTimeline, commit, commitSoon, valueNow, setLocal, hasKeyframes, select, setPlayhead, emit } from './store.js';
 import { openModal } from './ui.js';
 import { requestRender } from './player.js';
 
@@ -12,12 +14,9 @@ const EFFECTS = [
 const NEEDS_TEXT = new Set(['text-behind', 'cutout-freeze']);
 const NEEDS_IMAGES = new Set(['depth-orbit', 'photo-reveal', 'hand-carousel']);
 const NEEDS_MEDIA = new Set(['screen-composition', 'background-replace']);
-const MODES = [['natural', 'Natural'], ['dynamic', 'Dinâmico'], ['motion', 'Motion'], ['cinematic', 'Cinemático']];
-const LOOKS = [['minimal', 'Minimal'], ['kinetic', 'Kinetic'], ['cinematic', 'Cinematic'], ['paper', 'Paper'], ['sketch', 'Sketch'], ['cartoon', 'Cartoon'], ['diorama', 'Diorama']];
 
-let status = null, statusFor = null, busy = false, lastReview = null, lastStoryboard = null, sbFor = null;
+let status = null, statusFor = null, busy = false;
 const form = { effect: 'text-behind', text: '', duration: 3, media: [], color: '#1d2a33', quality: 'final' };
-const dir = { mode: 'dynamic', look: 'kinetic' };
 
 async function loadStatus(rerender) {
   if (statusFor === state.projectId && status) return;
@@ -134,41 +133,4 @@ export function depthLayerSection(clip, section, ctl) {
     depthCtl, isSubject ? null : tilt, sfx,
     h('label', { class: 'row', style: { fontSize: '11px', color: 'var(--muted)' } }, h('input', { type: 'checkbox', checked: !clip.disabled, onchange: e => commit({ type: 'setClip', clipId: clip.id, disabled: !e.target.checked }, e.target.checked ? 'Camada ativada' : 'Camada desativada') }), 'Camada ativa')
   ], { open: true });
-}
-
-/** Seção do projeto (sem seleção): direção por cena, look, sound design e revisão adaptativa. */
-export function directionSection(section, rerender) {
-  if (sbFor !== state.projectId) {
-    // storyboard salvo do projeto (gerado antes pela UI ou pelo agente via MCP)
-    sbFor = state.projectId; lastStoryboard = null; lastReview = null;
-    call('direction_storyboard', { action: 'get' }).then(r => { if (sbFor === state.projectId && r?.storyboard !== null) { lastStoryboard = r; if (r.mode) dir.mode = r.mode; if (r.look) dir.look = r.look; rerender(); } }).catch(() => {});
-  }
-  const sb = lastStoryboard;
-  const children = [
-    row('Modo', sel(MODES, dir.mode, v => { dir.mode = v; rerender(); })),
-    row('Look', sel(LOOKS, dir.look, v => { dir.look = v; call('direction_storyboard', { action: 'set-look', look: v }).catch(e => toast(e.message, true)); })),
-    h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
-      btn('Gerar storyboard', () => run('Analisando a fala', async () => { lastStoryboard = await call('direction_storyboard', { action: 'generate', mode: dir.mode, look: dir.look }); }, rerender), { primary: true }),
-      btn('Aplicar direção', () => { if (!sb) return toast('Gere o storyboard primeiro.', true); if (confirm(`Aplicar ${sb.scenes.filter(s => s.status === 'planned').length} cena(s) e o sound design?`)) run('Aplicando direção', async () => { const r = await call('direction_storyboard', { action: 'apply' }); toast(`${r.applied} cena(s) aplicada(s)${r.failed ? `, ${r.failed} com falha` : ''}.`); lastStoryboard = await call('direction_storyboard', { action: 'get' }); }, rerender); }, { disabled: !sb }),
-      btn('Sound design', () => run('Sincronizando efeitos sonoros', async () => { const r = await call('sound_design', { action: 'apply', mode: dir.mode }); toast(`${r.placements?.length || 0} som(ns) posicionados pelo impacto${r.unavailable?.length ? `; ${r.unavailable.length} evento(s) sem som adequado` : ''}.`); }, rerender)),
-      btn('Revisar', () => run('Revisando', async () => { lastReview = await call('direction_storyboard', { action: 'review', mode: dir.mode, sheet: true }); }, rerender))
-    )
-  ];
-  if (sb?.scenes) {
-    children.push(note(`${sb.scenes.length} cenas · orçamento ${sb.budget} · máscara estimada ~${sb.cost?.depthSecondsEstimate || 0}s`));
-    for (const s of sb.scenes.filter(x => x.technique || x.status !== 'hold').slice(0, 30)) {
-      children.push(h('div', { class: 'hist-item hist-row' },
-        h('div', { class: 'hist-info', style: { cursor: 'pointer' }, onclick: () => setPlayhead(s.t[0]) }, h('b', {}, `${s.id} · ${s.intent} · ${s.technique || '—'}`), s.phrase),
-        h('div', { class: 'row', style: { gap: '4px' } },
-          h('span', { class: 'chip', style: { background: s.status === 'applied' ? 'var(--ok, #2e7d32)' : s.status === 'failed' ? 'var(--err, #b3261e)' : 'var(--panel-2)' } }, s.status),
-          s.status === 'planned' ? btn('Ignorar', async () => { try { lastStoryboard = await call('direction_storyboard', { action: 'edit', changes: [{ id: s.id, status: 'skip' }] }); rerender(); } catch (e) { toast(e.message, true); } }) : null)));
-    }
-  }
-  if (lastReview) {
-    const sm = lastReview.summary || {};
-    children.push(note(`Revisão (ciclo ${lastReview.cycle}/${lastReview.maxCycles}): ${sm.errors} erro(s), ${sm.warnings} aviso(s), ${sm.info} nota(s).${lastReview.stop ? ' ' + lastReview.stop : ''}`, sm.errors > 0));
-    for (const i of (lastReview.issues || []).slice(0, 12)) children.push(h('div', { class: 'hist-item', style: { cursor: i.timeRange ? 'pointer' : 'default' }, onclick: () => { if (i.timeRange) setPlayhead(i.timeRange[0]); } }, h('b', {}, `${i.severity === 'error' ? '●' : i.severity === 'warning' ? '▲' : '·'} ${i.code}`), ' ', i.message));
-    if (lastReview._images?.length) children.push(btn('Ver folha de contato', () => openModal({ title: 'Instantes sugeridos para checagem visual', width: 900, body: images(lastReview) })));
-  }
-  return section('direction', 'Direção, som e revisão', children, { open: Boolean(sb || lastReview) });
 }

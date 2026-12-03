@@ -2,6 +2,7 @@
 // (creative_production). A interface não tem modelo próprio: aqui o usuário define o pedido, a autonomia e o
 // orçamento, acompanha fases/plano/decisões, aprova ou rejeita decisões, escolhe a referência (blueprint),
 // assiste às amostras e registra a avaliação humana. Nada aqui edita a timeline por conta própria.
+// Referência é um lugar só no app: esta seção (medir um vídeo, ver as fichas que o agente escreveu, aplicar à produção).
 import { state, h, api, apiUrl, toast, on, fmtTime, setPlayhead, selectedClips } from './store.js';
 import { openModal, chip, field, hint, moreButton, ago } from './ui.js';
 
@@ -33,6 +34,7 @@ const FID = { pass: ['ok', 'ok'], warn: ['atenção', 'warn'], fail: ['fora do p
 const CONCEIVE = ['brief', 'preferences', 'inventory', 'analysis', 'understanding', 'structure', 'art-direction', 'rhythm'];
 const PRODUCE = ['selection', 'resources', 'first-cut', 'visual-treatment', 'compositions', 'sound', 'review', 'reconstruction', 'export', 'verify', 'delivery'];
 const MODES = [['follow-language', 'Seguir a linguagem'], ['adapt', 'Adaptar ao conteúdo'], ['free', 'Inspiração livre']];
+const AUTH_LABEL = { own: 'vídeo seu', licensed: 'licenciado', permission: 'com permissão', 'public-domain': 'domínio público', 'study-only': 'só estudo' };
 const FEATURES = [['rhythm', 'Ritmo'], ['camera', 'Câmera'], ['composition', 'Composição'], ['color', 'Cor'], ['typography', 'Tipografia'], ['animation', 'Animação'], ['transitions', 'Transições'], ['audio', 'Áudio'], ['narrative', 'Narrativa'], ['broll', 'B-roll']];
 const BUDGET = [['mcpCalls', 'Chamadas', 'mcpCalls'], ['modelReviewCycles', 'Revisões', 'modelReviewCycles'], ['renderSeconds', 'Render (s)', 'renderSeconds'], ['exports', 'Exports', 'exports'], ['wallMinutes', 'Tempo (min)', 'wallMinutes']];
 
@@ -293,20 +295,20 @@ function configureModal(run) {
 function referenceSection(run) {
   const attached = run?.reference;
   const videos = (state.medias || []).filter(m => m.video && m.type !== 'image');
-  const bpSel = h('select', { onchange: e => { refDraft.blueprintId = e.target.value; } }, h('option', { value: '' }, blueprints.length ? 'Escolha um blueprint' : 'Nenhum blueprint'), blueprints.map(b => h('option', { value: b.id, selected: refDraft.blueprintId === b.id }, b.name)));
+  const bpSel = h('select', { onchange: e => { refDraft.blueprintId = e.target.value; } }, h('option', { value: '' }, blueprints.length ? 'Escolha uma ficha' : 'Nenhuma ficha'), blueprints.map(b => h('option', { value: b.id, selected: refDraft.blueprintId === b.id }, b.name)));
   const modeSel = h('select', { onchange: e => { refDraft.mode = e.target.value; } }, MODES.map(([id, label]) => h('option', { value: id, selected: refDraft.mode === id }, label)));
   const feats = h('div', { class: 'pn-row wrap' }, FEATURES.map(([id, label]) => h('label', { class: 'pn-check' }, h('input', { type: 'checkbox', checked: refDraft.features.has(id), onchange: e => { e.target.checked ? refDraft.features.add(id) : refDraft.features.delete(id); } }), label)));
   const measureSel = h('select', {}, h('option', { value: '' }, 'Vídeo de referência importado'), videos.map(m => h('option', { value: m.name }, m.name)));
   const body = h('div', { class: 'pn-section' },
     attached ? h('div', { class: 'pn-banner info' }, h('span', { class: 'grow' }, `${attached.name || attached.blueprintId} · ${(MODES.find(m => m[0] === attached.mode) || [0, attached.mode])[1]} · ${(attached.features || []).length} características`),
       h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', disabled: busy, onclick: act(() => call('creative_reference', { action: 'detach', reason: 'removida pelo usuário' }), 'Influência da referência removida') }, 'Remover influência'))) : null,
-    blueprints.map(b => h('div', { class: 'pn-row' }, h('span', { class: 'grow pn-name' }, b.name), chip(b.provenance?.authorization?.kind || '?', '', { plain: true, title: 'autorização' }), h('button', { class: 'btn sm', onclick: () => showBlueprint(b.id) }, 'Ver'))),
-    blueprints.length ? h('div', { class: 'pn-card' }, field('Blueprint', bpSel), field('Modo', modeSel), feats,
+    blueprints.map(b => h('div', { class: 'pn-row' }, h('span', { class: 'grow pn-name' }, b.name), chip(AUTH_LABEL[b.provenance?.authorization?.kind] || b.provenance?.authorization?.kind || '?', '', { plain: true, title: 'Como a referência foi autorizada' }), h('button', { class: 'btn sm', onclick: () => showBlueprint(b.id) }, 'Ver'))),
+    blueprints.length ? h('div', { class: 'pn-card' }, field('Ficha da referência', bpSel), field('Modo', modeSel), feats,
       h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', disabled: busy, onclick: act(async () => {
-        if (!refDraft.blueprintId) throw new Error('Escolha um blueprint.');
+        if (!refDraft.blueprintId) throw new Error('Escolha uma ficha de referência.');
         await call('creative_reference', { action: 'adapt', blueprintId: refDraft.blueprintId, mode: refDraft.mode, features: [...refDraft.features] });
       }, 'Referência aplicada ao plano') }, 'Aplicar à produção'))) : null,
-    h('div', { class: 'pn-row' }, h('div', { class: 'grow' }, measureSel), h('button', { class: 'btn sm', disabled: busy || !videos.length, title: 'Mede ritmo, movimento, cor e som do vídeo; o agente escreve o blueprint', onclick: () => measureReference(measureSel.value) }, 'Analisar')),
+    h('div', { class: 'pn-row' }, h('div', { class: 'grow' }, measureSel), h('button', { class: 'btn sm', disabled: busy || !videos.length, title: 'Mede ritmo, movimento, cor e som do vídeo; o agente escreve a ficha da referência', onclick: () => measureReference(measureSel.value) }, 'Analisar')),
     h('p', { class: 'pn-meta faint' }, 'Use só vídeos seus ou com uso autorizado.'));
   return section('reference', 'Referência', blueprints.length || null, body);
 }
@@ -321,7 +323,7 @@ async function measureReference(mediaName) {
     openModal({ title: `Linguagem medida · ${mediaName}`, width: 'min(880px, 94vw)', body: h('div', { class: 'pn' },
       img ? h('img', { src: `data:${img.mimeType};base64,${img.data}`, alt: 'Um quadro por plano da referência', style: { width: '100%' } }) : null,
       h('div', { class: 'pn-row wrap' }, kv.map(([k, v]) => chip(`${k}: ${v}`, '', { plain: true }))),
-      h('p', { class: 'pn-meta faint' }, `Medição ${M.id}. Peça ao agente para escrever o blueprint a partir dela (observações, interpretações e técnicas).`)) });
+      h('p', { class: 'pn-meta faint' }, `Peça ao agente para escrever a ficha da referência a partir desta medição (${M.id}): observações, interpretações e técnicas.`)) });
   } catch (e) { toast(e.message, 'error'); }
   finally { busy = false; render(); }
 }
@@ -330,14 +332,14 @@ async function showBlueprint(id) {
   let b; try { b = await call('creative_reference', { action: 'blueprint-get', blueprintId: id }); b = b.blueprint || b; } catch (e) { toast(e.message, 'error'); return; }
   const dims = Object.entries(b.dimensions || {});
   const m = openModal({ title: b.name, width: 'min(720px, 94vw)', body: h('div', { class: 'pn' },
-    h('p', { class: 'pn-meta faint' }, `${b.provenance?.mediaName} · ${b.provenance?.authorization?.kind}${b.provenance?.authorization?.note ? ' — ' + b.provenance.authorization.note : ''} · v${b.version}`),
+    h('p', { class: 'pn-meta faint' }, `${b.provenance?.mediaName} · ${AUTH_LABEL[b.provenance?.authorization?.kind] || b.provenance?.authorization?.kind}${b.provenance?.authorization?.note ? ' — ' + b.provenance.authorization.note : ''} · v${b.version}`),
     (b.principles || []).length ? h('div', { class: 'pn-section' }, h('span', { class: 'pn-title' }, 'Princípios'), b.principles.map(p => h('p', { class: 'pn-meta' }, p.text, p.purpose ? h('span', { class: 'pn-meta faint' }, ` — ${p.purpose}`) : null))) : null,
     dims.map(([name, d]) => h('details', { class: 'pn-section' }, h('summary', {}, name, h('span', { class: 'pn-count' }, `${(d.observations || []).length} obs · ${(d.interpretations || []).length} interp.`)),
       (d.observations || []).map(o => h('p', { class: 'pn-meta' }, chip('observado', 'ok', { plain: true }), ' ', o.text)),
       (d.interpretations || []).map(i => h('p', { class: 'pn-meta' }, chip(`interpretação ${Math.round((i.confidence || 0) * 100)}%`, 'warn', { plain: true }), ' ', i.claim)),
       (d.techniques || []).map(t => h('p', { class: 'pn-meta' }, chip('técnica', 'accent', { plain: true }), ' ', t.principle, h('span', { class: 'pn-meta faint' }, ` — ${t.purpose}`))))),
     h('p', { class: 'pn-meta faint' }, 'Não copiar: ', (b.rights?.doNotCopy || []).join(', '))),
-  footer: [h('button', { class: 'btn', onclick: async () => { if (!confirm('Excluir este blueprint? A referência original não é afetada.')) return; try { await call('creative_reference', { action: 'blueprint-delete', blueprintId: id }); m.close(); load(); } catch (e) { toast(e.message, 'error'); } } }, 'Excluir')] });
+  footer: [h('button', { class: 'btn', onclick: async () => { if (!confirm('Excluir esta ficha? O vídeo de referência não é afetado.')) return; try { await call('creative_reference', { action: 'blueprint-delete', blueprintId: id }); m.close(); load(); } catch (e) { toast(e.message, 'error'); } } }, 'Excluir')] });
 }
 
 function reviewSection(st) {

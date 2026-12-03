@@ -1,12 +1,12 @@
-// Inspetor sem seleção: propriedades do projeto, direção criativa (legado em slot), mixagem e histórico.
+// Inspetor sem seleção: propriedades do projeto, marca, mixagem e histórico. O check-up e as correções automáticas
+// moram no Revisar (barra lateral); aqui fica só o atalho para ele.
 import { useEffect, useState } from 'react';
 import { Section, Button, AsyncButton, Badge, Select } from '../../ds/components';
 import { confirmDialog } from '../../ds/overlays';
-import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtTime, fps, subscribe } from 'legacy:store';
+import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtTime, fps, subscribe, emit } from 'legacy:store';
 import { requestRender } from 'legacy:player';
 import { NumRow, Row, Seg, SelectRow, ToggleRow, Note } from './controls';
 import { send } from './edit';
-import { LegacySlot } from './LegacySlot';
 import { BrandSection } from './BrandSection';
 import '../studio-sound.css';
 
@@ -53,9 +53,9 @@ export function ProjectPanel({ revision }: { revision: string }) {
         <SelectRow label="Resolução" value={st.resolution || '1080p'} options={[['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']]} onChange={v => void commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`)} />
         {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, TB.value(v).toFixed(v.endsWith('/1001') ? 3 : 0)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
         <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes</div>
+        <Button size="sm" variant="ghost" icon="checklist" title="Check-up antes de exportar e correções automáticas" onClick={() => emit('open-tab', 'review')}>Revisar o vídeo</Button>
       </Section>
       <BrandSection revision={revision} />
-      <LegacySlot name="direction" clip={null} version={revision} />
       <Section id="insp-mix" title="Mixagem das faixas">
         {audioTracks.map(t => (
           <NumRow key={t.id} label={t.name} value={t.volume ?? 1} spec={{ min: 0, max: 2, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 4 }}
