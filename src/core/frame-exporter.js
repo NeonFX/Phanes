@@ -1170,14 +1170,34 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   let direct = [];
   try { direct = directRuns(planDirect(projectId, timeline, job, mediaTable(projectId, timeline)), fps); }
   catch (err) { opts.log?.(`Caminho direto indisponível (${String(err?.message || err).slice(0, 200)}); compondo tudo.`); }
-  if (workers > 1 || direct.length) {
-    try { return await exportParallel(projectId, timeline, outPath, { ...job, workers, direct }); }
-    catch (err) {
-      if (opts.signal?.aborted || /cancelad/i.test(String(err?.message))) throw err;
-      opts.log?.(`Exportação em trechos falhou (${String(err?.message || err).slice(0, 300)}); refazendo em sequência.`);
+  const run = async j => {
+    if (workers > 1 || direct.length) {
+      try { return await exportParallel(projectId, timeline, outPath, { ...j, workers, direct }); }
+      catch (err) {
+        if (opts.signal?.aborted || /cancelad/i.test(String(err?.message))) throw err;
+        opts.log?.(`Exportação em trechos falhou (${String(err?.message || err).slice(0, 300)}); refazendo em sequência.`);
+      }
     }
+    return exportSequential(projectId, timeline, outPath, j);
+  };
+  try { return await run(job); }
+  catch (err) {
+    // No modo Automático a exportação não falha porque a GPU falhou: o NVENC que a sondagem (ou o cache dela, válido
+    // por 12 h) dava como funcional pode sumir depois (driver atualizado ou caído, GPU ocupada, sessões do codificador
+    // esgotadas). Refaz no libx264 e registra o motivo. Com h264_nvenc escolhido à mão, o erro continua claro.
+    if (opts.signal?.aborted || !gpuEncoderFailed(video, opts.encoder, err)) throw err;
+    opts.log?.(`Codificador da GPU (h264_nvenc) falhou (${String(err?.message || err).replace(/\s+/g, ' ').slice(0, 240)}); refazendo no libx264 (CPU).`);
+    const cpu = videoEncoderArgs({ ...opts, encoder: 'libx264' }, caps, width, height);
+    const res = await run({ ...job, video: cpu });
+    return { ...res, encoderFallback: { from: 'h264_nvenc', to: cpu.encoder, reason: String(err?.message || err).slice(0, 400) } };
   }
-  return exportSequential(projectId, timeline, outPath, job);
+}
+
+/** Falha do NVENC numa exportação em modo Automático (o recuo para o libx264 vale só nela). */
+function gpuEncoderFailed(video, requested, err) {
+  const req = String(requested || 'auto').toLowerCase();
+  if (video?.encoder !== 'h264_nvenc' || (req !== 'auto' && req !== '')) return false;
+  return /cuda|cuInit|OpenEncodeSession|InitializeEncoder|incompatible client key|capable device|nvEncodeAPI|nvcuda|(opening|open) encoder|out of memory/i.test(String(err?.message || err));
 }
 
 async function exportSequential(projectId, timeline, outPath, job) {

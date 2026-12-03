@@ -387,8 +387,10 @@ async function postTimelineOps(list, summary, { isContinuous = false } = {}) {
       .replace(/Erro transacional na operação #\d+ \([^)]*\): /, '')
       .replace(' Nenhuma alteração foi persistida.', '');
     toast(msg, true);
-    await reloadTimeline(true).catch(() => {});
-    setSave('saved');
+    // Sem conseguir recarregar (motor local fora do ar), a timeline na tela pode ter uma edição otimista que não foi
+    // gravada: o indicador fica em "Erro ao salvar" até o próximo envio dar certo (antes voltava a "Salvo").
+    const synced = await reloadTimeline(true).then(() => true, () => false);
+    setSave(synced ? 'saved' : 'error');
     return null;
   }
 }

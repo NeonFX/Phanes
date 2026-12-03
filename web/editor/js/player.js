@@ -1,7 +1,7 @@
 // Player: preview em tempo real composto com o MESMO compositor da exportação.
 // Nenhum MP4 é renderizado para pré-visualizar: vídeos/áudios tocam em elementos de mídia
 // sincronizados ao playhead e são desenhados no canvas a cada quadro.
-import { state, C, on, emit, h, toast, fmtTime, parseTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, commitSoon, flushDebounced, sendRaw, setLocal, animatableOps, clipKind, mediaByName } from './store.js';
+import { state, C, on, emit, h, toast, fmtTime, parseTime, fps, frameDur, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, mediaUrl, apiUrl, resolveApiOrigin, commit, commitSoon, flushDebounced, sendRaw, setLocal, animatableOps, clipKind, mediaByName, api, refreshMedias } from './store.js';
 import { icon } from './icons.js';
 import { mountGuides } from './safe-guides.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
@@ -394,6 +394,8 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
     el.playsInline = true;
     el.src = url;
     for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'error']) el.addEventListener(event, requestRender);
+    // quadro de uma busca com o monitor parado: ainda não composto (ver seek)
+    if (!isAudio) el.addEventListener('seeked', () => { if (!state.playing && pool.get(key) === entry) entry.seekedAt = performance.now(); });
     // vídeo que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
     if (!isAudio && typeof el.requestVideoFrameCallback === 'function') {
       const onFrame = () => { if (pool.get(key) !== entry) return; if (pendingAtRender) dirty = true; el.requestVideoFrameCallback(onFrame); };
@@ -411,10 +413,15 @@ function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
   return entry;
 }
 
+let seekDeferred = false;
 function seek(entry, t, tolerance = 0.012) {
   const el = entry.el;
   // loadedmetadata e seeked pedem outro desenho. Nele, a timeline fornece o alvo mais recente.
   if (!el.readyState || el.seeking || Math.abs(el.currentTime - t) < tolerance) return;
+  // Arrastando o playhead parado: a busca anterior acabou e o quadro dela ainda não foi para a tela. Compõe esse
+  // quadro (aproximado) antes de pedir o próximo; sem isso cada desenho pedia uma posição nova antes de mostrar a
+  // que chegou e o monitor congelava até o arrasto parar. Até 250 ms: uma camada que não carrega não segura a busca.
+  if (!state.playing && entry.seekedAt && performance.now() - entry.seekedAt < 250) { seekDeferred = true; return; }
   try { el.currentTime = t; } catch {}
 }
 
@@ -497,11 +504,17 @@ function syncMedia(t, tl, layers) {
     if (prev && !prev.tail) prev.gain = A.gain;
     else if (!prev) needed.set(A.clip.id, { clip: A.clip, lt: A.localT, gain: A.gain, audioOnly: A.clip.type !== 'audio' });
   }
-  // pré-carrega clipes prestes a entrar para cortes sem engasgo
+  // pré-carrega clipes prestes a entrar para cortes sem engasgo. Parado, com o vídeo do quadro atual ainda buscando, os
+  // novos esperam ele aparecer: em clipes curtos eram ~7 vídeos buscando junto com o do quadro (mesmo decodificador).
+  const holdPreroll = !state.playing && layers.some(({ clip: c }) => {
+    if (c.compound || !c.mediaName || c.type === 'audio' || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) return false;
+    const e = pool.get(c.id);
+    return !e || (!e.el.error && (e.el.seeking || e.el.readyState < 2));
+  });
   for (const c of tl.clips) {
     if (needed.has(c.id) || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     const ahead = c.start - t;
-    if (ahead > 0 && ahead < 1.5) {
+    if (ahead > 0 && ahead < 1.5 && (!holdPreroll || pool.has(c.id))) {
       needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
       // o matte da máscara de objeto entra junto, senão o clipe abre alguns quadros sem máscara
       const m = c.objectMask ? C.objectMatteClip(c) : null;
@@ -627,7 +640,13 @@ function syncMedia(t, tl, layers) {
     if (!entry.el.paused) entry.el.pause();
     if (entry.denoisedEl && !entry.denoisedEl.paused) entry.denoisedEl.pause();
     setGain(entry, 0, 0);
-    if (!clipById(String(id).split('~')[0]) || (pool.size > 10 && now - entry.lastUsed > 8000)) disposeEntry(id);
+    // Um elemento que ficou para trás ainda buscando ou carregando disputa o decodificador com o do quadro atual: num
+    // scrub rápido sobre clipes curtos (um <video> por clipe) eram ~60 buscando ao mesmo tempo e o quadro exato
+    // esperava ~8 s até eles expirarem. Esses saem logo; os que já têm quadro ficam como cache por 8 s (1 s quando já
+    // são mais de 24: cada <video> com quadro segura um decodificador e memória da GPU).
+    const busy = entry.el.seeking || entry.el.readyState < 2;
+    const idle = now - entry.lastUsed;
+    if (!clipById(String(id).split('~')[0]) || (busy && idle > 250) || (pool.size > 10 && idle > 8000) || (pool.size > 24 && idle > 1000)) disposeEntry(id);
   }
   updateMasterLimiter();
   updateDucking();
@@ -665,7 +684,28 @@ function settleSelectedText(tl) {
   return { ...tl, clips: tl.clips.map(x => (x === c ? { ...x, animation: { ...x.animation, in: null } } : x)) };
 }
 /** Alguma mídia em uso no quadro atual ainda buscando/sem quadro decodificado (o canvas pode estar incompleto). */
-export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && !e.el.error && (e.el.seeking || (e.el.tagName === 'VIDEO' && (e.el.readyState < 2 || !e.el.videoWidth))));
+// (readyState ≥ 2 sem largura não é espera: o vídeo carregou sem imagem, ver noPicture)
+export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && !e.el.error && (e.el.seeking || (e.el.tagName === 'VIDEO' && e.el.readyState < 2)));
+
+/**
+ * Vídeo que carregou (readyState ≥ 2) sem imagem nenhuma: o sistema não decodifica o codec — HEVC/H.265 de celular
+ * no WebView2/Edge sem a extensão de vídeo HEVC. Não é "carregando": o quadro nunca chegaria.
+ */
+const noPicture = el => el?.tagName === 'VIDEO' && !el.error && !el.seeking && el.readyState >= 2 && !el.videoWidth;
+const proxyAsked = new Set();
+/** Status do monitor para um vídeo sem imagem: pede a prévia leve (proxy H.264) uma vez e mostra o progresso. */
+function noPictureStatus(name) {
+  const m = mediaByName(name);
+  if (m?.proxy?.status === 'running') return `Gerando prévia leve ${Math.round(m.proxy.progress || 0)}%`;
+  const key = `${state.projectId}/${name}`;
+  if (m?.proxy?.status !== 'ready' && !proxyAsked.has(key)) {
+    proxyAsked.add(key);
+    api('/media/proxy', { json: { projectId: state.projectId, name, priority: true } })
+      .then(() => refreshMedias()) // a biblioteca acompanha o proxy; pronto, a URL do preview muda e o elemento é refeito
+      .catch(() => {});
+  }
+  return 'Formato sem prévia neste sistema';
+}
 
 /** Espera pela mídia visual do instante mostrado, inclusive quando o monitor está parado há mais de um segundo. */
 export function picturePending() {
@@ -711,18 +751,28 @@ function tick() {
   const at = previewing ? previewTime : state.playhead;
   const view = previewing && previewTl ? previewTl : tl;
   const layers = C.collectDecodeLayers(view, at);
+  seekDeferred = false;
   syncMedia(at, view, layers);
-  let loading = false, unavailable = false;
+  let loading = false, unavailable = false, noPictureName = null;
   for (const { clip } of layers) {
     if (!clip.mediaName || clip.compound || clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || rawFrame(clip)) continue;
     const img = images.get(clip.mediaName);
-    if ((img?.complete && !img.naturalWidth) || pool.get(clip.id)?.el.error) unavailable = true;
+    const el = pool.get(clip.id)?.el;
+    if ((img?.complete && !img.naturalWidth) || el?.error) unavailable = true;
+    else if (noPicture(el)) noPictureName = clip.mediaName;
     else loading = true;
   }
-  picture = { timeline: view, at, loading };
+  // seekDeferred: o quadro composto agora é o da busca anterior (scrub); o exato vem no próximo desenho
+  const approximate = !loading && seekDeferred;
+  picture = { timeline: view, at, loading: loading || approximate };
   pendingAtRender = loading || (state.playing && mediaPending());
+  if (approximate) dirty = true;
   if (loading) {
     // Mantém a última composição até a mídia do instante atual chegar, inclusive durante um redimensionamento.
+    // O canvas já assume o tamanho novo: no pause depois de tocar em resolução reduzida o vídeo busca o quadro
+    // exato e fica "seeking" por alguns quadros; o quadro mantido é esticado e o quadro do pause é composto
+    // em resolução plena assim que a busca termina (antes o canvas ficava reduzido até lá).
+    holdPictureAtPreviewSize();
     if (qualityStatus.textContent !== 'Carregando quadro') qualityStatus.textContent = 'Carregando quadro';
     boxes = [];
     overlay.style.visibility = 'hidden';
@@ -734,16 +784,17 @@ function tick() {
   if (canvas.height !== previewHeight) canvas.height = previewHeight;
   env.width = canvas.width;
   env.height = canvas.height;
-  env.interactive = Boolean(state.busy || (state.playing && state.quality !== 'high'));
+  env.interactive = Boolean(state.busy || approximate || (state.playing && state.quality !== 'high'));
   env.qualityReport = { reduced: false };
   env.bypassColorClipId = colorCompare.mode === 'bypass' ? colorCompare.clipId : null;
   env.compareSplitClipId = colorCompare.mode === 'split' ? colorCompare.clipId : null;
   env.compareSplitX = colorCompare.splitX;
   const begin = performance.now();
   // desfoque de movimento: poucas amostras tocando (mantém a fluidez), todas no quadro parado (igual à exportação)
-  env.motionBlurSamples = state.playing ? (state.quality === 'low' ? 4 : 8) : 32;
+  env.motionBlurSamples = state.playing ? (state.quality === 'low' ? 4 : 8) : approximate ? 8 : 32;
   boxes = C.renderFrame(ctx, settleSelectedText(view), at, env);
   if (!state.playing) lastPlayFrame = -1;
+  for (const e of pool.values()) if (e.seekedAt) e.seekedAt = 0;
   if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
     frameCost += performance.now() - begin;
     if (++playbackSamples === 6) {
@@ -759,11 +810,31 @@ function tick() {
   }
   if (state.playing && state.quality === 'auto' && playbackScale < 1) env.qualityReport.reduced = true;
   const missing = env.qualityReport.lutPending && [...lutCache.values()].includes('error');
-  const status = unavailable ? 'Mídia indisponível' : missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
+  const status = unavailable ? 'Mídia indisponível' : noPictureName ? noPictureStatus(noPictureName) : missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
   if (qualityStatus.textContent !== status) qualityStatus.textContent = status;
   drawOverlay();
-  emit('rendered');
+  emit('rendered', approximate ? { approximate: true } : undefined);
   if (tcEl) updateTimecode(tl);
+}
+
+/**
+ * Leva o canvas ao tamanho atual do preview sem perder a imagem que ele mostra (redimensionar um canvas o apaga).
+ * Usado enquanto o quadro do instante ainda carrega.
+ */
+let heldPicture = null;
+function holdPictureAtPreviewSize() {
+  if (canvas.width === previewWidth && canvas.height === previewHeight) return;
+  const w = canvas.width, hgt = canvas.height;
+  heldPicture ||= document.createElement('canvas');
+  if (heldPicture.width !== w || heldPicture.height !== hgt) { heldPicture.width = w; heldPicture.height = hgt; }
+  const hctx = heldPicture.getContext('2d');
+  hctx.clearRect(0, 0, w, hgt);
+  hctx.drawImage(canvas, 0, 0);
+  canvas.width = previewWidth;
+  canvas.height = previewHeight;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.drawImage(heldPicture, 0, 0, w, hgt, 0, 0, previewWidth, previewHeight);
 }
 
 /** Timecode do monitor: com hora quando o vídeo passa de 1 h (as duas partes no mesmo formato). */

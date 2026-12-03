@@ -33,7 +33,12 @@ const fixture = name => path.join(root, '.qa', name);
 const film = fixture('cinematic/production/footage/src/mixkit-2028-1080.mp4');
 const dayPlate = fixture('cinematic/production/footage/src/mixkit-1618-1080.mp4');
 const screen = fixture('product-parity/inputs/demo/screen-demo-raw.mp4');
-const depth = fixture('presenter-depth/scenario-a/workspace/projects/proj-8b49796bfaea/raw');
+// verify-presenter-depth.js recria este workspace a cada execução (o id do projeto muda): procura a pasta com o par fala + recorte
+const depth = (() => {
+  const projects = fixture('presenter-depth/scenario-a/workspace/projects');
+  const dirs = fs.existsSync(projects) ? fs.readdirSync(projects).map(id => path.join(projects, id, 'raw')) : [];
+  return dirs.find(dir => ['scenario-a-talk.mp4', 'matte_6715d4331ee4.webm'].every(name => fs.existsSync(path.join(dir, name)))) || path.join(projects, '(sem projeto com scenario-a-talk.mp4)', 'raw');
+})();
 const ffmpeg = () => getToolCapabilities().ffmpeg.path;
 const call = (projectId, action, args = {}, scopes = ['read', 'edit', 'render']) => executeMcpTool('visual_pipeline', { projectId, action, ...args }, { clientName: 'block-b-qa', transport: 'mcp', scopes });
 
@@ -219,10 +224,16 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 930));
       player.pause();
       unsubscribe();
+      // o quadro do pause pode esperar a busca do vídeo: a primeira composição parada tem de sair em resolução plena
+      const paused = new Promise(resolve => {
+        const timer = setTimeout(() => { off(); resolve(null); }, 5000);
+        const off = store.subscribe('rendered', () => { clearTimeout(timer); off(); resolve(canvas.width); });
+      });
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      return { original, min: Math.min(original, ...widths), restored: canvas.width, rendered: widths.length };
+      const restored = canvas.width;
+      return { original, min: Math.min(original, ...widths), restored, pausedRender: await paused, rendered: widths.length };
     });
-    assert(playback.rendered > 2 && playback.restored === playback.original, 'Pause must restore normal preview resolution');
+    assert(playback.rendered > 2 && playback.restored === playback.original && playback.pausedRender === playback.original, `Pause must restore normal preview resolution: ${JSON.stringify(playback)}`);
     assert.deepEqual(errors, []);
     const encoded = path.join(out, 'film-parity.mp4');
     await exportTimelineToFile(pid, after, encoded, { fps: 25, width, height, range: { start: 0, end: 1.44 }, encoder: 'libx264', includeAudio: false });

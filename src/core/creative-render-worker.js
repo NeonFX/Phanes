@@ -222,6 +222,13 @@ async function main(requestFile) {
       for (const [t, px] of seen) { const o = textSpans.get(t); if (o && time - o.end <= step * 2.5) { o.end = time; o.px = Math.max(o.px, px); } else { if (o) closedSpans.push(o); textSpans.set(t, { text: t, start: time, end: time, px }); } }
       for (const [t, o] of textSpans) if (!seen.has(t) && time - o.end > step * 2.5) { closedSpans.push(o); textSpans.delete(t); }
     };
+    // Um <script type="module"> com await no topo (ex.: `await post(stage, …)` do creative/stage) define __creativeRender
+    // só quando termina, depois do evento load. Sem esperar, a verificação abaixo corria contra ele e falhava conforme a
+    // carga da máquina (verify-block-b-director: 3 de 3 com a máquina ociosa, verde com o console instrumentado).
+    if (req.spec.mode !== 'modular') {
+      await frame.waitForFunction(() => typeof window.__creativeRender === 'function' || Object.keys(window.__timelines || {}).length > 0
+        || (!document.querySelector('script[type="module"]') && document.getAnimations().length > 0), { timeout: 3000 }).catch(() => {});
+    }
     const contract = await frame.evaluate(async () => {
       window.__creativeWaapi.discover();
       window.__creativeWaapi.pause();

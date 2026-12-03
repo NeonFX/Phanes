@@ -1020,7 +1020,9 @@ class MediaService {
       const args = ['-hide_banner', '-loglevel', 'error', '-y'];
       const filters = [];
       for (let i = 0; i < count; i++) {
-        args.push('-ss', Math.min(Math.max(0, info.duration - 0.1), (i + 0.5) * interval).toFixed(3), '-i', filePath);
+        // cada entrada é um decodificador; com as threads padrão (núcleos + 1, cada uma com quadros em voo) as 20 entradas
+        // de um clipe 4K60 HEVC de 30 s levavam o FFmpeg a 8,8 GB. Com 2 por entrada: 2,8 GB, mais rápido, mesma imagem.
+        args.push('-threads', '2', '-ss', Math.min(Math.max(0, info.duration - 0.1), (i + 0.5) * interval).toFixed(3), '-i', filePath);
         filters.push(`[${i}:v]scale=${tileW}:${tileH}:force_original_aspect_ratio=increase,crop=${tileW}:${tileH},setsar=1[t${i}]`);
       }
       filters.push(`${Array.from({ length: count }, (_, i) => `[t${i}]`).join('')}hstack=inputs=${count}[out]`);
