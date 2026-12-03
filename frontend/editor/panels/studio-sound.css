@@ -77,6 +77,25 @@
   flex: 1;
 }
 
+/* Parâmetros técnicos recolhidos (ex.: ducking): o padrão resolve, o número fica a um clique. */
+.cs-fine-tune {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cs-fine-tune > summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--cs-text-3);
+  font-size: var(--cs-fs-xs);
+  list-style: none;
+}
+.cs-fine-tune > summary::-webkit-details-marker { display: none; }
+.cs-fine-tune > summary::before { content: '▸ '; }
+.cs-fine-tune[open] > summary::before { content: '▾ '; }
+.cs-fine-tune > summary:hover { color: var(--cs-text-2); }
+.cs-fine-tune[open] > summary { margin-bottom: 2px; }
+
 /* ---------- Gravador de Voz (Stage A3) ---------- */
 
 .cs-recorder {

@@ -17,7 +17,11 @@ export function Modal({ open, onOpenChange, title, description, children, footer
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="cs-scrim" data-cs-modal="" />
-        <Dialog.Content className="cs-modal" style={{ width: `min(${width}px, 94vw)` }} data-cs-modal="" aria-describedby={description ? undefined : undefined}>
+        {/* O foco de abertura fica no próprio modal: no botão Fechar ele abria a dica "Fechar",
+            e o primeiro Esc só fechava a dica, não o modal. */}
+        <Dialog.Content className="cs-modal" style={{ width: `min(${width}px, 94vw)` }} data-cs-modal="" tabIndex={-1}
+          onOpenAutoFocus={e => { e.preventDefault(); (e.currentTarget as HTMLElement).focus(); }}
+          aria-describedby={description ? undefined : undefined}>
           <header className="cs-modal__head">
             <Dialog.Title className="cs-modal__title">{title}</Dialog.Title>
             <Dialog.Close asChild><IconButton icon="x" label="Fechar" size="sm" /></Dialog.Close>
