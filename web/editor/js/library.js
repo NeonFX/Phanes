@@ -20,7 +20,7 @@ import { findBar, openFind } from './find-replace.js';
 const TAB_LABEL = {
   media: 'Mídia', transcript: 'Transcrição', script: 'Roteiro', captions: 'Legendas', audio: 'Áudio', sounds: 'Sons', voices: 'Vozes IA',
   text: 'Texto', graphics: 'Gráficos', stickers: 'Stickers', motion: 'Motion', transitions: 'Transições', effects: 'Efeitos',
-  review: 'Check-up', agent: 'Agente', direction: 'Direção', creative: 'Creative', intel: 'Inteligência'
+  review: 'Check-up', agent: 'Agente', direction: 'Direção', creative: 'Catálogo', intel: 'Inteligência'
 };
 // A barra lateral mostra só as áreas de edição; os painéis de cada área viram abas no topo.
 const GROUPS = [

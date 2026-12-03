@@ -8,7 +8,7 @@ import { Icon } from '../ds/Icon';
 import { ActivityCenter } from './ActivityCenter';
 import { RecipesDialog } from './RecipesDialog';
 import { Popover } from '../ds/overlays';
-import { AdvancedCreationButton } from './AdvancedCreation';
+import { AdvancedToolsDialog } from './AdvancedCreation';
 import { RecordButton } from './RecordButton';
 
 export interface TopbarProps {
@@ -71,6 +71,7 @@ export function Topbar(props: TopbarProps) {
   const showSync = syncStatus !== 'live';
   const [moreOpen, setMoreOpen] = useState(false);
   const [recipesOpen, setRecipesOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   // o que se usa de vez em quando fica num menu com nome, não numa fila de ícones sem rótulo
   const more: Array<[string, string, () => void, string?]> = [
     ...(props.onPublish ? [['send', 'Publicar: textos e capítulos', props.onPublish] as [string, string, () => void]] : []),
@@ -78,6 +79,7 @@ export function Topbar(props: TopbarProps) {
     ['history', 'Histórico de versões', props.onHistory],
     ['package', 'Pacote portátil (.zip)', props.onPackage],
     ['checklist', 'Receitas', () => setRecipesOpen(true)],
+    ['sparkles', 'Ferramentas avançadas', () => setAdvancedOpen(true)],
     ['keyboard', 'Atalhos de teclado', props.onShortcuts],
     ['settings', 'Configurações', () => openDesktopSettings('system')]
   ];
@@ -118,8 +120,7 @@ export function Topbar(props: TopbarProps) {
       <span className="cs-topbar__divider" />
       <RecordButton />
       <ActivityCenter />
-      <AdvancedCreationButton />
-      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Publicar, outros formatos, histórico, pacote, receitas, atalhos e configurações" active={moreOpen} />}>
+      <Popover open={moreOpen} onOpenChange={setMoreOpen} width={230} trigger={<IconButton icon="more" label="Mais" tooltip="Publicar, outros formatos, histórico, pacote, receitas, ferramentas avançadas, atalhos e configurações" active={moreOpen} />}>
         <div className="cs-menu-list" role="menu">
           {more.map(([ic, label, fn, kbd]) => (
             <button key={label} type="button" role="menuitem" className="cs-menu__item" onClick={() => { setMoreOpen(false); fn(); }}>
@@ -129,6 +130,7 @@ export function Topbar(props: TopbarProps) {
         </div>
       </Popover>
       {recipesOpen && <RecipesDialog open={recipesOpen} onOpenChange={setRecipesOpen} />}
+      {advancedOpen && projectId && <AdvancedToolsDialog key={projectId} projectId={projectId} close={() => setAdvancedOpen(false)} />}
       {canCut && props.onVerticalCuts && <Button size="sm" icon="vertical" onClick={props.onVerticalCuts} title="Cortes verticais 9:16 a partir deste vídeo">Cortes</Button>}
       <Button variant="primary" icon="export" onClick={props.onExport} title="Exportar vídeo (MP4)">Exportar</Button>
     </div>

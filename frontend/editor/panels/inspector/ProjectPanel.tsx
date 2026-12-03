@@ -52,7 +52,7 @@ export function ProjectPanel({ revision }: { revision: string }) {
         <Row label="Proporção"><Seg label="Proporção" value={st.aspectRatio} options={[['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5']]} onPick={v => void commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`)} /></Row>
         <SelectRow label="Resolução" value={st.resolution || '1080p'} options={[['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']]} onChange={v => void commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`)} />
         {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, TB.value(v).toFixed(v.endsWith('/1001') ? 3 : 0)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
-        <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes · {tl.revision.replace('revision-', 'rev. ')}</div>
+        <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes</div>
       </Section>
       <BrandSection revision={revision} />
       <LegacySlot name="direction" clip={null} version={revision} />
@@ -71,6 +71,9 @@ export function ProjectPanel({ revision }: { revision: string }) {
                 options={[['broadband', 'Volume'], ['dynamic-eq', 'EQ Dinâmico'], ['hybrid', 'Híbrido']]}
                 onPick={v => void commit({ type: 'configureDucking', enabled: true, mode: v }, `Ducking: ${v}`)} />
             </Row>
+            {/* Os padrões servem para fala comum; os números ficam recolhidos até alguém pedir. */}
+            <details className="cs-fine-tune">
+            <summary>Ajuste fino</summary>
             <NumRow label="Limiar" value={Number(duck.thresholdDb ?? -24)} spec={{ min: -60, max: -1, step: 1, unit: 'dB', reset: -24, hardMin: -60, hardMax: -1 }}
               onLive={() => {}} onSend={(v, final) => send('duck:thresholdDb', { type: 'configureDucking', thresholdDb: v }, 'Limiar', final)} />
             {(duckMode === 'dynamic-eq' || duckMode === 'hybrid') && (
@@ -97,6 +100,7 @@ export function ProjectPanel({ revision }: { revision: string }) {
               onLive={() => {}} onSend={(v, final) => send('duck:attackMs', { type: 'configureDucking', attackMs: v }, 'Attack', final)} />
             <NumRow label="Release" value={Number(duck.releaseMs ?? 500)} spec={{ min: 20, max: 9000, step: 10, unit: 'ms', reset: 500, hardMin: 20, hardMax: 9000 }}
               onLive={() => {}} onSend={(v, final) => send('duck:releaseMs', { type: 'configureDucking', releaseMs: v }, 'Release', final)} />
+            </details>
           </>
         )}
         <ToggleRow label={`Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`} checked={Boolean(st.audioNormalize)} onChange={v => void commit({ type: 'setSettings', audioNormalize: v }, 'Normalizar loudness')} />

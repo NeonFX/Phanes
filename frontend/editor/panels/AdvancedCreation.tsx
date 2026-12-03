@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { api, apiUrl, refreshMedias, reloadTimeline, state, toast } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
-import { Button, IconButton, Input, Select, SegmentedTabs, Spinner } from '../ds/components';
+import { Button, Input, Select, SegmentedTabs, Spinner } from '../ds/components';
 import { Modal } from '../ds/overlays';
 
 const ContinuousReframe = lazy(() => import('./ContinuousReframe').then(m => ({ default: m.ContinuousReframe })));
@@ -28,22 +28,14 @@ function advancedCall<T>(tool: string, projectId: string, args: Record<string, u
   return api<T>(`/creative/${tool}`, { json: { projectId, ...args } });
 }
 
+// Ferramentas de uso raro: abrem pelo item "Ferramentas avançadas" do menu "Mais", sem ícone próprio na barra.
 // A gravação de tela saiu daqui: tem o próprio botão "Gravar" na barra (RecordButton).
-export function AdvancedCreationButton() {
-  const [open, setOpen] = useState(false);
-  const projectId = useEditorState(['project'], s => s.projectId);
-  return <>
-    <IconButton icon="sparkles" label="Criação avançada" onClick={() => setOpen(true)} />
-    {open && projectId && <AdvancedCreation key={projectId} projectId={projectId} close={() => setOpen(false)} />}
-  </>;
-}
-
-function AdvancedCreation({ projectId, close }: { projectId: string; close: () => void }) {
-  const [tab, setTab] = useState<'shader' | 'reframe' | 'shorts'>('shader');
-  return <Modal open onOpenChange={o => { if (!o) close(); }} title="Criação avançada" width={800}>
+export function AdvancedToolsDialog({ projectId, close }: { projectId: string; close: () => void }) {
+  const [tab, setTab] = useState<'shader' | 'reframe' | 'shorts'>('reframe');
+  return <Modal open onOpenChange={o => { if (!o) close(); }} title="Ferramentas avançadas" width={800}>
     <div className="cs-advanced">
-      <SegmentedTabs label="Criação avançada" value={tab} onChange={setTab} items={[
-        { value: 'shader', label: 'GLSL' }, { value: 'reframe', label: 'Auto-Reframe' }, { value: 'shorts', label: 'Multi-Shorts' }
+      <SegmentedTabs label="Ferramentas avançadas" value={tab} onChange={setTab} items={[
+        { value: 'reframe', label: 'Reenquadrar clipe' }, { value: 'shorts', label: 'Shorts em lote' }, { value: 'shader', label: 'Efeito GLSL' }
       ]} />
       <Suspense fallback={<Spinner />}>
         {tab === 'shader' && <ShaderPanel projectId={projectId} />}

@@ -6,7 +6,7 @@ O Creative Engine já executava HTML, Canvas e Three.js em Chromium isolado, com
 
 ## C1 · GLSL e GPU
 
-Em **Criação avançada → GLSL**, escreva `vec4 effect(vec2 uv)`, escolha até três texturas do projeto e declare parâmetros. **Compilar e pré-visualizar** gera quadros. **Renderizar para revisão** gera o vídeo da composição e expõe as mesmas amostras. Depois de assistir e registrar a revisão, a inserção respeita a revisão atual da timeline.
+Em **Mais → Ferramentas avançadas → Efeito GLSL**, escreva `vec4 effect(vec2 uv)`, escolha até três texturas do projeto e declare parâmetros. **Compilar e pré-visualizar** gera quadros. **Renderizar para revisão** gera o vídeo da composição e expõe as mesmas amostras. Depois de assistir e registrar a revisão, a inserção respeita a revisão atual da timeline.
 
 O contrato usa GLSL ES 3.00 e WebGL2 com UV de origem no canto superior esquerdo. O motor fornece `u_time`, `u_timelineTime`, `u_resolution`, `u_seed`, `u_progress`, `u_audio`, `u_motion` e os samplers `u_input`, `u_second`, `u_mask`. O envelope de áudio e os dados de movimento vêm do contexto de sincronização já usado pelo Creative Engine. Uniformes `float`, `vec2`, `vec3` e `vec4` aceitam keyframes locais. Um parâmetro declarado como `gain` é lido como `u_gain`.
 
@@ -34,7 +34,7 @@ Software é o padrão. `CREATIVE_STUDIO_CREATIVE_GPU=1` habilita a seleção loc
 
 ## C2 · Auto-Reframe
 
-Selecione um vídeo e abra **Criação avançada → Auto-Reframe**. O planejador decodifica amostras sequencialmente e cruza continuidade de rostos, confiança, turnos com região conhecida, trajetórias de `motion-track`, regiões anotadas em `scene-semantics` e evidência visual de movimento e texto. A análise de rostos reutiliza MediaPipe pelo serviço de profundidade. Sem modelo, a comparação e as outras fontes de evidência continuam disponíveis. A entrada pode ser vídeo de apresentador, entrevista, tela, gameplay ou documentário.
+Selecione um vídeo e abra **Mais → Ferramentas avançadas → Reenquadrar clipe**. O planejador decodifica amostras sequencialmente e cruza continuidade de rostos, confiança, turnos com região conhecida, trajetórias de `motion-track`, regiões anotadas em `scene-semantics` e evidência visual de movimento e texto. A análise de rostos reutiliza MediaPipe pelo serviço de profundidade. Sem modelo, a comparação e as outras fontes de evidência continuam disponíveis. A entrada pode ser vídeo de apresentador, entrevista, tela, gameplay ou documentário.
 
 A câmera limita velocidade e aceleração, usa zona morta, conserva o último alvo por 0,8 s durante a perda e então retorna ao centro de forma gradual. A troca de cena reinicia a identidade acompanhada. Os destinos e a filtragem são avaliados no tempo local do clipe. O modo automático pode preservar o quadro inteiro em conteúdo sem alvo confiável ou quando o texto da interface está espalhado. Em retratos muito fechados, ele pode preservar espaço em volta do rosto com margens verticais. Há alvo manual, trajetória existente, regiões excluídas, margem, intensidade, zoom e trava. A revisão compara quadros do compositor real antes e depois.
 
@@ -42,7 +42,7 @@ Os formatos seguem o modelo existente de 9:16, 16:9 e 1:1. O 4:5 exige mudança 
 
 ## C3 · Multi-Shorts
 
-**Criação avançada → Multi-Shorts** usa o vídeo da mídia ou a timeline. Há proposta automática baseada em frases, início e desfecho completos, continuidade temática, densidade de fala, pausas e cobertura visual. Aproveita roteiro, marcadores, semântica de cenas, eventos sonoros, diarização e direção editorial quando disponíveis. Um perfil editorial de retenção pode orientar a revisão de ritmo. A avaliação editorial se limita às evidências do material. Evidências ausentes aparecem como pontos de revisão.
+**Mais → Ferramentas avançadas → Shorts em lote** usa o vídeo da mídia ou a timeline. Há proposta automática baseada em frases, início e desfecho completos, continuidade temática, densidade de fala, pausas e cobertura visual. Aproveita roteiro, marcadores, semântica de cenas, eventos sonoros, diarização e direção editorial quando disponíveis. Um perfil editorial de retenção pode orientar a revisão de ritmo. A avaliação editorial se limita às evidências do material. Evidências ausentes aparecem como pontos de revisão.
 
 O plano guarda os trechos, contexto anterior e posterior e razões para cada candidato. A seleção reduz interseções e redundância temática e pode ser editada por meio de propostas manuais justificadas. A janela permite ver um quadro, selecionar, rejeitar, reconsiderar ou delegar a seleção disponível. Rearranjos de fala, inserts, ritmo e elementos gráficos podem ser trabalhados nos projetos derivados pelas ferramentas de edição existentes.
 
@@ -54,7 +54,7 @@ A exportação compartilha os jobs MP4. Cada item tem nome, resolução, FPS, pr
 
 ## C4 · Screen Studio
 
-**Criação avançada → Screen Studio** usa Windows Graphics Capture pelo filtro `gfxcapture` do FFmpeg. O processo é controlado no desktop Tauri/Rust. Captura monitor, janela ou área delimitada por pixels físicos, com 15/24/30/60 FPS e limite de 720p ou 1080p. Dispositivos DirectShow fornecem microfone e webcam. A opção de áudio do sistema depende de um dispositivo de loopback disponível na máquina. A prévia local dura até 20 s e pode testar nível do microfone com consentimento. Um diálogo nativo nomeia a fonte e os dispositivos em cada início. Há borda do Windows e indicador no editor, inclusive com o painel fechado.
+O botão **Gravar** da barra usa Windows Graphics Capture pelo filtro `gfxcapture` do FFmpeg. O processo é controlado no desktop Tauri/Rust. Captura monitor, janela ou área delimitada por pixels físicos, com 15/24/30/60 FPS e limite de 720p ou 1080p. Dispositivos DirectShow fornecem microfone e webcam. A opção de áudio do sistema depende de um dispositivo de loopback disponível na máquina. A prévia local dura até 20 s e pode testar nível do microfone com consentimento. Um diálogo nativo nomeia a fonte e os dispositivos em cada início. Há borda do Windows e indicador no editor, inclusive com o painel fechado.
 
 O gravador mantém tela, webcam opcional e áudio em streams do mesmo segmento, usando timestamps do relógio comum de entrada e resampling assíncrono do áudio. Pausar finaliza o segmento e libera as fontes. Retomar abre outro segmento, mantendo o intervalo de pausa fora do vídeo. O Rust ancora os eventos de mouse a um relógio monotônico, usa coordenadas normalizadas da área capturada, inclui DPI e registra posição, cliques e scroll. A telemetria é opt-in, filtra eventos fora da área/janela e se desliga ao sair de captura. A sessão usa Job Object com teto de 1.536 MiB de RAM e dois processos, filas de entrada limitadas, watchdog e limites de duração e tamanho. O descarte exige confirmação na interface. Uma captura finalizada fica recuperável para importação se o aplicativo for fechado.
 
