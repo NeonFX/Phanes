@@ -15,11 +15,13 @@ const DIMS = {
   '4:5': { '720p': [720, 900], '1080p': [1080, 1350], '4k': [2160, 2700] }
 };
 
+// A predefinição escolhe o destino e a qualidade, nunca o que o projeto já decidiu: quadros por segundo
+// são sempre os do projeto (fps: null) e só YouTube e Shorts dizem a proporção, porque o nome delas promete isso.
 const PRESETS = [
-  { id: 'youtube-1080p', label: 'YouTube', sub: 'Horizontal · 1080p · 30 fps', shape: [26, 15], aspectRatio: '16:9', resolution: '1080p', fps: 30, quality: 'high' },
-  { id: 'shorts-1080p', label: 'Shorts · Reels · TikTok', sub: 'Vertical · 1080p · 30 fps', shape: [14, 24], aspectRatio: '9:16', resolution: '1080p', fps: 30, quality: 'high' },
-  { id: '4k-max', label: 'Qualidade máxima', sub: '4K · 60 fps', shape: [26, 15], tag: '4K', aspectRatio: '16:9', resolution: '4k', fps: 60, quality: 'max' },
-  { id: 'draft-720p', label: 'Arquivo leve', sub: '720p · Rascunho', shape: [20, 12], aspectRatio: null, resolution: '720p', fps: 30, quality: 'draft' },
+  { id: 'youtube-1080p', label: 'YouTube', sub: 'Horizontal · 1080p', shape: [26, 15], aspectRatio: '16:9', resolution: '1080p', fps: null, quality: 'high' },
+  { id: 'shorts-1080p', label: 'Shorts · Reels · TikTok', sub: 'Vertical · 1080p', shape: [14, 24], aspectRatio: '9:16', resolution: '1080p', fps: null, quality: 'high' },
+  { id: '4k-max', label: 'Qualidade máxima', sub: '4K · Máxima', shape: [26, 15], tag: '4K', aspectRatio: null, resolution: '4k', fps: null, quality: 'max' },
+  { id: 'draft-720p', label: 'Arquivo leve', sub: '720p · Rascunho', shape: [20, 12], aspectRatio: null, resolution: '720p', fps: null, quality: 'draft' },
   { id: 'custom', label: 'Personalizado' }
 ];
 
@@ -124,14 +126,16 @@ function encoderAvailable(status, encoderName) {
   return false;
 }
 
-function detectMatchingPreset(opts, projectAspect) {
+const SHAPE_NAME = { '16:9': 'horizontal', '9:16': 'vertical', '1:1': 'quadrado', '4:5': 'retrato' };
+
+function detectMatchingPreset(opts, projectAspect, projectFps) {
   for (const p of PRESETS) {
     if (p.id === 'custom') continue;
     const expectedAspect = p.aspectRatio || projectAspect;
     if (
       opts.aspectRatio === expectedAspect &&
       opts.resolution === p.resolution &&
-      Number(opts.fps) === p.fps &&
+      Math.abs(Number(opts.fps) - (p.fps ?? projectFps)) < 0.0001 &&
       opts.quality === p.quality
     ) {
       return p.id;
@@ -209,16 +213,17 @@ export function openExport({ format } = {}) {
   if (!tl?.clips?.length) return toast('A timeline está vazia — adicione clipes antes de exportar.');
 
   const projectStem = sanitizeFileStem(state.project?.title || state.project?.name || 'video');
-  const projectAspect = tl.settings?.aspectRatio || '16:9';
+  const projectAspect = DIMS[tl.settings?.aspectRatio] ? tl.settings.aspectRatio : '16:9';
+  const projectFps = Number(tl.settings?.fps) || 30;
   const defaultExportsDir = state.desktop.settings?.exportsDir || state.desktop.storage?.paths?.exportsDir || '';
   const initialRes = '1080p';
   const totalDur = Number(tl.duration) || 0;
 
   const opts = {
     presetId: 'custom',
-    aspectRatio: DIMS[projectAspect] ? projectAspect : '16:9',
+    aspectRatio: projectAspect,
     resolution: initialRes,
-    fps: Number(tl.settings?.fps) || 30,
+    fps: projectFps,
     quality: 'high',
     videoBitrateMbps: '',
     encoder: 'auto',
@@ -235,7 +240,7 @@ export function openExport({ format } = {}) {
     rangeEnd: Number(totalDur.toFixed(2)),
     format: FORMATS[format] ? format : 'mp4'
   };
-  opts.presetId = detectMatchingPreset(opts, projectAspect);
+  opts.presetId = detectMatchingPreset(opts, projectAspect, projectFps);
   // última escolha de formato de vídeo e de áudio (voltar de "Áudio" para "Vídeo" lembra HEVC, por exemplo)
   const lastFormatOfKind = { video: 'mp4', audio: 'mp3', gif: 'gif', still: 'png' };
   const kindOf = () => fmtOf(opts.format).kind;
@@ -458,9 +463,9 @@ export function openExport({ format } = {}) {
   function applyPreset(preset) {
     const prevRes = opts.resolution;
     if (preset.id !== 'custom') {
-      opts.aspectRatio = preset.aspectRatio || projectAspect || '16:9';
+      opts.aspectRatio = preset.aspectRatio || projectAspect;
       opts.resolution = preset.resolution;
-      opts.fps = preset.fps;
+      opts.fps = preset.fps ?? projectFps;
       opts.quality = preset.quality;
       maybeAutoUpdateFileName(prevRes);
     }
@@ -472,7 +477,7 @@ export function openExport({ format } = {}) {
     const prevRes = opts.resolution;
     opts[key] = value;
     if (key === 'resolution') maybeAutoUpdateFileName(prevRes);
-    opts.presetId = detectMatchingPreset(opts, projectAspect);
+    opts.presetId = detectMatchingPreset(opts, projectAspect, projectFps);
     renderConfig();
   }
 
@@ -665,6 +670,10 @@ export function openExport({ format } = {}) {
       ['1:1', '1:1', 'Quadrado'],
       ['4:5', '4:5', 'Retrato · feed do Instagram']
     ], v => onVideoSettingChange('aspectRatio', v)));
+    // Sair num formato diferente do projeto muda o enquadramento de tudo: avisa e deixa voltar com um clique.
+    const shapeNote = opts.aspectRatio === projectAspect ? null : h('div', { class: 'exp-shape-note', role: 'status' },
+      h('span', {}, `O projeto é ${SHAPE_NAME[projectAspect]} (${projectAspect}) e vai sair ${SHAPE_NAME[opts.aspectRatio]} (${opts.aspectRatio}): o enquadramento muda.`),
+      h('button', { type: 'button', class: 'btn ghost', onclick: () => onVideoSettingChange('aspectRatio', projectAspect) }, `Manter ${projectAspect}`));
     const resolutionField = field('Resolução', seg(opts.resolution, [
       ['720p', '720p', `${dims720[0]}×${dims720[1]}`],
       ['1080p', '1080p', `Full HD · ${dims1080[0]}×${dims1080[1]}`],
@@ -696,6 +705,7 @@ export function openExport({ format } = {}) {
       : kind === 'still'
         ? h('div', { class: 'exp-block exp-format' },
             aspectField,
+            shapeNote,
             resolutionField,
             field('Quadro', h('div', { class: 'exp-path-row' },
               h('span', { class: 'exp-still-at' }, `No playhead · ${fmtDur(state.playhead || 0)}`))),
@@ -704,9 +714,10 @@ export function openExport({ format } = {}) {
               ['pngalpha', 'Sem fundo', FORMATS.pngalpha.hint]
             ], setFormat)))
         : kind === 'gif'
-          ? h('div', { class: 'exp-block exp-format' }, aspectField)
+          ? h('div', { class: 'exp-block exp-format' }, aspectField, shapeNote)
           : h('div', { class: 'exp-block exp-format' },
               aspectField,
+              shapeNote,
               resolutionField,
               field('Quadros por segundo', h('select', { class: 'field', onchange: e => onVideoSettingChange('fps', window.CSTimebase.value(e.target.value)) }, window.CSTimebase.PRESETS.map(r => h('option', { value: r, selected: Math.abs(window.CSTimebase.value(r) - opts.fps) < 0.0001 }, window.CSTimebase.value(r).toFixed(r.endsWith('/1001') ? 3 : 0))))),
               field('Qualidade', seg(opts.quality, [

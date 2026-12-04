@@ -87,6 +87,8 @@ function correctWithCaptions(pid, mediaName, corrections, options = {}) {
     const result = mi.correctTranscript(pid, mediaName, corrections, { client: options.client });
     if (!result.applied) return compact(result);
     const applied = ops.length ? timelineEngine.applyOperations(pid, ops, { ...options, expectedRevision: current.revision, tool: 'media_correct_transcript' }) : null;
+    // nome corrigido uma vez vale para as próximas transcrições
+    try { const cs = require('./caption-service').captionService; cs.learnVocabulary(prepared.changed.flatMap(ch => { const old = new Set(ch.oldWords.map(w => w.word)); const fresh = ch.words.map(w => w.word).filter(w => !old.has(w)); return fresh.length ? [ch.to, ...fresh] : []; })); cs.learnAliases(prepared.changed.map(ch => ({ from: ch.from, to: ch.to }))); } catch { /* aprender é opcional */ }
     return compact({ ...result, revision: applied?.revision || current.revision });
   } catch (error) {
     for (const [file, bytes] of before) { if (bytes) atomicWriteFileSync(file, bytes); else if (fs.existsSync(file)) fs.rmSync(file, { force: true }); }

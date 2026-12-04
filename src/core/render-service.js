@@ -41,6 +41,25 @@ function isPidAlive(pid) {
 const TEMP_EXT_RE = /\.(ppm|wav|rgba|tmp|part(?:\.mp4)?)$/i;
 const STALE_ORPHAN_MS = 90 * 1000;
 
+/**
+ * Falha de exportação nas palavras de quem exporta. "FFmpeg finalizou com código 1: " (codificador que fechou, disco
+ * de destino cheio) chegava cru ao diálogo de exportação; o texto técnico continua no registro do job e em errorDetail.
+ */
+function plainExportError(err, job) {
+  const raw = String(err?.message || err || '');
+  const drive = job?.targetDir ? path.parse(path.resolve(job.targetDir)).root.replace(/[\\/]+$/, '') : '';
+  if (err?.code === 'ENOSPC' || /no space left on device|not enough space|disk full|ENOSPC/i.test(raw)) {
+    return `Sem espaço no disco de destino${drive ? ` (${drive})` : ''}: a exportação parou e nenhum arquivo pela metade ficou lá. Libere espaço ou escolha outra pasta e exporte de novo.`;
+  }
+  if (['EPERM', 'EACCES', 'EROFS'].includes(err?.code) || /permission denied|access is denied|acesso negado/i.test(raw)) {
+    return 'Sem permissão para gravar na pasta de destino: a exportação parou e nenhum arquivo pela metade ficou lá. Escolha outra pasta e exporte de novo.';
+  }
+  if (/^FFmpeg finalizou com código/i.test(raw)) {
+    return 'A exportação parou no meio: o codificador de vídeo fechou antes de terminar. Nenhum arquivo pela metade ficou no destino. Exporte de novo; se repetir, troque o Codificador para CPU nas configurações avançadas.';
+  }
+  return raw;
+}
+
 class RenderService {
   constructor() {
     this.activeControllers = new Map();
@@ -190,6 +209,25 @@ class RenderService {
     const list = rawList.map(j => this.liveJobs?.get(j.id) || j);
     if (!projectId) return list.slice(0, 100);
     return list.filter(j => j.projectId === projectId).slice(0, 100);
+  }
+
+  /**
+   * Exportações do projeto que uma queda do app interrompeu e de que o usuário ainda não foi avisado. O arquivo
+   * parcial já foi apagado por cleanupOrphanedJobs; sem este aviso a exportação simplesmente sumia.
+   */
+  pendingInterruptedExports(projectId) {
+    const id = safeId(projectId);
+    return (storage.getState().jobs || []).filter(j => j.projectId === id && j.kind === 'export' && j.status === 'interrupted' && !j.noticeSeen);
+  }
+
+  markInterruptedSeen(jobIds = []) {
+    const ids = new Set(jobIds);
+    let changed = 0;
+    for (const job of storage.getState().jobs || []) {
+      if (ids.has(job.id) && job.status === 'interrupted' && !job.noticeSeen) { job.noticeSeen = true; changed++; }
+    }
+    if (changed) { try { storage.saveStateSync(); } catch {} }
+    return changed;
   }
 
   getJob(jobId) {
@@ -827,8 +865,10 @@ class RenderService {
       } else {
         job.status = 'failed';
         job.step = 'Falha na renderização';
-        job.error = String(err.message || err);
-        this.pushJobLog(job, job.error);
+        const technical = String(err.message || err);
+        job.error = plainExportError(err, job);
+        if (job.error !== technical) job.errorDetail = technical.slice(-900);
+        this.pushJobLog(job, technical);
       }
       job.completedAt = new Date().toISOString();
       job.updatedAt = job.completedAt;

@@ -595,6 +595,65 @@ function makeRoom(timeline, trackId, at, len, mode) {
   for (const m of timeline.markers || []) if (m.time >= at - 0.0005) m.time = round(m.time + len);
 }
 
+let textMeasureCtx;
+/** Contexto só para medir texto. Sem a biblioteca de canvas fica null e quem mede simplesmente não mede. */
+function measureCtx() {
+  if (textMeasureCtx === undefined) {
+    try {
+      const lib = require('@napi-rs/canvas');
+      require('./fonts').registerBundledFonts(lib);
+      textMeasureCtx = lib.createCanvas(8, 8).getContext('2d');
+    } catch { textMeasureCtx = null; }
+  }
+  return textMeasureCtx;
+}
+
+/**
+ * Depois de trocar o estilo das legendas (letra maior, caixa alta, área mais estreita), a que passou a ocupar três
+ * linhas ou mais é dividida em duas ou mais, nas mesmas quebras de frase da geração e sem mexer no tempo das palavras.
+ * Só divide legenda com tempo por palavra e texto igual ao das palavras: texto editado à mão fica como está.
+ */
+function refitCaptions(timeline, clips) {
+  const ctx = measureCtx();
+  if (!ctx) return 0;
+  const segmenter = require('./caption-segmenter');
+  const plain = t => String(t || '').replace(/\s+/g, ' ').trim();
+  let added = 0;
+  for (const cap of clips) {
+    if (!Array.isArray(cap.words) || cap.words.length < 2 || cap.locked) continue;
+    if (plain(cap.words.map(w => w.w).join(' ')) !== plain(cap.text)) continue;
+    const lines = text => compositor.layoutText(ctx, { type: 'caption', text, style: cap.style }, timeline).lines.length;
+    if (lines(cap.text) <= 2) continue;
+    const fit = (list, maxChars, depth) => segmenter.segmentWords(list, { maxChars }).flatMap(p =>
+      depth < 3 && p.words.length > 1 && lines(p.text) > 2 ? fit(p.words, Math.max(8, Math.floor(p.text.length * 0.72)), depth + 1) : [p]);
+    const parts = fit(cap.words.map(w => ({ word: w.w, start: cap.start + w.t, end: cap.start + w.t + w.d })), Math.max(8, Math.floor(plain(cap.text).length * 0.72)), 0);
+    if (parts.length < 2) continue;
+    const end = cap.start + cap.duration;
+    const starts = parts.map((p, i) => (i ? Math.round(p.start * 1000) / 1000 : cap.start));
+    if (starts.some((s, i) => (i && s < starts[i - 1] + 0.08) || s > end - 0.08)) continue;
+    // o segmentador pode colar duas palavras numa; reparte as originais pelo tempo para nenhuma se perder
+    const all = cap.words;
+    let used = 0;
+    const pieces = parts.map((p, i) => {
+      const next = i === parts.length - 1 ? -1 : all.findIndex((w, k) => k >= used && cap.start + w.t + w.d / 2 >= parts[i + 1].start - 1e-6);
+      const own = all.slice(used, next < 0 ? all.length : next);
+      used += own.length;
+      const from = starts[i], to = i === parts.length - 1 ? end : starts[i + 1];
+      return { from, duration: Math.round((to - from) * 1000) / 1000, words: own.map(w => ({ ...w, t: Math.max(0, Math.round((cap.start + w.t - from) * 1000) / 1000) })) };
+    });
+    if (pieces.some(x => !x.words.length)) continue;
+    const copies = pieces.map((x, i) => (i ? Object.assign(clone(cap), { id: uid('cap') }) : cap));
+    pieces.forEach((x, i) => {
+      const piece = copies[i];
+      piece.start = x.from; piece.duration = x.duration; piece.words = x.words;
+      piece.text = x.words.map(w => w.w).join(' ');
+      delete piece.sourceAnchor; // o vínculo com a gravação é refeito a partir das palavras
+      if (i) { timeline.clips.push(piece); added++; }
+    });
+  }
+  return added;
+}
+
 /** Estilo de um preset de texto já na escala do projeto (desenhados para 1080p), com a marca do projeto por cima. */
 function presetStyle(timeline, presetKey, withBrand = true) {
   const preset = TEXT_PRESETS[presetKey] || TEXT_PRESETS.minimal;
@@ -2254,7 +2313,8 @@ function executeExtendedOperation(engine, timeline, op) {
         if (op.animation) c.animation = normAnimation(op.animation, c.animation);
         n++;
       }
-      return `Estilo aplicado a ${n} legenda(s)`;
+      const split = fresh || op.style ? refitCaptions(timeline, timeline.clips.filter(c => c.type === 'caption' && (!trackId || c.trackId === trackId))) : 0;
+      return `Estilo aplicado a ${n} legenda(s)${split ? `; ${split} dividida(s) para caber em duas linhas` : ''}`;
     }
 
     case 'restoreClips': {
@@ -2383,6 +2443,7 @@ module.exports = {
   MULTICAM_ANGLES,
   compoundContent,
   normWords,
+  presetStyle,
   freeOverlayTrack,
   applyClipPatch,
   splitClipAt,

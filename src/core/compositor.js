@@ -971,6 +971,63 @@
     return `${style.italic ? 'italic ' : ''}${weight} ${Math.max(4, size)}px "${style.fontFamily || 'Segoe UI'}", "Segoe UI", Arial, sans-serif`;
   }
 
+  /* ---------- Quebra de linha das legendas ---------- */
+
+  // palavras que não ficam penduradas no fim de uma linha quando existe outra quebra possível
+  const LINE_DANGLERS = new Set('o a os as um uma uns umas de do da dos das em no na nos nas num numa por pelo pela pelos pelas para pra pro com sem e ou que se mas ao aos à às até the of to in on and or for with'.split(' '));
+  const bareWord = w => String(w || '').toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+
+  /**
+   * Onde quebrar as linhas de uma legenda. Mantém o número de linhas da quebra gulosa (a que enche cada
+   * linha até a largura máxima), mas escolhe as quebras para as linhas ficarem com larguras parecidas,
+   * sem palavra órfã na última linha e sem artigo ou preposição pendurado no fim de uma linha.
+   * widths/texts: uma entrada por palavra; devolve os índices em que cada linha começa (o primeiro é 0).
+   */
+  function balancedLineStarts(widths, texts, space, maxW) {
+    const n = widths.length;
+    const greedy = [0];
+    let cw = 0;
+    for (let i = 0; i < n; i++) {
+      if (i > greedy[greedy.length - 1] && cw + space + widths[i] > maxW) { greedy.push(i); cw = 0; }
+      cw += (cw ? space : 0) + widths[i];
+    }
+    const L = greedy.length;
+    if (L < 2 || L > 4 || n > 40) return greedy;
+    const lineW = (a, b) => { let w = 0; for (let i = a; i < b; i++) w += widths[i] + (i > a ? space : 0); return w; };
+    const unit = maxW * maxW;
+    // custo de uma linha [a, b): quanto falta para a largura máxima (ao quadrado) + o que fica no fim dela
+    const cost = (a, b, last) => {
+      const w = lineW(a, b);
+      if (w > maxW && b - a > 1) return Infinity;
+      let c = (maxW - w) * (maxW - w);
+      if (!last) {
+        const end = String(texts[b - 1] || '');
+        if (/[,.;:!?…]$/.test(end)) c -= unit * 0.03;
+        else if (LINE_DANGLERS.has(bareWord(end))) c += unit * 0.06;
+      }
+      return c;
+    };
+    const memo = new Map();
+    const best = (start, linesLeft) => {
+      if (linesLeft === 1) return { c: cost(start, n, true), next: null };
+      const key = start * 8 + linesLeft;
+      if (memo.has(key)) return memo.get(key);
+      let out = { c: Infinity, next: null };
+      for (let b = start + 1; b <= n - (linesLeft - 1); b++) {
+        const head = cost(start, b, false);
+        if (head === Infinity) break;
+        const tail = best(b, linesLeft - 1);
+        if (head + tail.c < out.c) out = { c: head + tail.c, next: b };
+      }
+      memo.set(key, out);
+      return out;
+    };
+    const starts = [0];
+    let at = 0;
+    for (let left = L; left > 1; left--) { const r = best(at, left); if (r.next === null || r.c === Infinity) return greedy; starts.push(r.next); at = r.next; }
+    return starts;
+  }
+
   function layoutText(ctx, clip, timeline) {
     const style = clip.style || {};
     const W = timeline.settings.width;
@@ -987,6 +1044,14 @@
       ctx.font = fontString(style, size);
       const words = para.split(/\s+/).filter(Boolean);
       if (!words.length) { lines.push({ text: '', size, width: 0, secondary: pi > 0 }); return; }
+      if (clip.type === 'caption' && words.length > 2) {
+        // legenda: linhas equilibradas (título e texto livre continuam enchendo linha a linha)
+        const starts = balancedLineStarts(words.map(w => ctx.measureText(w).width), words, ctx.measureText(' ').width, maxW);
+        if (starts.length > 1) {
+          starts.forEach((a, k) => { const text = words.slice(a, starts[k + 1] ?? words.length).join(' '); lines.push({ text, size, width: ctx.measureText(text).width, secondary: pi > 0 }); });
+          return;
+        }
+      }
       let cur = '';
       for (const w of words) {
         const attempt = cur ? cur + ' ' + w : w;
@@ -1171,14 +1236,11 @@
     const space = Math.max(ctx.measureText(' ').width, size * 0.28);
     for (let i = 0; i < words.length; i++) words[i].next = i + 1 < words.length ? words[i + 1].t : Infinity;
     const lines = [];
-    let cur = [];
-    let cw = 0;
-    for (const w of words) {
-      if (cur.length && cw + space + w.width > maxW) { lines.push({ words: cur, width: cw }); cur = []; cw = 0; }
-      cw += (cur.length ? space : 0) + w.width;
-      cur.push(w);
-    }
-    if (cur.length) lines.push({ words: cur, width: cw });
+    const starts = balancedLineStarts(words.map(w => w.width), words.map(w => w.text), space, maxW);
+    starts.forEach((a, k) => {
+      const cur = words.slice(a, starts[k + 1] ?? words.length);
+      lines.push({ words: cur, width: cur.reduce((sum, w, i) => sum + w.width + (i ? space : 0), 0) });
+    });
     const lh = num(style.lineHeight, 1.18);
     let textW = 0;
     for (const l of lines) textW = Math.max(textW, l.width);

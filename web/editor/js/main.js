@@ -236,6 +236,14 @@ function buildEditor() {
   initShortcuts();
   initAgentFocus();
 
+  // avisos de abertura (servidor: projectNotices): ficam na tela até serem dispensados e são confirmados ao motor
+  on('notices', list => {
+    const shown = (list || []).filter(n => n?.id && n.message);
+    for (const n of shown) {
+      toast(n.message, false, { key: n.id, sticky: true, action: n.kind === 'export-interrupted' ? { label: 'Exportar de novo', run: () => openExport() } : undefined });
+    }
+    if (shown.length) api(`/projects/${encodeURIComponent(state.projectId)}/notices/ack`, { json: { ids: shown.map(n => n.id) } }).catch(() => {});
+  });
   on('toggle-full', () => { workspace.classList.toggle('fullpreview'); window.dispatchEvent(new Event('resize')); });
 }
 

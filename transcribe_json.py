@@ -1,7 +1,8 @@
 """Transcrição local de UM arquivo com faster-whisper, com saída JSON e progresso.
 
 Uso:
-  python transcribe_json.py <arquivo_de_midia> <saida.json> [idioma|auto] [modelo] [--model-dir <dir>] [--device auto|cuda|cpu] [--local-files-only]
+  python transcribe_json.py <arquivo_de_midia> <saida.json> [idioma|auto] [modelo] [--model-dir <dir>] [--device auto|cuda|cpu] [--local-files-only] [--hotwords "Nome, Termo"]
+  python transcribe_json.py <arquivo_de_midia> <saida.json> --retime   (só reajusta o tempo das palavras de uma transcrição existente)
   python transcribe_json.py --check-only [--model-dir <dir>]
 
 Imprime linhas "PROGRESS <0..1>" em stdout para o Phanes acompanhar.
@@ -128,6 +129,8 @@ def parse_args():
     parser.add_argument('--model-dir', dest='model_dir', default=None, help='Diretório local do modelo CTranslate2 ou pasta raiz de modelos')
     parser.add_argument('--device', dest='device', default=None, help='Dispositivo: auto, cuda ou cpu')
     parser.add_argument('--local-files-only', dest='local_files_only', action='store_true', help='Não tentar baixar modelo da rede')
+    parser.add_argument('--hotwords', dest='hotwords', default=None, help='Nomes e termos que a fala pode conter (separados por vírgula): ajudam o reconhecimento a escrevê-los certo')
+    parser.add_argument('--retime', dest='retime', action='store_true', help='Não transcreve: relê <saida.json> já existente e só ajusta o tempo das palavras à voz')
     parser.add_argument('--check-only', dest='check_only', action='store_true', help='Apenas verifica módulos e capacidade GPU/CPU em JSON')
     return parser.parse_args()
 
@@ -155,6 +158,21 @@ def main():
     device = args.device or os.environ.get('CREATIVE_STUDIO_WHISPER_DEVICE', 'auto')
 
     audio = load_audio(media)
+
+    if args.retime:
+        with open(out_path, 'r', encoding='utf-8') as fh:
+            result = json.load(fh)
+        moved = refine_word_times(audio, result)
+        with open(out_path, 'w', encoding='utf-8') as fh:
+            json.dump(result, fh, ensure_ascii=False)
+        print('PROGRESS 1.0', flush=True)
+        print(f'OK tempos de {moved} palavras ajustados', flush=True)
+        return
+
+    transcribe_kwargs = {'beam_size': 5, 'word_timestamps': True, 'language': language}
+    hotwords = ', '.join(h.strip() for h in (args.hotwords or '').split(',') if h.strip())[:600]
+    if hotwords:
+        transcribe_kwargs['hotwords'] = hotwords
 
     model_source = model_name
     model_kwargs = {}
@@ -200,12 +218,12 @@ def main():
             model = WhisperModel(model_source, device=dev, compute_type=compute, **model_kwargs)
             # força uma inferência mínima: erros de DLL da GPU só aparecem na primeira execução
             try:
-                segments, info = model.transcribe(audio, beam_size=5, vad_filter=True, word_timestamps=True, language=language)
+                segments, info = model.transcribe(audio, vad_filter=True, **transcribe_kwargs)
                 result = collect(segments, info)
             except Exception as vad_err:
                 if 'onnx' in str(vad_err).lower() or 'silero' in str(vad_err).lower():
                     print(f'VAD indisponivel ({vad_err}); tentando sem vad_filter', flush=True)
-                    segments, info = model.transcribe(audio, beam_size=5, vad_filter=False, word_timestamps=True, language=language)
+                    segments, info = model.transcribe(audio, vad_filter=False, **transcribe_kwargs)
                     result = collect(segments, info)
                 else:
                     raise
@@ -224,6 +242,12 @@ def main():
     result['device'] = used_device
     result['computeType'] = used_compute
     result['model'] = model_name
+    if hotwords:
+        result['hotwords'] = hotwords
+    try:
+        refine_word_times(audio, result)
+    except Exception as err:  # noqa: BLE001 - o ajuste fino nunca derruba a transcrição
+        print(f'Ajuste do tempo das palavras ignorado: {err}', flush=True)
 
     with open(out_path, 'w', encoding='utf-8') as fh:
         json.dump(result, fh, ensure_ascii=False)
@@ -245,6 +269,106 @@ def load_audio(media):
     except Exception as err:  # noqa: BLE001 - sem FFmpeg no PATH, deixa o faster-whisper abrir o arquivo
         print(f'FFmpeg indisponivel para decodificar ({err}); usando decodificador interno', flush=True)
         return media
+
+
+def voiced_frames(audio, sr=16000, hop=160):
+    """Onde há voz, em quadros de 10 ms: energia acima do piso da gravação e, quando o detector de fala
+    do faster-whisper está disponível, dentro de um trecho de fala (segura trilha musical por baixo)."""
+    import numpy as np
+    n = audio.size // hop
+    frames = audio[:n * hop].reshape(n, hop)
+    db = 10.0 * np.log10(np.mean(frames * frames, axis=1) + 1e-10)
+    floor, peak = np.percentile(db, 8), np.percentile(db, 95)
+    voiced = db > (floor + max(8.0, (peak - floor) * 0.3)) if peak - floor >= 12 else np.ones(n, dtype=bool)
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        spans = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=120, speech_pad_ms=40))
+        if spans:
+            speech = np.zeros(n, dtype=bool)
+            for sp in spans:
+                speech[int(sp['start']) // hop:int(sp['end']) // hop + 1] = True
+            voiced &= speech
+    except Exception:  # noqa: BLE001 - sem o detector, vale só a energia
+        pass
+
+    def fill(value, max_len):
+        # troca sequências curtas de `value` cercadas pelo valor oposto
+        i = 0
+        while i < n:
+            if voiced[i] == value:
+                j = i
+                while j < n and voiced[j] == value:
+                    j += 1
+                if j - i <= max_len and i > 0 and j < n:
+                    voiced[i:j] = not value
+                i = j
+            else:
+                i += 1
+    fill(False, 10)  # oclusivas: até 100 ms de silêncio dentro da palavra
+    fill(True, 3)    # estalos de até 30 ms não são voz
+    return voiced
+
+
+def refine_word_times(audio, result, sr=16000):
+    """Ajusta início e fim de cada palavra à voz de verdade.
+
+    O alinhamento do Whisper costuma esticar a palavra sobre o silêncio vizinho: a primeira palavra depois
+    de uma pausa "começa" no silêncio e a última antes da pausa só "termina" quando a próxima começa.
+    Aqui cada palavra é encolhida para o trecho com voz dentro do próprio intervalo (nunca sai dele, então
+    a ordem e o texto não mudam). Devolve quantas palavras mudaram."""
+    import numpy as np
+    if not isinstance(audio, np.ndarray) or audio.size < sr // 2:
+        return 0
+    hop = sr // 100
+    voiced = voiced_frames(audio, sr, hop)
+    n = voiced.size
+    moved = 0
+    prev = None
+    for seg in result.get('segments') or []:
+        words = seg.get('words') or []
+        for w in words:
+            start, end = float(w['start']), float(w['end'])
+            a, b = max(0, int(start * 100)), min(n, int(end * 100 + 0.999))
+            if b - a < 2:
+                prev = w
+                continue
+            idx = np.flatnonzero(voiced[a:b])
+            if idx.size == 0:
+                prev = w
+                continue
+            # trechos com voz dentro do intervalo, separados por 200 ms ou mais de silêncio
+            runs, r0, last = [], idx[0], idx[0]
+            for k in idx[1:]:
+                if k - last > 20:
+                    runs.append((r0, last))
+                    r0 = k
+                last = k
+            runs.append((r0, last))
+            glued = prev is not None and abs(float(prev['end']) - start) < 0.02
+            if len(runs) > 1 and runs[0][0] <= 2 and glued:
+                # voz colada ao início + silêncio + voz: o começo é o fim da palavra anterior (o Whisper
+                # empurra a pausa para dentro da palavra seguinte); esta palavra é o que vem depois da pausa
+                best = max(runs[1:], key=lambda r: (r[1] - r[0], r[0]))
+                prev['end'] = round(min(start + (runs[0][1] + 1) / 100.0 + 0.02, start + best[0] / 100.0), 3)
+            else:
+                best = max(runs, key=lambda r: (r[1] - r[0], r[0]))  # o mais longo; empate: o último
+            first, final = (a + best[0]) / 100.0, (a + best[1] + 1) / 100.0
+            new_start = max(start, first - 0.03) if first - start > 0.06 else start
+            new_end = min(end, final + 0.05) if end - final > 0.08 else end
+            # nunca menor que o tempo plausível de dizer a palavra
+            need = min(end - start, 0.06 + 0.035 * len(str(w.get('word', ''))))
+            if new_end - new_start < need:
+                new_end = min(end, new_start + need)
+                new_start = max(start, new_end - need)
+            if abs(new_start - start) > 0.004 or abs(new_end - end) > 0.004:
+                w['start'], w['end'] = round(new_start, 3), round(new_end, 3)
+                moved += 1
+            prev = w
+        if words:
+            seg['start'] = round(min(float(seg['start']), float(words[0]['start'])) if float(words[0]['start']) < float(seg['start']) else float(words[0]['start']), 3)
+            seg['end'] = round(float(words[-1]['end']), 3)
+    result['wordTiming'] = 2
+    return moved
 
 
 def collect(segments, info):

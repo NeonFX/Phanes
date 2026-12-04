@@ -46,7 +46,7 @@ const sourceHost = document.createElement('div');
 sourceHost.dataset.reactOwned = 'source-monitor-root';
 document.body.append(sourceHost);
 createRoot(sourceHost).render(<TooltipProvider><SourceMonitor /></TooltipProvider>);
-setToastSink(({ message, tone, key }) => pushToast({ message, tone, key }));
+setToastSink(({ message, tone, key, action, sticky }) => pushToast({ message, tone, key, action, sticky }));
 
 // Editor de textos (página Textos): pedaço separado, carregado só quando a página abre um texto.
 export const loadWriter = () => import('./writer');

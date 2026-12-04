@@ -207,6 +207,16 @@ const STEPS = [
   ['node', 'scripts/verify-auto-versions.js'],
   ['node', '--check', 'scripts/verify-caption-styles.js'],
   ['node', 'scripts/verify-caption-styles.js'],
+  ['node', '--check', 'scripts/verify-caption-segmenter.js'],
+  ['node', 'scripts/verify-caption-segmenter.js'],
+  ['node', '--check', 'scripts/bench-captions-ptbr.js'],
+  // confiança: o que acontece com o projeto quando a gravação falha (rápido, no mesmo processo); as réguas com o
+  // servidor real sendo morto, o lote de exportações e monitor × arquivo são longas e rodam à mão
+  ['node', '--check', 'scripts/verify-save-failures.js'],
+  ['node', 'scripts/verify-save-failures.js'],
+  ['node', '--check', 'scripts/bench-crash-recovery.js'],
+  ['node', '--check', 'scripts/bench-export-batch.js'],
+  ['node', '--check', 'scripts/bench-monitor-vs-file.js'],
   ['node', '--check', 'scripts/verify-publish-copy.js'],
   ['node', 'scripts/verify-publish-copy.js'],
   ['node', '--check', 'scripts/verify-script-markup.js'],

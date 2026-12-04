@@ -136,8 +136,8 @@ declare module 'legacy:store' {
   export function isTauriDesktop(): boolean;
   export function tauriInvoke<T = any>(command: string, args?: Record<string, unknown>): Promise<T>;
   export function resolveApiOrigin(): Promise<string>;
-  export function toast(msg: unknown, isError?: boolean): void;
-  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error'; key?: string }) => void) | null): void;
+  export function toast(msg: unknown, isError?: boolean, opts?: { key?: string; sticky?: boolean; action?: { label: string; run: () => void } }): void;
+  export function setToastSink(fn: ((t: { message: string; tone: 'info' | 'error'; key?: string; sticky?: boolean; action?: { label: string; run: () => void } }) => void) | null): void;
   export function undo(): Promise<void>;
   export function redo(): Promise<void>;
   export function canUndo(): boolean;

@@ -6,7 +6,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { storage, safeId, cleanFileName, uid, atomicWriteJsonSync } = require('./storage');
+const { storage, safeId, cleanFileName, uid, atomicWriteJsonSync, atomicRenameSync, writeFailure, sweepStaleTempFiles } = require('./storage');
 const { getToolCapabilities, runExecutable } = require('../integrations/tool-locator');
 
 const SUPPORTED_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
@@ -387,7 +387,15 @@ class MediaService {
     const targetName = cleanFileName(options.targetName || path.basename(sourcePath));
     const destPath = path.join(paths.raw, targetName);
     if (path.resolve(sourcePath) !== path.resolve(destPath)) {
-      fs.copyFileSync(sourcePath, destPath);
+      // copia com outro nome e só então troca: uma queda no meio da cópia não deixa meia mídia na biblioteca
+      const partPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        fs.copyFileSync(sourcePath, partPath);
+        atomicRenameSync(partPath, destPath);
+      } catch (err) {
+        try { fs.unlinkSync(partPath); } catch {}
+        throw writeFailure(err, destPath, { subject: 'a mídia não foi importada', retry: 'importe de novo' });
+      }
     }
     const list = await this.listMedia(id);
     const index = this.loadIndex(id);
@@ -470,6 +478,8 @@ class MediaService {
 
     const dirsToScan = [paths.raw];
     if (fs.existsSync(paths.legacyMedia)) dirsToScan.push(paths.legacyMedia);
+    // envio ou cópia que uma queda interrompeu (arquivo .tmp ao lado das mídias): some na primeira leitura do projeto
+    sweepStaleTempFiles(paths.raw);
 
     const seen = new Set();
     const items = [];

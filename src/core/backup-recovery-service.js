@@ -479,11 +479,16 @@ class BackupRecoveryService {
         const paths = this.storage.projectPaths(proj.id);
         const files = fs.existsSync(paths.timeline) ? fs.readdirSync(paths.timeline) : [];
         const corruptedFiles = files.filter(f => f.startsWith('timeline.corrupted-'));
-        if (corruptedFiles.length > 0) {
+        // só enquanto o aviso da recuperação não foi visto: a cópia do arquivo danificado fica na pasta para sempre,
+        // e listar por ela deixava "timeline danificada" na tela inicial de um projeto já restaurado e conferido
+        const notice = corruptedFiles.length > 0 ? this.timelineEngine.recoveryNotice(proj.id) : null;
+        if (notice) {
           corruptedTimelineProjects.push({
             projectId: proj.id,
             title: proj.title,
-            corruptedFiles
+            corruptedFiles,
+            noticeId: `recovery:${notice.at}`,
+            restoredAt: notice.at
           });
         }
       } catch {}

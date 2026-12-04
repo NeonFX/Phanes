@@ -60,16 +60,23 @@ function formatPropLabel(prop: string) {
   return prop;
 }
 
+/** Mídia em pé num projeto deitado (ou o contrário), ainda no ajuste padrão: sobram barras pretas. */
+export function barsOf(clip: Clip, W: number, H: number): 'tall' | 'wide' | null {
+  const src = clip.mediaName ? mediaByName(clip.mediaName) : null;
+  const mw = Number(src?.width) || 0, mh = Number(src?.height) || 0;
+  const tall = mh > mw * 1.2 && W > H * 1.2, wide = mw > mh * 1.2 && H > W * 1.2;
+  if (!mw || !(tall || wide)) return null;
+  if (String(clip.transform?.fit || 'contain') !== 'contain' || Math.abs(Number(clip.transform?.scale ?? 1) - 1) >= 0.01 || clip.keyframes?.scale?.length) return null;
+  return tall ? 'tall' : 'wide';
+}
+
 /* ---------- Transformação / posição / escala / rotação / opacidade ---------- */
 export function TransformSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
   const W = state.timeline!.settings.width, H = state.timeline!.settings.height;
   const isMedia = kind === 'video' || kind === 'image';
   const animated = ['x', 'y', 'scale', 'rotation', 'opacity'].some(p => clip.keyframes?.[p]?.length);
-  // mídia em pé num projeto deitado (ou o contrário), ainda no ajuste padrão: sobram barras pretas
-  const src = isMedia && clip.mediaName ? mediaByName(clip.mediaName) : null;
-  const mw = Number(src?.width) || 0, mh = Number(src?.height) || 0;
-  const tall = mh > mw * 1.2 && W > H * 1.2, wide = mw > mh * 1.2 && H > W * 1.2;
-  const bars = mw > 0 && (tall || wide) && String(clip.transform?.fit || 'contain') === 'contain' && Math.abs(Number(clip.transform?.scale ?? 1) - 1) < 0.01 && !clip.keyframes?.scale?.length;
+  const barsKind = isMedia ? barsOf(clip, W, H) : null;
+  const bars = Boolean(barsKind), tall = barsKind === 'tall';
   return (
     <Section id="insp-transform" title="Transformação" badge={animated ? <Badge tone="accent" title="Possui keyframes">animado</Badge> : undefined}
       actions={<IconButton icon="reset" size="sm" label="Redefinir transformação" disabled={locked}

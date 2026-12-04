@@ -125,13 +125,19 @@ export function cleanUiErrorMessage(raw, fallback = 'Não foi possível concluir
 // Destino dos toasts: a interface React registra seu Toaster; sem ela, usa o contêiner legado #toasts.
 let toastSink = null;
 export function setToastSink(fn) { toastSink = typeof fn === 'function' ? fn : null; }
-/** opts.key: avisos com a mesma chave se substituem em vez de empilhar (ex.: desfazer várias vezes). */
+/**
+ * opts.key: avisos com a mesma chave se substituem em vez de empilhar (ex.: desfazer várias vezes).
+ * opts.sticky: fica até ser dispensado (avisos que não podem passar despercebidos, como projeto recuperado).
+ * opts.action: { label, run } vira um botão no aviso.
+ */
 export function toast(msg, isError = false, opts = {}) {
   const displayMsg = isError ? cleanUiErrorMessage(msg, 'Erro inesperado na operação.') : cleanUiErrorMessage(msg, String(msg || ''));
-  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info', key: opts.key }); return; } catch { /* cai no legado */ } }
+  if (toastSink) { try { toastSink({ message: displayMsg, tone: isError ? 'error' : 'info', key: opts.key, action: opts.action, sticky: opts.sticky }); return; } catch { /* cai no legado */ } }
   const el = h('div', { class: 'toast' + (isError ? ' err' : '') }, displayMsg);
+  if (opts.action) el.append(' ', h('button', { class: 'btn', onclick: () => { opts.action.run(); el.remove(); } }, opts.action.label));
   document.getElementById('toasts')?.append(el);
-  setTimeout(() => el.remove(), isError ? 5200 : 2600);
+  if (opts.sticky) el.addEventListener('click', () => el.remove());
+  else setTimeout(() => el.remove(), isError ? 5200 : 2600);
 }
 
 let resolvedDesktopOrigin = null;
@@ -596,6 +602,8 @@ export async function loadProject(id, { resetView = true } = {}) {
     emit('project');
     emit('timeline');
     emit('medias');
+    // o que aconteceu com o projeto enquanto o app estava fechado (timeline recuperada, exportação interrompida)
+    if (bundle.notices?.length) emit('notices', bundle.notices);
   } else {
     applyTimeline(bundle.timeline);
     emit('medias');

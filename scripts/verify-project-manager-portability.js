@@ -631,13 +631,27 @@ async function main() {
   const tlBakFile = `${tlFile}.bak`;
   assert(fs.existsSync(tlBakFile), 'timeline.json.bak não foi gerado por escrita atômica');
   const expectedBakRev = JSON.parse(fs.readFileSync(tlBakFile, 'utf8')).revision;
+  const lastRev = JSON.parse(fs.readFileSync(tlFile, 'utf8')).revision;
 
+  // com o histórico inteiro, a recuperação traz a última revisão (o instantâneo mais novo), não a anterior do .bak
   fs.writeFileSync(tlFile, '{"corrupted_json": [', 'utf8');
   const recoveredTl = timelineEngine.getTimeline(projA.id);
-  assert(recoveredTl && recoveredTl._recoveredFromCorruption?.source === 'timeline.json.bak', 'Auto-recuperação de timeline.json corrompido não usou timeline.json.bak');
-  assert(recoveredTl.revision === expectedBakRev, `Revisão recuperada (${recoveredTl.revision}) difere de .bak (${expectedBakRev})`);
+  assert(recoveredTl && recoveredTl._recoveredFromCorruption?.source === `${lastRev}.json`, `Auto-recuperação não usou o instantâneo mais novo (${recoveredTl?._recoveredFromCorruption?.source})`);
+  assert(recoveredTl.revision === lastRev, `Revisão recuperada (${recoveredTl.revision}) difere da última gravada (${lastRev})`);
   const recoveryReport = backupRecoveryService.getSystemRecoveryReport();
-  assert(recoveryReport.corruptedTimelineProjects.some(p => p.projectId === projA.id), 'getSystemRecoveryReport não reportou arquivo corrompido arquivado');
+  assert(recoveryReport.corruptedTimelineProjects.some(p => p.projectId === projA.id && p.noticeId), 'getSystemRecoveryReport não reportou a recuperação pendente de aviso');
+  // visto o aviso, o projeto sai da lista (a cópia do arquivo danificado continua na pasta)
+  timelineEngine.recoveryNotice(projA.id, { clear: true });
+  assert(!backupRecoveryService.getSystemRecoveryReport().corruptedTimelineProjects.some(p => p.projectId === projA.id), 'recuperação já vista continua na tela inicial');
+
+  // sem o instantâneo mais novo (queda antes de ele chegar ao disco), vale a cópia de segurança: perde só a última edição
+  timelineEngine.applyOperations(projA.id, [{ type: 'addMarker', time: 1.3, label: 'Marco que só o .bak não tem' }]);
+  const bakRev = JSON.parse(fs.readFileSync(tlBakFile, 'utf8')).revision;
+  fs.rmSync(path.join(projAPaths.revisions, `${JSON.parse(fs.readFileSync(tlFile, 'utf8')).revision}.json`), { force: true });
+  fs.writeFileSync(tlFile, '', 'utf8');
+  const fromBak = timelineEngine.getTimeline(projA.id);
+  assert(fromBak._recoveredFromCorruption?.source === 'timeline.json.bak' && fromBak.revision === bakRev, `Sem o instantâneo novo, a recuperação não usou o .bak (${fromBak._recoveredFromCorruption?.source}, ${fromBak.revision})`);
+  timelineEngine.recoveryNotice(projA.id, { clear: true });
   recordCheck('Cenário 5: Snapshots pre-restore e recuperação de timeline.json via .bak', true, `safety=${restoreRes.safetySnapshotId}, recovered=${recoveredTl.revision}`);
 
   /* ========================================================================

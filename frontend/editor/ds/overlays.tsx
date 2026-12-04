@@ -105,14 +105,17 @@ export function Popover({ trigger, children, open, onOpenChange, align = 'end', 
 
 /* ---------- Toasts ---------- */
 /** key: avisos com a mesma chave se substituem no lugar (ex.: desfazer seguido) em vez de empilhar. */
-export interface ToastItem { id: number; message: string; tone: 'info' | 'error' | 'ok'; key?: string; action?: { label: string; run: () => void } }
+/** sticky: não some sozinho (projeto recuperado, exportação interrompida): só no fechar ou no botão de ação. */
+export interface ToastItem { id: number; message: string; tone: 'info' | 'error' | 'ok'; key?: string; action?: { label: string; run: () => void }; sticky?: boolean }
 let toasts: ToastItem[] = [];
 let seq = 0;
 const listeners = new Set<() => void>();
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 const emitToasts = () => listeners.forEach(l => l());
-const arm = (id: number, tone: ToastItem['tone']) => {
+const arm = (id: number, tone: ToastItem['tone'], sticky = false) => {
   clearTimeout(timers.get(id));
+  timers.delete(id);
+  if (sticky) return;
   timers.set(id, setTimeout(() => dismissToast(id), tone === 'error' ? 6000 : 2800));
 };
 export function pushToast(t: Omit<ToastItem, 'id'>) {
@@ -120,7 +123,7 @@ export function pushToast(t: Omit<ToastItem, 'id'>) {
   if (same) {
     toasts = toasts.map(x => (x === same ? { ...t, id: same.id } : x));
     emitToasts();
-    arm(same.id, t.tone);
+    arm(same.id, t.tone, t.sticky);
     return;
   }
   // agrupa mensagens idênticas consecutivas (evita pilhas de "Salvo")
@@ -128,7 +131,7 @@ export function pushToast(t: Omit<ToastItem, 'id'>) {
   const id = ++seq;
   toasts = [...toasts.slice(-3), { ...t, id }];
   emitToasts();
-  arm(id, t.tone);
+  arm(id, t.tone, t.sticky);
 }
 export function dismissToast(id: number) {
   clearTimeout(timers.get(id));

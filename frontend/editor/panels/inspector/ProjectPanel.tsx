@@ -3,11 +3,12 @@
 import { useEffect, useState } from 'react';
 import { Section, Button, AsyncButton, Badge, Select } from '../../ds/components';
 import { confirmDialog } from '../../ds/overlays';
-import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtTime, fps, subscribe, emit } from 'legacy:store';
+import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtTime, fps, subscribe, emit, clipKind, whenIdle } from 'legacy:store';
 import { requestRender } from 'legacy:player';
 import { NumRow, Row, Seg, SelectRow, ToggleRow, Note } from './controls';
 import { send } from './edit';
 import { BrandSection } from './BrandSection';
+import { barsOf } from './sections';
 import '../studio-sound.css';
 
 declare global { interface Window { CSTimebase: { PRESETS: string[]; value(v: string): number; ffmpeg(v: unknown): string } } }
@@ -24,6 +25,29 @@ export function ProjectPanel({ revision }: { revision: string }) {
   );
   const audioTracks = sortedTracks().filter(t => t.type === 'audio' || t.type === 'video');
   const TB = window.CSTimebase;
+  // Trocar a proporção deixa barras em volta de quem foi gravado no outro sentido: oferece cobrir o quadro aqui mesmo,
+  // sem obrigar a selecionar clipe por clipe.
+  const barred = tl.clips.filter(c => ['video', 'image'].includes(clipKind(c)) && barsOf(c, st.width, st.height));
+  const barredVideos = barred.filter(c => clipKind(c) === 'video' && !c.freeze);
+  const [following, setFollowing] = useState('');
+  // Reenquadramento automático (o mesmo de Ferramentas avançadas, com os padrões): o recorte acompanha o assunto.
+  const followSubject = async () => {
+    let done = 0;
+    try {
+      for (const c of barredVideos) {
+        setFollowing(barredVideos.length > 1 ? `Analisando ${done + 1} de ${barredVideos.length}…` : 'Analisando o vídeo…');
+        await whenIdle();
+        const plan = await api<{ id: string; revision: string }>('/creative/visual_pipeline', { json: { projectId: state.projectId, action: 'reframe-analyze', clipId: c.id, format: st.aspectRatio, layout: 'crop', content: 'auto' } });
+        await api('/creative/visual_pipeline', { json: { projectId: state.projectId, action: 'reframe-apply', reframeId: plan.id, expectedRevision: plan.revision } });
+        await reloadTimeline(true);
+        done++;
+      }
+      toast(done === 1 ? 'O recorte agora acompanha o assunto. Ctrl+Z desfaz.' : `O recorte agora acompanha o assunto em ${done} clipes. Ctrl+Z desfaz.`);
+    } catch (err) {
+      if (done) await reloadTimeline(true).catch(() => {});
+      toast((err as Error).message || 'Não foi possível reenquadrar', true);
+    } finally { setFollowing(''); }
+  };
 
   const balanceMix = async () => {
     if (!state.projectId) return;
@@ -50,6 +74,12 @@ export function ProjectPanel({ revision }: { revision: string }) {
     <>
       <Section id="insp-project" title="Projeto">
         <Row label="Proporção"><Seg label="Proporção" value={st.aspectRatio} options={[['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5']]} onPick={v => void commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`)} /></Row>
+        {barred.length > 0 && <Note tone="warn">{barred.length === 1 ? 'Um clipe fica com barras neste formato.' : `${barred.length} clipes ficam com barras neste formato.`} {following || <>
+          <button type="button" className="cs-link" title="Amplia cada um até cobrir o quadro; o que passar das bordas é cortado. Depois dá para reposicionar arrastando no monitor."
+            onClick={() => void commit(barred.map(c => ({ type: 'setClip', clipId: c.id, transform: { fit: 'cover' } })), 'Preencher o quadro')}>Preencher o quadro</button>
+          {barredVideos.length > 0 && <> ou <button type="button" className="cs-link" title="Analisa o vídeo e move o recorte para manter a pessoa ou o assunto no quadro. Leva alguns segundos por clipe."
+            onClick={() => void followSubject()}>seguir o assunto</button></>}
+        </>}</Note>}
         <SelectRow label="Resolução" value={st.resolution || '1080p'} options={[['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']]} onChange={v => void commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`)} />
         {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, TB.value(v).toFixed(v.endsWith('/1001') ? 3 : 0)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
         <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes</div>

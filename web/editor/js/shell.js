@@ -395,8 +395,11 @@ function projectsPage({ openEditor }) {
     }
     if (recovery && !recoveryHidden) {
       for (const cp of recovery.corruptedTimelineProjects || []) {
-        items.push(h('div', { class: 'pn-banner warn inline' }, h('span', { class: 'grow' }, `“${cp.title || cp.projectId}” tem uma timeline danificada.`),
-          btn('Recuperar', () => openProjectHistoryModal(cp.projectId, cp.title, { onRestored: load }), { cls: 'sm' })));
+        // o motor já restaurou a última versão íntegra ao ler o projeto; aqui é só o aviso, até alguém ver
+        const seen = () => api(`/projects/${encodeURIComponent(cp.projectId)}/notices/ack`, { json: { ids: [cp.noticeId] } }).catch(() => {});
+        items.push(h('div', { class: 'pn-banner warn inline' }, h('span', { class: 'grow' }, `O arquivo de “${cp.title || cp.projectId}” estava danificado. O Phanes restaurou a última versão íntegra.`),
+          btn('Ver versões', () => openProjectHistoryModal(cp.projectId, cp.title, { onRestored: load }), { cls: 'sm' }),
+          btn('Ok', async () => { await seen(); load(); }, { cls: 'sm' })));
       }
       if (recovery.hasAlert) {
         items.push(h('div', { class: 'pn-banner inline', title: recovery.stateRecovery?.message || recovery.sessionReport?.message || null }, h('span', { class: 'grow' }, 'A última sessão fechou sem aviso. Seus projetos foram verificados.'),
@@ -716,6 +719,16 @@ function modelsView({ compact = false } = {}) {
       })));
   };
 
+  // Nomes e termos: o campo existe uma vez só (a tela se redesenha durante downloads e não pode apagar o que está sendo digitado)
+  const vocabInput = h('input', { type: 'text', class: 'field', placeholder: 'Ex.: Phanes, CapCut, Cauã Migotto', 'aria-label': 'Nomes e termos', spellcheck: false,
+    onchange: async e => { try { const saved = await saveDesktopSettings({ whisperVocabulary: e.target.value }); e.target.value = saved.whisperVocabulary || ''; toast('Nomes e termos salvos'); } catch (err) { fail(err); } } });
+  const vocabRow = () => {
+    if (document.activeElement !== vocabInput) vocabInput.value = state.desktop.settings?.whisperVocabulary || '';
+    return h('div', { class: 'vocab-row' },
+      h('div', { class: 'path-row' }, h('span', {}, 'Nomes e termos'), vocabInput),
+      h('p', {}, 'Nomes de pessoas, marcas e produtos que você fala, separados por vírgula. A transcrição passa a escrevê-los assim. O que você corrige na transcrição entra aqui sozinho.'));
+  };
+
   const render = () => {
     if (!loaded) return put(body, skeleton(4));
     const data = state.desktop.whisper || {};
@@ -740,13 +753,14 @@ function modelsView({ compact = false } = {}) {
               m.path ? { label: 'Abrir pasta', icon: 'expand', action: () => desktopOpenPath({ targetPath: m.path, reveal: false }).catch(fail) } : null,
               { label: 'Excluir do computador…', icon: 'trash', action: () => openConfirmModal({ title: 'Excluir ' + name + '?', message: 'Os arquivos do modelo saem do computador. Você pode baixar de novo depois.', danger: true, confirmLabel: 'Excluir', onConfirm: async () => { await api('/whisper/models/' + encodeURIComponent(m.id), { method: 'DELETE' }); await refreshWhisperModels(); render(); } }) }
             ]) : null);
-        })) : emptyLine('Nenhum modelo disponível.', btn('Atualizar', load, { cls: 'sm' }))),
+        })) : emptyLine('Nenhum modelo disponível.', btn('Atualizar', load, { cls: 'sm' })),
+        vocabRow()),
       compact ? null : addonsSection(),
       voiceSection());
   };
   const off = onAddons(() => { if (!body.isConnected && loaded) return off(); if (loaded) render(); });
   async function load() {
-    try { await Promise.all([refreshWhisperModels(), loadVoice(), compact ? null : loadAddons().catch(() => null)]); } catch (err) { fail(err); }
+    try { await Promise.all([refreshWhisperModels(), refreshDesktopSettings().catch(() => null), loadVoice(), compact ? null : loadAddons().catch(() => null)]); } catch (err) { fail(err); }
     loaded = true; render(); poll();
   }
   render();

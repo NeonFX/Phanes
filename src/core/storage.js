@@ -103,17 +103,50 @@ function atomicWriteFileSync(targetPath, data, { encoding = 'utf8', backup = fal
   const dir = path.dirname(targetPath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const tmpFile = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-  if (durable) writeFileDurableSync(tmpFile, data, encoding);
-  else fs.writeFileSync(tmpFile, data, encoding);
-  if (backup && fs.existsSync(targetPath)) {
-    try {
-      const st = fs.statSync(targetPath);
-      if (st.size > 0) {
-        fs.copyFileSync(targetPath, `${targetPath}.bak`);
-      }
-    } catch {}
+  try {
+    if (durable) writeFileDurableSync(tmpFile, data, encoding);
+    else fs.writeFileSync(tmpFile, data, encoding);
+    if (backup && fs.existsSync(targetPath)) {
+      try {
+        const st = fs.statSync(targetPath);
+        if (st.size > 0) {
+          fs.copyFileSync(targetPath, `${targetPath}.bak`);
+        }
+      } catch {}
+    }
+    atomicRenameSync(tmpFile, targetPath);
+  } catch (err) {
+    // disco cheio ou pasta sem permissão: o temporário pela metade não fica na pasta e o arquivo anterior segue inteiro
+    try { fs.unlinkSync(tmpFile); } catch {}
+    throw writeFailure(err, targetPath);
   }
-  atomicRenameSync(tmpFile, targetPath);
+}
+
+/**
+ * Falha de gravação nas palavras de quem edita. "ENOSPC: no space left on device, write" chegava cru ao aviso do
+ * editor; o código do sistema continua em err.code e o erro original em err.cause.
+ */
+function writeFailure(err, targetPath, { subject = 'a alteração não foi salva', retry = 'repita a edição' } = {}) {
+  if (!err || err.saveFailure) return err;
+  const where = path.dirname(path.resolve(targetPath));
+  const drive = path.parse(where).root.replace(/[\\/]+$/, '');
+  let message = null;
+  if (err.code === 'ENOSPC' || err.code === 'EDQUOT') {
+    message = `Sem espaço no disco${drive ? ` ${drive}` : ''}: ${subject}. Libere espaço e ${retry}. O que já estava salvo continua inteiro.`;
+  } else if (['EPERM', 'EACCES', 'EROFS', 'EBUSY'].includes(err.code)) {
+    message = `Sem permissão para gravar: ${subject}. Veja se a pasta está protegida contra gravação ou aberta em outro programa.`;
+  } else if (err.code === 'ENOENT') {
+    message = `A pasta não está acessível: ${subject}. Veja se o disco continua conectado.`;
+  }
+  if (!message) return err;
+  // a pasta entra na frase quando cabe no aviso do editor (ele corta em 260 caracteres); sempre vai em err.path
+  if (err.code !== 'ENOSPC' && err.code !== 'EDQUOT' && message.length + where.length < 230) message = `${message} Pasta: ${where}`;
+  const out = new Error(message, { cause: err });
+  out.code = err.code;
+  out.path = targetPath;
+  out.saveFailure = true;
+  if (err.code === 'ENOSPC' || err.code === 'EDQUOT') out.statusCode = 507;
+  return out;
 }
 
 /**
@@ -206,6 +239,8 @@ function defaultDesktopSettings() {
     cacheDir: dirs.cacheDir,
     exportsDir: path.join(STORAGE_ROOT, 'exports'),
     whisperDefaultModel: 'small',
+    whisperVocabulary: '',
+    whisperAliases: {},
     blenderPath: '',
     onboardingCompleted: false,
     windowBounds: null,
@@ -442,6 +477,17 @@ function saveDesktopSettings(patch = {}) {
 
   if (patch.whisperDefaultModel !== undefined) {
     next.whisperDefaultModel = String(patch.whisperDefaultModel || 'small').trim() || 'small';
+  }
+  if (patch.whisperVocabulary !== undefined) {
+    // nomes e termos que o usuário fala (separados por vírgula ou linha): sem repetição, até 60 termos
+    const seen = new Set();
+    next.whisperVocabulary = String(patch.whisperVocabulary || '').split(/[,;\n]+/).map(t => t.replace(/\s+/g, ' ').trim().slice(0, 48))
+      .filter(t => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase())).slice(0, 60).join(', ');
+  }
+  if (patch.whisperAliases !== undefined) {
+    // como o reconhecedor ouviu um nome → nome certo (aprendido das correções do usuário); no máximo 200
+    const src = patch.whisperAliases && typeof patch.whisperAliases === 'object' ? patch.whisperAliases : {};
+    next.whisperAliases = Object.fromEntries(Object.entries(src).filter(([k, v]) => k && typeof v === 'string' && v.trim()).slice(-200).map(([k, v]) => [String(k).slice(0, 60), v.trim().slice(0, 48)]));
   }
   if (patch.onboardingCompleted !== undefined) {
     next.onboardingCompleted = Boolean(patch.onboardingCompleted);
@@ -723,6 +769,22 @@ class StorageManager {
     for (const dir of [STORAGE_ROOT, DB_DIR, BACKUPS_DIR, PROJECTS_DIR, this.getProjectsDir()]) {
       fs.mkdirSync(dir, { recursive: true });
     }
+  }
+
+  /**
+   * Temporários que uma queda deixou nas pastas dos projetos (gravação interrompida entre escrever e trocar o arquivo,
+   * envio de mídia pela metade). Roda uma vez quando o app abre: projeto criado pela metade, que ninguém volta a
+   * abrir, não passava pela limpeza feita na primeira leitura da timeline.
+   */
+  sweepProjectTempFiles() {
+    let removed = 0;
+    let dirs = [];
+    try { dirs = fs.readdirSync(this.getProjectsDir(), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name); } catch { return 0; }
+    for (const name of dirs) {
+      const base = path.join(this.getProjectsDir(), name);
+      for (const sub of ['', 'timeline', path.join('timeline', 'revisions'), 'raw']) removed += sweepStaleTempFiles(path.join(base, sub));
+    }
+    return removed;
   }
 
   projectPaths(projectId) {
@@ -2086,6 +2148,8 @@ module.exports = {
   isSubPath,
   atomicRenameSync,
   atomicWriteFileSync,
+  atomicRenameSync,
+  writeFailure,
   atomicWriteJsonSync,
   sweepStaleTempFiles,
   copyDirRecursiveSync,

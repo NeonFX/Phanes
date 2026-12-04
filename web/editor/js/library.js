@@ -51,6 +51,7 @@ const TRANSITIONS = window.CSCompositor.TRANSITIONS;
 const EFFECTS = [['blur', 'Desfoque', 30], ['grayscale', 'Preto e branco', 100], ['sepia', 'Sépia', 80], ['invert', 'Inverter', 100], ['hue', 'Matiz', 40], ['vignette', 'Vinheta', 60]];
 const ANIMS = window.CSCompositor.ANIMATIONS.map(a => [a.id, a.label]);
 const LOOPS = window.CSCompositor.LOOP_ANIMATIONS.map(a => [a.id, a.label]);
+const CAMERA_MOVES = [['push-in', 'Aproximar'], ['pull-out', 'Afastar'], ['crash-zoom', 'Zoom seco'], ['pan', 'Panorâmica'], ['ken-burns', 'Ken Burns'], ['handheld', 'Câmera na mão'], ['drift', 'Deriva']];
 
 let tabsEl, subEl, bodyEl, openTab;
 let importMsg = null;
@@ -740,6 +741,26 @@ function effectsTab() {
       clip,
       c => ({ ...c, animation: { ...(c.animation || {}), loop: { type, speed: c.animation?.loop?.speed || 1 } } }),
       c => [c.start, Math.min(c.duration, 2.5) - 0.04])));
+  // Zoom e câmera: o mesmo movimento do painel Câmera das propriedades, a um clique e do começo ao fim do clipe
+  // (início, duração, alvo e intensidade continuam lá).
+  const rig = window.CSDirectorCamera;
+  const camClip = clip && (clip.mediaName || clip.graphic) ? clip : null;
+  const camKeys = c => Object.keys(c?.keyframes || {}).filter(k => k.startsWith('camera.'));
+  const setCam = preset => {
+    if (!camClip) return toast('Selecione um clipe de vídeo ou imagem');
+    commit({ type: 'setCamera', clipId: camClip.id, camera: preset === 'none' ? { reset: true } : { preset } }, preset === 'none' ? 'Remover zoom' : 'Zoom');
+  };
+  const camGrid = () => h('div', { class: 'tile-grid c4' }, [['none', 'Nenhum'], ...CAMERA_MOVES].filter(([type]) => type === 'none' || rig.MOVES[type]).map(([type, label]) =>
+    hoverPreview(
+      tile({ stage: h('span', { class: 'an', dataset: { a: type === 'none' ? 'none' : `cam-${type}`, side: 'cam' } }, h('i')), name: label, badge: 'none', on: Boolean(camClip) && type === 'none' && !camKeys(camClip).length, onclick: () => setCam(type) }),
+      camClip,
+      // a prévia toca o movimento inteiro em poucos segundos; aplicado, ele dura o clipe todo
+      c => {
+        const keyframes = Object.fromEntries(Object.entries(c.keyframes || {}).filter(([k]) => !k.startsWith('camera.')));
+        if (type !== 'none') Object.assign(keyframes, rig.curves({ preset: type, duration: Math.min(c.duration, rig.MOVES[type].duration || 3) }, c.duration, state.timeline.settings.width, state.timeline.settings.height));
+        return { ...c, keyframes };
+      },
+      c => [c.start, Math.min(c.duration, rig.MOVES[type]?.duration ? 1.2 : 3) - 0.04])));
   const fxApi = window.CSOpticalFx;
   const STYLE = (fxApi?.STYLE_EFFECT_TYPES || []).map(t => [t, fxApi.EFFECT_DEFS[t].label, fxApi.EFFECT_DEFS[t].defaults.amount]);
   const animGrid = side => h('div', { class: 'tile-grid c4' }, [['none', 'Nenhuma'], ...ANIMS].map(([type, label]) =>
@@ -765,6 +786,7 @@ function effectsTab() {
           tile({ stage: fxStage(type, clip), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
           clip,
           c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }))))),
+    rig ? h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Zoom e câmera'), camGrid()) : null,
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Entrada'), animGrid('in')),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Saída'), animGrid('out')),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Contínua'), loopGrid()));

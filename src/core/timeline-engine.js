@@ -326,7 +326,11 @@ class TimelineEngine {
       } catch {}
     }
 
-    if (!recovered && fs.existsSync(paths.revisions)) {
+    // a cópia de segurança é a revisão anterior; o instantâneo mais novo do histórico costuma ter a última edição.
+    // Vale o mais recente dos dois: recuperar não custa a última edição quando o histórico chegou ao disco.
+    const fromBackup = recovered;
+    recovered = null;
+    if (fs.existsSync(paths.revisions)) {
       try {
         const revFiles = fs.readdirSync(paths.revisions)
           .map(name => {
@@ -348,6 +352,10 @@ class TimelineEngine {
           } catch {}
         }
       } catch {}
+    }
+    if (fromBackup && (!recovered || !(Number(recovered.revisionNumber) > Number(fromBackup.revisionNumber)))) {
+      recovered = fromBackup;
+      source = 'timeline.json.bak';
     }
 
     if (!recovered && fs.existsSync(paths.snapshots)) {
@@ -389,9 +397,20 @@ class TimelineEngine {
       });
     } catch {}
 
+    const at = new Date().toISOString();
+    // o editor mostra este aviso uma vez ao abrir o projeto (antes a recuperação era silenciosa)
+    try {
+      atomicWriteJsonSync(this._recoveryNoticeFile(projectId), {
+        at,
+        source,
+        revisionNumber: recovered.revisionNumber ?? null,
+        message: 'O arquivo deste projeto estava danificado, provavelmente porque o app ou o computador fechou no meio de uma gravação. O Phanes restaurou a última versão íntegra. Confira se as últimas edições estão no lugar.'
+      }, { backup: false });
+    } catch {}
+
     Object.defineProperty(recovered, '_recoveredFromCorruption', {
       value: {
-        at: new Date().toISOString(),
+        at,
         source,
         corruptedBackup,
         error: originalErr.message
@@ -400,6 +419,20 @@ class TimelineEngine {
       configurable: true
     });
     return recovered;
+  }
+
+  _recoveryNoticeFile(projectId) {
+    return path.join(storage.projectPaths(safeId(projectId)).timeline, 'recovery-notice.json');
+  }
+
+  /** Aviso pendente de que a timeline foi restaurada de uma cópia; clear: true apaga depois de mostrado. */
+  recoveryNotice(projectId, { clear = false } = {}) {
+    const file = this._recoveryNoticeFile(projectId);
+    if (clear) { try { fs.unlinkSync(file); } catch {} return null; }
+    try {
+      const notice = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return notice && notice.at && notice.message ? notice : null;
+    } catch { return null; }
   }
 
   getTimeline(projectId) {
@@ -412,6 +445,8 @@ class TimelineEngine {
       this._swept.add(id);
       sweepStaleTempFiles(path.dirname(file));
       try { sweepStaleTempFiles(storage.projectPaths(id).revisions); } catch {}
+      // a pasta do projeto guarda o espelho project-meta.json, gravado do mesmo jeito (queda no meio deixava o .tmp lá)
+      try { sweepStaleTempFiles(storage.projectPaths(id).base); } catch {}
     }
     if (!fs.existsSync(file)) {
       return this.createInitialTimeline(id);

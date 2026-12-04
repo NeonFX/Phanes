@@ -42,7 +42,8 @@ const {
   validateDirectory,
   checkDirectoryWritable,
   normalizeMp4FileName,
-  writeRuntimeEndpoint
+  writeRuntimeEndpoint,
+  writeFailure: storageWriteFailure
 } = require('./src/core/storage');
 const { dependencyManager } = require('./src/core/dependency-manager');
 const { whisperModelManager } = require('./src/core/whisper-model-manager');
@@ -264,6 +265,34 @@ async function handlePublishingAction(body) {
     case 'test-history': return publishing.testHistory({ limit: args.limit });
     default: throw Object.assign(new Error('Ação de publicação desconhecida'), { statusCode: 400, code: 'INVALID_ARGUMENTS' });
   }
+}
+
+/**
+ * O que aconteceu com o projeto enquanto o app estava fechado e o usuário precisa saber ao abrir: timeline restaurada
+ * de uma cópia e exportações que uma queda interrompeu. Cada aviso some quando o editor confirma que mostrou.
+ */
+function projectNotices(projectId) {
+  const notices = [];
+  try {
+    const rec = timelineEngine.recoveryNotice(projectId);
+    if (rec) notices.push({ id: `recovery:${rec.at}`, kind: 'timeline-recovered', message: rec.message, at: rec.at });
+  } catch {}
+  try {
+    for (const job of renderService.pendingInterruptedExports(projectId)) {
+      const name = job.targetFileName && job.isCustomOutputTarget ? `de "${job.targetFileName}" ` : '';
+      notices.push({ id: `export:${job.id}`, kind: 'export-interrupted', jobId: job.id, at: job.completedAt || job.updatedAt, message: `A exportação ${name}não terminou: o app fechou no meio. Nenhum arquivo pela metade ficou na pasta de destino.` });
+    }
+  } catch {}
+  return notices;
+}
+
+function acknowledgeProjectNotices(projectId, ids = []) {
+  const list = Array.isArray(ids) ? ids.map(String) : [];
+  if (list.some(id => id.startsWith('recovery:'))) timelineEngine.recoveryNotice(projectId, { clear: true });
+  const jobIds = list.filter(id => id.startsWith('export:')).map(id => id.slice(7));
+  const mine = new Set(renderService.pendingInterruptedExports(projectId).map(j => j.id));
+  renderService.markInterruptedSeen(jobIds.filter(id => mine.has(id)));
+  return { ok: true, pending: projectNotices(projectId).length };
 }
 
 function mapErrorStatus(err) {
@@ -1908,7 +1937,8 @@ function createHttpServer(options = {}) {
               timeline,
               medias,
               compositions,
-              editorContext
+              editorContext,
+              notices: projectNotices(projectId)
             });
           }
           if (req.method === 'PATCH' || req.method === 'PUT') {
@@ -2073,6 +2103,13 @@ function createHttpServer(options = {}) {
             return sendJson(res, 200, sequences.rename(projectId, sub2, body.name));
           }
           if (sub2 && !sub3 && req.method === 'DELETE') return sendJson(res, 200, withTimeline(sequences.remove(projectId, sub2)));
+        }
+
+        // o editor confirma que mostrou os avisos de abertura (recuperação da timeline, exportação interrompida)
+        if (sub1 === 'notices' && sub2 === 'ack' && !sub3 && req.method === 'POST') {
+          if (!storage.getProject(projectId)) return sendError(res, 404, 'Projeto não encontrado');
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, acknowledgeProjectNotices(projectId, body.ids));
         }
 
         if (sub1 === 'timeline') {
@@ -3001,11 +3038,15 @@ function createHttpServer(options = {}) {
           }
         });
 
+        // grava com outro nome e só troca quando o envio chega inteiro: uma queda no meio não deixa meia mídia na
+        // biblioteca (o .tmp some na próxima abertura do projeto, media-service.listMedia)
+        const partPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
         try {
-          await pipeline(req, byteCounter, fs.createWriteStream(destPath, { flags: 'wx' }));
+          await pipeline(req, byteCounter, fs.createWriteStream(partPath, { flags: 'wx' }));
+          await fsp.rename(partPath, destPath);
         } catch (err) {
-          await fsp.rm(destPath, { force: true });
-          throw err;
+          await fsp.rm(partPath, { force: true });
+          throw storageWriteFailure(err, destPath, { subject: 'a mídia não foi importada', retry: 'importe de novo' });
         }
 
         // Lottie: o arquivo enviado vira um vídeo com transparência e o .json/.lottie não fica na biblioteca
@@ -3307,6 +3348,9 @@ if (require.main === module) {
   try { require('./src/core/publishing').startBackground(); } catch {}
   const server = createHttpServer();
   server.listen(PORT, HOST, () => {
+    // sobras de uma queda nas pastas dos projetos (temporários de gravação e de envio de mídia); depois de o app
+    // já estar respondendo, para não atrasar a abertura
+    setImmediate(() => { try { storage.sweepProjectTempFiles(); } catch {} });
     const addr = server.address();
     const activePort = typeof addr === 'object' && addr ? addr.port : PORT;
     const launcher = resolveMcpLauncherBinary();
