@@ -868,7 +868,19 @@ select.field { cursor: pointer; }
 .dir-kv dt { color: var(--muted); } .dir-kv dd { margin: 0; }
 .dir-issue { font-size: 11px; padding: 5px 7px; border-left: 3px solid var(--line); background: var(--panel-2); margin-bottom: 4px; border-radius: 0 4px 4px 0; }
 .dir-issue.error { border-left-color: #d9534f; } .dir-issue.warning { border-left-color: #d9a43f; } .dir-issue.info { border-left-color: #5a8fd6; }
-.gfx-params textarea.field { min-height: 64px; font-family: 'JetBrains Mono', monospace; font-size: 10.5px; }
+.gfx-params textarea.field { min-height: 48px; }
+/* controles próprios dos parâmetros: posição, área, listas e tópicos (sem JSON à vista) */
+.gfx-block { grid-template-columns: 1fr; align-items: stretch; }
+.gfx-xy { display: grid; grid-template-columns: auto 1fr auto 1fr auto; align-items: center; gap: 4px 6px; width: 100%; }
+.gfx-xy > span { font-size: 11px; color: var(--muted); }
+.gfx-rect { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; width: 100%; }
+.gfx-rect > label { display: flex; flex-direction: column; gap: 2px; font-size: 10.5px; color: var(--muted); }
+.gfx-list { display: flex; flex-direction: column; gap: 4px; }
+.gfx-list-row { display: grid; grid-template-columns: repeat(var(--gfx-cols, 2), minmax(0, 1fr)) 22px; gap: 4px; align-items: center; }
+.gfx-list-row > .field { min-width: 0; }
+.gfx-list-head > span { font-size: 10.5px; color: var(--muted); }
+.gfx-list > .btn { align-self: flex-start; }
+.gfx-list-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
 
 /* ---------- Project Manager, Recuperação, Armazenamento e Modais Portáteis ---------- */
 .topbar-tool-btn { height: 26px; padding: 0 9px; font-size: 11px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }

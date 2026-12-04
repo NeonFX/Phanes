@@ -11,6 +11,8 @@ export function LegacySlot({ name, clip, version }: { name: SlotName; clip: Clip
   // gesto em andamento num controle legado do slot (slider): adia a reconstrução até soltar
   const pressed = useRef(false);
   const deferred = useRef(false);
+  // clipe que o slot mostra: trocar de clipe reconstrói sempre, mesmo com um campo do anterior em foco
+  const shownClip = useRef<string | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -23,10 +25,15 @@ export function LegacySlot({ name, clip, version }: { name: SlotName; clip: Clip
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (pressed.current) { deferred.current = true; return; }
-    // não reconstruir enquanto o usuário digita dentro do slot (preserva foco e texto)
+    const sameClip = shownClip.current === (clip?.id ?? null);
+    if (pressed.current && sameClip) { deferred.current = true; return; }
+    // não reconstruir enquanto o usuário digita dentro do slot (preserva foco e texto). Só vale para o mesmo
+    // clipe: com outro selecionado, o campo em foco (ex.: o Y depois de um Tab no X) mostraria o clipe anterior.
     const ae = document.activeElement as HTMLElement | null;
-    if (ae && el.contains(ae) && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !['range', 'checkbox', 'color'].includes((ae as HTMLInputElement).type)))) return;
+    const typing = ae && el.contains(ae) && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !['range', 'checkbox', 'color'].includes((ae as HTMLInputElement).type)));
+    if (typing && sameClip) return;
+    if (typing) ae!.blur();
+    shownClip.current = clip?.id ?? null;
     let built: Node | Node[] | null = null;
     try { built = legacySlot(name, clip, rerender); }
     catch (err) { console.warn(`[inspector] seção legada ${name} falhou`, err); }

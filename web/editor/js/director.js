@@ -332,17 +332,88 @@ function soundRow(s) {
 
 /* ------------------------------------------------------------------ inspetor de componente */
 
+// O esquema dos componentes também é lido pelo agente (graphics_list_components): os rótulos trazem a notação
+// ("Dados [{label, value}]", "(0–1)") e as opções são ids. Na tela fica só o nome, em português, e as frações
+// viram porcentagem.
+const uiLabel = s => String(s || '').replace(/\s*\[[^\]]*\]/g, '').replace(/\s*\((?:0–1|fração do quadro|segundos do clipe, 0–1|0–1, x\/y = canto superior esquerdo)\)/g, '').trim();
+const ENUM_PT = {
+  serif: 'Serifada', sans: 'Sem serifa', center: 'Centro', left: 'Esquerda', right: 'Direita', top: 'Em cima', bottom: 'Embaixo',
+  'lower-left': 'Inferior esquerda', auto: 'Automático', circle: 'Círculo', box: 'Retângulo', spotlight: 'Holofote',
+  outline: 'Contorno', marker: 'Marca-texto', vertical: 'Vertical', horizontal: 'Horizontal', panel: 'Painel', full: 'Tela cheia',
+  'negative-positive': 'Negativo e positivo', neutral: 'Neutro', row: 'Lado a lado', column: 'Empilhado', manual: 'Manual',
+  accent: 'Acento', accent2: 'Acento 2', negative: 'Negativo', positive: 'Positivo', ink: 'Texto', underline: 'Sublinhado',
+  bars: 'Barras', mirror: 'Espelhado', wave: 'Onda', bar: 'Barra', chapters: 'Capítulos', line: 'Linha',
+  video: 'O vídeo todo', clip: 'Só o clipe', pop: 'Salto', fade: 'Esmaecer', none: 'Sem', pulse: 'Pulsar', wiggle: 'Balançar',
+  float: 'Flutuar', spin: 'Girar'
+};
+const FIELD_PT = { label: 'Rótulo', value: 'Valor', id: 'Nome', from: 'De', to: 'Para', x: 'X %', y: 'Y %', w: 'Largura %', h: 'Altura %' };
+const RECT_PT = { x: 'Esquerda', y: 'Topo', w: 'Largura', h: 'Altura' };
+const toPct = v => (v === undefined || v === null || v === '' || !Number.isFinite(+v) ? '' : Math.round(+v * 1000) / 10);
+const fromPct = v => (v === '' ? undefined : Math.max(0, Math.min(1, (+v || 0) / 100)));
+const pctInput = (value, onSet, title) => h('input', { type: 'number', class: 'field', min: 0, max: 100, step: 0.5, value: toPct(value), title, onchange: e => onSet(fromPct(e.target.value)) });
+
+/** Lista de itens ({label, value}, nós, conexões…): uma linha por item, com remover e adicionar. */
+function listControl(spec, value, set) {
+  const items = Array.isArray(value) ? value : [];
+  const fields = Object.entries(spec.item || {});
+  // pontos de rastreamento: preenchidos pelo tracking, não à mão
+  if ((spec.maxItems || 0) > 50) {
+    return h('div', { class: 'gfx-list-summary' }, h('span', { class: 'faint' }, items.length ? `${items.length} pontos registrados` : 'Nenhum ponto ainda'),
+      items.length ? h('button', { type: 'button', class: 'btn sm ghost', onclick: () => set([]) }, 'Limpar') : null);
+  }
+  const put = (i, k, v) => set(items.map((it, j) => {
+    if (j !== i) return it;
+    const next = { ...it };
+    if (v === undefined || v === '') delete next[k]; else next[k] = v;
+    return next;
+  }));
+  const cell = (it, i, [k, type]) => (k === 'x' || k === 'y') && type === 'number'
+    ? pctInput(it[k], v => put(i, k, v), FIELD_PT[k])
+    : type === 'number'
+      ? h('input', { type: 'number', class: 'field', step: 'any', value: it[k] ?? '', title: FIELD_PT[k] || k, onchange: e => put(i, k, e.target.value === '' ? undefined : Number(e.target.value)) })
+      : h('input', { type: 'text', class: 'field', value: it[k] ?? '', placeholder: FIELD_PT[k] || k, title: FIELD_PT[k] || k, onchange: e => put(i, k, e.target.value) });
+  const blank = () => {
+    const last = items[items.length - 1] || {};
+    return Object.fromEntries(fields.filter(([k]) => last[k] !== undefined || k === 'label' || k === 'id').map(([k, type]) => [k, k === 'id' ? `n${items.length + 1}` : type === 'number' ? 0 : '']));
+  };
+  return h('div', { class: 'gfx-list', style: `--gfx-cols:${fields.length}` },
+    h('div', { class: 'gfx-list-row gfx-list-head' }, fields.map(([k]) => h('span', {}, FIELD_PT[k] || k)), h('span', {})),
+    items.map((it, i) => h('div', { class: 'gfx-list-row' }, fields.map(f => cell(it, i, f)),
+      h('button', { type: 'button', class: 'ib', title: 'Remover', 'aria-label': 'Remover', onclick: () => set(items.filter((_, j) => j !== i)) }, '×'))),
+    items.length < (spec.maxItems || 12) ? h('button', { type: 'button', class: 'btn sm ghost', onclick: () => set([...items, blank()]) }, 'Adicionar') : null);
+}
+
 function paramControl(clip, key, spec, value) {
-  const set = v => commit({ type: 'updateGraphic', clipId: clip.id, params: { [key]: v } }, `Componente: ${spec.label || key}`);
-  const label = h('label', {}, spec.label || key);
+  const name = uiLabel(spec.label) || key;
+  const set = v => commit({ type: 'updateGraphic', clipId: clip.id, params: { [key]: v } }, `Componente: ${name}`);
+  const label = h('label', {}, name);
   let input;
   switch (spec.type) {
     case 'boolean':
       input = h('input', { type: 'checkbox', checked: Boolean(value), onchange: e => set(e.target.checked) });
       break;
     case 'enum':
-      input = h('select', { class: 'field', onchange: e => set(e.target.value) }, (spec.options || []).map(o => h('option', { value: o, selected: o === value }, o)));
+      input = h('select', { class: 'field', onchange: e => set(e.target.value) }, (spec.options || []).map(o => h('option', { value: o, selected: o === value }, ENUM_PT[o] || o)));
       break;
+    case 'point': {
+      const p = value || spec.default || {};
+      input = h('div', { class: 'gfx-xy' },
+        h('span', {}, 'X'), pctInput(p.x, x => set({ ...p, x: x ?? 0 }), 'Horizontal, em % da largura'),
+        h('span', {}, 'Y'), pctInput(p.y, y => set({ ...p, y: y ?? 0 }), 'Vertical, em % da altura'), h('span', { class: 'faint' }, '%'));
+      break;
+    }
+    case 'rect': {
+      const r = value || spec.default || {};
+      input = h('div', { class: 'gfx-rect' }, Object.keys(spec.default || r).map(k => h('label', {}, h('span', {}, RECT_PT[k] || k),
+        pctInput(r[k], v => set({ ...r, [k]: v ?? 0 }), `${RECT_PT[k] || k}, em % do quadro`))));
+      break;
+    }
+    case 'strings':
+      input = h('textarea', { class: 'field', rows: Math.max(2, Math.min(6, (value || []).length + 1)), placeholder: 'Um por linha',
+        onchange: e => set(e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, spec.maxItems || 8)) }, (value || []).join('\n'));
+      return h('div', { class: 'ctl2 gfx-block' }, label, input);
+    case 'list':
+      return h('div', { class: 'ctl2 gfx-block' }, label, listControl(spec, value, set));
     case 'number':
       input = h('input', { type: 'number', class: 'field', value, min: spec.min, max: spec.max, step: spec.step || 'any', onchange: e => set(Number(e.target.value)) });
       break;
@@ -355,8 +426,8 @@ function paramControl(clip, key, spec, value) {
     case 'string':
       input = h('input', { type: 'text', class: 'field', value: value ?? '', onchange: e => set(e.target.value) });
       break;
-    default: // point, rect, strings, list → JSON editável
-      input = h('textarea', { class: 'field', rows: 3, onchange: e => { try { set(JSON.parse(e.target.value)); } catch { toast(`JSON inválido em "${spec.label || key}"`, true); } } }, JSON.stringify(value, null, spec.type === 'list' ? 1 : 0));
+    default: // tipo novo sem controle próprio: JSON editável, como antes
+      input = h('textarea', { class: 'field', rows: 3, onchange: e => { try { set(JSON.parse(e.target.value)); } catch { toast(`Valor inválido em "${name}"`, true); } } }, JSON.stringify(value, null, 1));
   }
   return h('div', { class: 'ctl2' }, label, h('div', { class: 'row' }, input));
 }
