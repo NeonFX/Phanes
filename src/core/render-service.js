@@ -315,8 +315,9 @@ class RenderService {
       }
       if (caps.ffmpeg?.encoders && caps.ffmpeg.encoders.h264_nvenc_functional === false) {
         throw Object.assign(
-          new Error('Hardware encoder NVENC (h264_nvenc) não está disponível nesta GPU/driver FFmpeg. Escolha "Automático" ou "Software (libx264)".'),
-          { statusCode: 400, code: 'ENCODER_UNAVAILABLE' }
+          // mesma mensagem do frame-exporter (resolveVideoEncoder); o texto da sondagem do FFmpeg vai em details
+          new Error('O codificador da GPU (NVENC) não está disponível nesta máquina. Escolha o codificador "Automático" ou "CPU x264".'),
+          { statusCode: 400, code: 'ENCODER_UNAVAILABLE', details: caps.ffmpeg.encoders.nvencError || null }
         );
       }
     }
@@ -1074,7 +1075,7 @@ class RenderService {
     const reqEnc = job.requestedEncoder || 'auto';
     const nvencAvailable = Boolean(caps.ffmpeg?.encoders?.h264_nvenc_functional ?? (caps.ffmpeg.preferredVideoEncoder === 'h264_nvenc'));
     if (reqEnc === 'h264_nvenc' && !nvencAvailable) {
-      throw Object.assign(new Error('Encoder NVENC (h264_nvenc) indisponível neste sistema.'), { statusCode: 400, code: 'ENCODER_UNAVAILABLE' });
+      throw Object.assign(new Error('O codificador da GPU (NVENC) não está disponível nesta máquina. Escolha o codificador "Automático" ou "CPU x264".'), { statusCode: 400, code: 'ENCODER_UNAVAILABLE', details: caps.ffmpeg?.encoders?.nvencError || null });
     }
     const useNvenc = reqEnc === 'h264_nvenc' || (reqEnc === 'auto' && job.kind === 'export' && nvencAvailable);
     const chosenEncoder = useNvenc ? 'h264_nvenc' : 'libx264';

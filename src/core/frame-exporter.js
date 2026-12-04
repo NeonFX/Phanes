@@ -52,7 +52,6 @@ let DECODE_THREADS = Math.max(0, Math.min(16, Number(process.env.CREATIVE_STUDIO
 // Quadros decodificados que cada processo FFmpeg pode adiantar antes da contrapressão.
 const READ_AHEAD = Math.max(2, Math.min(16, Number(process.env.CREATIVE_STUDIO_EXPORT_READAHEAD) || 3));
 
-/** Lê quadros RGBA crus de um processo FFmpeg com contrapressão. */
 /** Filtro do decodificador: quadros no ritmo da exportação, já no tamanho de tela (usado também pelo caminho direto). */
 function decodeFilter({ fps, width, height, crop = null, lut = null }) {
   return (crop
@@ -60,13 +59,73 @@ function decodeFilter({ fps, width, height, crop = null, lut = null }) {
     : `fps=${fps},scale=${width}:${height}:flags=lanczos`) + (lut ? `,format=rgba,${lut.filter}` : '') + ',setsar=1';
 }
 
+/* ---------- Decodificação na GPU ----------
+ * Mídia pesada (acima de 1080p: o 4K60 HEVC do celular, 1440p) decodifica no NVDEC. Em 'cuda' o quadro fica na GPU,
+ * que o reduz (scale_cuda, Lanczos) e o gira (transpose_cuda: o giro que o autorotate do FFmpeg daria, que não roda em
+ * quadro da GPU; media-service › orientOf), e só o quadro já no tamanho de tela desce para a CPU (NV12) e vira RGBA.
+ * Num 4K60 de 30 s: ~102 s de CPU no software, ~13 s assim. Em 'cuda-dl' e 'd3d11-dl' a GPU só decodifica e o resto é
+ * a cadeia de software de sempre, igual pixel a pixel (janela recortada, giro sem matriz conhecida, GPU sem CUDA).
+ * Se o FFmpeg com a GPU falha, o mesmo trecho é refeito no software e a GPU fica de lado neste processo por 10 min.
+ * CREATIVE_STUDIO_HWDEC=0 desliga; =cuda | cuda-dl | d3d11-dl força o modo, também em mídia leve (verificadores).
+ */
+let hwdecOffUntil = 0;
+function hwdecDisable() { hwdecOffUntil = Date.now() + 10 * 60 * 1000; }
+const hwdecAllowed = () => Date.now() >= hwdecOffUntil && process.env.CREATIVE_STUDIO_HWDEC !== '0';
+
+/**
+ * Como decodificar a mídia `info` (item do índice / mediaTable) para o `spec` do clipe: { mode, orient } ou null
+ * (software). Só o que a GPU decodifica de fato e onde compensa: a partida do CUDA custa ~0,2 s por decodificador,
+ * que um 1080p H.264 não devolve.
+ */
+function hwDecodeFor(info, spec = {}) {
+  if (!info || !hwdecAllowed() || spec.stab) return null;
+  const forced = ['cuda', 'cuda-dl', 'd3d11-dl'].includes(process.env.CREATIVE_STUDIO_HWDEC) ? process.env.CREATIVE_STUDIO_HWDEC : null;
+  const hw = getToolCapabilities().ffmpeg?.hwaccel || {};
+  // codec, formato e tamanho que o NVDEC lê (media-service › gpuDecodable; a mediaTable não traz `video` nem o nome)
+  const ms = require('./media-service');
+  if (!ms.gpuDecodable({ ...info, video: true, name: info.name || path.basename(info.file || '') })) return null;
+  if (!forced && (Number(info.codedWidth) || 0) * (Number(info.codedHeight) || 0) <= ms.GPU_DECODE_MIN_PIXELS) return null;
+  // a GPU gira o quadro com o orient sondado; sem ele (ângulo torto, item antigo) a GPU só decodifica
+  const orientKnown = typeof info.orient === 'string';
+  if (forced === 'cuda-dl' || forced === 'd3d11-dl') return { mode: forced, orient: '' };
+  if (hw.cuda || forced === 'cuda') return !spec.crop && orientKnown ? { mode: 'cuda', orient: info.orient } : { mode: 'cuda-dl', orient: '' };
+  return hw.d3d11va ? { mode: 'd3d11-dl', orient: '' } : null;
+}
+
+/**
+ * Entrada e filtro do decodificador de um clipe: { pre (opções antes do -i), vf }. Sem `hw` é decodeFilter com o
+ * autorotate do FFmpeg. Em 'cuda' a GPU reduz na orientação do arquivo e gira o quadro pequeno; o NV12 que desce vira
+ * RGBA pelo mesmo scale (só a conversão: o tamanho já é o de tela). Mesma cadeia no decodificador dos trechos
+ * compostos e no caminho direto, então os dois continuam dando os mesmos quadros.
+ * Com a GPU o decodificador fica com uma thread (o NVDEC decodifica; as threads de quadro do FFmpeg só guardavam quadros
+ * em voo): mesma velocidade e ~180–300 MB a menos por processo num 4K HEVC (560 → 382 MB em 'cuda', 616 → 319 em 'cuda-dl').
+ */
+function decodeChain({ fps, width, height, crop = null, lut = null, hw = null }) {
+  const threads = DECODE_THREADS ? [] : ['-threads', '1'];
+  if (hw?.mode === 'cuda') {
+    const turned = /^c?clock/.test(hw.orient); // transpose: largura e altura trocam
+    const gw = turned ? height : width, gh = turned ? width : height;
+    return {
+      pre: [...threads, '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '3'],
+      vf: `fps=${fps},scale_cuda=${gw}:${gh}:interp_algo=lanczos:format=nv12${hw.orient ? `,transpose_cuda=dir=${hw.orient}` : ''},hwdownload,format=nv12,`
+        + `scale=${width}:${height}:flags=lanczos${lut ? `,format=rgba,${lut.filter}` : ''},setsar=1`
+    };
+  }
+  return { pre: hw ? [...threads, '-hwaccel', hw.mode === 'd3d11-dl' ? 'd3d11va' : 'cuda'] : [], vf: decodeFilter({ fps, width, height, crop, lut }) };
+}
+
+/** Lê quadros RGBA crus de um processo FFmpeg com contrapressão. */
 class RawVideoDecoder {
-  constructor({ file, startSource, fps, width, height, crop = null, lut = null }) {
+  constructor({ file, startSource, fps, width, height, crop = null, lut = null, hw = null }) {
     this.file = file;
     this.startSource = Math.max(0, startSource);
     this.fps = fps;
     this.width = width;
     this.height = height;
+    this.crop = crop;
+    this.lut = lut;
+    this.hw = hw;
+    this.hwFailed = null; // texto do erro quando a GPU falhou e o decodificador seguiu no software
     this.frameSize = width * height * 4;
     this.chunks = [];
     this.buffered = 0;
@@ -77,33 +136,56 @@ class RawVideoDecoder {
     this.canvas = createCanvas(width, height);
     this.ctx = this.canvas.getContext('2d');
     this.hasFrame = false;
-    const ffmpeg = getToolCapabilities().ffmpeg.path;
-    if (!ffmpeg) throw new Error('FFmpeg local não encontrado para decodificar o vídeo');
-    this.proc = spawn(ffmpeg, [
-      '-hide_banner', '-loglevel', 'error', ...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), '-ss', this.startSource.toFixed(9),
+    if (!getToolCapabilities().ffmpeg.path) throw new Error('FFmpeg local não encontrado para decodificar o vídeo');
+    this.spawn(this.startSource);
+  }
+
+  spawn(from) {
+    const { pre, vf } = decodeChain({ fps: this.fps, width: this.width, height: this.height, crop: this.crop, lut: this.lut, hw: this.hw });
+    const proc = this.proc = spawn(getToolCapabilities().ffmpeg.path, [
+      '-hide_banner', '-loglevel', 'error', ...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), ...pre, '-ss', from.toFixed(9),
       // FFmpeg's native VP9 decoder discards alpha. Browser and export must both
       // preserve the transparent frames produced by Open Creative Engine.
-      ...(ALPHA_FILE_RE.test(path.basename(file)) ? ['-c:v', 'libvpx-vp9'] : []),
-      '-i', file, '-an', '-sn',
+      ...(ALPHA_FILE_RE.test(path.basename(this.file)) ? ['-c:v', 'libvpx-vp9'] : []),
+      '-i', this.file, '-an', '-sn',
       // com crop: recorta a janela visível (posição e medida pares, na grade do croma: ímpar desalinhava a cor do
       // brilho) e a amplia no tamanho de tela numa passada só do 4:2:0 para RGBA, com a cúbica de Mitchell, a mesma
       // do 'high' do Skia. Sai a ~45 dB do caminho antigo em gravação real; a diferença é o croma interpolado em vez
       // de repetido. Converter para RGB planar antes dava ~50 dB, mas 2,5× a CPU do decodificador (fora do SIMD).
       // LUT de cor (color.lut): lut3d trilinear depois do scale, a mesma interpolação da textura 3D do preview; o .cube
       // assado é lido pelo nome com cwd na pasta dele (nenhum caminho do usuário entra no filtro)
-      '-vf', decodeFilter({ fps, width, height, crop, lut }),
+      '-vf', vf,
       '-pix_fmt', 'rgba', '-f', 'rawvideo', 'pipe:1'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], ...(lut?.cwd ? { cwd: lut.cwd } : {}) });
-    this.proc.stdout.on('data', chunk => {
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', this.hw ? 'pipe' : 'ignore'], ...(this.lut?.cwd ? { cwd: this.lut.cwd } : {}) });
+    let err = '';
+    proc.stderr?.on('data', d => { if (err.length < 4000) err += d.toString('utf8'); }); // o começo diz por que a GPU não abriu
+    proc.stdout.on('data', chunk => {
+      if (proc !== this.proc) return;
       this.chunks.push(chunk);
       this.buffered += chunk.length;
-      if (this.buffered > this.frameSize * READ_AHEAD) this.proc.stdout.pause();
+      if (this.buffered > this.frameSize * READ_AHEAD) proc.stdout.pause();
       this.wake();
     });
-    const finish = () => { this.ended = true; this.wake(); };
-    this.proc.stdout.on('end', finish);
-    this.proc.on('error', finish);
-    this.proc.on('close', finish);
+    // o fim vem do 'close' (com o código de saída): o 'end' do stdout chega antes e não diria se a GPU falhou
+    proc.on('error', () => { if (proc === this.proc) { this.ended = true; this.wake(); } });
+    proc.on('close', code => {
+      if (proc !== this.proc || this.ended) return;
+      if (code !== 0 && this.hw) {
+        // GPU falhou (driver, dispositivo sumiu, formato que o NVDEC não lê): segue no software do quadro seguinte
+        const got = this.readCount + Math.floor(this.buffered / this.frameSize);
+        let keep = got - this.readCount, bytes = keep * this.frameSize;
+        const kept = [];
+        for (const c of this.chunks) { if (bytes <= 0) break; const part = c.length <= bytes ? c : c.subarray(0, bytes); kept.push(part); bytes -= part.length; }
+        this.chunks = kept; this.buffered = keep * this.frameSize;
+        const lines = err.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        this.hwFailed = (lines.find(l => /cuInit|CUDA_ERROR|hwaccel|device/i.test(l)) || lines.at(-1) || `código ${code}`).slice(0, 300);
+        hwdecDisable();
+        this.hw = null;
+        this.spawn(this.startSource + got / this.fps);
+        return;
+      }
+      this.ended = true; this.wake();
+    });
   }
 
   wake() {
@@ -170,10 +252,13 @@ class RawVideoDecoder {
 
 /** Fornece os quadros de origem (vídeo/imagem) que o compositor pede. */
 class FrameSource {
-  constructor(projectId, timeline, { width, height, fps, prefetch, media = null, region = false, stabilized = null }) {
+  constructor(projectId, timeline, { width, height, fps, prefetch, media = null, region = false, stabilized = null, hwdec = false }) {
     this.projectId = projectId;
     this.timeline = timeline;
     this.out = { width, height, fps, prefetch, region: region && process.env.CREATIVE_STUDIO_EXPORT_REGION !== '0' };
+    // decodificação na GPU (hwDecodeFor): só a exportação pede; o quadro avulso (renderStill) fica no software
+    this.hwdec = hwdec;
+    this.hwStats = { gpu: 0, failed: 0, error: null };
     this.media = media; // { nome: { file, width, height, rotation, sar } } — já resolvido pelo processo principal
     // clipe → { file, offset } do vídeo estabilizado. A exportação já garantiu os derivados (prepareTimeline); fora dela
     // (render_frame, verificadores), null = usa o derivado só se já estiver pronto
@@ -204,9 +289,8 @@ class FrameSource {
       const file = this.resolve(clip.mediaName);
       if (!file) continue;
       const at = this.decodeAt(clip, file, compositor.sourceTime(clip, 0));
-      this.decoders.set(clip.id, new RawVideoDecoder({ ...this.decodeSpec(clip), file: at.file, startSource: at.t, fps: this.out.fps }));
+      this.decoders.set(clip.id, this.openDecoder(this.decodeSpec(clip), at.file, at.t));
       this.upcoming.add(clip.id);
-      this.started++;
       this.prefetched++;
     }
   }
@@ -257,9 +341,28 @@ class FrameSource {
       if (lut) spec = { ...spec, lut };
       const stab = this.stabFor(clip);
       if (stab) spec = { ...spec, stab };
+      const hw = this.hwdec ? hwDecodeFor(this.infoOf(clip.mediaName), spec) : null;
+      if (hw) spec = { ...spec, hw };
       this.specs.set(clip.id, spec);
     }
     return spec;
+  }
+
+  infoOf(mediaName) {
+    try { return (this.media ? this.media[mediaName] : mediaService.lookupMediaSync(this.projectId, mediaName)) || null; } catch { return null; }
+  }
+
+  /** Abre o decodificador de um clipe (com a GPU que o spec pedir) e conta o uso e as falhas da GPU. */
+  openDecoder(spec, file, startSource) {
+    const dec = new RawVideoDecoder({ ...spec, file, startSource, fps: this.out.fps, hw: hwdecAllowed() ? spec.hw || null : null });
+    if (dec.hw) this.hwStats.gpu++;
+    this.started++;
+    return dec;
+  }
+
+  closeDecoder(dec) {
+    if (dec.hwFailed) { this.hwStats.failed++; this.hwStats.error = dec.hwFailed; }
+    dec.close();
   }
 
   /** Vídeo estabilizado do clipe: o derivado (mesmas dimensões de exibição) começa em `offset` s da mídia. */
@@ -401,11 +504,10 @@ class FrameSource {
       const at = this.decodeAt(clip, file, compositor.sourceTime(clip, layer.localT));
       const st = at.t;
       let dec = this.decoders.get(clip.id);
-      if (dec && dec.isBehind(st)) { dec.close(); dec = null; }
+      if (dec && dec.isBehind(st)) { this.closeDecoder(dec); dec = null; }
       if (!dec) {
-        dec = new RawVideoDecoder({ ...spec, file: at.file, startSource: st, fps: this.out.fps });
+        dec = this.openDecoder(spec, at.file, st);
         this.decoders.set(clip.id, dec);
-        this.started++;
       }
       this.upcoming.delete(clip.id);
       if (await dec.seekTo(st)) {
@@ -422,7 +524,7 @@ class FrameSource {
         const c = (this.timeline.clips || []).find(x => x.id === id);
         if (c && c.start > t) continue;
       }
-      dec.close(); this.decoders.delete(id); this.upcoming.delete(id);
+      this.closeDecoder(dec); this.decoders.delete(id); this.upcoming.delete(id);
     }
   }
 
@@ -442,7 +544,7 @@ class FrameSource {
   }
 
   close() {
-    for (const dec of this.decoders.values()) dec.close();
+    for (const dec of this.decoders.values()) this.closeDecoder(dec);
     this.decoders.clear();
   }
 }
@@ -776,10 +878,10 @@ function resolveVideoEncoder(requestedEncoder, caps, width, height) {
 
   if (req === 'h264_nvenc' || req === 'nvenc' || req === 'gpu') {
     if (!nvencReady) {
-      const detail = caps.ffmpeg?.encoders?.nvencError ? ` (${caps.ffmpeg.encoders.nvencError})` : '';
+      // o texto do FFmpeg (sondagem) vai em details; a mensagem diz o que fazer
       throw Object.assign(
-        new Error(`Encoder GPU (h264_nvenc) selecionado não está disponível nesta máquina${detail}. Selecione "Automático" ou "CPU (libx264)".`),
-        { statusCode: 400, code: 'ENCODER_UNAVAILABLE' }
+        new Error('O codificador da GPU (NVENC) não está disponível nesta máquina. Escolha o codificador "Automático" ou "CPU x264".'),
+        { statusCode: 400, code: 'ENCODER_UNAVAILABLE', details: caps.ffmpeg?.encoders?.nvencError || null }
       );
     }
     if (!fitsNvenc) {
@@ -896,8 +998,8 @@ function runFfmpeg(ffmpegPath, args, procs) {
  * trecho renderizado à parte dá exatamente os quadros que a exportação inteira daria. Devolve o tempo por etapa
  * (espera de quadros de origem, composição, leitura de pixels e espera do codificador).
  */
-async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, to, enc, signal, prefetch, media, stabilized = null, alpha = false, onFrame }) {
-  const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch, media, region: true, stabilized });
+async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, to, enc, signal, prefetch, media, stabilized = null, alpha = false, hwdec = true, onFrame }) {
+  const source = new FrameSource(projectId, timeline, { width, height, fps, prefetch, media, region: true, stabilized, hwdec });
   const { createCanvas } = loadCanvas();
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
@@ -928,7 +1030,7 @@ async function pumpFrames({ projectId, timeline, width, height, fps, t0, from, t
     source.close();
     if (signal) signal.removeEventListener('abort', abort);
   }
-  return { phases, decoders: { started: source.started, prefetched: source.prefetched } };
+  return { phases, decoders: { started: source.started, prefetched: source.prefetched, gpu: source.hwStats.gpu, gpuFailed: source.hwStats.failed, gpuError: source.hwStats.error } };
 }
 
 /**
@@ -1023,7 +1125,8 @@ function planDirect(projectId, timeline, job, media) {
   const S = timeline.settings || {};
   // a tela de exportação tem de ser o quadro do projeto inteiro (sem tarja)
   if (!(S.width > 0 && S.height > 0) || Math.abs(width * S.height - height * S.width) > 2) return [];
-  const source = new FrameSource(projectId, timeline, { width, height, fps, media, region: true, stabilized: job.stabilized });
+  // hwdec: o trecho direto decodifica com a mesma cadeia (GPU ou software) que o decodificador dos trechos compostos
+  const source = new FrameSource(projectId, timeline, { width, height, fps, media, region: true, stabilized: job.stabilized, hwdec: job.hwdec !== false });
   const frameT = i => t0 + i / fps;
   const only = i => { // o clipe que é a tela inteira no quadro i (ou null)
     const layers = compositor.collectLayers(timeline, frameT(i));
@@ -1031,7 +1134,7 @@ function planDirect(projectId, timeline, job, media) {
     const l = layers[0];
     return !l.tail && !l.transition && l.track ? l : null;
   };
-  const ok = new Map(); // clipe → { file } | false
+  const ok = new Map(); // clipe → { file, hw } | false
   const usable = (clip, track) => {
     if (ok.has(clip.id)) return ok.get(clip.id);
     let res = false;
@@ -1039,11 +1142,13 @@ function planDirect(projectId, timeline, job, media) {
       const info = media[clip.mediaName] || {};
       const file = source.resolve(clip.mediaName);
       const mw = Number(info.width), mh = Number(info.height);
-      if (directClip(clip, track) && file && mw > 0 && mh > 0 && !info.sar && !info.rotation && info.codedWidth > 0
+      // girada nos metadados (celular em pé) entra: o FFmpeg gira antes do scale, como no decodificador dos trechos
+      // compostos (o autorotate, ou o transpose_cuda da GPU), e o arquivo sai sem matriz de giro. Ângulo torto não
+      if (directClip(clip, track) && file && mw > 0 && mh > 0 && !info.sar && Math.abs(Number(info.rotation) || 0) % 90 === 0 && info.codedWidth > 0
         && info.videoCodec && OPAQUE_CODECS.test(info.videoCodec) && !ALPHA_FILE_RE.test(path.basename(file))
         && Math.abs(mw * height - mh * width) <= 2) {
         const spec = source.decodeSpec(clip);
-        if (spec.width === width && spec.height === height && !spec.region && !spec.crop && !spec.lut && !spec.stab) res = { file };
+        if (spec.width === width && spec.height === height && !spec.region && !spec.crop && !spec.lut && !spec.stab) res = { file, hw: spec.hw || null };
       }
     } catch { res = false; }
     ok.set(clip.id, res);
@@ -1069,7 +1174,7 @@ function planDirect(projectId, timeline, job, media) {
     if (!use) continue;
     const prev = out[out.length - 1];
     if (prev && prev.to === from && prev.clipId === first.clip.id) { prev.to = to; continue; }
-    out.push({ from, to, clipId: first.clip.id, file: use.file, ss: Math.max(0, compositor.sourceTime(first.clip, first.localT)) });
+    out.push({ from, to, clipId: first.clip.id, file: use.file, hw: use.hw, ss: Math.max(0, compositor.sourceTime(first.clip, first.localT)) });
   }
   return out;
 }
@@ -1103,12 +1208,17 @@ function directRuns(ranges, fps) {
   });
 }
 
-/** Argumentos do FFmpeg de uma tarefa direta: cada parte é uma entrada buscada no ponto certo, emendadas e codificadas. */
-function directArgs(run, { width, height, fps, fpsArg, videoArgs, outPath }) {
+/**
+ * Argumentos do FFmpeg de uma tarefa direta: cada parte é uma entrada buscada no ponto certo, emendadas e codificadas.
+ * Cada entrada decodifica com a cadeia do decodificador dos trechos compostos (decodeChain: GPU ou software); hw=false
+ * força o software (o recuo quando a GPU falhou).
+ */
+function directArgs(run, { width, height, fps, fpsArg, videoArgs, outPath, hw = true }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-  for (const p of run.parts) args.push(...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), '-ss', p.ss.toFixed(9), '-i', p.file);
+  const dec = run.parts.map(p => decodeChain({ fps, width, height, hw: hw ? p.hw : null }));
+  run.parts.forEach((p, i) => args.push(...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), ...dec[i].pre, '-ss', p.ss.toFixed(9), '-i', p.file));
   // tpad segura o último quadro se a mídia acabar antes (o decodificador do caminho normal faz o mesmo)
-  const chains = run.parts.map((p, i) => `[${i}:v]${decodeFilter({ fps, width, height })},format=rgba,tpad=stop_mode=clone:stop=-1,trim=end_frame=${p.to - p.from},setpts=PTS-STARTPTS[v${i}]`);
+  const chains = run.parts.map((p, i) => `[${i}:v]${dec[i].vf},format=rgba,tpad=stop_mode=clone:stop=-1,trim=end_frame=${p.to - p.from},setpts=PTS-STARTPTS[v${i}]`);
   const joined = run.parts.length > 1 ? `${run.parts.map((_, i) => `[v${i}]`).join('')}concat=n=${run.parts.length}:v=1:a=0,` : '[v0]';
   args.push('-filter_complex', `${chains.join(';')};${joined}${BT709_VF}[v]`, '-map', '[v]', '-an', '-sn', ...BT709_TAGS, ...videoArgs, '-r', fpsArg, '-frames:v', String(run.to - run.from), '-f', 'mp4', outPath);
   return args;
@@ -1163,7 +1273,7 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   if (!timeline.projectId) timeline.projectId = projectId;
   await require('./audio-spectrum').ensureForTimeline(projectId, timeline);
   if (stab.failed.length) opts.log?.(`Estabilização indisponível em ${stab.failed.length} clipe(s); saem sem estabilizar: ${stab.failed.map(f => `${f.mediaName} (${f.error})`).join('; ').slice(0, 400)}`);
-  const job = { opts, caps, width, height, fpsRate, fps, fpsArg, t0, t1, total, totalFrames, video, includeAudio: opts.includeAudio !== false, stabilized: stab.map };
+  const job = { opts, caps, width, height, fpsRate, fps, fpsArg, t0, t1, total, totalFrames, video, includeAudio: opts.includeAudio !== false, stabilized: stab.map, hwdec: opts.hwdec !== false };
   // Os trechos em paralelo usam MP4 H.264. Os mestres ProRes saem em sequência.
   const workers = video.mov ? 1 : exportWorkers({ ...opts, width, height }, totalFrames);
   // trechos que são um vídeo só, sem ajustes: direto no FFmpeg (ver planDirect)
@@ -1175,6 +1285,8 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
       try { return await exportParallel(projectId, timeline, outPath, { ...j, workers, direct }); }
       catch (err) {
         if (opts.signal?.aborted || /cancelad/i.test(String(err?.message))) throw err;
+        // o NVENC falhou: em sequência falharia igual (o recuo para o libx264, ou a mensagem, vem logo abaixo)
+        if (nvencFailed(j.video, err)) throw err;
         opts.log?.(`Exportação em trechos falhou (${String(err?.message || err).slice(0, 300)}); refazendo em sequência.`);
       }
     }
@@ -1182,22 +1294,34 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
   };
   try { return await run(job); }
   catch (err) {
+    if (opts.signal?.aborted || !nvencFailed(video, err)) throw err;
+    const raw = String(err?.message || err);
     // No modo Automático a exportação não falha porque a GPU falhou: o NVENC que a sondagem (ou o cache dela, válido
     // por 12 h) dava como funcional pode sumir depois (driver atualizado ou caído, GPU ocupada, sessões do codificador
-    // esgotadas). Refaz no libx264 e registra o motivo. Com h264_nvenc escolhido à mão, o erro continua claro.
-    if (opts.signal?.aborted || !gpuEncoderFailed(video, opts.encoder, err)) throw err;
-    opts.log?.(`Codificador da GPU (h264_nvenc) falhou (${String(err?.message || err).replace(/\s+/g, ' ').slice(0, 240)}); refazendo no libx264 (CPU).`);
-    const cpu = videoEncoderArgs({ ...opts, encoder: 'libx264' }, caps, width, height);
-    const res = await run({ ...job, video: cpu });
-    return { ...res, encoderFallback: { from: 'h264_nvenc', to: cpu.encoder, reason: String(err?.message || err).slice(0, 400) } };
+    // esgotadas). Refaz no libx264 e registra o motivo.
+    if (gpuEncoderFailed(video, opts.encoder, err)) {
+      opts.log?.(`Codificador da GPU (h264_nvenc) falhou (${raw.replace(/\s+/g, ' ').slice(0, 240)}); refazendo no libx264 (CPU).`);
+      const cpu = videoEncoderArgs({ ...opts, encoder: 'libx264' }, caps, width, height);
+      const res = await run({ ...job, video: cpu });
+      return { ...res, encoderFallback: { from: 'h264_nvenc', to: cpu.encoder, reason: raw.slice(0, 400) } };
+    }
+    // h264_nvenc escolhido à mão: a pessoa lê o que fazer; o texto do FFmpeg fica no registro e em err.details
+    opts.log?.(`Codificador da GPU (h264_nvenc) falhou: ${raw.replace(/\s+/g, ' ').slice(0, 900)}`);
+    throw Object.assign(new Error(GPU_ENCODER_FAILED_MESSAGE), { code: 'GPU_ENCODER_FAILED', details: raw.slice(0, 2000), cause: err });
   }
 }
 
+const GPU_ENCODER_FAILED_MESSAGE = 'O codificador da GPU (NVENC) falhou ao exportar este vídeo. Escolha o codificador "Automático" ou "CPU x264" e exporte de novo. Os detalhes técnicos ficam no registro da exportação.';
+// o que só o lado do codificador diz (a decodificação na GPU que falha fala de cuda/hwaccel, não disto)
+const NVENC_OPEN_RE = /nvenc|OpenEncodeSession|InitializeEncoder|nvEncodeAPI|incompatible client key|(opening|open) encoder/i;
+/** O erro é do NVENC (não abriu, perdeu a GPU, sem sessão ou memória)? */
+function nvencFailed(video, err) {
+  return video?.encoder === 'h264_nvenc' && /nvenc|cuda|cuInit|OpenEncodeSession|InitializeEncoder|incompatible client key|capable device|nvEncodeAPI|nvcuda|(opening|open) encoder|out of memory/i.test(String(err?.message || err));
+}
 /** Falha do NVENC numa exportação em modo Automático (o recuo para o libx264 vale só nela). */
 function gpuEncoderFailed(video, requested, err) {
   const req = String(requested || 'auto').toLowerCase();
-  if (video?.encoder !== 'h264_nvenc' || (req !== 'auto' && req !== '')) return false;
-  return /cuda|cuInit|OpenEncodeSession|InitializeEncoder|incompatible client key|capable device|nvEncodeAPI|nvcuda|(opening|open) encoder|out of memory/i.test(String(err?.message || err));
+  return (req === 'auto' || req === '') && nvencFailed(video, err);
 }
 
 async function exportSequential(projectId, timeline, outPath, job) {
@@ -1223,7 +1347,9 @@ async function exportSequential(projectId, timeline, outPath, job) {
   const started = Date.now();
   let res;
   try {
-    res = await pumpFrames({ projectId, timeline, width, height, fps, t0, from: 0, to: totalFrames, enc, signal, prefetch: opts.prefetch, stabilized, alpha: Boolean(video.alpha), onFrame: progressReporter(opts, totalFrames, started, video.encoder) });
+    res = await pumpFrames({ projectId, timeline, width, height, fps, t0, from: 0, to: totalFrames, enc, signal, prefetch: opts.prefetch, stabilized, alpha: Boolean(video.alpha), hwdec: job.hwdec !== false, onFrame: progressReporter(opts, totalFrames, started, video.encoder) });
+    const d = res.decoders;
+    if (d.gpu || d.gpuFailed) opts.log?.(`Decodificação na GPU: ${d.gpu} decodificador(es)${d.gpuFailed ? ` · falhou em ${d.gpuFailed} e seguiu no software (${d.gpuError})` : ''}`);
     if (signal?.aborted) throw new Error('Exportação cancelada');
     enc.proc.stdin.end();
     await enc.done;
@@ -1250,7 +1376,8 @@ function mediaTable(projectId, timeline) {
     let file = null, info = null;
     try { file = mediaService.resolveMediaFile(projectId, name); } catch {}
     try { info = mediaService.lookupMediaSync(projectId, name); } catch {}
-    out[name] = { file, width: info?.width || null, height: info?.height || null, codedWidth: info?.codedWidth || null, rotation: info?.rotation || 0, sar: info?.sar || null, videoCodec: info?.videoCodec || null };
+    // orient e pixFmt: a decodificação na GPU (hwDecodeFor) gira com a orientação sondada e só pega o que o NVDEC lê
+    out[name] = { file, width: info?.width || null, height: info?.height || null, codedWidth: info?.codedWidth || null, codedHeight: info?.codedHeight || null, rotation: info?.rotation || 0, orient: typeof info?.orient === 'string' ? info.orient : null, pixFmt: info?.pixFmt || null, sar: info?.sar || null, videoCodec: info?.videoCodec || null };
   }
   return out;
 }
@@ -1313,7 +1440,13 @@ async function exportParallel(projectId, timeline, outPath, job) {
     while (runs.length && gapsOf(runs).length > Math.max(6, workers * 3)) { const short = runs.reduce((a, b) => (b.to - b.from < a.to - a.from ? b : a)); runs = runs.filter(r => r !== short); }
     const gaps = gapsOf(runs);
     const composedFrames = gaps.reduce((s, [a, b]) => s + (b - a), 0);
-    const chunk = Math.max(30, Math.ceil(composedFrames / workers));
+    // Com trechos diretos (numa vaga à parte), o resto composto ganha só os processos que o trabalho dele pede, pela
+    // regra de exportWorkers (~300 quadros de 1080p por trecho). Cada trecho composto é um Node, um decodificador e um
+    // codificador (~1 GB com fonte 4K): os 300 quadros de legenda do celular 4K em 3 trechos levavam a exportação a
+    // 4,2 GB sem ganhar tempo (o trecho direto é o mais longo). Número de trechos pedido (opts/env) fica como está.
+    const fixedWorkers = Number(opts.workers) > 0 || Number(process.env.CREATIVE_STUDIO_EXPORT_WORKERS) > 0;
+    const composedWorkers = runs.length && !fixedWorkers ? Math.max(1, Math.min(workers, Math.floor((composedFrames * width * height) / (1920 * 1080 * 300)))) : workers;
+    const chunk = Math.max(30, Math.ceil(composedFrames / composedWorkers));
     const segs = runs.map(r => ({ from: r.from, to: r.to, run: r }));
     for (const [a, b] of gaps) {
       const n = Math.max(1, Math.round((b - a) / chunk));
@@ -1330,19 +1463,36 @@ async function exportParallel(projectId, timeline, outPath, job) {
       if (timings.firstFrame === null) timings.firstFrame = (Date.now() - started) / 1000;
       report(segs.reduce((s, x) => s + x.rendered, 0));
     };
-    const req = { projectId, timelineFile, width, height, fpsRate, t0, videoArgs: video.args, ffmpegPath: caps.ffmpeg.path, prefetch: opts.prefetch, media: mediaTable(projectId, timeline), stabilized: job.stabilized || {} };
+    // hwdec: os trechos decodificam na GPU (hwDecodeFor); depois de uma falha dela, os que ainda vão começar não tentam
+    const req = { projectId, timelineFile, width, height, fpsRate, t0, videoArgs: video.args, ffmpegPath: caps.ffmpeg.path, prefetch: opts.prefetch, media: mediaTable(projectId, timeline), stabilized: job.stabilized || {}, hwdec: job.hwdec !== false && hwdecAllowed() };
+    const gpu = { direct: 0, failed: 0, error: null };
+    const gpuFailed = msg => { gpu.failed++; gpu.error = gpu.error || String(msg || '').replace(/\s+/g, ' ').slice(0, 300); req.hwdec = false; hwdecDisable(); };
+    const composeSeg = async seg => {
+      const r = await runSegmentWorker(req, seg, kids, tick);
+      if (r?.decoders?.gpuFailed) gpuFailed(r.decoders.gpuError);
+      return r;
+    };
     const runOne = async seg => {
-      if (!seg.run) return runSegmentWorker(req, seg, kids, tick);
+      if (!seg.run) return composeSeg(seg);
+      const once = () => runFfmpeg(caps.ffmpeg.path, directArgs(seg.run, { width, height, fps, fpsArg: job.fpsArg, videoArgs: video.args, outPath: seg.file, hw: req.hwdec }), procs);
       try {
         // gancho do verificador (verify-export-direct): um trecho direto que falha tem de sair composto
         if (process.env.CREATIVE_STUDIO_EXPORT_TEST_FAIL_DIRECT) throw new Error('falha simulada do trecho direto');
-        await runFfmpeg(caps.ffmpeg.path, directArgs(seg.run, { width, height, fps, fpsArg: job.fpsArg, videoArgs: video.args, outPath: seg.file }), procs);
+        const onGpu = req.hwdec && seg.run.parts.some(p => p.hw);
+        try { await once(); if (onGpu) gpu.direct++; }
+        catch (err) {
+          // a decodificação na GPU falhou (não o codificador): o mesmo trecho direto no software antes de compor
+          if (signal?.aborted || !onGpu || (video.encoder === 'h264_nvenc' && NVENC_OPEN_RE.test(String(err?.message || err)))) throw err;
+          gpuFailed(err?.message || err);
+          opts.log?.(`Decodificação na GPU falhou no trecho direto ${seg.k + 1} (${String(err?.message || err).replace(/\s+/g, ' ').slice(0, 200)}); refazendo esse trecho no software.`);
+          await once();
+        }
       } catch (err) {
         if (signal?.aborted) throw err;
         // arquivo que o FFmpeg não leu assim, ou sessões do codificador da GPU esgotadas: este trecho é composto
         opts.log?.(`Trecho direto ${seg.k + 1} falhou (${String(err?.message || err).slice(0, 200)}); compondo esse trecho.`);
         seg.fellBack = true;
-        return runSegmentWorker(req, seg, kids, tick);
+        return composeSeg(seg);
       }
       seg.rendered = seg.to - seg.from;
       tick();
@@ -1374,12 +1524,14 @@ async function exportParallel(projectId, timeline, outPath, job) {
     opts.log?.(`Trechos prontos em ${timings.segments.toFixed(1)} s (primeiro quadro em ${(timings.firstFrame ?? 0).toFixed(1)} s)${timings.audio !== null ? ` · áudio em ${timings.audio.toFixed(1)} s` : ''} · junção em ${timings.merge.toFixed(1)} s`);
     if (signal?.aborted) throw new Error('Exportação cancelada');
     // tempo por etapa somado nos trechos (cada trecho num núcleo)
-    const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 }, decoders = { started: 0, prefetched: 0 };
+    const phases = { decode: 0, compose: 0, readback: 0, encodeWait: 0 }, decoders = { started: 0, prefetched: 0, gpu: gpu.direct };
     for (const r of results) {
       for (const key of Object.keys(phases)) phases[key] += Number(r?.phaseMs?.[key]) || 0;
-      decoders.started += r?.decoders?.started || 0; decoders.prefetched += r?.decoders?.prefetched || 0;
+      decoders.started += r?.decoders?.started || 0; decoders.prefetched += r?.decoders?.prefetched || 0; decoders.gpu += r?.decoders?.gpu || 0;
     }
+    if (decoders.gpu || gpu.failed) opts.log?.(`Decodificação na GPU: ${decoders.gpu} decodificador(es)${gpu.failed ? ` · falhou em ${gpu.failed} e seguiu no software (${gpu.error})` : ''}`);
     return { outPath, width, height, fps, frames: totalFrames, duration: total, encoder: video.encoder, seconds: (Date.now() - started) / 1000, phaseMs: roundPhases(phases), decoders, workers: Math.min(workers, segs.length) || 1, timings,
+      hwdec: { decoders: decoders.gpu, failed: gpu.failed, error: gpu.error },
       direct: { frames: segs.reduce((s, x) => s + (x.run && !x.fellBack ? x.to - x.from : 0), 0), segments: segs.filter(x => x.run && !x.fellBack).length, composedSegments: composed + segs.filter(x => x.fellBack).length } };
   } catch (err) {
     killAll();
@@ -1407,7 +1559,7 @@ async function renderSegment(req, onFrame) {
   const enc = openEncoder(req.ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${width}x${height}`, '-r', fpsArg, '-i', 'pipe:0',
     '-map', '0:v', '-an', ...BT709_VIDEO_ARGS, ...req.videoArgs, '-r', fpsArg, '-frames:v', String(n), '-f', 'mp4', req.outPath]);
   try {
-    const res = await pumpFrames({ projectId: req.projectId, timeline, width, height, fps, t0: req.t0, from: req.from, to: req.to, enc, prefetch: req.prefetch, media: req.media, stabilized: req.stabilized || null, onFrame });
+    const res = await pumpFrames({ projectId: req.projectId, timeline, width, height, fps, t0: req.t0, from: req.from, to: req.to, enc, prefetch: req.prefetch, media: req.media, stabilized: req.stabilized || null, hwdec: req.hwdec !== false, onFrame });
     enc.proc.stdin.end();
     await enc.done;
     return { phaseMs: roundPhases(res.phases), decoders: res.decoders };
@@ -1482,4 +1634,4 @@ async function renderStill(projectId, timeline, time, opts = {}) {
   }
 }
 
-module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers, edgeMicrofades, planDirect, directRuns, directClip };
+module.exports = { exportTimelineToFile, exportAudioToFile, renderStill, buildAudioGraph, volumeExpr, FrameSource, renderSegment, exportWorkers, edgeMicrofades, planDirect, directRuns, directClip, directArgs, hwDecodeFor, decodeChain, GPU_ENCODER_FAILED_MESSAGE };

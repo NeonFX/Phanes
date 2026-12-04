@@ -40,14 +40,145 @@ const ALPHA_MEDIA_RE = /^(creative|matte)_.*\.webm$|-(sem-fundo|lottie)-[a-f0-9]
  * quadrado) fica registrado, ainda sem esticar.
  */
 function geometryOf(vStream, isImage = false) {
-  if (!vStream) return { width: null, height: null, codedWidth: null, codedHeight: null, rotation: 0, sar: null };
+  if (!vStream) return { width: null, height: null, codedWidth: null, codedHeight: null, rotation: 0, orient: '', sar: null };
   const cw = vStream.width || null, ch = vStream.height || null;
   const rotation = Number(vStream.side_data_list?.find(s => s.rotation !== undefined)?.rotation ?? vStream.tags?.rotate) || 0;
   const turned = !isImage && Math.abs(rotation) % 180 === 90;
   return {
     width: turned ? ch : cw, height: turned ? cw : ch, codedWidth: cw, codedHeight: ch, rotation,
+    orient: isImage ? '' : orientOf(vStream, rotation),
     sar: /^\d+:\d+$/.test(vStream.sample_aspect_ratio || '') && !/^(1:1|0:1)$/.test(vStream.sample_aspect_ratio) ? vStream.sample_aspect_ratio : null
   };
+}
+
+/**
+ * O giro (e o espelho) que o próprio FFmpeg aplica ao decodificar (autorotate de fftools/ffmpeg_filter.c), pela matriz
+ * de exibição, na direção do transpose_cuda: '' nada, 'clock', 'cclock', 'clock_flip', 'cclock_flip', 'reversal'
+ * (meia volta), 'hflip', 'vflip'. null: ângulo fora dos múltiplos de 90° ou giro sem matriz legível. Quadros que ficam
+ * na GPU (scale_cuda) não passam pelo autorotate: a exportação e o proxy na GPU giram com isto (frame-exporter, proxy).
+ */
+function orientOf(vStream, rotation = 0) {
+  const sd = vStream?.side_data_list?.find(s => typeof s.displaymatrix === 'string');
+  if (!sd) return rotation ? null : '';
+  const m = [];
+  for (const line of sd.displaymatrix.split(/\r?\n/)) {
+    const nums = line.replace(/^\s*[0-9a-f]+:/i, '').trim().split(/\s+/).filter(Boolean).map(Number);
+    if (/:/.test(line) && nums.length === 3) m.push(...nums);
+  }
+  if (m.length !== 9 || m.some(v => !Number.isFinite(v))) return null;
+  // av_display_rotation_get + get_rotation (fftools/cmdutils.c)
+  const s0 = Math.hypot(m[0], m[3]), s1 = Math.hypot(m[1], m[4]);
+  if (!s0 || !s1) return null;
+  let theta = -Math.round(-Math.atan2(m[1] / s1, m[0] / s0) * 180 / Math.PI);
+  theta -= 360 * Math.floor(theta / 360 + 0.9 / 360);
+  if (Math.abs(theta - 90) < 1) return m[3] > 0 ? 'cclock_flip' : 'clock';
+  if (Math.abs(theta - 180) < 1) return { hv: 'reversal', h: 'hflip', v: 'vflip', '': '' }[(m[0] < 0 ? 'h' : '') + (m[4] < 0 ? 'v' : '')];
+  if (Math.abs(theta - 270) < 1) return m[3] < 0 ? 'clock_flip' : 'cclock';
+  if (Math.abs(theta) > 1) return null;
+  return m[4] < 0 ? 'vflip' : '';
+}
+
+// acima disto (pixels do arquivo; 1080p não passa) a exportação decodifica na GPU quando ela existe
+const GPU_DECODE_MIN_PIXELS = 1920 * 1088;
+const GPU_CODECS = /^(h264|hevc|av1|vp9)$/;
+// o que o NVDEC lê (H.264 só 8 bits 4:2:0); formato desconhecido (item antigo do índice) tenta e recua se falhar
+const GPU_PIXFMTS = { h264: /^(yuvj?420p|nv12)$/, other: /^(yuvj?420p|nv12|yuv420p10le|p010le)$/ };
+/** A GPU (NVDEC) decodifica esta mídia? Codec, formato dos quadros e tamanho. Quem usa recua para o software se falhar. */
+function gpuDecodable(info) {
+  if (!info || !info.video || info.isImage || ALPHA_MEDIA_RE.test(info.name || '')) return false;
+  const codec = String(info.videoCodec || ''), cw = Number(info.codedWidth) || 0, ch = Number(info.codedHeight) || 0;
+  if (!GPU_CODECS.test(codec) || !(cw > 0 && ch > 0) || cw > 8192 || ch > 8192 || (codec === 'h264' && (cw > 4096 || ch > 4096))) return false;
+  return !info.pixFmt || GPU_PIXFMTS[codec === 'h264' ? 'h264' : 'other'].test(info.pixFmt);
+}
+
+/**
+ * Como o proxy decodifica: { mode: 'cuda', orient } (a GPU decodifica, reduz e gira; só o quadro de 720p desce para a
+ * CPU), { mode: 'cuda-dl' } (a GPU só decodifica: giro sem orientação sondada) ou null (software). Também na mídia leve
+ * que pede proxy (GOP longo, faixa completa): o proxy decodifica o arquivo inteiro, a partida do CUDA (~0,2 s) não pesa.
+ * CREATIVE_STUDIO_PROXY_GPU=0 desliga.
+ */
+function proxyGpuPlan(info) {
+  if (process.env.CREATIVE_STUDIO_PROXY_GPU === '0' || process.env.CREATIVE_STUDIO_HWDEC === '0') return null;
+  if (!getToolCapabilities().ffmpeg?.hwaccel?.cuda && process.env.CREATIVE_STUDIO_PROXY_GPU !== 'cuda') return null;
+  if (!gpuDecodable(info) || !(info.width > 0 && info.height > 0) || info.sar) return null;
+  return typeof info.orient === 'string' ? { mode: 'cuda', orient: info.orient } : { mode: 'cuda-dl', orient: '' };
+}
+
+/**
+ * Argumentos do FFmpeg do proxy: altura até 720 na orientação de exibição (em pé nos pixels, sem giro nos metadados),
+ * H.264 GOP 15, BT.709 em faixa limitada com tags explícitas (o navegador e o FFmpeg leem as mesmas cores). Com a GPU
+ * ('cuda') a medida é a mesma do scale=-2:'min(720,ih)' do software, reduzida pelo Lanczos do scale_cuda (mais perto
+ * da redução ideal que o bicúbico do software: 43 contra 42 dB num 4K60 de celular) e girada no quadro pequeno; a
+ * conversão de cor e o libx264 são os mesmos. Num 4K60 HEVC de 30 s: 16 s → ~6 s (o NVDEC é o limite). O NVENC não
+ * entra: com o NVDEC no limite não ganhava tempo, e o arquivo saía 3× maior na qualidade equivalente.
+ */
+function proxyArgs(filePath, tmp, info, gpu) {
+  const head = ['-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-y'];
+  const tail = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
+    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp];
+  const swVf = "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p";
+  if (!gpu) return [...head, '-i', filePath, '-vf', swVf, ...tail];
+  if (gpu.mode !== 'cuda') return [...head, '-hwaccel', 'cuda', '-i', filePath, '-vf', swVf, ...tail];
+  const h = Math.min(720, info.height), w = Math.max(2, Math.round((h * info.width) / (info.height * 2)) * 2);
+  const turned = /^c?clock/.test(gpu.orient);
+  return [...head, '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '4', '-i', filePath,
+    '-vf', `scale_cuda=${turned ? h : w}:${turned ? w : h}:interp_algo=lanczos:format=nv12${gpu.orient ? `,transpose_cuda=dir=${gpu.orient}` : ''},hwdownload,format=nv12,scale=out_range=tv:out_color_matrix=bt709,format=yuv420p`,
+    ...tail];
+}
+/**
+ * Item do índice sondado antes de algo que a geometria passou a ter: sem codedWidth (dimensões de exibição) ou, na
+ * mídia pesada que a exportação decodifica na GPU, sem orient (o giro que os quadros na GPU recebem à parte).
+ */
+function staleGeometry(e) {
+  if (!e || !e.video || e.isImage) return false;
+  if (e.codedWidth === undefined) return true;
+  return e.orient === undefined && (Number(e.codedWidth) || 0) * (Number(e.codedHeight) || 0) > GPU_DECODE_MIN_PIXELS;
+}
+
+// memória de um FFmpeg da filmstrip: ~17 bytes por pixel do arquivo em cada entrada (-threads 2; medido: 20 entradas
+// de 4K HEVC = 2,8 GB) mais ~10 MB fixos; o lote cabe em ~1,5 GB
+const FILMSTRIP_MEMORY_BUDGET = 1500 * 1024 * 1024;
+// quanto a filmstrip espera pelo proxy na GPU antes de ir ao original (um 4K60 de 60 s leva ~12 s)
+const FILMSTRIP_PROXY_WAIT_MS = 45 * 1000;
+function filmstripInputBytes(info) {
+  const px = (Number(info?.codedWidth || info?.width) || 1920) * (Number(info?.codedHeight || info?.height) || 1080);
+  return px * 17 + 10 * 1024 * 1024;
+}
+
+/**
+ * Gera a tira: um quadro por instante, reduzido e recortado para tileW×tileH, lado a lado num JPG. Com `batch` ≥
+ * instantes é um FFmpeg só (como sempre foi). Com menos, cada lote de `batch` entradas grava um pedaço cru yuv420p em
+ * faixa completa (a mesma escala de cor que o mjpeg negocia num FFmpeg só) e o último FFmpeg cola os pedaços: o JPG
+ * sai com os mesmos bytes, com no máximo `batch` decodificadores abertos de cada vez.
+ * Cada entrada entrega só o primeiro quadro no instante pedido (trim + setpts=0). Sem isso o hstack alinhava as entradas
+ * pelo tempo e, conforme as vizinhas, tomava o quadro seguinte (1/60 s depois) de algumas: a tira dependia do grupo.
+ */
+async function renderFilmstrip({ source, times, tileW, tileH, batch, out, scratch }) {
+  const head = ['-hide_banner', '-loglevel', 'error', '-y'];
+  const tile = (i, full) => `[${i}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${tileW}:${tileH}:force_original_aspect_ratio=increase${full ? ':out_range=pc' : ''},crop=${tileW}:${tileH},setsar=1[t${i}]`;
+  const stack = (n, tag) => (n > 1 ? `${Array.from({ length: n }, (_, i) => `[${tag}${i}]`).join('')}hstack=inputs=${n}[out]` : `[${tag}0]null[out]`);
+  const inputs = list => list.flatMap(t => ['-threads', '2', '-ss', t, '-i', source]);
+  if (batch >= times.length) {
+    const filters = [...times.map((_, i) => tile(i, false)), stack(times.length, 't')];
+    await runExecutable('ffmpeg', [...head, ...inputs(times), '-filter_complex', filters.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '6', out], { timeout: 120000 });
+    return;
+  }
+  const pieces = [];
+  try {
+    for (let b = 0; b < times.length; b += batch) {
+      const part = times.slice(b, b + batch);
+      const file = `${scratch}.strip.${b}.yuv`;
+      pieces.push({ file, width: part.length * tileW });
+      const filters = [...part.map((_, i) => tile(i, true)), stack(part.length, 't')];
+      await runExecutable('ffmpeg', [...head, ...inputs(part), '-filter_complex', filters.join(';'), '-map', '[out]', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', file], { timeout: 120000 });
+    }
+    const args = pieces.flatMap(p => ['-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-color_range', 'pc', '-colorspace', 'bt709', '-s', `${p.width}x${tileH}`, '-i', p.file]);
+    const filters = [...pieces.map((_, i) => `[${i}:v]setsar=1[p${i}]`), stack(pieces.length, 'p')];
+    await runExecutable('ffmpeg', [...head, ...args, '-filter_complex', filters.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '6', out], { timeout: 120000 });
+  } finally {
+    for (const p of pieces) fs.rmSync(p.file, { force: true });
+  }
 }
 
 const FULL_HASH_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MB
@@ -200,7 +331,7 @@ class MediaService {
     try {
       const { stdout } = await runExecutable(
         'ffprobe',
-        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,width,height,sample_aspect_ratio,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:stream_tags=rotate:stream_side_data=rotation:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
+        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,width,height,sample_aspect_ratio,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:stream_tags=rotate:stream_side_data=rotation,displaymatrix:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
         { timeout: 25000 }
       );
       const parsed = JSON.parse(stdout);
@@ -222,6 +353,8 @@ class MediaService {
         video: Boolean(vStream),
         audio: Boolean(aStream),
         videoCodec: vStream?.codec_name || null,
+        // formato dos quadros (yuv420p, yuv420p10le, yuv422p...): a decodificação na GPU só pega o que o NVDEC lê
+        pixFmt: vStream && !IMAGE_EXT_RE.test(filePath) ? vStream.pix_fmt || null : null,
         // faixa completa (yuvj*/pc): navegadores leem como faixa limitada e escurecem o preview
         fullRange: vStream ? (vStream.color_range === 'pc' || /^yuvj/.test(vStream.pix_fmt || '')) : false,
         audioCodec: aStream?.codec_name || null,
@@ -409,7 +542,7 @@ class MediaService {
           } catch {}
         }
         // sondado antes das dimensões de exibição (celular em pé ficava deitado): só a geometria, uma vez
-        if (cached.video && !cached.isImage && cached.codedWidth === undefined) {
+        if (staleGeometry(cached)) {
           const g = await this.probeGeometry(fullPath);
           if (g) { Object.assign(cached, g); dirtyIndex = true; }
         }
@@ -929,7 +1062,7 @@ class MediaService {
   async probeGeometry(filePath) {
     if (!getToolCapabilities().ffprobe.available) return null;
     try {
-      const { stdout } = await runExecutable('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation', '-of', 'json', filePath], { timeout: 15000 });
+      const { stdout } = await runExecutable('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation,displaymatrix', '-of', 'json', filePath], { timeout: 15000 });
       const st = JSON.parse(stdout).streams?.[0];
       return st ? geometryOf(st, IMAGE_EXT_RE.test(filePath)) : null;
     } catch { return null; }
@@ -944,7 +1077,7 @@ class MediaService {
     const index = this.loadIndex(projectId);
     const names = (mediaNames ? [...new Set(mediaNames)] : Object.keys(index)).filter(n => {
       const e = index[n];
-      return e && e.video && !e.isImage && e.codedWidth === undefined;
+      return staleGeometry(e);
     });
     if (!names.length) return [];
     const found = [];
@@ -1013,27 +1146,50 @@ class MediaService {
     const job = (async () => {
       const info = this.lookupMediaSync(projectId, mediaName) || (await this.probeFile(filePath));
       if (!info.video || !(info.duration > 0)) throw new Error('Mídia sem vídeo para gerar filmstrip');
+      // contagem, tamanho e instantes vêm sempre do original: o contrato da tira não depende de onde os quadros saem
       const count = Math.max(4, Math.min(40, Math.round(info.duration / 1.5)));
       const tileH = 54;
       const tileW = Math.max(30, Math.min(120, Math.round((tileH * (info.width || 16)) / (info.height || 9) / 2) * 2));
       const interval = info.duration / count;
-      const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-      const filters = [];
-      for (let i = 0; i < count; i++) {
-        // cada entrada é um decodificador; com as threads padrão (núcleos + 1, cada uma com quadros em voo) as 20 entradas
-        // de um clipe 4K60 HEVC de 30 s levavam o FFmpeg a 8,8 GB. Com 2 por entrada: 2,8 GB, mais rápido, mesma imagem.
-        args.push('-threads', '2', '-ss', Math.min(Math.max(0, info.duration - 0.1), (i + 0.5) * interval).toFixed(3), '-i', filePath);
-        filters.push(`[${i}:v]scale=${tileW}:${tileH}:force_original_aspect_ratio=increase,crop=${tileW}:${tileH},setsar=1[t${i}]`);
-      }
-      filters.push(`${Array.from({ length: count }, (_, i) => `[t${i}]`).join('')}hstack=inputs=${count}[out]`);
-      args.push('-filter_complex', filters.join(';'), '-map', '[out]', '-frames:v', '1', '-q:v', '6', imgFile);
-      await runExecutable('ffmpeg', args, { timeout: 120000 });
+      const times = Array.from({ length: count }, (_, i) => Math.min(Math.max(0, info.duration - 0.1), (i + 0.5) * interval).toFixed(3));
+      const { source, perInput } = await this._filmstripSource(projectId, mediaName, filePath, info);
+      // Cada entrada é um decodificador inteiro (com -threads 2, ~140 MB num 4K HEVC): as 40 entradas de um clipe 4K
+      // de 60 s+ levavam o FFmpeg a ~5,5 GB. Do proxy (720p) cabem todas; do original 4K vão em lotes dentro de um
+      // orçamento de memória, cada lote vira um pedaço cru e o último FFmpeg só cola os pedaços (mesmos bytes no JPG).
+      const envBatch = Math.floor(Number(process.env.CREATIVE_STUDIO_STRIP_BATCH));
+      const batch = envBatch > 0 ? envBatch : Math.max(1, Math.floor(FILMSTRIP_MEMORY_BUDGET / perInput));
+      await renderFilmstrip({ source, times, tileW, tileH, batch, out: imgFile, scratch: base });
       const meta = { mediaName: path.basename(mediaName), count, interval, tileW, tileH, duration: info.duration };
       await fsp.writeFile(metaFile, JSON.stringify(meta), 'utf8');
       return { ...meta, file: imgFile };
     })().finally(() => this._stripJobs.delete(base));
     this._stripJobs.set(base, job);
     return job;
+  }
+
+  /**
+   * De onde a filmstrip tira os quadros. O proxy 720p (já em pé, sem rotação) decodifica em ~1 s e ~200 MB contra
+   * ~5 s e ~2,8 GB do 4K HEVC de origem. Se o proxy está pronto, sai dele; se está na fila com a GPU (≈5x tempo
+   * real), espera por ele até FILMSTRIP_PROXY_WAIT_MS, ou até ele sair da GPU (ela falhou e o proxy recomeçou no
+   * software); senão usa o original (em lotes, ver ensureFilmstrip).
+   */
+  async _filmstripSource(projectId, mediaName, filePath, info) {
+    const fromOriginal = { source: filePath, perInput: filmstripInputBytes(info) };
+    if (process.env.CREATIVE_STUDIO_STRIP_FROM_PROXY === '0') return fromOriginal;
+    let proxy;
+    try { proxy = this.proxyPath(projectId, mediaName); } catch { return fromOriginal; }
+    const fromProxy = () => ({ source: proxy, perInput: filmstripInputBytes({ codedWidth: 1280, codedHeight: 720 }) });
+    if (fs.existsSync(proxy)) return fromProxy();
+    // o upload pede a filmstrip um instante antes de pôr o proxy na fila
+    await new Promise(resolve => setImmediate(resolve));
+    const job = this._proxyJobs?.get(`${projectId}/${mediaName}`);
+    const onGpu = job && job.status === 'running' && job.settled && (job.queued ? proxyGpuPlan(info) && Date.now() >= (this._proxyGpuOffUntil || 0) : job.gpu);
+    if (!onGpu) return fromOriginal;
+    let settled = false;
+    job.settled.then(() => { settled = true; });
+    const until = Date.now() + FILMSTRIP_PROXY_WAIT_MS;
+    while (!settled && Date.now() < until && (job.queued || job.gpu)) await new Promise(resolve => setTimeout(resolve, 200));
+    return fs.existsSync(proxy) ? fromProxy() : fromOriginal;
   }
 
   /** Waveform cacheada (gera na primeira consulta). */
@@ -1110,8 +1266,11 @@ class MediaService {
       return current;
     }
     const job = { status: 'running', progress: 0, queued: true };
+    // quem precisa do proxy pronto (a filmstrip) espera por `settled`; fora do JSON que vai para a interface
+    let settle;
+    Object.defineProperty(job, 'settled', { value: new Promise(resolve => { settle = resolve; }) });
     this._proxyJobs.set(key, job);
-    this._proxyQueue[priority ? 'unshift' : 'push']({ key, projectId, mediaName, out, duration: info.duration, job, priority });
+    this._proxyQueue[priority ? 'unshift' : 'push']({ key, projectId, mediaName, out, duration: info.duration, job, priority, settle });
     this._pumpProxies();
     return job;
   }
@@ -1130,7 +1289,7 @@ class MediaService {
   _pumpProxies() {
     // o pedido prioritário tem uma vaga a mais: não espera as outras câmeras que já estavam codificando
     while (this._proxyQueue.length && (this._proxyRunning || 0) < PROXY_CONCURRENCY + (this._proxyQueue[0].priority ? 1 : 0)) {
-      const { key, projectId, mediaName, out, duration, job } = this._proxyQueue.shift();
+      const { key, projectId, mediaName, out, duration, job, settle = () => {} } = this._proxyQueue.shift();
       const tmp = `${out}.part.mp4`;
       const fail = err => {
         job.status = 'failed';
@@ -1138,27 +1297,35 @@ class MediaService {
         fs.rmSync(tmp, { force: true });
       };
       let filePath;
-      try { filePath = this.resolveMediaFile(projectId, mediaName); } catch (err) { job.queued = false; fail(err); continue; }
+      try { filePath = this.resolveMediaFile(projectId, mediaName); } catch (err) { job.queued = false; fail(err); settle(); continue; }
       job.queued = false;
       this._proxyRunning = (this._proxyRunning || 0) + 1;
-      runExecutable('ffmpeg', [
-        '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-y', '-i', filePath,
-        // faixa limitada BT.709 com tags explícitas: o navegador e o FFmpeg leem as mesmas cores
-        '-vf', "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
-        '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
-        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp
-      ], {
+      const encode = gpu => runExecutable('ffmpeg', proxyArgs(filePath, tmp, this.lookupMediaSync(projectId, mediaName), gpu), {
         timeout: 60 * 60 * 1000,
         background: true,
         onStdoutLine: line => {
           const m = /^out_time_us=(\d+)/.exec(line.trim());
           if (m && duration > 0) job.progress = Math.min(99, Math.round(((+m[1] / 1e6) / duration) * 100));
         }
-      }).then(() => {
+      });
+      const gpu = Date.now() >= (this._proxyGpuOffUntil || 0) ? proxyGpuPlan(this.lookupMediaSync(projectId, mediaName)) : null;
+      job.gpu = gpu ? gpu.mode : null;
+      (gpu
+        // a GPU falhou (driver, dispositivo, formato que o NVDEC não lê): o mesmo proxy no software, e a GPU fica de lado 10 min
+        ? encode(gpu).catch(err => {
+          job.gpuError = String(err?.message || err).replace(/\s+/g, ' ').slice(0, 300);
+          job.gpu = null; job.progress = 0;
+          this._proxyGpuOffUntil = Date.now() + 10 * 60 * 1000;
+          fs.rmSync(tmp, { force: true });
+          return encode(null);
+        })
+        : encode(null)
+      ).then(() => {
         fs.renameSync(tmp, out);
         this._proxyJobs.delete(key);
       }).catch(fail).finally(() => {
         this._proxyRunning -= 1;
+        settle();
         this._pumpProxies();
       });
     }
@@ -1384,5 +1551,12 @@ module.exports = {
   MediaService,
   computeQuickFingerprintSync,
   computeFileSha256,
-  ALPHA_MEDIA_RE
+  ALPHA_MEDIA_RE,
+  GPU_DECODE_MIN_PIXELS,
+  gpuDecodable,
+  proxyArgs,
+  proxyGpuPlan,
+  orientOf,
+  renderFilmstrip,
+  filmstripInputBytes
 };

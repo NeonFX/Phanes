@@ -484,6 +484,7 @@ function inspectFfmpegBinary(ffmpegPath, sourceTier = 'system_discovered') {
     libx264: hasEncoder('libx264'),
     libx265: hasEncoder('libx265')
   };
+  const hwaccel = probeHwDecode(ffmpegPath, filtersOut);
 
   let score = 0;
   if (ffprobePath) score += 50;
@@ -504,9 +505,37 @@ function inspectFfmpegBinary(ffmpegPath, sourceTier = 'system_discovered') {
     version: versionLine,
     filters,
     encoders,
+    hwaccel,
     preferredVideoEncoder: encoders.h264_nvenc_functional ? 'h264_nvenc' : 'libx264',
     score
   };
+}
+
+/**
+ * Decodificação na GPU que a exportação e o proxy usam (frame-exporter › hwDecodeFor, media-service › proxyGpuPlan).
+ * cuda: o hwaccel e os filtros scale_cuda/transpose_cuda existem e uma passada de 1 quadro por eles funciona (driver,
+ * CUDA_VISIBLE_DEVICES). d3d11va (Windows, qualquer GPU): o dispositivo abre. A decodificação de cada arquivo é
+ * conferida em uso: quem chama refaz no software quando o FFmpeg com a GPU falha.
+ */
+function probeHwDecode(ffmpegPath, filtersOut = '') {
+  const out = { cuda: false, cudaError: null, d3d11va: false };
+  try {
+    const list = spawnSync(ffmpegPath, ['-hide_banner', '-hwaccels'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).stdout || '';
+    const has = name => new RegExp(`^\\s*${name}\\s*$`, 'm').test(list);
+    if (has('cuda') && ['scale_cuda', 'transpose_cuda', 'hwupload_cuda'].every(f => new RegExp(`\\b${f}\\b`).test(filtersOut))) {
+      const t = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x144:d=0.1', '-frames:v', '1',
+        '-vf', 'hwupload_cuda,scale_cuda=128:72:interp_algo=lanczos:format=nv12,transpose_cuda=dir=clock,hwdownload,format=nv12', '-f', 'null', '-'],
+      { encoding: 'utf8', timeout: 8000, windowsHide: true });
+      out.cuda = t.status === 0;
+      if (!out.cuda) out.cudaError = String(t.stderr || '').trim().slice(0, 260) || 'CUDA indisponível';
+    } else out.cudaError = 'FFmpeg sem o hwaccel ou os filtros CUDA';
+    if (process.platform === 'win32' && has('d3d11va')) {
+      const t = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-init_hw_device', 'd3d11va', '-f', 'lavfi', '-i', 'color=c=black:s=64x64:d=0.04', '-frames:v', '1', '-f', 'null', '-'],
+        { encoding: 'utf8', timeout: 8000, windowsHide: true });
+      out.d3d11va = t.status === 0;
+    }
+  } catch (err) { out.cudaError = out.cudaError || err.message; }
+  return out;
 }
 
 function resolvePythonBinary() {
@@ -801,10 +830,12 @@ function detectWebView2() {
 // Só vale enquanto os binários e o script de transcrição não mudaram (mtime) e por até 12 h;
 // refresh explícito (forceRefresh) ou invalidateToolCache ignoram/apagam o arquivo.
 const DISK_CACHE_TTL_MS = 12 * 3600 * 1000;
+// sobe quando a descoberta passa a sondar algo novo (2: decodificação na GPU, ffmpeg.hwaccel): o cache antigo não tem
+const CAPS_SCHEMA = 2;
 function capabilityCacheFile() { return path.join(getAppDataDir(), 'cache', 'tool-capabilities.json'); }
 function capabilityStamp(caps) {
   const files = [caps?.ffmpeg?.path, caps?.ffprobe?.path, caps?.python?.path, path.join(getRepoRoot(), 'transcribe_json.py')].filter(Boolean);
-  return files.map(p => { try { return `${p}|${fs.statSync(p).mtimeMs}`; } catch { return `${p}|missing`; } }).join(';');
+  return `v${CAPS_SCHEMA};` + files.map(p => { try { return `${p}|${fs.statSync(p).mtimeMs}`; } catch { return `${p}|missing`; } }).join(';');
 }
 function readCapabilityDiskCache() {
   try {
@@ -904,6 +935,7 @@ function getToolCapabilities(forceRefresh = false) {
       version: bestFfmpeg.version,
       filters: bestFfmpeg.filters,
       encoders: bestFfmpeg.encoders,
+      hwaccel: bestFfmpeg.hwaccel || { cuda: false, cudaError: null, d3d11va: false },
       preferredVideoEncoder: bestFfmpeg.preferredVideoEncoder
     },
     ffprobe: {
