@@ -25,6 +25,21 @@ function load(name) {
   return t;
 }
 
+/**
+ * Projeto trocado: solta os quadros graduados (até 24 canvas de até 1920 px, um por clipe) e as texturas 3D das
+ * tabelas, que antes passavam de um projeto para o outro e somavam memória de GPU a cada abertura.
+ */
+export function releaseLutResources() {
+  for (const c of outputs.values()) { c.width = 0; c.height = 0; }
+  outputs.clear();
+  for (const b of baked.values()) if (b.tex && gl) gl.deleteTexture(b.tex);
+  baked.clear();
+  tables.clear();
+  if (glCanvas) { glCanvas.width = 1; glCanvas.height = 1; }
+  // o último quadro enviado (até 1920 px RGBA) também fica na textura de origem
+  if (gl && srcTex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, srcTex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); }
+}
+
 /** Esquece as tabelas (LUT reimportada/igualada de novo com o mesmo nome). */
 export function invalidateLuts(name = null) {
   for (const k of [...tables.keys()]) if (!name || k.endsWith(`|${name}`)) tables.delete(k);

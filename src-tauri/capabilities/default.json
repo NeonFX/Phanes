@@ -33,6 +33,7 @@
     "allow-open-file-default",
     "allow-copy-file-to-path",
     "allow-restart-backend",
+    "allow-close-flush-done",
     "allow-notify-user",
     "allow-screen-sources",
     "allow-screen-session"

@@ -169,4 +169,7 @@ export function startRealtime() {
     if (!document.hidden && projectId && sync.status !== 'live') reconnect(0);
   });
   window.addEventListener('online', () => { if (projectId && sync.status !== 'live') reconnect(0); });
+  // aplicativo desktop: o shell reiniciou o motor local que tinha caído (src-tauri lib.rs); reconecta já, sem esperar o
+  // recuo exponencial (o hello da reconexão reconcilia a revisão)
+  window.addEventListener('phanes:backend-restarted', () => { if (projectId) reconnect(0); });
 }

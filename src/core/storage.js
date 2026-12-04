@@ -82,11 +82,29 @@ function atomicRenameSync(tmpPath, targetPath) {
   throw lastErr;
 }
 
-function atomicWriteFileSync(targetPath, data, { encoding = 'utf8', backup = false } = {}) {
+/**
+ * Grava o temporário e força os dados ao disco (fsync) antes do rename: sem isso, uma queda de energia logo depois da
+ * troca podia deixar o arquivo novo com o nome certo e o conteúdo ainda no cache do sistema (zerado ou truncado).
+ * Custo medido: ~2 ms numa timeline de 1,9 MB (2.000 clipes) e ~0,6 ms numa pequena (.qa/perf-round2-player).
+ * O fsync do diretório (que tornaria o próprio rename durável) não existe no Windows; não é simulado aqui.
+ */
+function writeFileDurableSync(file, data, encoding) {
+  const fd = fs.openSync(file, 'w');
+  try {
+    fs.writeFileSync(fd, data, encoding);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// durable: false = sem fsync, para cópias que podem se perder numa queda (instantâneos de revisão do histórico)
+function atomicWriteFileSync(targetPath, data, { encoding = 'utf8', backup = false, durable = true } = {}) {
   const dir = path.dirname(targetPath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const tmpFile = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-  fs.writeFileSync(tmpFile, data, encoding);
+  if (durable) writeFileDurableSync(tmpFile, data, encoding);
+  else fs.writeFileSync(tmpFile, data, encoding);
   if (backup && fs.existsSync(targetPath)) {
     try {
       const st = fs.statSync(targetPath);
@@ -412,7 +430,7 @@ function saveDesktopSettings(patch = {}) {
 
   next.updatedAt = new Date().toISOString();
   const tmp = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+  writeFileDurableSync(tmp, JSON.stringify(next, null, 2), 'utf8');
   fs.renameSync(tmp, settingsPath);
   invalidateToolCache();
   return getDesktopSettings();

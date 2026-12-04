@@ -430,6 +430,23 @@ export function flushDebounced() {
 export const whenIdle = () => { flushDebounced(); return queue; };
 export const hasPending =() => pendingCount > 0 || debounced.size > 0;
 
+/* Aplicativo desktop: ao fechar a janela, o shell (src-tauri lib.rs, flush_page_before_close) chama esta função e
+ * espera até 1,5 s antes de desligar o motor local. As edições contínuas que o debounce ainda segurava são enviadas
+ * agora e a resposta só volta quando a fila serial terminou de gravar. No navegador continua valendo o beforeunload. */
+if (typeof window !== 'undefined') {
+  window.__phanesBeforeClose = async () => {
+    const t0 = performance.now();
+    const held = debounced.size, inFlight = pendingCount;
+    if (held || inFlight) await whenIdle();
+    return { handled: true, held, inFlight, saveState: state.saveState, ms: Math.round(performance.now() - t0) };
+  };
+  // O shell reiniciou sozinho um motor local que caiu (mesma porta): o canal de eventos volta na hora (realtime.js)
+  // e a timeline é relida. Esgotadas as tentativas automáticas, fica o botão manual nas Configurações.
+  window.addEventListener('phanes:backend-down', () => {
+    toast('O motor local parou e não voltou sozinho. Use Configurações › Reiniciar o motor local.', true, { key: 'backend-down' });
+  });
+}
+
 export async function reloadTimeline(force = false) {
   if (!state.projectId) return;
   const tl = await api(`/projects/${state.projectId}/timeline`);

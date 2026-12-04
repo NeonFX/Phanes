@@ -6,12 +6,22 @@ import { icon } from './icons.js';
 import { mountGuides } from './safe-guides.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
 import { cleanSource, audioBypassed } from './clean-audio.js';
-import { lutFrame, setLutReadyHandler } from './lut-gl.js';
+import { lutFrame, setLutReadyHandler, releaseLutResources } from './lut-gl.js';
 import { stabSource } from './stabilize.js';
 import * as MS from './motion-studio.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
-const pool = new Map(); // clipId -> { el, mediaName, node, srcGain, fxInput, denoisedEl, denoisedNode, denoisedGain, gain, pan, lastUsed, freezeSnap }
+/*
+ * Decodificadores: um <video>/<audio> por mídia de origem (URL), reaproveitado de um corte para o seguinte da mesma
+ * origem, como os editores mantêm um decodificador por arquivo. Antes era um elemento por clipe: numa timeline de
+ * cortes curtos de uma gravação só, cada corte abria e buscava um vídeo novo (num GOP longo, centenas de ms) e ~7
+ * elementos disputavam o decodificador. Um segundo elemento da mesma origem só existe quando dois trechos dela estão
+ * no ar juntos (PiP, transição, sobreposição, J/L-cut) ou para pré-carregar um corte que NÃO continua de onde o
+ * elemento atual vai estar (ver syncMedia).
+ */
+const pool = new Map(); // slot -> { slot, el, url, isAudio, mediaName, srcOverride, clipKey, visual, node, srcGain, fxInput, denoised*, gain, pan, lastUsed, freezeSnap }
+let assigned = new Map(); // chave do clipe (id ou `${id}~clean`) -> entrada do pool que o serve neste desenho
+let slotSeq = 0;
 const images = new Map(); // mediaName -> HTMLImageElement
 const lutCache = new Map(); // lutId -> ParsedLut | 'loading' | 'error'
 let canvas, ctx, frameEl, overlay, stageEl, emptyEl, tcEl, tcCur, tcDur, playBtn, zoomSel;
@@ -96,7 +106,7 @@ function rawFrame(clip) {
       const img = getImage(clip.mediaName);
       return img.complete && img.naturalWidth ? { image: img, width: img.naturalWidth, height: img.naturalHeight } : null;
     }
-    const entry = pool.get(clip.id);
+    const entry = assigned.get(clip.id);
     if (clip.freeze && clip.audio?.playDuringFreeze && entry?.freezeSnap && entry.freezeSnap.inPoint === clip.inPoint) {
       return { image: entry.freezeSnap.canvas, width: entry.freezeSnap.width, height: entry.freezeSnap.height };
     }
@@ -380,48 +390,83 @@ function syncDenoisedSource(entry, wantSrc) {
   else entry.denoisedTimer = setTimeout(apply, 250);
 }
 
-/** Elemento de mídia do clipe. `src` troca a origem (áudio limpo): vira um <audio> com chave própria. */
-function ensureElement(clip, key = clip.id, src = null, vsrc = null) {
-  let entry = pool.get(key);
-  const want = src || vsrc || null; // src = áudio limpo (vira <audio>); vsrc = vídeo estabilizado
-  const isAudio = clip.type === 'audio' || Boolean(src);
-  const url = src || vsrc || mediaUrl(clip.mediaName, !isAudio);
-  // a URL muda quando o proxy fica pronto: o elemento é refeito para tocar o arquivo leve
-  if (entry && (entry.mediaName !== clip.mediaName || (entry.srcOverride || null) !== want || entry.url !== url)) { disposeEntry(key); entry = null; }
-  if (!entry) {
-    const el = document.createElement(isAudio ? 'audio' : 'video');
-    el.preload = 'auto';
-    el.playsInline = true;
-    el.src = url;
-    for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'error']) el.addEventListener(event, requestRender);
-    // quadro de uma busca com o monitor parado: ainda não composto (ver seek)
-    if (!isAudio) el.addEventListener('seeked', () => { if (!state.playing && pool.get(key) === entry) entry.seekedAt = performance.now(); });
-    // vídeo que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
-    if (!isAudio && typeof el.requestVideoFrameCallback === 'function') {
-      const onFrame = () => { if (pool.get(key) !== entry) return; if (pendingAtRender) dirty = true; el.requestVideoFrameCallback(onFrame); };
+/**
+ * De onde sai a mídia de um clipe: `clean` = áudio limpo (vira <audio>); senão o vídeo estabilizado ou a própria
+ * mídia (a URL muda quando o proxy fica pronto: o elemento é refeito para tocar o arquivo leve).
+ */
+function sourceFor(clip, clean = null) {
+  const stab = clean ? null : stabSource(clip);
+  const isAudio = clip.type === 'audio' || Boolean(clean);
+  const override = clean || stab?.url || null;
+  return { stab, isAudio, srcOverride: override, url: override || mediaUrl(clip.mediaName, !isAudio) };
+}
+
+/** Elemento novo para uma origem (o mesmo serve, um depois do outro, todos os clipes dela). */
+function createEntry(clip, src) {
+  const el = document.createElement(src.isAudio ? 'audio' : 'video');
+  el.preload = 'auto';
+  el.playsInline = true;
+  el.src = src.url;
+  const slot = `${src.url}#${++slotSeq}`;
+  const entry = {
+    slot, el, mediaName: clip.mediaName, srcOverride: src.srcOverride, url: src.url, isAudio: src.isAudio, clipKey: null, visual: false,
+    node: null, srcGain: null, fxInput: null,
+    denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
+    gain: null, pan: null, lastUsed: 0, denoisedSeeking: false, freezeSnap: null,
+    // quadro apresentado (mediaTime do rVFC; null depois de pedir uma busca), quadros apresentados/compostos, alvo
+    // perseguido parado (chaseTo)
+    presented: null, frames: 0, composedFrames: 0, chase: null, chaseProgressAt: 0, noChaseUntil: 0, frameDur: 0,
+    seekStart: 0, seekCost: null, // ms médios das buscas com o monitor parado (decide entre buscar e perseguir)
+    seekTarget: null, // alvo da última busca (esquecido quando o elemento toca)
+    landing: 0, unsettled: false // pause recente de um elemento que tocava: o quadro na tela ainda não é confiável
+  };
+  const live = () => pool.get(slot) === entry;
+  // tocando, só a mídia que está no quadro pede desenho (um pré-carregamento que termina de buscar não muda a imagem)
+  const onMediaEvent = () => { if (live() && (entry.visual || !state.playing)) requestRender(); };
+  for (const event of ['loadedmetadata', 'loadeddata', 'canplay', 'seeked', 'error']) el.addEventListener(event, onMediaEvent);
+  // quadro de uma busca com o monitor parado: ainda não composto (ver seek)
+  if (!src.isAudio) el.addEventListener('seeked', () => {
+    if (!live()) return;
+    const now = performance.now();
+    if (entry.seekStart) { const ms = now - entry.seekStart; entry.seekCost = entry.seekCost === null ? ms : entry.seekCost * 0.7 + ms * 0.3; entry.seekStart = 0; }
+    if (!state.playing) entry.seekedAt = now;
+  });
+  // vídeo do quadro que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
+  if (!src.isAudio && typeof el.requestVideoFrameCallback === 'function') {
+    const onFrame = (_, md) => {
+      if (!live()) return;
+      entry.presented = Number.isFinite(md?.mediaTime) ? md.mediaTime : null;
+      entry.frames++;
+      if (!el.paused) entry.seekTarget = null;
+      if (entry.landing) { entry.landing = performance.now(); dirty = true; } // chegou outro quadro depois do pause
+      if (entry.chase !== null) chaseStep(entry);
+      if (pendingAtRender && entry.visual) dirty = true;
       el.requestVideoFrameCallback(onFrame);
-    }
-    entry = {
-      el, mediaName: clip.mediaName, srcOverride: want, url, node: null, srcGain: null, fxInput: null,
-      denoisedEl: null, denoisedNode: null, denoisedGain: null, denoisedTargetSrc: null, denoisedAppliedSrc: null, denoisedTimer: null,
-      gain: null, pan: null, lastUsed: 0, denoisedSeeking: false, freezeSnap: null
     };
-    pool.set(key, entry);
-    connectAudio(entry);
+    el.requestVideoFrameCallback(onFrame);
   }
-  entry.lastUsed = performance.now();
+  pool.set(slot, entry);
+  connectAudio(entry);
   return entry;
 }
 
 let seekDeferred = false;
+let chasing = false; // neste desenho algum vídeo do quadro persegue o alvo (chaseTo): imagem aproximada
 function seek(entry, t, tolerance = 0.012) {
   const el = entry.el;
   // loadedmetadata e seeked pedem outro desenho. Nele, a timeline fornece o alvo mais recente.
-  if (!el.readyState || el.seeking || Math.abs(el.currentTime - t) < tolerance) return;
+  if (!el.readyState || el.seeking) return;
+  // Mídia perseguida (chaseTo), parado: vale o quadro na tela. Depois de tocar, currentTime pode estar a 12 ms do alvo
+  // com outro quadro apresentado (até 60 ms de diferença a 8–16×), e a busca era pulada com o quadro errado.
+  if (!entry.unsettled && (!state.playing && entry.frameDur ? shows(entry, t) : Math.abs(el.currentTime - t) < tolerance)) return;
   // Arrastando o playhead parado: a busca anterior acabou e o quadro dela ainda não foi para a tela. Compõe esse
   // quadro (aproximado) antes de pedir o próximo; sem isso cada desenho pedia uma posição nova antes de mostrar a
   // que chegou e o monitor congelava até o arrasto parar. Até 250 ms: uma camada que não carrega não segura a busca.
   if (!state.playing && entry.seekedAt && performance.now() - entry.seekedAt < 250) { seekDeferred = true; return; }
+  entry.presented = null;
+  entry.unsettled = false;
+  entry.seekTarget = t;
+  entry.seekStart = state.playing ? 0 : performance.now();
   try { el.currentTime = t; } catch {}
 }
 
@@ -477,6 +522,30 @@ function disposeEntry(id) {
     try { e.denoisedEl.pause(); e.denoisedEl.removeAttribute('src'); e.denoisedEl.load(); e.denoisedEl.remove?.(); } catch {}
   }
   pool.delete(id);
+  for (const [k, v] of assigned) if (v === e) assigned.delete(k);
+}
+
+/**
+ * Troca de projeto: solta o que segura memória de vídeo/GPU do projeto anterior — os elementos de mídia
+ * (decodificadores), as imagens, os quadros congelados, os rascunhos do compositor e dos compostos, o quadro mantido
+ * durante um carregamento e os recursos das LUTs. Antes os rascunhos, os compostos e as LUTs passavam de um projeto
+ * para o outro.
+ */
+let mediaProject = null; // projeto cujas mídias o pool guarda
+function releaseProjectMedia() {
+  for (const slot of [...pool.keys()]) disposeEntry(slot);
+  assigned = new Map();
+  for (const img of images.values()) { img.onload = img.onerror = null; img.removeAttribute('src'); }
+  images.clear();
+  lutCache.clear();
+  releaseLutResources();
+  const zero = c => { if (c) { c.width = 0; c.height = 0; } };
+  for (const k of Object.keys(scratch)) { zero(scratch[k]); delete scratch[k]; }
+  for (const store of [env.__compounds, env.__compoundScratch]) if (store) { for (const c of store.values()) zero(c); store.clear(); }
+  zero(heldPicture);
+  heldPicture = null;
+  inUseOf = null;
+  lastAt = null;
 }
 
 function setGain(entry, gain, pan) {
@@ -489,14 +558,138 @@ function setGain(entry, gain, pan) {
   }
 }
 
+/* Pré-carregamento e continuidade entre cortes da mesma origem.
+ * Um corte cujo trecho começa onde o elemento da mesma origem vai estar (corte de fala: o próximo pedaço começa logo
+ * depois do anterior na gravação) não precisa de outro elemento: o mesmo atravessa o corte tocando e ajusta o
+ * andamento para alcançar o alvo (steerRate). Só um corte que salta na mídia ganha um segundo elemento, buscado antes. */
+const PREROLL_AHEAD = 1.5;     // s de timeline olhados à frente
+const CONTINUE_GAP = 0.25;     // salto para a frente na mídia que o elemento atravessa tocando (s)
+const CONTINUE_BACK = 0.08;    // volta na mídia que ele absorve desacelerando (s)
+const playsAtUnitSpeed = c => !c.freeze && !c.speedRamp && !c.audio?.loop && Math.abs((Number(c.speed) || 1) - 1) < 1e-3;
+const decodable = c => Boolean(c.mediaName) && !c.compound && c.type !== 'text' && c.type !== 'caption' && !IMAGE_RE.test(c.mediaName);
+
+/**
+ * Andamento para fechar a diferença entre o elemento e o alvo sem buscar (drift = elemento − alvo, em s).
+ * Até 40 ms nada muda; acima, até ±30 %, em degraus de 5 % para não trocar o andamento a cada quadro.
+ */
+function steerRate(drift) {
+  if (Math.abs(drift) <= 0.04) return 1;
+  const k = Math.max(0.8, Math.min(1.3, 1 - drift * 3));
+  return Math.round(k * 20) / 20;
+}
+
+/* Arrasto do playhead parado numa mídia de GOP longo: para a frente o elemento "persegue" o alvo tocando (mudo, até
+ * 16×) em vez de buscar. Cada busca num GOP de 8 s decodifica desde o quadro-chave (130–340 ms medidos), então o
+ * monitor mostrava 3–5 imagens/s; tocando, o decodificador só avança e cada quadro novo é composto (rVFC). O elemento
+ * para no quadro que uma busca ao alvo mostraria (frameShows, conferido pelo mediaTime do quadro apresentado depois
+ * de o pause assentar); passou do alvo, o alvo voltou ou é longe → busca normal. Só em mídia de fps constante. */
+const CHASE_GOP = 2;      // s entre quadros-chave a partir dos quais buscar custa mais que avançar tocando
+const CHASE_START = 0.5;  // s à frente para começar a perseguir (um salto maior busca)
+const CHASE_MAX = 6;      // s à frente para continuar perseguindo (arrasto a 16×: o elemento fica 2–5 s atrás)
+const CHASE_TAU = 0.08;   // s: andamento = distância / CHASE_TAU (1×–16×); perto do alvo cai a 1× e para no quadro
+const CHASE_STALL = 400;  // ms sem quadro novo perseguindo (play() recusado, decodificador parado) → volta a buscar
+const CHASE_SCRUB_MS = 70;  // dois movimentos seguidos do playhead para a frente a menos que isso: arrasto (até CHASE_MAX)
+const CHASE_SEEK_MS = 120;  // busca média (medida no elemento) abaixo disso: um salto parado busca (GOP curto, disco rápido)
+const CHASE_STOP_MS = 60;   // alvo parado há mais que isso: se buscar sai mais barato que terminar de perseguir, busca
+const chaseEtaMs = d => 120 + (d / 15) * 1000; // até parar no quadro: 16× anda ~15 s de mídia/s; aproximação final a 1×
+const CHASE_LAND_MS = 40; // depois do pause de um elemento que tocava: espera o quadro na tela assentar antes de conferi-lo
+const CHASE_RATES = [1, 1.5, 2, 3, 4, 6, 8, 12, 16];
+const chaseRate = d => { const r = d / CHASE_TAU; let q = 1; for (const s of CHASE_RATES) if (s <= r) q = s; return q; };
+/** Duração do quadro da mídia quando vale perseguir (original de GOP longo, fps conhecido); 0 = só busca. */
+function chaseFrameDur(n, el) {
+  if (n.src.stab || n.src.isAudio || n.clean || /[?&]v=p(&|$)/.test(n.src.url) || typeof el.requestVideoFrameCallback !== 'function') return 0;
+  const m = mediaByName(n.clip.mediaName);
+  if (!m || !((m.keyframeInterval || 0) > CHASE_GOP)) return 0;
+  // quadros de duração constante: média (avg_frame_rate) = nominal (r_frame_rate); numa taxa variável a duração do
+  // quadro não diz onde o seguinte começa e o elemento podia parar num quadro vizinho
+  const f = m.fpsRate?.num > 0 && m.fpsRate?.den > 0 ? m.fpsRate.num / m.fpsRate.den : 0;
+  const [nn, nd] = String(m.nominalFrameRate || '').split('/').map(Number);
+  const nominal = nn > 0 ? nn / (nd > 0 ? nd : 1) : 0;
+  return f > 0 && Math.abs(nominal - f) <= f * 1e-3 ? 1 / f : 0;
+}
+/**
+ * O quadro apresentado é o que uma busca a `t` mostraria. Regra do Chromium, medida (200/200 buscas em fronteiras de
+ * quadro, .qa/perf-round2-player/seek-rule-lab.cjs): mostra o quadro de pts em µs arredondado ≤ floor(t·1e6) < pts do
+ * seguinte. Com folga de 1 ms (versão anterior) o elemento parava um quadro adiante em ~4 % dos alvos perto da fronteira.
+ */
+function frameShows(entry, t) {
+  const p = entry.presented ?? entry.el.currentTime;
+  const T = Math.floor(t * 1e6);
+  if (Math.round(p * 1e6) > T) return false;
+  const fd = entry.frameDur, k = Math.round(p / fd);
+  const next = Math.abs(k * fd - p) < 2e-6 ? Math.round((k + 1) * fd * 1e6) : Math.round((p + fd) * 1e6);
+  return T < next;
+}
+/** O quadro apresentado começa depois do quadro de `t` (passou do alvo). */
+const frameAfter = (entry, t) => Math.round(entry.presented * 1e6) > Math.floor(t * 1e6);
+/** Parado em `t`: o quadro confere, ou a última busca foi exatamente a `t` e o elemento não tocou desde então (um quadro
+ * mais longo que 1/fps numa mídia de quadros variáveis não vira busca repetida). */
+const shows = (entry, t) => entry.seekTarget === t || frameShows(entry, t);
+/**
+ * Parado: leva o elemento ao alvo tocando para a frente. false = este alvo pede busca (atrás, longe, sem quadro, ou
+ * buscar sai mais barato). Começa com o playhead sendo arrastado para a frente (até CHASE_MAX: retoma depois de uma
+ * busca em vez de buscar de novo um alvo que já andou) ou num salto curto (CHASE_START) se a busca dessa mídia é cara.
+ */
+function chaseTo(entry, n, t) {
+  const el = entry.el;
+  const fd = chaseFrameDur(n, el);
+  const now = performance.now();
+  if (!fd || el.seeking || el.readyState < 2 || el.error || now < entry.noChaseUntil) return false;
+  entry.frameDur = fd;
+  // Tocava (pause da reprodução, ou a perseguição parou no quadro): o pause é assíncrono e um quadro já na fila ainda
+  // pode ir para a tela depois dele. Imagem aproximada até o elemento assentar; aí o quadro apresentado decide.
+  if (!el.paused && entry.chase === null) { el.pause(); entry.landing = now; }
+  if (entry.landing) {
+    if (!el.paused || now - entry.landing < CHASE_LAND_MS) { chasing = true; return true; }
+    entry.landing = 0;
+  }
+  if (shows(entry, t)) { entry.chase = null; return true; }
+  const d = t - (entry.presented ?? el.currentTime);
+  if (d <= 0 || el.ended || t >= n.maxT) return false;
+  const cheapSeek = entry.seekCost !== null && entry.seekCost < CHASE_SEEK_MS;
+  if (entry.chase === null) {
+    // começa: arrastando para a frente, ou um salto curto numa mídia em que buscar é caro
+    if (d > (scrubForward ? CHASE_MAX : cheapSeek ? 0 : CHASE_START)) return false;
+    entry.chaseProgressAt = now;
+  } else {
+    if (d > CHASE_MAX) return false;
+    if (now - entry.chaseProgressAt > CHASE_STALL) { entry.noChaseUntil = now + 1000; return false; }
+    // soltou (o alvo parou): termina buscando se isso for mais rápido que alcançar tocando
+    if (now - lastAtMoved > CHASE_STOP_MS && entry.seekCost !== null && chaseEtaMs(d) > entry.seekCost * 1.5) return false;
+  }
+  entry.chase = t;
+  const r = chaseRate(d);
+  if (el.playbackRate !== r) el.playbackRate = r;
+  if (el.paused) el.play().catch(() => { entry.noChaseUntil = performance.now() + 1000; dirty = true; });
+  chasing = true;
+  return true;
+}
+/** Cada quadro apresentado durante a perseguição: parou no quadro certo, passou dele, ou ajusta o andamento. */
+function chaseStep(entry) {
+  const el = entry.el;
+  if (state.playing) { entry.chase = null; return; }
+  const t = entry.chase;
+  entry.chaseProgressAt = performance.now();
+  if (frameShows(entry, t) || frameAfter(entry, t)) { el.pause(); entry.chase = null; entry.landing = entry.chaseProgressAt; }
+  else { const r = chaseRate(t - entry.presented); if (el.playbackRate !== r) el.playbackRate = r; }
+  dirty = true;
+}
+
+/** Mídias que os clipes da timeline usam (refeito só quando a lista de clipes muda). */
+let inUseOf = null, inUseSet = new Set();
+function mediaInUse(tl) {
+  if (inUseOf !== tl.clips) { inUseOf = tl.clips; inUseSet = new Set(tl.clips.map(c => c.mediaName).filter(Boolean)); }
+  return inUseSet;
+}
+
 /** Mantém os elementos de mídia alinhados com o playhead. */
 function syncMedia(t, tl, layers) {
   const needed = new Map();
   for (const L of layers) {
     const c = L.clip;
     // composto: a imagem vem dos clipes de dentro (camadas "nested", mudas); o som do conjunto é a mixagem (collectAudible)
-    if (c.compound || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
-    needed.set(c.id, { clip: c, lt: L.localT, gain: 0, tail: L.tail });
+    if (!decodable(c)) continue;
+    needed.set(c.id, { clip: c, lt: L.localT, gain: 0, tail: L.tail, visual: true });
   }
   for (const A of C.collectAudible(tl, t)) {
     if (IMAGE_RE.test(A.clip.mediaName)) continue;
@@ -504,29 +697,79 @@ function syncMedia(t, tl, layers) {
     if (prev && !prev.tail) prev.gain = A.gain;
     else if (!prev) needed.set(A.clip.id, { clip: A.clip, lt: A.localT, gain: A.gain, audioOnly: A.clip.type !== 'audio' });
   }
-  // pré-carrega clipes prestes a entrar para cortes sem engasgo. Parado, com o vídeo do quadro atual ainda buscando, os
-  // novos esperam ele aparecer: em clipes curtos eram ~7 vídeos buscando junto com o do quadro (mesmo decodificador).
+  // Pré-carrega o próximo corte de cada origem que não continua de onde o elemento dela vai estar. Parado, com o vídeo
+  // do quadro atual ainda buscando, os novos esperam ele aparecer (mesmo decodificador).
   const holdPreroll = !state.playing && layers.some(({ clip: c }) => {
-    if (c.compound || !c.mediaName || c.type === 'audio' || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) return false;
-    const e = pool.get(c.id);
+    if (!decodable(c) || c.type === 'audio') return false;
+    const e = assigned.get(c.id);
     return !e || (!e.el.error && (e.el.seeking || e.el.readyState < 2));
   });
+  const fpsNow = fps();
+  const chains = new Map(); // url -> [{ tlEnd, srcEnd, unit }]: onde cada elemento em uso termina, na timeline e na mídia
+  const chainOf = (url, c) => {
+    const list = chains.get(url) || [];
+    list.push({ tlEnd: c.start + c.duration, srcEnd: C.sourceTime(c, c.duration), unit: playsAtUnitSpeed(c) });
+    chains.set(url, list);
+  };
+  for (const n of needed.values()) if (!n.clip.objectMatte) chainOf(sourceFor(n.clip).url, n.clip);
+  const prerolled = new Set(); // origens que já têm um pré-carregamento neste desenho
   for (const c of tl.clips) {
-    if (needed.has(c.id) || !c.mediaName || c.type === 'text' || c.type === 'caption' || IMAGE_RE.test(c.mediaName)) continue;
     const ahead = c.start - t;
-    if (ahead > 0 && ahead < 1.5 && (!holdPreroll || pool.has(c.id))) {
-      needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
-      // o matte da máscara de objeto entra junto, senão o clipe abre alguns quadros sem máscara
-      const m = c.objectMask ? C.objectMatteClip(c) : null;
-      if (m && !IMAGE_RE.test(m.mediaName)) needed.set(m.id, { clip: m, lt: 0, gain: 0, preroll: true });
-    }
+    if (ahead <= 0 || ahead >= PREROLL_AHEAD || needed.has(c.id) || !decodable(c)) continue;
+    const url = sourceFor(c).url;
+    const unit = playsAtUnitSpeed(c);
+    const cont = unit && (chains.get(url) || []).find(ch => ch.unit && Math.abs(ch.tlEnd - c.start) < 1.5 / fpsNow
+      && c.inPoint - ch.srcEnd <= CONTINUE_GAP && c.inPoint - ch.srcEnd >= -CONTINUE_BACK);
+    if (cont) { cont.tlEnd = c.start + c.duration; cont.srcEnd = C.sourceTime(c, c.duration); continue; }
+    if (prerolled.has(url) || (holdPreroll && !assigned.has(c.id))) continue;
+    prerolled.add(url);
+    chainOf(url, c);
+    needed.set(c.id, { clip: c, lt: 0, gain: 0, preroll: true });
+    // o matte da máscara de objeto entra junto, senão o clipe abre alguns quadros sem máscara
+    const m = c.objectMask ? C.objectMatteClip(c) : null;
+    if (m && !IMAGE_RE.test(m.mediaName)) needed.set(m.id, { clip: m, lt: 0, gain: 0, preroll: true });
   }
   // áudio limpo pronto: o som sai do arquivo derivado (mesmas amostras, mesmo início); a imagem continua no vídeo
   for (const [id, n] of [...needed]) {
     const url = cleanSource(n.clip);
     if (!url) continue;
-    needed.set(`${id}~clean`, { ...n, clean: url });
+    needed.set(`${id}~clean`, { ...n, clean: url, visual: false });
     if (n.clip.type === 'audio') needed.delete(id); else n.gain = 0;
+  }
+
+  // Cada necessidade ganha um elemento da sua origem: o mesmo do desenho anterior (o trecho não troca de elemento),
+  // senão um livre da origem — o que está mais perto do tempo pedido (o do corte anterior, num corte contínuo) —, senão
+  // um novo. As do quadro escolhem antes das de pré-carregamento.
+  const prev = assigned;
+  assigned = new Map();
+  const taken = new Set();
+  const now = performance.now();
+  for (const n of needed.values()) {
+    n.src = sourceFor(n.clip, n.clean || null);
+    const off = n.src.stab ? n.src.stab.offset : 0;
+    n.maxT = (n.clip.mediaDuration || mediaByName(n.clip.mediaName)?.duration || Infinity) - 0.05;
+    if (n.src.stab) n.maxT = Math.min(n.maxT, n.src.stab.end - 0.05);
+    n.desired = Math.max(0, Math.min(C.sourceTime(n.clip, n.lt), n.maxT) - off);
+  }
+  const rank = ([k, n]) => (n.preroll ? 2 : 0) + (prev.get(k)?.url === n.src.url ? 0 : 1);
+  for (const [key, n] of [...needed].sort((a, b) => rank(a) - rank(b))) {
+    let entry = prev.get(key);
+    if (!entry || entry.url !== n.src.url || taken.has(entry) || pool.get(entry.slot) !== entry) {
+      entry = null;
+      let best = Infinity;
+      for (const e of pool.values()) {
+        if (e.url !== n.src.url || taken.has(e)) continue;
+        const d = Math.abs((e.el.currentTime || 0) - n.desired);
+        if (d < best) { best = d; entry = e; }
+      }
+    }
+    entry ||= createEntry(n.clip, n.src);
+    taken.add(entry);
+    assigned.set(key, entry);
+    entry.clipKey = key;
+    entry.visual = Boolean(n.visual);
+    entry.mediaName = n.clip.mediaName;
+    entry.lastUsed = now;
   }
 
   const clampRate = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -536,15 +779,14 @@ function syncMedia(t, tl, layers) {
   const shuttleGain = rolling && shuttleRate <= 2;
   for (const [id, n] of needed) {
     // vídeo estabilizado pronto: a imagem (e o som, se não houver áudio limpo) vem do derivado, que começa em `offset`
-    const stab = n.clean ? null : stabSource(n.clip);
-    const entry = ensureElement(n.clip, id, n.clean || null, stab?.url || null);
+    const stab = n.src.stab;
+    const entry = assigned.get(id);
     const el = entry.el;
     const off = stab ? stab.offset : 0;
     el.preservesPitch = n.clip.audio?.preservePitch !== false;
     // nunca busca além do último quadro (a cauda de uma transição segura o quadro final)
-    let maxT = (n.clip.mediaDuration || mediaByName(n.clip.mediaName)?.duration || Infinity) - 0.05;
-    if (stab) maxT = Math.min(maxT, stab.end - 0.05);
-    const desired = Math.max(0, Math.min(C.sourceTime(n.clip, n.lt), maxT) - off);
+    const maxT = n.maxT;
+    const desired = n.desired;
     const inP = n.clip.inPoint - off;
     const spd = C.instantSpeed?.(n.clip, n.lt)
       ?? (n.clip.speedRamp
@@ -555,7 +797,7 @@ function syncMedia(t, tl, layers) {
       // matte da máscara de objeto: segue o quadro que a imagem do clipe está mostrando (não o relógio da timeline),
       // senão a máscara anda um ou dois quadros atrás do objeto
       setGain(entry, 0, 0);
-      const main = pool.get(n.clip.objectMatte), mainClip = needed.get(n.clip.objectMatte)?.clip;
+      const main = assigned.get(n.clip.objectMatte), mainClip = needed.get(n.clip.objectMatte)?.clip;
       if (!rolling || n.preroll || n.clip.freeze || !main || !mainClip || main.el.paused) {
         if (!el.paused) el.pause();
         seek(entry, desired);
@@ -617,36 +859,56 @@ function syncMedia(t, tl, layers) {
         }
       }
     } else if (!rolling || n.preroll || n.clip.freeze) {
-      if (!el.paused) el.pause();
-      seek(entry, desired);
+      if (!(n.visual && !n.preroll && !n.clip.freeze && !state.playing && chaseTo(entry, n, desired))) {
+        entry.chase = null;
+        entry.landing = 0;
+        // parando um elemento perseguido que tocava: o quadro na tela ainda pode mudar; busca sem confiar nele
+        if (!el.paused) { el.pause(); if (entry.frameDur) entry.unsettled = true; }
+        seek(entry, desired);
+      }
       syncAudioElement(entry.denoisedEl, false, desired + off, rate, n.clip.audio?.loop);
     } else {
-      if (el.playbackRate !== rate) el.playbackRate = rate;
+      entry.chase = null;
+      entry.landing = 0;
+      const drift = el.currentTime - desired;
       if (el.paused) {
+        if (el.playbackRate !== rate) el.playbackRate = rate;
         seek(entry, desired, el.ended && n.clip.audio?.loop ? 0.012 : 0.06);
         if (!el.ended) el.play().catch(() => {});
-      } else if (Math.abs(el.currentTime - desired) > 0.28 * Math.max(1, rate)) {
+      } else if (Math.abs(drift) > 0.28 * Math.max(1, rate)) {
+        el.playbackRate = rate;
         seek(entry, desired);
+      } else {
+        // perto do alvo: ajusta o andamento em vez de buscar (num corte contínuo da mesma origem o elemento chega um
+        // pouco atrás; buscar num GOP longo custaria centenas de ms e congelaria a imagem)
+        const want = rate * (playsAtUnitSpeed(n.clip) && !n.clip.audio?.loop ? steerRate(drift) : 1);
+        if (Math.abs(el.playbackRate - want) > 1e-3) el.playbackRate = want;
       }
       if (entry.denoisedEl) {
         entry.denoisedEl.preservesPitch = el.preservesPitch;
-        syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, desired) + off, rate, n.clip.audio?.loop);
+        syncAudioElement(entry.denoisedEl, allowAudio && denoisedReady, pictureTime(entry, desired) + off, el.playbackRate || rate, n.clip.audio?.loop);
       }
     }
   }
-  const now = performance.now();
-  for (const [id, entry] of pool) {
-    if (needed.has(id)) continue;
+  // usadas por algum clipe da timeline (um elemento cuja mídia saiu da timeline é descartado logo)
+  const inUse = mediaInUse(tl);
+  for (const [slot, entry] of pool) {
+    if (taken.has(entry)) continue;
+    entry.visual = false;
+    entry.clipKey = null;
+    entry.chase = null;
+    entry.landing = 0;
     if (!entry.el.paused) entry.el.pause();
     if (entry.denoisedEl && !entry.denoisedEl.paused) entry.denoisedEl.pause();
     setGain(entry, 0, 0);
-    // Um elemento que ficou para trás ainda buscando ou carregando disputa o decodificador com o do quadro atual: num
-    // scrub rápido sobre clipes curtos (um <video> por clipe) eram ~60 buscando ao mesmo tempo e o quadro exato
-    // esperava ~8 s até eles expirarem. Esses saem logo; os que já têm quadro ficam como cache por 8 s (1 s quando já
-    // são mais de 24: cada <video> com quadro segura um decodificador e memória da GPU).
+    // Um elemento que ficou para trás ainda buscando ou carregando disputa o decodificador com o do quadro atual: sai
+    // logo. Os que já têm quadro ficam prontos para a próxima vez que a origem entrar (8 s quando há mais de 10; 1 s
+    // quando há mais de 24: cada <video> com quadro segura um decodificador e memória da GPU).
+    // A URL da mídia mudou (o proxy ficou pronto): o elemento do arquivo antigo não volta a ser usado.
     const busy = entry.el.seeking || entry.el.readyState < 2;
     const idle = now - entry.lastUsed;
-    if (!clipById(String(id).split('~')[0]) || (busy && idle > 250) || (pool.size > 10 && idle > 8000) || (pool.size > 24 && idle > 1000)) disposeEntry(id);
+    const stale = !entry.srcOverride && entry.url !== mediaUrl(entry.mediaName, !entry.isAudio);
+    if (stale || !inUse.has(entry.mediaName) || (busy && idle > 250) || (pool.size > 10 && idle > 8000) || (pool.size > 24 && idle > 1000)) disposeEntry(slot);
   }
   updateMasterLimiter();
   updateDucking();
@@ -683,9 +945,18 @@ function settleSelectedText(tl) {
   if (Math.abs(state.playhead - c.start) >= frameDur() / 2) return tl;
   return { ...tl, clips: tl.clips.map(x => (x === c ? { ...x, animation: { ...x.animation, in: null } } : x)) };
 }
-/** Alguma mídia em uso no quadro atual ainda buscando/sem quadro decodificado (o canvas pode estar incompleto). */
-// (readyState ≥ 2 sem largura não é espera: o vídeo carregou sem imagem, ver noPicture)
-export const mediaPending = () => [...pool.values()].some(e => e.lastUsed > performance.now() - 1000 && !e.el.error && (e.el.seeking || (e.el.tagName === 'VIDEO' && e.el.readyState < 2)));
+/**
+ * Alguma mídia do quadro atual (as camadas visíveis no playhead) ainda buscando/sem quadro decodificado: o canvas pode
+ * estar incompleto. Pré-carregamentos e elementos usados há pouco não contam: antes contavam, e um pré-carregamento
+ * buscando fazia o monitor recompor a cada rAF (~88 composições/s numa timeline de 30 qps).
+ * (readyState ≥ 2 sem largura não é espera: o vídeo carregou sem imagem, ver noPicture)
+ */
+export const mediaPending = () => {
+  for (const e of assigned.values()) {
+    if (e.visual && !e.el.error && (e.el.seeking || (e.el.tagName === 'VIDEO' && e.el.readyState < 2))) return true;
+  }
+  return false;
+};
 
 /**
  * Vídeo que carregou (readyState ≥ 2) sem imagem nenhuma: o sistema não decodifica o codec — HEVC/H.265 de celular
@@ -717,6 +988,8 @@ export function picturePending() {
 
 let lastTick = 0;
 let lastPlayFrame = -1;
+let lastAt = null, lastAtMoved = 0, scrubMoves = 0, scrubForward = false; // instante mostrado parado e se ele vem sendo arrastado para a frente
+let lastPendingRetry = 0;
 let pendingAtRender = false;
 function loop() {
   requestAnimationFrame(loop);
@@ -728,6 +1001,9 @@ function tick() {
   lastTick = performance.now();
   const tl = state.timeline;
   if (!tl || !canvas) return;
+  // perseguição sem quadro novo (chaseTo): o desenho seguinte desiste dela e busca
+  // e elemento parado há CHASE_LAND_MS depois de tocar: o desenho seguinte confere o quadro
+  if (!state.playing && !dirty) for (const e of assigned.values()) if ((e.chase !== null && lastTick - e.chaseProgressAt > CHASE_STALL) || (e.landing && lastTick - e.landing > CHASE_LAND_MS)) dirty = true;
   if (state.playing) {
     const t = clock.at + shuttleRate * (performance.now() - clock.wall) / 1000;
     if (t >= tl.duration || t <= 0) {
@@ -740,9 +1016,11 @@ function tick() {
       emit('playhead', { fromPlayer: true, playing: true });
     }
     // Compõe só quando o quadro da timeline muda (antes: a cada rAF, ~165 composições/s para 30 quadros).
-    // Se no último desenho algum vídeo ainda não tinha o quadro, tenta de novo até ele chegar.
+    // Se no último desenho um vídeo DO QUADRO ainda não tinha a imagem, o quadro novo dele (requestVideoFrameCallback),
+    // o fim da busca ('seeked') ou o carregamento pedem o desenho; a cada 50 ms tenta de novo por garantia.
     const f = Math.floor(state.playhead * fps() + 1e-6);
-    if (f !== lastPlayFrame || pendingAtRender) { lastPlayFrame = f; dirty = true; }
+    const now = performance.now();
+    if (f !== lastPlayFrame || (pendingAtRender && now - lastPendingRetry > 50)) { lastPlayFrame = f; lastPendingRetry = now; dirty = true; }
   }
   if (!dirty) return;
   if (resizePreview) { resizePreview = false; layoutStage(); }
@@ -752,21 +1030,37 @@ function tick() {
   const view = previewing && previewTl ? previewTl : tl;
   const layers = C.collectDecodeLayers(view, at);
   seekDeferred = false;
+  chasing = false;
+  if (!state.playing && at !== lastAt) {
+    const now = performance.now();
+    scrubMoves = lastAt !== null && at > lastAt && now - lastAtMoved < CHASE_SCRUB_MS ? scrubMoves + 1 : 0;
+    scrubForward = scrubMoves >= 2;
+    lastAt = at; lastAtMoved = now;
+  }
   syncMedia(at, view, layers);
   let loading = false, unavailable = false, noPictureName = null;
   for (const { clip } of layers) {
     if (!clip.mediaName || clip.compound || clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || rawFrame(clip)) continue;
     const img = images.get(clip.mediaName);
-    const el = pool.get(clip.id)?.el;
+    const el = assigned.get(clip.id)?.el;
     if ((img?.complete && !img.naturalWidth) || el?.error) unavailable = true;
     else if (noPicture(el)) noPictureName = clip.mediaName;
     else loading = true;
   }
+  // perseguindo o alvo (chaseTo): compõe quando um vídeo do quadro apresenta um quadro novo (o rVFC pede o desenho);
+  // recompor o mesmo quadro a cada movimento do playhead não mostra imagem nova
+  if (!loading && chasing && ![...assigned.values()].some(e => e.visual && e.frames !== e.composedFrames)) {
+    picture = { timeline: view, at, loading: true };
+    pendingAtRender = false;
+    holdPictureAtPreviewSize(); // pause depois de tocar em resolução reduzida: o canvas volta ao tamanho pleno já
+    if (tcEl) updateTimecode(tl);
+    return;
+  }
   // seekDeferred: o quadro composto agora é o da busca anterior (scrub); o exato vem no próximo desenho
-  const approximate = !loading && seekDeferred;
+  const approximate = !loading && (seekDeferred || chasing);
   picture = { timeline: view, at, loading: loading || approximate };
   pendingAtRender = loading || (state.playing && mediaPending());
-  if (approximate) dirty = true;
+  if (!loading && seekDeferred) dirty = true;
   if (loading) {
     // Mantém a última composição até a mídia do instante atual chegar, inclusive durante um redimensionamento.
     // O canvas já assume o tamanho novo: no pause depois de tocar em resolução reduzida o vídeo busca o quadro
@@ -795,6 +1089,7 @@ function tick() {
   boxes = C.renderFrame(ctx, settleSelectedText(view), at, env);
   if (!state.playing) lastPlayFrame = -1;
   for (const e of pool.values()) if (e.seekedAt) e.seekedAt = 0;
+  for (const e of assigned.values()) e.composedFrames = e.frames;
   if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
     frameCost += performance.now() - begin;
     if (++playbackSamples === 6) {
@@ -1719,9 +2014,9 @@ export function mountPlayer(root) {
   on('audio-bypass', requestRender);
   on('voice-ab', requestRender);
   on('project', () => {
-    for (const id of [...pool.keys()]) disposeEntry(id);
-    images.clear();
-    lutCache.clear();
+    // Outro projeto: solta decodificadores, rascunhos e LUTs do anterior. O mesmo projeto relido (conflito de revisão,
+    // troca de sequência) mantém os elementos: recriá-los esvaziava o monitor e recarregava as mídias.
+    if (state.projectId !== mediaProject) { releaseProjectMedia(); mediaProject = state.projectId; }
     picture = null;
     boxes = [];
     ctx.clearRect(0, 0, canvas.width, canvas.height);

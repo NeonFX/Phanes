@@ -14,6 +14,7 @@ const APP_COMMANDS: &[&str] = &[
     "open_file_default",
     "copy_file_to_path",
     "restart_backend",
+    "close_flush_done",
     "notify_user",
     "screen_sources",
     "screen_session",

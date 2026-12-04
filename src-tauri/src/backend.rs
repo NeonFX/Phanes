@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::os::windows::process::CommandExt;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,13 +136,39 @@ struct SupervisorState {
     starting: bool,
     stopping: bool,
     job: Option<Arc<JobObjectGuard>>,
+    /// Verificações seguidas sem ninguém escutando na porta de um backend reaproveitado (sem processo filho).
+    unreachable_checks: u32,
 }
+
+/// Backend que parou sem o shell pedir (detectado pelo vigia).
+#[derive(Debug, Clone)]
+pub struct DeadBackend {
+    pub port: u16,
+    pub pid: u32,
+    pub url: String,
+    pub reason: String,
+}
+
+/// Reinícios automáticos: no máximo 3 tentativas em 60 s; depois disso fica o botão manual
+/// ("Reiniciar o motor local"), que continua funcionando como antes.
+pub const AUTO_RESTART_MAX: usize = 3;
+pub const AUTO_RESTART_WINDOW: Duration = Duration::from_secs(60);
+/// Espera antes de cada tentativa (1ª, 2ª, 3ª): a primeira é quase imediata; as outras dão tempo
+/// para um problema passageiro (disco ocupado, porta presa) se resolver.
+pub const AUTO_RESTART_BACKOFF: [Duration; AUTO_RESTART_MAX] = [
+    Duration::from_millis(250),
+    Duration::from_millis(1500),
+    Duration::from_millis(4000),
+];
 
 pub struct BackendSupervisor {
     paths: AppPaths,
     inner: Mutex<SupervisorState>,
     cv: Condvar,
     cancel_start: AtomicBool,
+    /// O aplicativo está fechando: o vigia não reinicia mais nada.
+    exiting: AtomicBool,
+    auto_restarts: Mutex<VecDeque<Instant>>,
 }
 
 impl BackendSupervisor {
@@ -174,10 +201,85 @@ impl BackendSupervisor {
                 starting: false,
                 stopping: false,
                 job,
+                unreachable_checks: 0,
             }),
             cv: Condvar::new(),
             cancel_start: AtomicBool::new(false),
+            exiting: AtomicBool::new(false),
+            auto_restarts: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// Marca o encerramento do aplicativo: a partir daqui o vigia não reinicia o backend.
+    pub fn mark_exiting(&self) {
+        self.exiting.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_exiting(&self) -> bool {
+        self.exiting.load(Ordering::SeqCst)
+    }
+
+    /// Vigia: o backend que o shell iniciou (ou reaproveitou) parou sem ninguém pedir?
+    /// Se parou, o registro dele sai do estado (o próximo `ensure_running` sobe outro) e volta a descrição.
+    /// Um processo filho é julgado só pela saída do processo (um backend ocupado demorando a responder nunca é
+    /// derrubado); um backend reaproveitado, sem filho, por 3 verificações seguidas sem nada escutando na porta.
+    pub fn take_if_dead(&self) -> Option<DeadBackend> {
+        if self.is_exiting() {
+            return None;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let st: &mut SupervisorState = &mut guard;
+        if st.starting || st.stopping {
+            return None;
+        }
+        let (port, pid, url, reason) = {
+            let handle = st.handle.as_mut()?;
+            let reason = match handle.child.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => format!("processo encerrou ({status})"),
+                    _ => return None,
+                },
+                None => {
+                    if can_connect(handle.port) {
+                        st.unreachable_checks = 0;
+                        return None;
+                    }
+                    st.unreachable_checks += 1;
+                    if st.unreachable_checks < 3 {
+                        return None;
+                    }
+                    "backend reaproveitado não responde na porta".to_string()
+                }
+            };
+            (handle.port, handle.pid, handle.url.clone(), reason)
+        };
+        st.unreachable_checks = 0;
+        if let Some(mut dead) = st.handle.take() {
+            if let Some(mut child) = dead.child.take() {
+                // processos filhos que ficaram (FFmpeg, workers) saem junto
+                kill_child_process_tree(&mut child);
+            }
+        }
+        Some(DeadBackend { port, pid, url, reason })
+    }
+
+    /// Registra uma tentativa de reinício automático. `false` quando já houve 3 nos últimos 60 s.
+    pub fn allow_auto_restart(&self) -> (bool, usize) {
+        let mut log = self.auto_restarts.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        while log.front().is_some_and(|t| now.duration_since(*t) > AUTO_RESTART_WINDOW) {
+            log.pop_front();
+        }
+        if log.len() >= AUTO_RESTART_MAX {
+            return (false, log.len());
+        }
+        log.push_back(now);
+        (true, log.len())
+    }
+
+    /// Esquece as tentativas automáticas (o usuário reiniciou pelo botão: o orçamento recomeça).
+    pub fn reset_auto_restarts(&self) {
+        self.auto_restarts.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     pub fn snapshot(&self) -> Option<BackendSnapshot> {
@@ -207,10 +309,25 @@ impl BackendSupervisor {
         deps: &DepsPreflight,
         allow_reuse: bool,
     ) -> Result<BackendSnapshot, String> {
+        self.ensure_running_on(deps, allow_reuse, None)
+    }
+
+    /// Como `ensure_running`, preferindo `preferred_port` quando ele está livre: depois de uma queda, o backend
+    /// volta na mesma porta e a página aberta (servida dela) se reconecta sozinha, sem recarregar.
+    pub fn ensure_running_on(
+        &self,
+        deps: &DepsPreflight,
+        allow_reuse: bool,
+        preferred_port: Option<u16>,
+    ) -> Result<BackendSnapshot, String> {
         let job_for_spawn = {
             let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             while guard.starting || guard.stopping {
                 guard = self.cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+            }
+            // o aplicativo já está fechando: não sobe um backend novo depois do desligamento
+            if self.is_exiting() {
+                return Err("O aplicativo está fechando; o backend não será iniciado.".to_string());
             }
 
             if let Some(ref mut existing) = guard.handle {
@@ -256,6 +373,7 @@ impl BackendSupervisor {
             allow_reuse,
             job_for_spawn.as_deref(),
             &self.cancel_start,
+            preferred_port,
         );
 
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -290,6 +408,7 @@ impl BackendSupervisor {
     }
 
     pub fn shutdown(&self) {
+        self.mark_exiting();
         self.stop_inner(false);
     }
 
@@ -328,6 +447,7 @@ impl BackendSupervisor {
 
 impl Drop for BackendSupervisor {
     fn drop(&mut self) {
+        self.mark_exiting();
         self.stop_inner(false);
     }
 }
@@ -484,7 +604,11 @@ pub fn start_backend(
     allow_reuse: bool,
 ) -> Result<BackendHandle, String> {
     let cancel = AtomicBool::new(false);
-    start_backend_with_job(paths, deps, allow_reuse, None, &cancel)
+    start_backend_with_job(paths, deps, allow_reuse, None, &cancel, None)
+}
+
+fn port_is_free(port: u16) -> bool {
+    !can_connect(port) && TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 fn start_backend_with_job(
@@ -493,6 +617,7 @@ fn start_backend_with_job(
     allow_reuse: bool,
     job: Option<&JobObjectGuard>,
     cancel_flag: &AtomicBool,
+    preferred_port: Option<u16>,
 ) -> Result<BackendHandle, String> {
     let storage_root = paths.resolve_storage_root();
 
@@ -543,9 +668,12 @@ fn start_backend_with_job(
         ));
     }
 
-    let port = find_free_port().ok_or_else(|| {
-        format!("Nenhuma porta livre encontrada na faixa {PORT_MIN}..={PORT_MAX}")
-    })?;
+    let port = match preferred_port.filter(|p| port_is_free(*p)) {
+        Some(p) => p,
+        None => find_free_port().ok_or_else(|| {
+            format!("Nenhuma porta livre encontrada na faixa {PORT_MIN}..={PORT_MAX}")
+        })?,
+    };
 
     let backend_log_path = paths.logs_dir.join("backend.log");
     if let Ok(meta) = fs::metadata(&backend_log_path) {

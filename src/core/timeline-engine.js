@@ -500,8 +500,9 @@ class TimelineEngine {
         duration: timeline.duration,
         clipCount: timeline.clips.length
       });
-      // instantâneo interno de revisão: os metadados e o mesmo texto da timeline, sem serializar de novo
-      atomicWriteFileSync(revFile, `${meta.slice(0, -1)},"timeline":${text.trimEnd()}}`, { encoding: 'utf8', backup: false });
+      // instantâneo interno de revisão: os metadados e o mesmo texto da timeline, sem serializar de novo. Sem fsync: o
+      // arquivo da timeline acima já é durável; um instantâneo perdido numa queda só encurta o histórico
+      atomicWriteFileSync(revFile, `${meta.slice(0, -1)},"timeline":${text.trimEnd()}}`, { encoding: 'utf8', backup: false, durable: false });
     }
 
     // canal de eventos do editor (SSE): só revisão/autor/resumo, nunca o conteúdo nem o playhead

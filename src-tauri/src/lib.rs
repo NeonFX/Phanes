@@ -4,7 +4,7 @@ pub mod notify;
 pub mod paths;
 mod screen_studio;
 
-use backend::{query_active_jobs, BackendSupervisor};
+use backend::{query_active_jobs, BackendSupervisor, DeadBackend, AUTO_RESTART_BACKOFF, AUTO_RESTART_MAX};
 use deps::{log_desktop, run_preflight, DepsPreflight};
 use paths::{canonical_clean, normalize_win_path, paths_equal_ci, resolve_paths, AppPaths, WindowBounds};
 use rfd::AsyncFileDialog;
@@ -17,8 +17,8 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, RunEvent, State, Url, WebviewWindow, WindowEvent};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
 use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
@@ -50,6 +50,9 @@ pub struct AppState {
     pub last_normal_bounds: Mutex<WindowBounds>,
     pub closing_confirmed: AtomicBool,
     pub close_prompt_open: AtomicBool,
+    /// Resposta da página ao pedido de gravar as edições pendentes antes de fechar (ver `flush_page_before_close`).
+    close_flush: Mutex<Option<mpsc::Sender<Value>>>,
+    watchdog_started: AtomicBool,
     screen: Mutex<screen_studio::ScreenStudio>,
 }
 
@@ -406,6 +409,7 @@ fn spawn_backend_startup_worker(app_handle: AppHandle, allow_reuse: bool, stop_f
                         let _ = win.navigate(parsed);
                     }
                 }
+                spawn_backend_watchdog(app_handle.clone());
             }
             Err(err_msg) => {
                 log_desktop(&state.paths, "ERROR", "startup", &err_msg);
@@ -416,6 +420,201 @@ fn spawn_backend_startup_worker(app_handle: AppHandle, allow_reuse: bool, stop_f
                 }
             }
         }
+    });
+}
+
+/* ---------- Fechar sem perder edições ----------
+ * A página segura edições contínuas (sliders, texto) por 350–600 ms antes de enviá-las (store.js commitSoon). Ao
+ * fechar a janela, o shell pede à página que as envie e espere a gravação (window.__phanesBeforeClose →
+ * flushDebounced + whenIdle) e só então desliga o backend. A página responde pelo comando `close_flush_done`; sem
+ * resposta em 1,5 s (página travada, tela de inicialização sem o editor) o fechamento segue mesmo assim.
+ */
+const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_millis(1500);
+const CLOSE_FLUSH_SCRIPT: &str = r#"(function () {
+  var t = window.__TAURI__ || {};
+  var inv = (t.core && t.core.invoke) || t.invoke || (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
+  if (!inv) return;
+  var done = function (report) { try { Promise.resolve(inv('close_flush_done', { report: report || {} })).catch(function () {}); } catch (e) {} };
+  var flush = window.__phanesBeforeClose;
+  if (typeof flush !== 'function') { done({ handled: false }); return; }
+  Promise.resolve().then(flush).then(done, function (e) { done({ handled: true, error: String((e && e.message) || e) }); });
+})();"#;
+
+fn flush_page_before_close(win: &WebviewWindow, state: &AppState) {
+    let (tx, rx) = mpsc::channel::<Value>();
+    if let Ok(mut slot) = state.close_flush.lock() {
+        *slot = Some(tx);
+    }
+    let t0 = Instant::now();
+    let outcome = match win.eval(CLOSE_FLUSH_SCRIPT) {
+        Ok(()) => rx.recv_timeout(CLOSE_FLUSH_TIMEOUT).map_err(|_| "sem resposta da página".to_string()),
+        Err(e) => Err(format!("eval falhou: {e}")),
+    };
+    if let Ok(mut slot) = state.close_flush.lock() {
+        *slot = None;
+    }
+    let ms = t0.elapsed().as_millis();
+    match outcome {
+        Ok(report) => log_desktop(
+            &state.paths,
+            "INFO",
+            "close.flush",
+            &format!("Página gravou as edições pendentes em {ms} ms antes de desligar o backend: {report}"),
+        ),
+        Err(why) => log_desktop(
+            &state.paths,
+            "WARN",
+            "close.flush",
+            &format!("Fechando sem confirmação da página ({why}, {ms} ms)."),
+        ),
+    }
+}
+
+#[tauri::command]
+fn close_flush_done(state: State<'_, AppState>, report: Option<Value>) -> Value {
+    if let Ok(slot) = state.close_flush.lock() {
+        if let Some(tx) = slot.as_ref() {
+            let _ = tx.send(report.unwrap_or(Value::Null));
+        }
+    }
+    json!({ "ok": true })
+}
+
+/* ---------- Vigia do backend ----------
+ * Se o Node cair sem o shell pedir, ele volta sozinho na mesma porta (a página aberta se reconecta; com outra porta,
+ * a janela navega para ela mantendo o caminho). No máximo 3 tentativas em 60 s; depois fica o botão manual
+ * "Reiniciar o motor local". O aviso de desligamento não limpo (/api/system/recovery) continua: o backend novo
+ * encontra a trava de sessão do que caiu.
+ */
+fn notify_page(app: &AppHandle, event: &str, detail: Value) {
+    if let Some(win) = app.get_webview_window("main") {
+        let script = format!(
+            "window.dispatchEvent(new CustomEvent({}, {{ detail: {} }}));",
+            json!(event),
+            detail
+        );
+        let _ = win.eval(&script);
+    }
+}
+
+fn point_window_at_backend(app: &AppHandle, old_port: u16, snap: &backend::BackendSnapshot) {
+    let Some(win) = app.get_webview_window("main") else { return };
+    let current = win.url().ok();
+    let on_backend = current
+        .as_ref()
+        .is_some_and(|u| u.scheme() == "http" && u.port() == Some(old_port));
+    if on_backend && snap.port == old_port {
+        notify_page(app, "phanes:backend-restarted", json!({ "url": snap.url, "port": snap.port, "pid": snap.pid }));
+        return;
+    }
+    // outra porta (ou a janela ainda na tela de inicialização): abre o mesmo lugar no backend novo
+    let target = match current {
+        Some(mut u) if on_backend => {
+            let _ = u.set_port(Some(snap.port));
+            u
+        }
+        _ => match Url::parse(&format!("{}/", snap.url)) {
+            Ok(u) => u,
+            Err(_) => return,
+        },
+    };
+    let _ = win.navigate(target);
+}
+
+fn recover_backend(app: &AppHandle, dead: &DeadBackend) {
+    let state = app.state::<AppState>();
+    let deps = state.deps.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mut last_err = String::new();
+    loop {
+        if state.backend.is_exiting() {
+            return;
+        }
+        let (allowed, attempt) = state.backend.allow_auto_restart();
+        if !allowed {
+            break;
+        }
+        std::thread::sleep(AUTO_RESTART_BACKOFF[(attempt - 1).min(AUTO_RESTART_MAX - 1)]);
+        if state.backend.is_exiting() {
+            return;
+        }
+        // o usuário pode ter reiniciado pelo botão enquanto esperávamos
+        if let Some(snap) = state.backend.snapshot() {
+            point_window_at_backend(app, dead.port, &snap);
+            return;
+        }
+        if let Ok(mut s) = state.startup.lock() {
+            s.status = "starting".to_string();
+            s.message = format!("Reiniciando o motor local após uma falha (tentativa {attempt}/{AUTO_RESTART_MAX})...");
+            s.error = None;
+        }
+        let t0 = Instant::now();
+        match state.backend.ensure_running_on(&deps, false, Some(dead.port)) {
+            Ok(snap) => {
+                log_desktop(
+                    &state.paths,
+                    "INFO",
+                    "backend.watchdog",
+                    &format!(
+                        "Backend reiniciado automaticamente em {} (PID {}, tentativa {attempt}/{AUTO_RESTART_MAX}, {} ms).",
+                        snap.url,
+                        snap.pid,
+                        t0.elapsed().as_millis()
+                    ),
+                );
+                if let Ok(mut s) = state.startup.lock() {
+                    s.status = "ready".to_string();
+                    s.message = format!("Conectado em {}", snap.url);
+                    s.url = Some(snap.url.clone());
+                    s.port = Some(snap.port);
+                    s.pid = Some(snap.pid);
+                    s.error = None;
+                }
+                point_window_at_backend(app, dead.port, &snap);
+                return;
+            }
+            Err(e) => {
+                log_desktop(
+                    &state.paths,
+                    "ERROR",
+                    "backend.watchdog",
+                    &format!("Tentativa {attempt}/{AUTO_RESTART_MAX} de reiniciar o backend falhou: {e}"),
+                );
+                last_err = e;
+            }
+        }
+    }
+    log_desktop(
+        &state.paths,
+        "ERROR",
+        "backend.watchdog",
+        "Reinício automático esgotado (3 tentativas em 60 s); fica o botão \"Reiniciar o motor local\".",
+    );
+    if let Ok(mut s) = state.startup.lock() {
+        s.status = "error".to_string();
+        s.message = "O motor local parou e não voltou sozinho".to_string();
+        s.error = Some(last_err.clone());
+    }
+    notify_page(app, "phanes:backend-down", json!({ "attempts": AUTO_RESTART_MAX, "error": last_err }));
+}
+
+fn spawn_backend_watchdog(app_handle: AppHandle) {
+    if app_handle.state::<AppState>().watchdog_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let state = app_handle.state::<AppState>();
+        if state.backend.is_exiting() {
+            break;
+        }
+        let Some(dead) = state.backend.take_if_dead() else { continue };
+        log_desktop(
+            &state.paths,
+            "WARN",
+            "backend.watchdog",
+            &format!("Backend parou sem pedido do shell: {} (porta {}, PID {}).", dead.reason, dead.port, dead.pid),
+        );
+        recover_backend(&app_handle, &dead);
     });
 }
 
@@ -673,6 +872,8 @@ async fn restart_backend(app: AppHandle) -> Result<Value, String> {
     let snap = tauri::async_runtime::spawn_blocking(move || -> Result<backend::BackendSnapshot, String> {
         let state = app_for_task.state::<AppState>();
         log_desktop(&state.paths, "INFO", "command", "Reiniciando backend sob demanda.");
+        // reinício pelo botão: o orçamento do reinício automático recomeça
+        state.backend.reset_auto_restarts();
         state.backend.stop();
 
         let deps = {
@@ -694,9 +895,22 @@ async fn restart_backend(app: AppHandle) -> Result<Value, String> {
     .await
     .map_err(|e| format!("Falha ao aguardar reinício do backend: {e}"))??;
 
-    if let Some(win) = app.get_webview_window("main") {
-        if let Ok(parsed) = Url::parse(&format!("{}/", snap.url)) {
-            let _ = win.navigate(parsed);
+    spawn_backend_watchdog(app.clone());
+    // a página que pediu continua onde estava: mesma porta → só reconecta (evento); outra porta → mesmo caminho e
+    // hash na porta nova. Antes a janela ia sempre para a raiz e o projeto aberto se perdia.
+    let page_port = app
+        .get_webview_window("main")
+        .and_then(|w| w.url().ok())
+        .filter(|u| u.scheme() == "http")
+        .and_then(|u| u.port());
+    match page_port {
+        Some(port) => point_window_at_backend(&app, port, &snap),
+        None => {
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(parsed) = Url::parse(&format!("{}/", snap.url)) {
+                    let _ = win.navigate(parsed);
+                }
+            }
         }
     }
 
@@ -820,6 +1034,8 @@ pub fn run() {
         last_normal_bounds: Mutex::new(initial_bounds.clone()),
         closing_confirmed: AtomicBool::new(false),
         close_prompt_open: AtomicBool::new(false),
+        close_flush: Mutex::new(None),
+        watchdog_started: AtomicBool::new(false),
         screen: Mutex::new(screen_studio::ScreenStudio::default()),
     };
 
@@ -838,6 +1054,7 @@ pub fn run() {
             open_file_default,
             copy_file_to_path,
             restart_backend,
+            close_flush_done,
             notify_user,
             screen_studio::screen_sources,
             screen_studio::screen_session
@@ -912,6 +1129,10 @@ pub fn run() {
 
                                 if should_close {
                                     capture_and_save_bounds(&win_clone, &state);
+                                    // fechando: o vigia não reinicia mais o backend; antes de desligá-lo, a página
+                                    // envia as edições que ainda segurava
+                                    state.backend.mark_exiting();
+                                    flush_page_before_close(&win_clone, &state);
                                     state.shutdown_if_running();
                                     state.closing_confirmed.store(true, Ordering::SeqCst);
                                     state.close_prompt_open.store(false, Ordering::SeqCst);
