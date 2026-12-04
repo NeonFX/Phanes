@@ -10,6 +10,7 @@
 //  seekFrameMs        setPlayhead → quadro exato composto e pintado (inclui a busca/decodificação do vídeo)
 //  scrub[1x|4x|16x]   arrastar o playhead a 1×/4×/16× o tempo real: updatesPerSec = imagens novas que o monitor mostra
 //                     por segundo; targetsPerSec = posições novas pedidas por segundo; settleMs = soltar → quadro exato
+//  scrubBack[...]     o mesmo arrastando para trás (seção 'scrubBack', fora das seções padrão)
 //  playbackFps        cadência de rAF tocando (a interface não trava); compositeFps = quadros da timeline compostos por
 //                     segundo; droppedFrames/droppedPct = quadros da timeline que nunca foram compostos;
 //                     videoDecoderDropped = descartes do decodificador (getVideoPlaybackQuality) nos vídeos rastreados
@@ -68,12 +69,14 @@ export async function runUiPerfProbe({ playSeconds = 4, playFrom = 0, seeks = 20
 
   // Scrub: arrastar o playhead (posição nova a cada quadro de animação, no quadro da timeline mais próximo) a
   // 1×, 4× e 16× o tempo real durante scrubSeconds; conta as imagens novas que o monitor mostra por segundo.
-  if (has('scrub')) {
+  // Para trás ('scrubBack'): o mesmo trecho percorrido do fim para o começo.
+  for (const [section, dir] of [['scrub', 1], ['scrubBack', -1]]) {
+    if (!has(section)) continue;
     const tfps = S.state.timeline.settings?.fps || 30;
-    out.scrub = {};
+    const res = out[section] = {};
     for (const speed of scrubSpeeds) {
       const span = speed * scrubSeconds;
-      const from = Math.max(0, Math.min(dur * 0.2, dur - span - 0.2));
+      const from = Math.max(0, Math.min(dur * 0.2, dur - span - 0.2)) + (dir < 0 ? span : 0);
       S.setPlayhead(from);
       await settled();
       let rendered = 0;
@@ -81,15 +84,15 @@ export async function runUiPerfProbe({ playSeconds = 4, playFrom = 0, seeks = 20
       const t0 = performance.now();
       let targets = 0, last = -1;
       while (performance.now() - t0 < scrubSeconds * 1000) {
-        const t = Math.round((from + speed * (performance.now() - t0) / 1000) * tfps) / tfps;
-        if (t !== last) { S.setPlayhead(Math.min(dur - 0.05, t)); targets++; last = t; }
+        const t = Math.round((from + dir * speed * (performance.now() - t0) / 1000) * tfps) / tfps;
+        if (t !== last) { S.setPlayhead(Math.max(0, Math.min(dur - 0.05, t))); targets++; last = t; }
         await nextFrame();
       }
       const elapsed = performance.now() - t0;
       off();
       const t1 = performance.now();
       await settled();
-      out.scrub[`${speed}x`] = { updatesPerSec: +((rendered / elapsed) * 1000).toFixed(1), targetsPerSec: +((targets / elapsed) * 1000).toFixed(1), settleMs: +(performance.now() - t1).toFixed(1) };
+      res[`${speed}x`] = { updatesPerSec: +((rendered / elapsed) * 1000).toFixed(1), targetsPerSec: +((targets / elapsed) * 1000).toFixed(1), settleMs: +(performance.now() - t1).toFixed(1) };
     }
   }
 

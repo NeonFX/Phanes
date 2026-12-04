@@ -9,6 +9,7 @@ import { cleanSource, audioBypassed } from './clean-audio.js';
 import { lutFrame, setLutReadyHandler, releaseLutResources } from './lut-gl.js';
 import { stabSource } from './stabilize.js';
 import * as MS from './motion-studio.js';
+import { ScrubFrames } from './scrub-frames.js';
 
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 /*
@@ -110,6 +111,8 @@ function rawFrame(clip) {
     if (clip.freeze && clip.audio?.playDuringFreeze && entry?.freezeSnap && entry.freezeSnap.inPoint === clip.inPoint) {
       return { image: entry.freezeSnap.canvas, width: entry.freezeSnap.width, height: entry.freezeSnap.height };
     }
+    // arrasto para trás (scrubBackTo): o quadro reduzido da reserva; um bitmap já solto tem largura 0
+    if (entry?.cached?.image.width) return entry.cached;
     const el = entry?.el;
     return el && !el.seeking && el.readyState >= 2 && el.videoWidth ? { image: el, width: el.videoWidth, height: el.videoHeight } : null;
 }
@@ -418,7 +421,8 @@ function createEntry(clip, src) {
     presented: null, frames: 0, composedFrames: 0, chase: null, chaseProgressAt: 0, noChaseUntil: 0, frameDur: 0,
     seekStart: 0, seekCost: null, // ms médios das buscas com o monitor parado (decide entre buscar e perseguir)
     seekTarget: null, // alvo da última busca (esquecido quando o elemento toca)
-    landing: 0, unsettled: false // pause recente de um elemento que tocava: o quadro na tela ainda não é confiável
+    landing: 0, unsettled: false, // pause recente de um elemento que tocava: o quadro na tela ainda não é confiável
+    cached: null, backScrub: false // arrasto para trás (scrubBackTo): quadro da reserva mostrado no lugar do elemento
   };
   const live = () => pool.get(slot) === entry;
   // tocando, só a mídia que está no quadro pede desenho (um pré-carregamento que termina de buscar não muda a imagem)
@@ -534,6 +538,7 @@ function disposeEntry(id) {
 let mediaProject = null; // projeto cujas mídias o pool guarda
 function releaseProjectMedia() {
   for (const slot of [...pool.keys()]) disposeEntry(slot);
+  releaseBackFrames();
   assigned = new Map();
   for (const img of images.values()) { img.onload = img.onerror = null; img.removeAttribute('src'); }
   images.clear();
@@ -675,6 +680,82 @@ function chaseStep(entry) {
   dirty = true;
 }
 
+/* Arrasto do playhead parado para TRÁS (e reprodução para trás, J) na mesma mídia de GOP longo: perseguir não serve
+ * (o decodificador só anda para a frente) e cada busca custa 130–340 ms (~4 imagens/s). Uma reserva por origem
+ * (scrub-frames.js: WebCodecs num Worker, lendo o próprio MP4) decodifica o GOP do alvo de uma vez (~0,4 s por GOP de
+ * 8 s, todos os quadros) e guarda os quadros em tamanho reduzido; enquanto o arrasto continua o monitor mostra o quadro
+ * guardado mais perto (imagem aproximada) e o <video> só busca quando a reserva não tem nada perto. Soltou (alvo parado,
+ * backReleaseMs) ou pausou → o <video> busca o quadro exato do original, como antes. Mesmas mídias da perseguição
+ * (chaseFrameDur); H.264 em MP4 sem giro (o resto continua só buscando). */
+// soltou: o alvo parou há mais que 2 intervalos entre movimentos do arrasto (40–100 ms)
+const backReleaseMs = () => Math.max(40, Math.min(100, 2 * scrubGap));
+const backFrames = new Map(); // url -> ScrubFrames
+const BACK_FRAMES_MAX = 2; // origens com reserva ao mesmo tempo (PiP de duas gravações); a memória é dividida entre elas
+function backFramesFor(entry, n) {
+  let sf = backFrames.get(entry.url);
+  if (sf) return sf.failed ? null : sf;
+  const m = mediaByName(n.clip.mediaName);
+  const w = Number(m?.width) || 0, hgt = Number(m?.height) || 0;
+  if (!(w > 0 && hgt > 0) || (Number(m.rotation) || 0) % 360 || m.sar) return null;
+  // bitmaps a ~60 % da largura do monitor (320–640 px): imagem de arrasto, a memória cabe em ~100–180 quadros
+  const bw = Math.min(w, Math.max(320, Math.min(640, Math.round(previewWidth * 0.6))));
+  const live = [...backFrames].filter(([, x]) => !x.failed).sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+  while (live.length >= BACK_FRAMES_MAX) { const [url, old] = live.shift(); old.dispose(); backFrames.delete(url); for (const e of pool.values()) if (e.url === url) { e.cached = null; e.backScrub = false; } }
+  sf = new ScrubFrames(entry.url, { width: bw, height: Math.max(2, Math.round(bw * hgt / w)), onFrame: () => { dirty = true; } });
+  backFrames.set(entry.url, sf);
+  for (const x of backFrames.values()) if (!x.failed) x.share(live.length + 1);
+  return sf;
+}
+function releaseBackFrames(idleOnly = false) {
+  const now = performance.now();
+  for (const [url, sf] of backFrames) {
+    // a que falhou (codec, MP4 fragmentado, erro do decodificador) fica marcada até trocar de projeto
+    if (idleOnly && (sf.failed || !sf.idle(now))) continue;
+    sf.dispose();
+    backFrames.delete(url);
+    for (const e of pool.values()) if (e.url === url) { e.cached = null; e.backScrub = false; }
+  }
+}
+/** Estado das reservas (testes e diagnóstico): quadros guardados, GOPs decodificados, falha. */
+export const backScrubStats = () => [...backFrames.values()].map(sf => ({ failed: sf.failed, ready: sf.ready, frames: sf.frames.size, budget: sf.budget, width: sf.width, height: sf.height, ...sf.stats }));
+/**
+ * Parado, arrastando para trás: o monitor mostra o quadro mais perto do alvo entre o da reserva e o do elemento.
+ * false = este alvo segue o caminho normal (o elemento já mostra o quadro exato, ou não é arrasto para trás).
+ */
+function scrubBackTo(entry, n, t) {
+  const el = entry.el;
+  const backward = state.playing ? shuttleRate < 0 : scrubBack && performance.now() - lastAtMoved <= backReleaseMs();
+  const fd = backward && typeof VideoDecoder === 'function' ? chaseFrameDur(n, el) : 0;
+  const sf = fd && el.readyState >= 1 && !el.error ? backFramesFor(entry, n) : null;
+  if (!sf) {
+    // soltou: o GOP que a reserva ainda decodificava não faz falta e disputaria a máquina com a busca exata
+    if (entry.backScrub) backFrames.get(entry.url)?.cancel();
+    entry.cached = null; entry.backScrub = false;
+    return false;
+  }
+  sf.want(t, ((state.playing ? shuttleRate : scrubSpeed) * (Number(n.clip.speed) || 1)) / fd);
+  entry.frameDur = fd;
+  if (entry.chase !== null || !el.paused) {
+    if (!el.paused) el.pause();
+    entry.chase = null; entry.landing = 0;
+    entry.unsettled = true;
+  }
+  const settledEl = el.paused && !el.seeking && el.readyState >= 2 && !entry.unsettled;
+  if (settledEl && shows(entry, t)) { entry.cached = null; entry.backScrub = false; return false; }
+  const f = sf.frameFor(t), p = f ? sf.indexAt(t) : 0;
+  const mine = settledEl && f ? sf.indexAt(entry.presented ?? el.currentTime) : -Infinity;
+  // empate: o do elemento (resolução plena)
+  entry.cached = f && Math.abs(f.index - p) < Math.abs(mine - p) ? f : null;
+  // nada guardado perto do alvo (começo do arrasto, ou a reserva ficou para trás): o <video> busca como antes; com a
+  // reserva servindo ele fica parado e o decodificador fica para ela (medido: buscar sempre ou nunca rendia menos)
+  if (!f) seek(entry, t);
+  entry.backScrub = true;
+  chasing = true;
+  return true;
+}
+/** Imagem que um elemento põe no quadro: o quadro apresentado (contagem do rVFC) ou o da reserva (negativo). */
+const imageKey = e => (e.cached ? -1 - e.cached.index : e.frames);
+
 /** Mídias que os clipes da timeline usam (refeito só quando a lista de clipes muda). */
 let inUseOf = null, inUseSet = new Set();
 function mediaInUse(tl) {
@@ -782,6 +863,7 @@ function syncMedia(t, tl, layers) {
     const stab = n.src.stab;
     const entry = assigned.get(id);
     const el = entry.el;
+    if (entry.backScrub && ((state.playing && shuttleRate > 0) || !n.visual || n.preroll)) { entry.cached = null; entry.backScrub = false; }
     const off = stab ? stab.offset : 0;
     el.preservesPitch = n.clip.audio?.preservePitch !== false;
     // nunca busca além do último quadro (a cauda de uma transição segura o quadro final)
@@ -859,7 +941,9 @@ function syncMedia(t, tl, layers) {
         }
       }
     } else if (!rolling || n.preroll || n.clip.freeze) {
-      if (!(n.visual && !n.preroll && !n.clip.freeze && !state.playing && chaseTo(entry, n, desired))) {
+      // parado (arrasto) ou tocando para trás (J): a reserva; parado para a frente: a perseguição
+      const live = n.visual && !n.preroll && !n.clip.freeze && (!state.playing || shuttleRate < 0);
+      if (!(live && (scrubBackTo(entry, n, desired) || (!state.playing && chaseTo(entry, n, desired))))) {
         entry.chase = null;
         entry.landing = 0;
         // parando um elemento perseguido que tocava: o quadro na tela ainda pode mudar; busca sem confiar nele
@@ -898,6 +982,8 @@ function syncMedia(t, tl, layers) {
     entry.clipKey = null;
     entry.chase = null;
     entry.landing = 0;
+    entry.cached = null;
+    entry.backScrub = false;
     if (!entry.el.paused) entry.el.pause();
     if (entry.denoisedEl && !entry.denoisedEl.paused) entry.denoisedEl.pause();
     setGain(entry, 0, 0);
@@ -988,7 +1074,8 @@ export function picturePending() {
 
 let lastTick = 0;
 let lastPlayFrame = -1;
-let lastAt = null, lastAtMoved = 0, scrubMoves = 0, scrubForward = false; // instante mostrado parado e se ele vem sendo arrastado para a frente
+// instante mostrado parado e se ele vem sendo arrastado para a frente ou para trás (e a que velocidade, s de timeline/s)
+let lastAt = null, lastAtMoved = 0, scrubMoves = 0, scrubForward = false, scrubBackMoves = 0, scrubBack = false, scrubSpeed = 0, scrubGap = 0;
 let lastPendingRetry = 0;
 let pendingAtRender = false;
 function loop() {
@@ -1003,7 +1090,9 @@ function tick() {
   if (!tl || !canvas) return;
   // perseguição sem quadro novo (chaseTo): o desenho seguinte desiste dela e busca
   // e elemento parado há CHASE_LAND_MS depois de tocar: o desenho seguinte confere o quadro
-  if (!state.playing && !dirty) for (const e of assigned.values()) if ((e.chase !== null && lastTick - e.chaseProgressAt > CHASE_STALL) || (e.landing && lastTick - e.landing > CHASE_LAND_MS)) dirty = true;
+  // e arrasto para trás parado (backReleaseMs): o desenho seguinte busca o quadro exato
+  if (!state.playing && !dirty) for (const e of assigned.values()) if ((e.chase !== null && lastTick - e.chaseProgressAt > CHASE_STALL) || (e.landing && lastTick - e.landing > CHASE_LAND_MS) || (e.backScrub && lastTick - lastAtMoved > backReleaseMs())) dirty = true;
+  if (backFrames.size && !dirty) releaseBackFrames(true);
   if (state.playing) {
     const t = clock.at + shuttleRate * (performance.now() - clock.wall) / 1000;
     if (t >= tl.duration || t <= 0) {
@@ -1033,8 +1122,15 @@ function tick() {
   chasing = false;
   if (!state.playing && at !== lastAt) {
     const now = performance.now();
-    scrubMoves = lastAt !== null && at > lastAt && now - lastAtMoved < CHASE_SCRUB_MS ? scrubMoves + 1 : 0;
+    const quick = lastAt !== null && now - lastAtMoved < CHASE_SCRUB_MS;
+    scrubMoves = quick && at > lastAt ? scrubMoves + 1 : 0;
     scrubForward = scrubMoves >= 2;
+    // para trás basta um movimento rápido: segurar a seta para a esquerda também é arrasto
+    scrubBackMoves = quick && at < lastAt ? scrubBackMoves + 1 : 0;
+    scrubBack = scrubBackMoves >= 1;
+    const v = quick ? ((at - lastAt) * 1000) / Math.max(8, now - lastAtMoved) : 0;
+    scrubSpeed = quick && scrubSpeed && Math.sign(scrubSpeed) === Math.sign(v) ? scrubSpeed * 0.7 + v * 0.3 : v;
+    scrubGap = quick ? (scrubGap ? scrubGap * 0.7 + (now - lastAtMoved) * 0.3 : now - lastAtMoved) : 0;
     lastAt = at; lastAtMoved = now;
   }
   syncMedia(at, view, layers);
@@ -1049,7 +1145,7 @@ function tick() {
   }
   // perseguindo o alvo (chaseTo): compõe quando um vídeo do quadro apresenta um quadro novo (o rVFC pede o desenho);
   // recompor o mesmo quadro a cada movimento do playhead não mostra imagem nova
-  if (!loading && chasing && ![...assigned.values()].some(e => e.visual && e.frames !== e.composedFrames)) {
+  if (!loading && chasing && ![...assigned.values()].some(e => e.visual && imageKey(e) !== e.composedFrames)) {
     picture = { timeline: view, at, loading: true };
     pendingAtRender = false;
     holdPictureAtPreviewSize(); // pause depois de tocar em resolução reduzida: o canvas volta ao tamanho pleno já
@@ -1089,7 +1185,7 @@ function tick() {
   boxes = C.renderFrame(ctx, settleSelectedText(view), at, env);
   if (!state.playing) lastPlayFrame = -1;
   for (const e of pool.values()) if (e.seekedAt) e.seekedAt = 0;
-  for (const e of assigned.values()) e.composedFrames = e.frames;
+  for (const e of assigned.values()) e.composedFrames = imageKey(e);
   if (state.playing && state.quality === 'auto' && playbackScale > 0.45 && env.width > 400) {
     frameCost += performance.now() - begin;
     if (++playbackSamples === 6) {

@@ -21,6 +21,8 @@ const STEPS = [
   ['node', '--check', 'web/editor/js/main.js'],
   ['node', '--check', 'web/editor/js/intelligence.js'],
   ['node', '--check', 'web/editor/js/player.js'],
+  ['node', '--check', 'web/editor/js/scrub-frames.js'],
+  ['node', '--no-warnings', 'scripts/verify-scrub-frames.js'],
   ['node', '--check', 'src/core/media-intelligence-service.js'],
   ['node', '--check', 'src/core/visual-index.js'],
   ['node', '--check', 'src/core/scene-semantics.js'],
