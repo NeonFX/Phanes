@@ -11,9 +11,14 @@
  *   4. Bundled backend startup, legacy migration check, `/api/system/dependencies` + `/diagnose`
  *   5. Whisper model (`small`) detection + real Faster-Whisper transcription via bundled Python
  *   6. Project creation, media import, timeline edit, preview frame render, 1080p MP4 export + ffprobe
- *   7. Headless `creative-studio-mcp.exe` via MCP stdio (104 tools + project create/get)
+ *   7. Headless `creative-studio-mcp.exe` via MCP stdio (this checkout's public tool surface + project create/get)
  *   8. Persistence across backend restart + zero orphan processes on shutdown
  *   9. Silent uninstall (`Uninstall Phanes.exe /S`) + user data preservation
+ *
+ * Every external step has a deadline (HTTP requests, child processes, MCP connect/list/call and the whole run,
+ * PHANES_QA_TIMEOUT_MS, default 25 min). On any failure or timeout the script kills what it started (process
+ * trees), uninstalls the temporary installation and removes only the registration and shortcuts that point
+ * into this run's temp directory, so an interrupted run does not leave an Add/Remove Programs entry behind.
  */
 
 const fs = require('node:fs');
@@ -37,8 +42,111 @@ const REFERENCE_INSTALL = process.env.PHANES_QA_REFERENCE_INSTALL || null;
 const STRIPPED_WIN_PATH = 'C:\\Windows\\System32;C:\\Windows';
 const KEEP_TEMP = process.argv.includes('--keep-temp');
 const STATIC_ONLY = process.argv.includes('--static-only');
+const ARP_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CreativeStudio';
+const HTTP_TIMEOUT_MS = 60000;
+const MCP_CONNECT_TIMEOUT_MS = 90000;
+const MCP_REQUEST_TIMEOUT_MS = 60000;
+const OVERALL_TIMEOUT_MS = Number(process.env.PHANES_QA_TIMEOUT_MS) || 25 * 60 * 1000;
 
 const results = [];
+
+// What this run started or registered, so the failure/timeout path can undo it.
+const ctx = {
+  tempRoot: null,
+  installDir: null,
+  installAttempted: false,
+  uninstalled: false,
+  backendProc: null,
+  activePort: null,
+  mcp: null,
+  step: 'startup',
+  timedOut: false,
+  cleanup: null
+};
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function setStep(label) {
+  ctx.step = label;
+  console.log(`\n${label}`);
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} did not finish within ${Math.round(ms / 1000)} s`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function killTree(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return;
+  spawnSync('C:\\Windows\\System32\\taskkill.exe', ['/PID', String(num), '/T', '/F'], {
+    windowsHide: true,
+    stdio: 'ignore',
+    timeout: 15000
+  });
+}
+
+/**
+ * spawnSync replacement with a hard deadline: on timeout the whole process tree is killed, and the result does
+ * not wait for pipes that a surviving grandchild may still hold open (spawnSync would block on those).
+ */
+function runProcess(command, args, { timeoutMs, label = path.basename(command), ...options } = {}) {
+  return new Promise(resolve => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+    let child;
+    try {
+      child = spawn(command, args, { windowsHide: true, ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      resolve({ status: null, stdout, stderr, error, timedOut });
+      return;
+    }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    let timer = null;
+    let exitGrace = null;
+    const finish = (status, error = null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(exitGrace);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ status, stdout, stderr, error, timedOut });
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child.pid);
+      finish(null, new Error(`${label} did not finish within ${Math.round(timeoutMs / 1000)} s and was killed`));
+    }, timeoutMs);
+    child.on('error', err => finish(null, err));
+    child.on('close', code => finish(code));
+    // 'close' waits for every holder of the pipes; give the output 2 s to drain after the process itself exits.
+    child.on('exit', code => { exitGrace = setTimeout(() => finish(code), 2000); });
+  });
+}
+
+function describeProcessFailure(res) {
+  if (res.error) return res.error.message;
+  return `exit=${res.status}${res.stderr ? `, stderr=${res.stderr.trim().slice(-1500)}` : ''}`;
+}
+
+function parseLastJsonLine(text) {
+  const line = String(text || '').trim().split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
+  if (!line) return null;
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+}
 
 function record(name, ok, detail = '') {
   results.push({ name, ok: Boolean(ok), detail: String(detail || '') });
@@ -119,7 +227,7 @@ function findFreePort(start = 4182, end = 4195) {
   });
 }
 
-function httpRequest(port, method, urlPath, body = null, headers = {}) {
+function httpRequest(port, method, urlPath, body = null, headers = {}, timeoutMs = HTTP_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     let payload = null;
     const reqHeaders = { ...headers };
@@ -159,6 +267,9 @@ function httpRequest(port, method, urlPath, body = null, headers = {}) {
         });
       }
     );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`${method} ${urlPath} got no response within ${Math.round(timeoutMs / 1000)} s`));
+    });
     req.on('error', reject);
     if (payload) req.write(payload);
     req.end();
@@ -169,10 +280,10 @@ async function waitForBackend(port, timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const res = await httpRequest(port, 'GET', '/api/status');
+      const res = await httpRequest(port, 'GET', '/api/status', null, {}, Math.max(1000, Math.min(5000, deadline - Date.now())));
       if (res.status === 200) return res.json;
     } catch {}
-    await new Promise(r => setTimeout(r, 400));
+    await sleep(400);
   }
   throw new Error(`Backend did not become healthy on port ${port} within ${timeoutMs}ms`);
 }
@@ -183,12 +294,78 @@ function listProcessesInsideDir(dirPath) {
     $target = '${norm}'.ToLower()
     Get-CimInstance Win32_Process | Where-Object {
       $_.ExecutablePath -and $_.ExecutablePath.ToLower().StartsWith($target)
-    } | Select-Object ProcessId, Name, ExecutablePath | ConvertTo-Json -Compress
+    } | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine | ConvertTo-Json -Compress
   `;
   const out = runPs(ps);
   if (!out) return [];
   const parsed = JSON.parse(out);
   return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+function describeProcesses(list) {
+  return list.map(p => `${p.Name}#${p.ProcessId}`).join(', ');
+}
+
+/** The MCP launcher and everything it started (Node, and whatever Node spawned) running from the install. */
+function listMcpProcesses(installDir, launcherPid = null) {
+  const all = listProcessesInsideDir(installDir);
+  const ids = new Set(all
+    .filter(p => p.ProcessId === launcherPid || /^creative-studio-mcp\.exe$/i.test(p.Name) || /[\\/]mcp[\\/]stdio\.js/i.test(p.CommandLine || ''))
+    .map(p => p.ProcessId));
+  if (launcherPid) ids.add(launcherPid);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const p of all) {
+      if (!ids.has(p.ProcessId) && ids.has(p.ParentProcessId)) {
+        ids.add(p.ProcessId);
+        grew = true;
+      }
+    }
+  }
+  return all.filter(p => ids.has(p.ProcessId));
+}
+
+/**
+ * Closes the MCP client (stdin EOF, then the SDK terminates the launcher) and waits up to 10 s for the launcher
+ * and its Node server to be gone. Whatever is still running from the install after that is killed and returned.
+ */
+async function closeMcpSession(mcp, installDir) {
+  const launcherPid = mcp.pid || mcp.transport?.pid || null;
+  try {
+    await withTimeout(mcp.client.close(), 10000, 'MCP client close');
+  } catch {}
+  if (!installDir) return [];
+  const deadline = Date.now() + 10000;
+  let lingering = listMcpProcesses(installDir, launcherPid);
+  while (lingering.length && Date.now() < deadline) {
+    await sleep(500);
+    lingering = listMcpProcesses(installDir, launcherPid);
+  }
+  for (const p of lingering) killTree(p.ProcessId);
+  return lingering;
+}
+
+/** Public tool names of this checkout. Loading the surface creates data folders, so it runs in a temp profile. */
+async function readExpectedMcpSurface(tempRoot) {
+  const scratch = path.join(tempRoot, 'surface-appdata');
+  const res = await runProcess(process.execPath, [
+    '-e',
+    "process.stdout.write(JSON.stringify(require('./src/mcp/surface').PUBLIC_TOOL_DEFINITIONS.map(t => t.name)))"
+  ], {
+    cwd: ROOT,
+    env: { ...process.env, CREATIVE_STUDIO_APPDATA_DIR: scratch, CREATIVE_STUDIO_STORAGE: path.join(scratch, 'workspace') },
+    timeoutMs: 60000,
+    label: 'Reading the MCP surface of this checkout'
+  });
+  let names = null;
+  try {
+    names = JSON.parse(res.stdout);
+  } catch {}
+  if (res.status !== 0 || !Array.isArray(names) || names.length === 0) {
+    throw new Error(`Could not read this checkout's MCP surface: ${describeProcessFailure(res)}`);
+  }
+  return names;
 }
 
 function getShellFolders() {
@@ -305,6 +482,10 @@ function runTask3StaticAndPickerChecks(backendRootDir, tempDir = os.tmpdir()) {
     globalThis.window = {
       CSCompositor: {},
       location: globalThis.location,
+      // store.js registers window listeners at load (desktop close flush, backend watchdog)
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
       __TAURI__: { core: { invoke: async cmd => (cmd === 'pick_folder_dialog' ? { cancelled: true, path: null } : null) } }
     };
     const store = await import(${JSON.stringify(storeUrl)});
@@ -345,13 +526,158 @@ function resolveShortcutTarget(lnkPath) {
 
 function readUninstallRegistry() {
   const ps = `
-    $p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CreativeStudio'
+    $p = '${ARP_KEY}'
     if (Test-Path $p) {
-      Get-ItemProperty $p | Select-Object DisplayName, DisplayVersion, Publisher, InstallLocation, UninstallString | ConvertTo-Json -Compress
+      Get-ItemProperty $p | Select-Object DisplayName, DisplayVersion, Publisher, InstallLocation, UninstallString, QuietUninstallString | ConvertTo-Json -Compress
     }
   `;
   const out = runPs(ps);
   return out ? JSON.parse(out) : null;
+}
+
+function isInsideDir(candidate, dir) {
+  if (!candidate || !dir) return false;
+  const rel = path.relative(path.resolve(dir).toLowerCase(), path.resolve(String(candidate)).toLowerCase());
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function phanesShortcutPaths() {
+  const folders = getShellFolders();
+  return {
+    startMenuDir: path.join(folders.programs, 'Phanes'),
+    startMenuApp: path.join(folders.programs, 'Phanes', 'Phanes.lnk'),
+    startMenuUninstall: path.join(folders.programs, 'Phanes', 'Desinstalar Phanes.lnk'),
+    desktop: path.join(folders.desktop, 'Phanes.lnk')
+  };
+}
+
+/**
+ * The default mode installs over the per-user Phanes registration (HKCU Uninstall\CreativeStudio and the
+ * Start Menu/Desktop shortcuts) and removes it again on uninstall; the installer also force-closes any running
+ * Phanes.exe / creative-studio-mcp.exe. Refuse to start when that would hit a real installation or session.
+ */
+function preflightDefaultMode() {
+  const problems = [];
+  const arp = readUninstallRegistry();
+  if (arp) {
+    problems.push(`Add/Remove Programs already has "${arp.DisplayName} ${arp.DisplayVersion}" at ${arp.InstallLocation} ` +
+      `(${ARP_KEY}); this run would overwrite and then delete that entry. Uninstall it first: ${arp.QuietUninstallString || arp.UninstallString}`);
+  }
+  const links = phanesShortcutPaths();
+  for (const lnk of [links.startMenuApp, links.startMenuUninstall, links.desktop]) {
+    if (fs.existsSync(lnk)) {
+      let target = '';
+      try { target = resolveShortcutTarget(lnk); } catch {}
+      problems.push(`shortcut ${lnk} (-> ${target || '?'}) would be replaced and then deleted`);
+    }
+  }
+  const running = runPs(`
+    Get-CimInstance Win32_Process | Where-Object { @('phanes.exe', 'creative studio.exe', 'creative-studio-mcp.exe') -contains $_.Name.ToLower() } |
+      Select-Object ProcessId, Name, ExecutablePath | ConvertTo-Json -Compress
+  `);
+  const runningList = running ? [].concat(JSON.parse(running)) : [];
+  if (runningList.length) {
+    problems.push(`the installer force-closes running instances by name: ${runningList.map(p => `${p.Name}#${p.ProcessId} (${p.ExecutablePath || '?'})`).join(', ')}; close them first`);
+  }
+  return problems;
+}
+
+/** Undo whatever this run registered and started. Safe to call more than once; never throws. */
+function cleanupRun(reason) {
+  if (!ctx.cleanup) ctx.cleanup = doCleanupRun(reason);
+  return ctx.cleanup;
+}
+
+async function doCleanupRun(reason) {
+  const notes = [];
+  const attempt = async (label, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      notes.push(`${label}: ${err.message}`);
+    }
+  };
+  console.log(`\n[cleanup] ${reason}`);
+
+  await attempt('MCP client', async () => {
+    if (!ctx.mcp) return;
+    const mcp = ctx.mcp;
+    ctx.mcp = null;
+    const lingering = await closeMcpSession(mcp, ctx.installDir);
+    if (lingering.length) notes.push(`MCP processes killed: ${describeProcesses(lingering)}`);
+  });
+
+  await attempt('backend', async () => {
+    const proc = ctx.backendProc;
+    ctx.backendProc = null;
+    if (proc?.child && proc.child.exitCode === null && proc.child.signalCode === null) {
+      await shutdownBackendGracefully(ctx.activePort, proc.child);
+    }
+  });
+
+  if (ctx.installAttempted && !ctx.uninstalled && ctx.installDir) {
+    await attempt('processes inside the install', async () => {
+      const left = listProcessesInsideDir(ctx.installDir);
+      for (const p of left) killTree(p.ProcessId);
+      if (left.length) {
+        notes.push(`killed ${describeProcesses(left)}`);
+        await sleep(800);
+      }
+    });
+
+    await attempt('uninstall', async () => {
+      const uninstExe = path.join(ctx.installDir, 'Uninstall Phanes.exe');
+      if (!fs.existsSync(uninstExe)) return;
+      console.log('[cleanup] Uninstalling the temporary installation (Uninstall Phanes.exe /S)...');
+      const res = await runProcess(uninstExe, ['/S'], { timeoutMs: 60000, label: 'Silent uninstaller' });
+      if (res.status !== 0) notes.push(`uninstaller: ${describeProcessFailure(res)}`);
+      // the NSIS uninstaller relaunches a copy of itself from %TEMP% and returns at once
+      const deadline = Date.now() + 30000;
+      while (Date.now() < deadline) {
+        const arp = readUninstallRegistry();
+        if (!fs.existsSync(uninstExe) && !(arp && isInsideDir(arp.InstallLocation, ctx.installDir))) break;
+        await sleep(500);
+      }
+    });
+
+    // Last resort, limited to what points into this run's temp directory.
+    await attempt('registration', async () => {
+      const arp = readUninstallRegistry();
+      if (arp && isInsideDir(arp.InstallLocation, ctx.installDir)) {
+        runPs(`Remove-Item -LiteralPath '${ARP_KEY}' -Recurse -Force`);
+        notes.push(`removed ${ARP_KEY} left by the uninstaller`);
+      }
+    });
+    await attempt('shortcuts', async () => {
+      const links = phanesShortcutPaths();
+      for (const lnk of [links.startMenuApp, links.startMenuUninstall, links.desktop]) {
+        if (fs.existsSync(lnk) && isInsideDir(resolveShortcutTarget(lnk), ctx.installDir)) {
+          fs.rmSync(lnk, { force: true });
+          notes.push(`removed shortcut ${lnk}`);
+        }
+      }
+      if (fs.existsSync(links.startMenuDir) && fs.readdirSync(links.startMenuDir).length === 0) fs.rmdirSync(links.startMenuDir);
+    });
+    ctx.uninstalled = true;
+  }
+
+  await attempt('final state', async () => {
+    if (!ctx.installDir) return;
+    const arp = readUninstallRegistry();
+    const left = fs.existsSync(ctx.installDir) ? listProcessesInsideDir(ctx.installDir) : [];
+    console.log(`[cleanup] ARP entry for this run: ${arp && isInsideDir(arp.InstallLocation, ctx.installDir) ? 'STILL PRESENT' : 'none'}; ` +
+      `processes from the install: ${left.length ? describeProcesses(left) : 'none'}`);
+  });
+
+  if (ctx.tempRoot) {
+    if (KEEP_TEMP) {
+      console.log(`[verify-desktop-installer] Preserved temp root (--keep-temp): ${ctx.tempRoot}`);
+    } else {
+      await attempt('temp root', () => fsp.rm(ctx.tempRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 250 }));
+    }
+  }
+  for (const note of notes) console.log(`[cleanup] ${note}`);
+  return notes;
 }
 
 function generateSpeechWav(destWav) {
@@ -397,16 +723,17 @@ function spawnBackend(installDir, appDataDir, port, extraEnv = {}) {
 
 async function shutdownBackendGracefully(port, childProc) {
   try {
-    await httpRequest(port, 'POST', '/api/desktop/shutdown', {});
+    await httpRequest(port, 'POST', '/api/desktop/shutdown', {}, {}, 10000);
   } catch {}
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
-    if (childProc.exitCode !== null || childProc.killed) break;
-    await new Promise(r => setTimeout(r, 200));
+    if (childProc.exitCode !== null || childProc.signalCode !== null) break;
+    await sleep(200);
   }
-  if (childProc.exitCode === null) {
-    childProc.kill('SIGKILL');
-    await new Promise(r => setTimeout(r, 400));
+  if (childProc.exitCode === null && childProc.signalCode === null) {
+    // the backend did not stop on request: take its whole tree (FFmpeg, Python workers), not only node.exe
+    killTree(childProc.pid);
+    await sleep(400);
   }
 }
 
@@ -506,6 +833,8 @@ async function main() {
   const startedAt = new Date().toISOString();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-desktop-qa-'));
   const installDir = path.join(tempRoot, 'install');
+  ctx.tempRoot = tempRoot;
+  ctx.installDir = installDir;
   if (CLEAN_LOCAL) {
     // Preserve USERPROFILE so Chrome can resolve the default Windows user-data path.
     // Isolate AppData, model caches and browser profiles without changing the user's home.
@@ -583,21 +912,30 @@ async function main() {
       }, null, 2)
     );
 
+    if (!CLEAN_LOCAL) {
+      const conflicts = preflightDefaultMode();
+      record(
+        'Pre-flight: no Phanes registration, shortcut or running instance would be overwritten',
+        conflicts.length === 0,
+        conflicts.length ? conflicts.join(' | ') : 'clear'
+      );
+    }
+
     // 3. Silent installation
-    console.log('\n[1/8] Running silent installation...');
-    const installRes = spawnSync(INSTALLER_PATH, ['/S', ...(CLEAN_LOCAL ? ['/QA'] : []), `/D=${installDir}`], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 180000
+    setStep('[1/8] Running silent installation...');
+    ctx.installAttempted = true;
+    const installRes = await runProcess(INSTALLER_PATH, ['/S', ...(CLEAN_LOCAL ? ['/QA'] : []), `/D=${installDir}`], {
+      timeoutMs: 180000,
+      label: 'Silent installer'
     });
     record(
       'Silent installer exited with 0',
       installRes.status === 0,
-      `exit=${installRes.status}${installRes.stderr ? `, stderr=${installRes.stderr}` : ''}`
+      describeProcessFailure(installRes)
     );
 
     // 4. Verify installed files, manifest & shortcuts
-    console.log('\n[2/8] Checking installed files, manifest, shortcuts & registry...');
+    setStep('[2/8] Checking installed files, manifest, shortcuts & registry...');
     const expectedFiles = [
       'Phanes.exe',
       'creative-studio-mcp.exe',
@@ -656,23 +994,19 @@ async function main() {
     }
 
     // 5. Test Phanes.exe --smoke-test under stripped PATH
-    console.log('\n[3/8] Running Phanes.exe --smoke-test under stripped PATH...');
+    setStep('[3/8] Running Phanes.exe --smoke-test under stripped PATH...');
     const guiExe = path.join(installDir, 'Phanes.exe');
-    const smokeRes = spawnSync(guiExe, ['--smoke-test'], {
+    // the supervisor itself waits up to 60 s for a cold first start (STARTUP_TIMEOUT in src-tauri/src/backend.rs)
+    const smokeRes = await runProcess(guiExe, ['--smoke-test'], {
       cwd: installDir,
       env: buildStrippedEnv({
         CREATIVE_STUDIO_APPDATA_DIR: appDataDir,
         CREATIVE_STUDIO_LEGACY_WORKSPACE: legacyWorkspaceDir
       }),
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 60000
+      timeoutMs: 120000,
+      label: 'Phanes.exe --smoke-test'
     });
-    let smokeJson = null;
-    try {
-      const line = (smokeRes.stdout || '').trim().split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
-      if (line) smokeJson = JSON.parse(line);
-    } catch {}
+    const smokeJson = parseLastJsonLine(smokeRes.stdout);
     record(
       'Phanes.exe --smoke-test succeeded under stripped PATH',
       smokeRes.status === 0 && Boolean(smokeJson?.ok && (!CLEAN_LOCAL || (smokeJson.bundledMode &&
@@ -680,9 +1014,9 @@ async function main() {
       smokeJson ? `port=${smokeJson.port}, pid=${smokeJson.pid}` : `exit=${smokeRes.status} stdout=${smokeRes.stdout} stderr=${smokeRes.stderr}`
     );
 
-    await new Promise(r => setTimeout(r, 600));
+    await sleep(600);
     const orphansAfterSmoke = listProcessesInsideDir(installDir);
-    record('Zero orphan processes after --smoke-test', orphansAfterSmoke.length === 0, `${orphansAfterSmoke.length} running`);
+    record('Zero orphan processes after --smoke-test', orphansAfterSmoke.length === 0, `${orphansAfterSmoke.length} running${orphansAfterSmoke.length ? `: ${describeProcesses(orphansAfterSmoke)}` : ''}`);
 
     const smokePidDead = !smokeJson?.pid || !isPidAlive(smokeJson.pid);
     const desktopLogPath = path.join(appDataDir, 'logs', 'desktop.log');
@@ -694,14 +1028,17 @@ async function main() {
       `smokePidDead=${smokePidDead}, hasJobObjectLog=${hasJobObjectLog}`
     );
 
+    ctx.step = '[3/8] Static & picker checks on the installed backend';
     runTask3StaticAndPickerChecks(path.join(installDir, 'runtime', 'backend'), tempRoot);
 
     // 6. Start installed backend & verify dependency manifest + legacy migration
-    console.log('\n[4/8] Starting installed backend & verifying bundled dependencies...');
+    setStep('[4/8] Starting installed backend & verifying bundled dependencies...');
     activePort = await findFreePort(4182, 4195);
     backendProc = spawnBackend(installDir, appDataDir, activePort, {
       CREATIVE_STUDIO_LEGACY_WORKSPACE: legacyWorkspaceDir
     });
+    ctx.backendProc = backendProc;
+    ctx.activePort = activePort;
     const statusJson = await waitForBackend(activePort, 30000);
     record('Installed backend healthy (/api/status)', Boolean(statusJson), `port=${activePort}`);
 
@@ -781,7 +1118,7 @@ async function main() {
     );
 
     // 7. Whisper model detection & real Faster-Whisper transcription
-    console.log('\n[5/8] Verifying Whisper model detection & Faster-Whisper transcription...');
+    setStep('[5/8] Verifying Whisper model detection & Faster-Whisper transcription...');
     const whisperRes = await httpRequest(activePort, 'GET', '/api/whisper/models');
     const smallModel = (whisperRes.json?.models || []).find(m => m.id === 'small');
     if (CLEAN_LOCAL) {
@@ -804,18 +1141,17 @@ async function main() {
 
     const bundledPython = path.join(installDir, 'runtime', 'python', 'python.exe');
     const transcribeScript = path.join(installDir, 'runtime', 'backend', 'transcribe_json.py');
-    const pyCheckRes = spawnSync(bundledPython, [transcribeScript, '--check-only'], {
+    const pyCheckRes = await runProcess(bundledPython, [transcribeScript, '--check-only'], {
       cwd: installDir,
       env: buildStrippedEnv({ PYTHONIOENCODING: 'utf-8' }),
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 30000
+      timeoutMs: 30000,
+      label: 'transcribe_json.py --check-only'
     });
-    const pyCheckJson = pyCheckRes.status === 0 ? JSON.parse(pyCheckRes.stdout.trim().split(/\r?\n/).pop()) : null;
+    const pyCheckJson = pyCheckRes.status === 0 ? parseLastJsonLine(pyCheckRes.stdout) : null;
     record(
       'Bundled Python transcribe_json.py --check-only passed',
       Boolean(pyCheckJson?.ok && pyCheckJson.fasterWhisperAvailable && pyCheckJson.ctranslate2Available),
-      pyCheckJson ? `device=${pyCheckJson.recommendedDevice}/${pyCheckJson.recommendedComputeType}` : pyCheckRes.stderr
+      pyCheckJson ? `device=${pyCheckJson.recommendedDevice}/${pyCheckJson.recommendedComputeType}` : describeProcessFailure(pyCheckRes)
     );
 
     if (!CLEAN_LOCAL) {
@@ -826,34 +1162,32 @@ async function main() {
       if (smallModel?.path) {
         transcribeArgs.push('--model-dir', smallModel.path, '--local-files-only');
       }
-      const pyTransRes = spawnSync(
-        bundledPython,
-        transcribeArgs,
-        {
-          cwd: installDir,
-          env: buildStrippedEnv({
-            PYTHONIOENCODING: 'utf-8',
-            CREATIVE_STUDIO_FFMPEG: path.join(installDir, 'runtime', 'ffmpeg', 'ffmpeg.exe')
-          }),
-          encoding: 'utf8',
-          windowsHide: true,
-          timeout: 120000
-        }
-      );
-      const parsedTranscript = fs.existsSync(directTranscriptJson) ? JSON.parse(fs.readFileSync(directTranscriptJson, 'utf8')) : null;
+      const pyTransRes = await runProcess(bundledPython, transcribeArgs, {
+        cwd: installDir,
+        env: buildStrippedEnv({
+          PYTHONIOENCODING: 'utf-8',
+          CREATIVE_STUDIO_FFMPEG: path.join(installDir, 'runtime', 'ffmpeg', 'ffmpeg.exe')
+        }),
+        timeoutMs: 120000,
+        label: 'Faster-Whisper transcription'
+      });
+      let parsedTranscript = null;
+      try {
+        parsedTranscript = fs.existsSync(directTranscriptJson) ? JSON.parse(fs.readFileSync(directTranscriptJson, 'utf8')) : null;
+      } catch {}
       record(
         'Bundled Python Faster-Whisper transcription succeeded',
         pyTransRes.status === 0 && Boolean(parsedTranscript && Array.isArray(parsedTranscript.segments) && parsedTranscript.segments.length > 0),
-        parsedTranscript ? `segments=${parsedTranscript.segments.length}, text="${parsedTranscript.segments.map(s => s.text).join(' ').slice(0, 60)}"` : pyTransRes.stderr
+        parsedTranscript ? `segments=${parsedTranscript.segments.length}, text="${parsedTranscript.segments.map(s => s.text).join(' ').slice(0, 60)}"` : describeProcessFailure(pyTransRes)
       );
     }
 
     // 8. Project, media import, timeline edit, preview frame, 1080p MP4 export, ffprobe
-    console.log('\n[6/8] Testing project creation, timeline edit, preview frame & 1080p MP4 export...');
+    setStep('[6/8] Testing project creation, timeline edit, preview frame & 1080p MP4 export...');
     const bundledFfmpeg = path.join(installDir, 'runtime', 'ffmpeg', 'ffmpeg.exe');
     const bundledFfprobe = path.join(installDir, 'runtime', 'ffmpeg', 'ffprobe.exe');
     const sampleMp4 = path.join(sampleDir, 'sample_1080p.mp4');
-    const genRes = spawnSync(
+    const genRes = await runProcess(
       bundledFfmpeg,
       [
         '-y',
@@ -862,9 +1196,9 @@ async function main() {
         '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
         sampleMp4
       ],
-      { env: buildStrippedEnv(), encoding: 'utf8', windowsHide: true, timeout: 45000 }
+      { env: buildStrippedEnv(), timeoutMs: 45000, label: 'FFmpeg sample generation' }
     );
-    record('Synthetic 1080p MP4 generated via bundled FFmpeg', genRes.status === 0 && fs.existsSync(sampleMp4));
+    record('Synthetic 1080p MP4 generated via bundled FFmpeg', genRes.status === 0 && fs.existsSync(sampleMp4), genRes.status === 0 ? '' : describeProcessFailure(genRes));
 
     const createProjRes = await httpRequest(activePort, 'POST', '/api/projects', {
       title: 'Desktop QA Verification',
@@ -1063,7 +1397,8 @@ async function main() {
     );
 
     // 9. Headless creative-studio-mcp.exe via stdio
-    console.log('\n[7/8] Verifying creative-studio-mcp.exe headless stdio MCP server...');
+    setStep('[7/8] Verifying creative-studio-mcp.exe headless stdio MCP server...');
+    const expectedTools = await readExpectedMcpSurface(tempRoot);
     const mcpExe = path.join(installDir, 'creative-studio-mcp.exe');
     const mcpTransport = new StdioClientTransport({
       command: mcpExe,
@@ -1076,40 +1411,82 @@ async function main() {
       }),
       stderr: 'pipe'
     });
+    const mcpStderr = [];
+    mcpTransport.stderr?.on('data', d => mcpStderr.push(d.toString()));
     const mcpClient = new Client({ name: 'desktop-qa-verifier', version: '1.0.0' }, { capabilities: {} });
-    await mcpClient.connect(mcpTransport);
-    const toolsRes = await mcpClient.listTools();
-    { const expected = require('../src/mcp/surface').PUBLIC_TOOL_DEFINITIONS.length; record(`MCP stdio tools/list returns all ${expected} public tools`, toolsRes.tools.length === expected, `count=${toolsRes.tools.length}`); }
+    ctx.mcp = { client: mcpClient, transport: mcpTransport, pid: null, stderr: mcpStderr };
+    const mcpText = res => {
+      const text = res?.content?.find(c => c.type === 'text')?.text || '{}';
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { unparsable: text.slice(0, 300) };
+      }
+    };
+    let mcpProjId = null;
+    try {
+      try {
+        await withTimeout(mcpClient.connect(mcpTransport, { timeout: MCP_CONNECT_TIMEOUT_MS }), MCP_CONNECT_TIMEOUT_MS + 5000, 'MCP stdio connect (initialize)');
+      } finally {
+        ctx.mcp.pid = mcpTransport.pid || null;
+      }
+      const toolsRes = await withTimeout(mcpClient.listTools(undefined, { timeout: MCP_REQUEST_TIMEOUT_MS }), MCP_REQUEST_TIMEOUT_MS + 5000, 'MCP tools/list');
+      const listed = toolsRes.tools.map(t => t.name);
+      const missingTools = expectedTools.filter(name => !listed.includes(name));
+      const extraTools = listed.filter(name => !expectedTools.includes(name));
+      record(
+        `MCP stdio tools/list returns this checkout's ${expectedTools.length} public tools`,
+        missingTools.length === 0 && extraTools.length === 0,
+        `count=${listed.length}` +
+          (missingTools.length ? `, missing=[${missingTools.slice(0, 12).join(',')}${missingTools.length > 12 ? ',…' : ''}]` : '') +
+          (extraTools.length ? `, unexpected=${extraTools.length} [${extraTools.slice(0, 12).join(',')}${extraTools.length > 12 ? ',…' : ''}] (installer older than this checkout?)` : '')
+      );
 
-    const mcpCreateRes = await mcpClient.callTool({
-      name: 'project_create',
-      arguments: { title: 'MCP Headless QA Project', format: '16:9', resolution: '1080p', fps: 30 }
-    });
-    const mcpCreatedData = JSON.parse(mcpCreateRes.content.find(c => c.type === 'text')?.text || '{}');
-    const mcpProjId = mcpCreatedData.project?.id;
-    const mcpGetRes = await mcpClient.callTool({
-      name: 'project_get',
-      arguments: { projectId: mcpProjId }
-    });
-    const mcpGotData = JSON.parse(mcpGetRes.content.find(c => c.type === 'text')?.text || '{}');
+      // the public form agents see in tools/list (project_create/project_get are internal names)
+      const mcpCreateRes = await withTimeout(mcpClient.callTool({
+        name: 'project',
+        arguments: { action: 'create', title: 'MCP Headless QA Project', format: '16:9', resolution: '1080p', fps: 30 }
+      }, undefined, { timeout: MCP_REQUEST_TIMEOUT_MS }), MCP_REQUEST_TIMEOUT_MS + 5000, 'MCP tools/call project action=create');
+      const mcpCreatedData = mcpText(mcpCreateRes);
+      mcpProjId = mcpCreatedData.project?.id || null;
+      const mcpGetRes = mcpProjId ? await withTimeout(mcpClient.callTool({
+        name: 'project',
+        arguments: { action: 'get', projectId: mcpProjId }
+      }, undefined, { timeout: MCP_REQUEST_TIMEOUT_MS }), MCP_REQUEST_TIMEOUT_MS + 5000, 'MCP tools/call project action=get') : null;
+      const mcpGotData = mcpText(mcpGetRes);
+      record(
+        'MCP stdio headless project create + get succeeded',
+        Boolean(mcpProjId && !mcpCreateRes.isError && !mcpGetRes?.isError && mcpGotData.project?.title === 'MCP Headless QA Project'),
+        mcpProjId || JSON.stringify(mcpCreatedData).slice(0, 300)
+      );
+    } catch (err) {
+      const tail = mcpStderr.join('').trim().slice(-1500);
+      if (tail) console.error(`--- creative-studio-mcp.exe stderr tail ---\n${tail}`);
+      throw err;
+    }
+    const mcpSession = ctx.mcp;
+    ctx.mcp = null;
+    const mcpCloseStarted = Date.now();
+    const mcpLingering = await closeMcpSession(mcpSession, installDir);
     record(
-      'MCP stdio headless project_create + project_get succeeded',
-      Boolean(mcpProjId && mcpGotData.project?.title === 'MCP Headless QA Project'),
-      mcpProjId
+      'MCP launcher and its Node server exit after the client closes stdio',
+      mcpLingering.length === 0,
+      mcpLingering.length ? `still running after 10 s, killed: ${describeProcesses(mcpLingering)}` : `gone in ${Date.now() - mcpCloseStarted} ms`
     );
-    await mcpClient.close();
-    await new Promise(r => setTimeout(r, 400));
 
     // 10. Persistence across restart & zero orphan processes
-    console.log('\n[8/8] Verifying restart persistence and zero orphans...');
+    setStep('[8/8] Verifying restart persistence and zero orphans...');
     await shutdownBackendGracefully(activePort, backendProc.child);
     backendProc = null;
+    ctx.backendProc = null;
 
     const orphansAfterStop1 = listProcessesInsideDir(installDir);
-    record('Zero orphan processes after first shutdown', orphansAfterStop1.length === 0, `${orphansAfterStop1.length} running`);
+    record('Zero orphan processes after first shutdown', orphansAfterStop1.length === 0, `${orphansAfterStop1.length} running${orphansAfterStop1.length ? `: ${describeProcesses(orphansAfterStop1)}` : ''}`);
 
     activePort = await findFreePort(4182, 4195);
     backendProc = spawnBackend(installDir, appDataDir, activePort);
+    ctx.backendProc = backendProc;
+    ctx.activePort = activePort;
     await waitForBackend(activePort, 30000);
     const listAfterRestart = await httpRequest(activePort, 'GET', '/api/projects');
     const idsAfterRestart = new Set((listAfterRestart.json?.projects || []).map(p => p.id));
@@ -1124,9 +1501,10 @@ async function main() {
 
     await shutdownBackendGracefully(activePort, backendProc.child);
     backendProc = null;
-    await new Promise(r => setTimeout(r, 500));
+    ctx.backendProc = null;
+    await sleep(500);
     const orphansAfterStop2 = listProcessesInsideDir(installDir);
-    record('Zero orphan processes after second shutdown', orphansAfterStop2.length === 0, `${orphansAfterStop2.length} running`);
+    record('Zero orphan processes after second shutdown', orphansAfterStop2.length === 0, `${orphansAfterStop2.length} running${orphansAfterStop2.length ? `: ${describeProcesses(orphansAfterStop2)}` : ''}`);
 
     if (CLEAN_LOCAL) {
       runCleanLocalSuites(installDir, tempRoot);
@@ -1135,8 +1513,9 @@ async function main() {
     }
 
     // 11. Silent uninstall & user data preservation
+    setStep('Silent uninstall & user data preservation...');
     const uninstExe = path.join(installDir, 'Uninstall Phanes.exe');
-    const uninstall = spawnSync(uninstExe, ['/S'], { encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    const uninstall = await runProcess(uninstExe, ['/S'], { timeoutMs: 60000, label: 'Silent uninstaller' });
     if (CLEAN_LOCAL) record('Silent uninstaller exited with 0', uninstall.status === 0, uninstall.error?.message || `exit=${uninstall.status}`);
     const uninstDeadline = Date.now() + 25000;
     while (Date.now() < uninstDeadline) {
@@ -1148,7 +1527,7 @@ async function main() {
       ) {
         break;
       }
-      await new Promise(r => setTimeout(r, 500));
+      await sleep(500);
     }
 
     const binsRemoved =
@@ -1169,6 +1548,7 @@ async function main() {
         `binsRemoved=${binsRemoved}, shortcutsRemoved=${shortcutsRemoved}, arpRemoved=${arpRemoved}`
       );
     }
+    ctx.uninstalled = true;
 
     const stateFile = path.join(appDataDir, 'workspace', 'db', 'studio-state.json');
     const qaProjDir = path.join(appDataDir, 'workspace', 'projects', qaProjectId);
@@ -1182,7 +1562,7 @@ async function main() {
       ok: true,
       startedAt,
       finishedAt: new Date().toISOString(),
-      installerPath: INSTALLER_PATH,
+      ...installerInfo(),
       totalChecks: results.length,
       passedChecks: results.filter(r => r.ok).length,
       failedChecks: results.filter(r => !r.ok).length,
@@ -1192,44 +1572,82 @@ async function main() {
       report.mode = 'clean-local';
       report.installerSha256 = sha256File(INSTALLER_PATH);
     }
-    fs.mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
-    fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
+    writeReport(report);
     console.log(`\nALL ${report.passedChecks}/${report.totalChecks} DESKTOP VERIFICATION CHECKS PASSED!`);
     console.log(`Report saved to: ${REPORT_PATH}\n`);
   } catch (err) {
-    const report = {
+    // after a timeout the watchdog already wrote the report; later errors are side effects of its cleanup
+    if (!ctx.timedOut) writeReport({
       ok: false,
       startedAt,
       finishedAt: new Date().toISOString(),
+      ...installerInfo(),
       error: err.message,
+      step: ctx.step,
       totalChecks: results.length,
       passedChecks: results.filter(r => r.ok).length,
       failedChecks: results.filter(r => !r.ok).length,
       results
-    };
-    try {
-      fs.mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
-      fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
-    } catch {}
-    console.error(`\n[verify-desktop-installer] FAILED: ${err.message}`);
+    });
+    console.error(`\n[verify-desktop-installer] FAILED during "${ctx.step}": ${err.message}`);
     if (backendProc && backendProc.logs && backendProc.logs.length > 0) {
       console.error('--- Installed Backend Logs Tail ---');
       console.error(backendProc.logs.join('').slice(-4000));
     }
     process.exitCode = 1;
   } finally {
-    if (backendProc && backendProc.child && backendProc.child.exitCode === null) {
-      await shutdownBackendGracefully(activePort, backendProc.child);
-    }
-    if (!KEEP_TEMP) {
-      await fsp.rm(tempRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });
-    } else {
-      console.log(`[verify-desktop-installer] Preserved temp root (--keep-temp): ${tempRoot}`);
-    }
+    await cleanupRun(process.exitCode ? 'Run failed: stopping what it started and removing the temporary installation.' : 'Removing the temp directory.');
   }
 }
 
-main().catch(error => {
-  console.error('[verify-desktop-installer]', error);
-  process.exitCode = 1;
-});
+function installerInfo() {
+  try {
+    const st = fs.statSync(INSTALLER_PATH);
+    return { installerPath: INSTALLER_PATH, installerSizeBytes: st.size, installerModifiedAt: st.mtime.toISOString() };
+  } catch {
+    return { installerPath: INSTALLER_PATH };
+  }
+}
+
+function writeReport(report) {
+  try {
+    fs.mkdirSync(path.dirname(REPORT_PATH), { recursive: true });
+    fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2), 'utf8');
+  } catch (err) {
+    console.error(`[verify-desktop-installer] Could not write ${REPORT_PATH}: ${err.message}`);
+  }
+}
+
+// Whole-run deadline: a step that blocks past it is reported, its processes killed and the install removed.
+const watchdog = setTimeout(() => {
+  const message = `Run exceeded ${Math.round(OVERALL_TIMEOUT_MS / 60000)} min (PHANES_QA_TIMEOUT_MS) during "${ctx.step}"`;
+  ctx.timedOut = true;
+  console.error(`\n[verify-desktop-installer] TIMEOUT: ${message}`);
+  writeReport({
+    ok: false,
+    finishedAt: new Date().toISOString(),
+    ...installerInfo(),
+    error: `TIMEOUT: ${message}`,
+    step: ctx.step,
+    totalChecks: results.length,
+    passedChecks: results.filter(r => r.ok).length,
+    failedChecks: results.filter(r => !r.ok).length,
+    results
+  });
+  setTimeout(() => process.exit(1), 3 * 60 * 1000).unref();
+  cleanupRun('Timeout: stopping what the run started and removing the temporary installation.').finally(() => process.exit(1));
+}, OVERALL_TIMEOUT_MS);
+
+main()
+  .catch(error => {
+    console.error('[verify-desktop-installer]', error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    clearTimeout(watchdog);
+    // Everything the run started has been stopped by now; a handle that still holds the event loop is a leak.
+    setTimeout(() => {
+      console.error('[verify-desktop-installer] Open handles kept the process alive after the run finished; exiting.');
+      process.exit(process.exitCode || 0);
+    }, 5000).unref();
+  });

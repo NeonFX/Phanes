@@ -1,7 +1,9 @@
+use creative_studio_lib::backend::JobObjectGuard;
 use creative_studio_lib::deps::resolve_node_binary;
 use creative_studio_lib::paths::{resolve_paths, utc_iso_now, AppPaths};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -90,6 +92,22 @@ fn main() {
             log_mcp(&paths, &format!("ERROR: {msg}"));
             eprintln!("[creative-studio-mcp] {msg}");
             std::process::exit(1);
+        }
+    };
+
+    // Clientes MCP encerram o lançador com TerminateProcess (só este processo, não a árvore). No Job Object o
+    // Node morre junto; sem ele ficava órfão segurando o stdio do cliente. O handle fecha quando este processo sai.
+    let _job = match JobObjectGuard::new() {
+        Ok(job) => match job.assign_process(child.as_raw_handle()) {
+            Ok(()) => Some(job),
+            Err(e) => {
+                log_mcp(&paths, &format!("WARN: {e}; o Node segue sem Job Object"));
+                None
+            }
+        },
+        Err(e) => {
+            log_mcp(&paths, &format!("WARN: {e}; o Node segue sem Job Object"));
+            None
         }
     };
 

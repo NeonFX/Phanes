@@ -21,16 +21,17 @@ async function main() {
   const server = createMcpServerInstance(session);
   const transport = new StdioServerTransport();
 
-  process.on('SIGINT', () => {
-    require('../core/voice-service').voiceService.shutdown();
+  const shutdown = () => {
+    try { require('../core/voice-service').voiceService.shutdown(); } catch {}
     removeMcpSession(session.sessionId);
     process.exit(0);
-  });
-  process.on('SIGTERM', () => {
-    require('../core/voice-service').voiceService.shutdown();
-    removeMcpSession(session.sessionId);
-    process.exit(0);
-  });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  // O cliente fechou o stdin: fim da sessão (no stdio, a especificação MCP encerra assim antes de mandar SIGTERM).
+  // Sai já; antes o worker de descoberta de ferramentas mantinha o processo vivo ~19 s a frio, segurando os pipes.
+  process.stdin.on('end', shutdown);
+  process.stdin.on('close', shutdown);
 
   await server.connect(transport);
   // Descoberta de FFmpeg/Python/GPU (~9 s a frio) num worker, antes da primeira chamada do agente:

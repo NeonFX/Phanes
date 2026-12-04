@@ -70,7 +70,9 @@ pub struct ActiveJobsInfo {
     pub active_count: usize,
 }
 
-struct JobObjectGuard {
+/// Job Object com KILL_ON_JOB_CLOSE: quando o processo dono fecha (ou é encerrado), a árvore vai junto.
+/// Também usado pelo lançador `creative-studio-mcp.exe`, para o Node não ficar órfão.
+pub struct JobObjectGuard {
     handle: HANDLE,
 }
 
@@ -79,7 +81,7 @@ unsafe impl Send for JobObjectGuard {}
 unsafe impl Sync for JobObjectGuard {}
 
 impl JobObjectGuard {
-    fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if handle.is_null() {
             let err = unsafe { GetLastError() };
@@ -106,7 +108,7 @@ impl JobObjectGuard {
         Ok(Self { handle })
     }
 
-    fn assign_process(&self, process_handle: RawHandle) -> Result<(), String> {
+    pub fn assign_process(&self, process_handle: RawHandle) -> Result<(), String> {
         let ok = unsafe { AssignProcessToJobObject(self.handle, process_handle as HANDLE) };
         if ok == 0 {
             let err = unsafe { GetLastError() };
