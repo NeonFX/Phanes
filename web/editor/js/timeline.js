@@ -77,10 +77,23 @@ function showKfFor(track) {
 
 /* ---------- Dados assíncronos (waveform / filmstrip) ---------- */
 
+// Forma de onda e tira de miniaturas: o servidor só responde quando termina de gerar (36–51 s medidos numa gravação
+// de 46 min com as prévias leves sendo feitas) e cada pedido em espera ocupa uma das 6 conexões que o navegador abre
+// com o editor. No máximo 2 por vez, os outros na fila: sobram conexões para a busca dos vídeos e para a API.
+const DERIVED_MAX = 2;
+let derivedBusy = 0;
+const derivedQueue = [];
+function derived(path) {
+  return new Promise((resolve, reject) => {
+    const run = () => { derivedBusy++; api(path).then(resolve, reject).finally(() => { derivedBusy--; derivedQueue.shift()?.(); }); };
+    if (derivedBusy < DERIVED_MAX) run(); else derivedQueue.push(run);
+  });
+}
+
 function getWave(name) {
   if (!waveCache.has(name)) {
     waveCache.set(name, null);
-    api(`/media/waveform?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`)
+    derived(`/media/waveform?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}`)
       .then(w => { waveCache.set(name, w); scheduleDrawWaves(); }).catch(() => waveCache.set(name, { peaks: [], samplesPerSecond: 20 }));
   }
   return waveCache.get(name);
@@ -88,7 +101,7 @@ function getWave(name) {
 function getStrip(name) {
   if (!stripCache.has(name)) {
     stripCache.set(name, null);
-    api(`/media/filmstrip?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}&meta=1`)
+    derived(`/media/filmstrip?project=${encodeURIComponent(state.projectId)}&name=${encodeURIComponent(name)}&meta=1`)
       .then(m => { stripCache.set(name, m); applyStrips(); }).catch(() => stripCache.set(name, false));
   }
   return stripCache.get(name);

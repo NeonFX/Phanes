@@ -397,6 +397,16 @@ function getMimeType(fileName) {
   );
 }
 
+// Vídeo e áudio pedidos "daqui até o fim" (bytes=N-, como o <video> do navegador pede) saem em pedaços de até
+// MEDIA_CHUNK_BYTES. Com a resposta sem fim, o navegador para de ler quando o elemento parado já tem o bastante e
+// segura a conexão; ele só abre 6 por servidor. Num multicâmera de três gravações de 46 min mais o som externo, as 6
+// ficavam com 4 mídias paradas, o canal de eventos e uma tira de miniaturas em geração, e o pedido seguinte (a busca
+// de um visor, a própria API) esperava 37 s ou mais sem nem chegar aqui. Com o pedaço entregue a conexão volta para a
+// fila e o navegador pede o seguinte quando precisa. Medido: 8 MB ainda prendia; 2 MB solta e não encarece a busca
+// num 4K60 de 50 Mbps (mediana 57 ms contra 60 sem limite); 1 MB custa 82 ms, 512 KB 143 ms, 256 KB 554 ms.
+// Faixas com fim declarado (a reserva de quadros do arrasto) saem inteiras.
+const MEDIA_CHUNK_BYTES = 2 * 1024 * 1024;
+
 async function streamFileWithRange(req, res, filePath, displayName) {
   let stat;
   try {
@@ -418,6 +428,7 @@ async function streamFileWithRange(req, res, filePath, displayName) {
       if (start > end || start >= stat.size) {
         return sendError(res, 416, 'Faixa de bytes inválida');
       }
+      if (match[1] && !match[2] && /^(video|audio)\//.test(getMimeType(displayName))) end = Math.min(end, start + MEDIA_CHUNK_BYTES - 1);
       res.writeHead(206, {
         'content-type': getMimeType(displayName),
         'content-length': end - start + 1,

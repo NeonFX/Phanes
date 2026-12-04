@@ -418,11 +418,13 @@ function createEntry(clip, src) {
     gain: null, pan: null, lastUsed: 0, denoisedSeeking: false, freezeSnap: null,
     // quadro apresentado (mediaTime do rVFC; null depois de pedir uma busca), quadros apresentados/compostos, alvo
     // perseguido parado (chaseTo)
-    presented: null, frames: 0, composedFrames: 0, chase: null, chaseProgressAt: 0, noChaseUntil: 0, frameDur: 0,
+    presented: null, frames: 0, composedFrames: 0, chase: null, chaseProgressAt: 0, noChaseUntil: 0, frameDur: 0, vfr: false,
     seekStart: 0, seekCost: null, // ms médios das buscas com o monitor parado (decide entre buscar e perseguir)
+    seekN: 0, slowSeek: false, // buscas medidas; busca cara nesta máquina (scrubTiming)
     seekTarget: null, // alvo da última busca (esquecido quando o elemento toca)
     landing: 0, unsettled: false, // pause recente de um elemento que tocava: o quadro na tela ainda não é confiável
-    cached: null, backScrub: false // arrasto para trás (scrubBackTo): quadro da reserva mostrado no lugar do elemento
+    cached: null, backScrub: false, // arrasto para trás (scrubBackTo): quadro da reserva mostrado no lugar do elemento
+    earlyFor: 0 // parada do arrasto (lastAtMoved) para a qual a busca exata já saiu antes de soltar
   };
   const live = () => pool.get(slot) === entry;
   // tocando, só a mídia que está no quadro pede desenho (um pré-carregamento que termina de buscar não muda a imagem)
@@ -432,7 +434,11 @@ function createEntry(clip, src) {
   if (!src.isAudio) el.addEventListener('seeked', () => {
     if (!live()) return;
     const now = performance.now();
-    if (entry.seekStart) { const ms = now - entry.seekStart; entry.seekCost = entry.seekCost === null ? ms : entry.seekCost * 0.7 + ms * 0.3; entry.seekStart = 0; }
+    if (entry.seekStart) {
+      const ms = now - entry.seekStart;
+      entry.seekCost = entry.seekCost === null ? ms : entry.seekCost * 0.7 + ms * 0.3; entry.seekStart = 0;
+      if (++entry.seekN >= SLOW_SEEK_MIN) entry.slowSeek = entry.seekCost > (entry.slowSeek ? SLOW_SEEK_OFF : SLOW_SEEK_ON);
+    }
     if (!state.playing) entry.seekedAt = now;
   });
   // vídeo do quadro que estava atrasado no último desenho: redesenha assim que ele apresenta um quadro novo
@@ -587,7 +593,8 @@ function steerRate(drift) {
  * 16×) em vez de buscar. Cada busca num GOP de 8 s decodifica desde o quadro-chave (130–340 ms medidos), então o
  * monitor mostrava 3–5 imagens/s; tocando, o decodificador só avança e cada quadro novo é composto (rVFC). O elemento
  * para no quadro que uma busca ao alvo mostraria (frameShows, conferido pelo mediaTime do quadro apresentado depois
- * de o pause assentar); passou do alvo, o alvo voltou ou é longe → busca normal. Só em mídia de fps constante. */
+ * de o pause assentar); passou do alvo, o alvo voltou ou é longe → busca normal. Em mídia de quadros de duração
+ * variável (celular, gravação de tela) o quadro certo sai da tabela de tempos do arquivo (frameTable), não da conta. */
 const CHASE_GOP = 2;      // s entre quadros-chave a partir dos quais buscar custa mais que avançar tocando
 const CHASE_START = 0.5;  // s à frente para começar a perseguir (um salto maior busca)
 const CHASE_MAX = 6;      // s à frente para continuar perseguindo (arrasto a 16×: o elemento fica 2–5 s atrás)
@@ -600,24 +607,50 @@ const chaseEtaMs = d => 120 + (d / 15) * 1000; // até parar no quadro: 16× and
 const CHASE_LAND_MS = 40; // depois do pause de um elemento que tocava: espera o quadro na tela assentar antes de conferi-lo
 const CHASE_RATES = [1, 1.5, 2, 3, 4, 6, 8, 12, 16];
 const chaseRate = d => { const r = d / CHASE_TAU; let q = 1; for (const s of CHASE_RATES) if (s <= r) q = s; return q; };
-/** Duração do quadro da mídia quando vale perseguir (original de GOP longo, fps conhecido); 0 = só busca. */
-function chaseFrameDur(n, el) {
-  if (n.src.stab || n.src.isAudio || n.clean || /[?&]v=p(&|$)/.test(n.src.url) || typeof el.requestVideoFrameCallback !== 'function') return 0;
-  const m = mediaByName(n.clip.mediaName);
-  if (!m || !((m.keyframeInterval || 0) > CHASE_GOP)) return 0;
-  // quadros de duração constante: média (avg_frame_rate) = nominal (r_frame_rate); numa taxa variável a duração do
-  // quadro não diz onde o seguinte começa e o elemento podia parar num quadro vizinho
+// Busca cara medida nesta máquina: a média das buscas do elemento (seekCost) passa de SLOW_SEEK_ON ms (menos de ~20
+// imagens/s arrastando) e a mídia entra na perseguição e na reserva mesmo com GOP curto; sai abaixo de SLOW_SEEK_OFF.
+const SLOW_SEEK_ON = 40, SLOW_SEEK_OFF = 25, SLOW_SEEK_MIN = 4; // ms, ms, buscas medidas antes de decidir
+/**
+ * Ritmo dos quadros de uma mídia: { fd: duração média do quadro (s), vfr: duração variável, heavy: buscar é caro pelo
+ * formato }; null = ritmo desconhecido. Caro pelo formato: quadros-chave a mais de CHASE_GOP s, ou o mesmo trabalho de
+ * decodificação por busca em quadros maiores ou mais frequentes (4K a 60 qps com quadro-chave a cada 1 s decodifica
+ * por busca o mesmo que 1080p a 30 qps com GOP de 8 s).
+ */
+const timings = new WeakMap();
+function mediaTiming(m) {
+  let tm = timings.get(m);
+  if (tm !== undefined) return tm;
   const f = m.fpsRate?.num > 0 && m.fpsRate?.den > 0 ? m.fpsRate.num / m.fpsRate.den : 0;
+  const gop = Number(m.keyframeInterval) || 0;
+  const px = (Number(m.codedWidth) || Number(m.width) || 0) * (Number(m.codedHeight) || Number(m.height) || 0);
+  // quadros de duração constante: média (avg_frame_rate) = nominal (r_frame_rate)
   const [nn, nd] = String(m.nominalFrameRate || '').split('/').map(Number);
   const nominal = nn > 0 ? nn / (nd > 0 ? nd : 1) : 0;
-  return f > 0 && Math.abs(nominal - f) <= f * 1e-3 ? 1 / f : 0;
+  tm = f > 0 ? { fd: 1 / f, vfr: !(Math.abs(nominal - f) <= f * 1e-3), heavy: gop > CHASE_GOP || gop * f * px > CHASE_GOP * 30 * 1920 * 1080 } : null;
+  timings.set(m, tm);
+  return tm;
 }
+/** Ritmo da mídia do clipe quando vale perseguir ou usar a reserva (original, sem derivado, busca cara); null = só busca. */
+function scrubTiming(entry, n) {
+  if (n.src.stab || n.src.isAudio || n.clean || /[?&]v=p(&|$)/.test(n.src.url) || typeof entry.el.requestVideoFrameCallback !== 'function') return null;
+  const m = mediaByName(n.clip.mediaName);
+  const tm = m ? mediaTiming(m) : null;
+  return tm && (tm.heavy || entry.slowSeek) ? tm : null;
+}
+/** Tabela de tempos dos quadros do arquivo (a da reserva, quando aberta): índice do quadro de um instante. */
+const frameTable = entry => { const sf = backFrames.get(entry.url); return sf && sf.ready && !sf.failed ? sf : null; };
 /**
  * O quadro apresentado é o que uma busca a `t` mostraria. Regra do Chromium, medida (200/200 buscas em fronteiras de
  * quadro, .qa/perf-round2-player/seek-rule-lab.cjs): mostra o quadro de pts em µs arredondado ≤ floor(t·1e6) < pts do
  * seguinte. Com folga de 1 ms (versão anterior) o elemento parava um quadro adiante em ~4 % dos alvos perto da fronteira.
  */
 function frameShows(entry, t) {
+  if (entry.vfr) {
+    // duração variável: a duração do quadro não diz onde o seguinte começa (o elemento podia parar no vizinho); só a
+    // tabela de tempos do arquivo responde, e sem ela o alvo é buscado
+    const tb = frameTable(entry);
+    return Boolean(tb) && (entry.presented != null ? tb.indexOfPts(entry.presented) : tb.indexAt(entry.el.currentTime)) === tb.indexAt(t);
+  }
   const p = entry.presented ?? entry.el.currentTime;
   const T = Math.floor(t * 1e6);
   if (Math.round(p * 1e6) > T) return false;
@@ -637,10 +670,15 @@ const shows = (entry, t) => entry.seekTarget === t || frameShows(entry, t);
  */
 function chaseTo(entry, n, t) {
   const el = entry.el;
-  const fd = chaseFrameDur(n, el);
+  const tm = scrubTiming(entry, n);
   const now = performance.now();
-  if (!fd || el.seeking || el.readyState < 2 || el.error || now < entry.noChaseUntil) return false;
-  entry.frameDur = fd;
+  if (!tm || el.seeking || el.readyState < 2 || el.error || now < entry.noChaseUntil) return false;
+  // duração variável: só com a tabela de tempos aberta (a reserva lê o arquivo; até lá, e se ela falhar, busca). Ela
+  // é aberta quando o playhead começa a ser arrastado para a frente, não num salto: abrir custa um Worker e a leitura
+  // do índice do arquivo, que num projeto de várias gravações longas disputam conexão com as buscas
+  if (tm.vfr && !frameTable(entry)) { if (scrubForward && typeof VideoDecoder === 'function') backFramesFor(entry, n); return false; }
+  if (tm.vfr) backFrames.get(entry.url).lastUsed = now;
+  entry.frameDur = tm.fd; entry.vfr = tm.vfr;
   // Tocava (pause da reprodução, ou a perseguição parou no quadro): o pause é assíncrono e um quadro já na fila ainda
   // pode ir para a tela depois dele. Imagem aproximada até o elemento assentar; aí o quadro apresentado decide.
   if (!el.paused && entry.chase === null) { el.pause(); entry.landing = now; }
@@ -648,7 +686,8 @@ function chaseTo(entry, n, t) {
     if (!el.paused || now - entry.landing < CHASE_LAND_MS) { chasing = true; return true; }
     entry.landing = 0;
   }
-  if (shows(entry, t)) { entry.chase = null; return true; }
+  // (duração variável: o quadro conferido vale enquanto o elemento ficar parado, mesmo depois de a tabela ser solta)
+  if (shows(entry, t)) { entry.chase = null; if (tm.vfr) entry.seekTarget = t; return true; }
   const d = t - (entry.presented ?? el.currentTime);
   if (d <= 0 || el.ended || t >= n.maxT) return false;
   const cheapSeek = entry.seekCost !== null && entry.seekCost < CHASE_SEEK_MS;
@@ -686,22 +725,33 @@ function chaseStep(entry) {
  * 8 s, todos os quadros) e guarda os quadros em tamanho reduzido; enquanto o arrasto continua o monitor mostra o quadro
  * guardado mais perto (imagem aproximada) e o <video> só busca quando a reserva não tem nada perto. Soltou (alvo parado,
  * backReleaseMs) ou pausou → o <video> busca o quadro exato do original, como antes. Mesmas mídias da perseguição
- * (chaseFrameDur); H.264 em MP4 sem giro (o resto continua só buscando). */
+ * (scrubTiming); H.264 e HEVC em MP4/MOV, em pé ou deitado, de duração de quadro constante ou variável (o resto
+ * continua só buscando). */
 // soltou: o alvo parou há mais que 2 intervalos entre movimentos do arrasto (40–100 ms)
 const backReleaseMs = () => Math.max(40, Math.min(100, 2 * scrubGap));
+// provavelmente soltou: o alvo parou há mais que um intervalo entre movimentos e 8 ms (12–50 ms). A busca exata do
+// <video> já sai, com a imagem da reserva ainda no monitor; se o arrasto continuar, a reserva segue servindo e essa
+// busca é trocada pela do alvo certo ao soltar de verdade. Medido num GOP de 8 s: o quadro exato chega ~24 ms antes
+// arrastando a 30 posições/s e ~10 ms antes a 120/s; o resto da espera é a busca (50–460 ms conforme a distância do
+// quadro-chave), que só a prévia leve tira.
+const backEarlyMs = () => Math.max(12, Math.min(50, scrubGap + 8));
 const backFrames = new Map(); // url -> ScrubFrames
 const BACK_FRAMES_MAX = 2; // origens com reserva ao mesmo tempo (PiP de duas gravações); a memória é dividida entre elas
 function backFramesFor(entry, n) {
   let sf = backFrames.get(entry.url);
   if (sf) return sf.failed ? null : sf;
   const m = mediaByName(n.clip.mediaName);
-  const w = Number(m?.width) || 0, hgt = Number(m?.height) || 0;
-  if (!(w > 0 && hgt > 0) || (Number(m.rotation) || 0) % 360 || m.sar) return null;
-  // bitmaps a ~60 % da largura do monitor (320–640 px): imagem de arrasto, a memória cabe em ~100–180 quadros
-  const bw = Math.min(w, Math.max(320, Math.min(640, Math.round(previewWidth * 0.6))));
+  const w = Number(m?.width) || 0, hgt = Number(m?.height) || 0; // como aparece (já girado)
+  if (!(w > 0 && hgt > 0) || m.sar) return null;
+  // bitmaps a ~60 % do lado do monitor, entre a área de 320×180 e a de 640×360 em qualquer proporção (o vídeo em pé
+  // não gasta o triplo da memória): imagem de arrasto, a memória cabe em ~100–400 quadros
+  const area = Math.max(320 * 180, Math.min(640 * 360, previewWidth * previewHeight * 0.36));
+  const bw = Math.max(2, Math.min(w, Math.round(Math.sqrt(area * w / hgt))));
+  // giro do arquivo (ffprobe: graus anti-horários da matriz de exibição) → graus horários para desenhar
+  const turn = ((-Math.round((Number(m.rotation) || 0) / 90) * 90) % 360 + 360) % 360;
   const live = [...backFrames].filter(([, x]) => !x.failed).sort((a, b) => a[1].lastUsed - b[1].lastUsed);
   while (live.length >= BACK_FRAMES_MAX) { const [url, old] = live.shift(); old.dispose(); backFrames.delete(url); for (const e of pool.values()) if (e.url === url) { e.cached = null; e.backScrub = false; } }
-  sf = new ScrubFrames(entry.url, { width: bw, height: Math.max(2, Math.round(bw * hgt / w)), onFrame: () => { dirty = true; } });
+  sf = new ScrubFrames(entry.url, { width: bw, height: Math.max(2, Math.round(bw * hgt / w)), turn, onFrame: () => { dirty = true; } });
   backFrames.set(entry.url, sf);
   for (const x of backFrames.values()) if (!x.failed) x.share(live.length + 1);
   return sf;
@@ -717,7 +767,13 @@ function releaseBackFrames(idleOnly = false) {
   }
 }
 /** Estado das reservas (testes e diagnóstico): quadros guardados, GOPs decodificados, falha. */
-export const backScrubStats = () => [...backFrames.values()].map(sf => ({ failed: sf.failed, ready: sf.ready, frames: sf.frames.size, budget: sf.budget, width: sf.width, height: sf.height, ...sf.stats }));
+export const backScrubStats = () => [...backFrames.entries()].map(([url, sf]) => ({ failed: sf.failed, ready: sf.ready, frames: sf.frames.size, budget: sf.budget, width: sf.width, height: sf.height, ...sf.stats, showing: [...pool.values()].some(e => e.url === url && Boolean(e.cached?.image.width)) }));
+/** Estado dos vídeos do quadro atual (testes e diagnóstico): quadro apresentado, alvo da última busca, perseguição. */
+export const videoStates = () => [...new Set(assigned.values())].filter(e => !e.isAudio).map(e => ({
+  media: e.mediaName, presented: e.presented, currentTime: e.el.currentTime, paused: e.el.paused, seeking: e.el.seeking,
+  seekTarget: e.seekTarget, seekCost: e.seekCost, slowSeek: e.slowSeek, chase: e.chase, landing: e.landing, unsettled: e.unsettled,
+  frameDur: e.frameDur, vfr: e.vfr, reserve: Boolean(e.cached)
+}));
 /**
  * Parado, arrastando para trás: o monitor mostra o quadro mais perto do alvo entre o da reserva e o do elemento.
  * false = este alvo segue o caminho normal (o elemento já mostra o quadro exato, ou não é arrasto para trás).
@@ -725,16 +781,25 @@ export const backScrubStats = () => [...backFrames.values()].map(sf => ({ failed
 function scrubBackTo(entry, n, t) {
   const el = entry.el;
   const backward = state.playing ? shuttleRate < 0 : scrubBack && performance.now() - lastAtMoved <= backReleaseMs();
-  const fd = backward && typeof VideoDecoder === 'function' ? chaseFrameDur(n, el) : 0;
+  const tm = backward && typeof VideoDecoder === 'function' ? scrubTiming(entry, n) : null;
+  const fd = tm ? tm.fd : 0;
   const sf = fd && el.readyState >= 1 && !el.error ? backFramesFor(entry, n) : null;
   if (!sf) {
     // soltou: o GOP que a reserva ainda decodificava não faz falta e disputaria a máquina com a busca exata
-    if (entry.backScrub) backFrames.get(entry.url)?.cancel();
+    if (entry.backScrub) {
+      backFrames.get(entry.url)?.cancel();
+      // a busca antecipada saiu para uma parada que não era a última (o arrasto continuou): troca o alvo já, em vez de
+      // esperar essa busca terminar para pedir a certa (o navegador abandona a busca em curso)
+      if (el.seeking && entry.seekTarget !== t && !state.playing) {
+        entry.presented = null; entry.unsettled = false; entry.seekTarget = t; entry.seekStart = 0;
+        try { el.currentTime = t; } catch {}
+      }
+    }
     entry.cached = null; entry.backScrub = false;
     return false;
   }
   sf.want(t, ((state.playing ? shuttleRate : scrubSpeed) * (Number(n.clip.speed) || 1)) / fd);
-  entry.frameDur = fd;
+  entry.frameDur = fd; entry.vfr = tm.vfr;
   if (entry.chase !== null || !el.paused) {
     if (!el.paused) el.pause();
     entry.chase = null; entry.landing = 0;
@@ -743,12 +808,15 @@ function scrubBackTo(entry, n, t) {
   const settledEl = el.paused && !el.seeking && el.readyState >= 2 && !entry.unsettled;
   if (settledEl && shows(entry, t)) { entry.cached = null; entry.backScrub = false; return false; }
   const f = sf.frameFor(t), p = f ? sf.indexAt(t) : 0;
-  const mine = settledEl && f ? sf.indexAt(entry.presented ?? el.currentTime) : -Infinity;
+  const mine = settledEl && f ? (entry.presented != null ? sf.indexOfPts(entry.presented) : sf.indexAt(el.currentTime)) : -Infinity;
   // empate: o do elemento (resolução plena)
   entry.cached = f && Math.abs(f.index - p) < Math.abs(mine - p) ? f : null;
+  if (entry.cached) sf.stats.shown++;
   // nada guardado perto do alvo (começo do arrasto, ou a reserva ficou para trás): o <video> busca como antes; com a
   // reserva servindo ele fica parado e o decodificador fica para ela (medido: buscar sempre ou nunca rendia menos)
-  if (!f) seek(entry, t);
+  const early = !state.playing && entry.earlyFor !== lastAtMoved && performance.now() - lastAtMoved > backEarlyMs();
+  if (early) entry.earlyFor = lastAtMoved;
+  if (!f || early) seek(entry, t);
   entry.backScrub = true;
   chasing = true;
   return true;
@@ -1091,7 +1159,7 @@ function tick() {
   // perseguição sem quadro novo (chaseTo): o desenho seguinte desiste dela e busca
   // e elemento parado há CHASE_LAND_MS depois de tocar: o desenho seguinte confere o quadro
   // e arrasto para trás parado (backReleaseMs): o desenho seguinte busca o quadro exato
-  if (!state.playing && !dirty) for (const e of assigned.values()) if ((e.chase !== null && lastTick - e.chaseProgressAt > CHASE_STALL) || (e.landing && lastTick - e.landing > CHASE_LAND_MS) || (e.backScrub && lastTick - lastAtMoved > backReleaseMs())) dirty = true;
+  if (!state.playing && !dirty) for (const e of assigned.values()) if ((e.chase !== null && lastTick - e.chaseProgressAt > CHASE_STALL) || (e.landing && lastTick - e.landing > CHASE_LAND_MS) || (e.backScrub && lastTick - lastAtMoved > (e.earlyFor !== lastAtMoved ? backEarlyMs() : backReleaseMs()))) dirty = true;
   if (backFrames.size && !dirty) releaseBackFrames(true);
   if (state.playing) {
     const t = clock.at + shuttleRate * (performance.now() - clock.wall) / 1000;

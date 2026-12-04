@@ -2,7 +2,8 @@
 'use strict';
 // Leitura do MP4 da reserva de quadros do arrasto para trás (web/editor/js/scrub-frames.js): tabela de amostras
 // (posição, tamanho, quadro-chave) e tempos de apresentação conferidos com o ffprobe em vídeos H.264 de GOP longo com
-// quadros B, moov no fim e no começo (+faststart) e co64; um MP4 fragmentado e um HEVC são recusados.
+// quadros B, moov no fim e no começo (+faststart) e co64, num HEVC e num vídeo de taxa de quadros variável que começa
+// atrasado (edição vazia na lista de edição); um MP4 fragmentado e um codec fora da lista são recusados.
 //   node scripts/verify-scrub-frames.js
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,7 +28,10 @@ async function main() {
     // 25 qps com offsets de 64 bits
     co64: enc('co64.mp4', ['-r', '25', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '2', '-g', '100', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-use_editlist', '1', '-write_tmcd', '0', '-f', 'mp4', '-brand', 'isom']),
     frag: enc('frag.mp4', ['-c:v', 'libx264', '-preset', 'ultrafast', '-g', '240', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov']),
-    hevc: enc('hevc.mp4', ['-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p'])
+    hevc: enc('hevc.mp4', ['-c:v', 'libx265', '-preset', 'ultrafast', '-x265-params', 'log-level=error:keyint=60:bframes=2', '-tag:v', 'hvc1', '-pix_fmt', 'yuv420p']),
+    // taxa variável (quadros descartados ao acaso, o primeiro sempre: a faixa começa atrasada), com quadros B
+    vfr: enc('vfr.mp4', ['-vf', "select='gt(n\,0)*gt(random(0)\,0.4)'", '-fps_mode', 'vfr', '-c:v', 'libx264', '-preset', 'veryfast', '-bf', '2', '-g', '60', '-pix_fmt', 'yuv420p']),
+    mpeg4: enc('mpeg4.mp4', ['-c:v', 'mpeg4', '-q:v', '8'])
   };
   // co64 de verdade: o mesmo vídeo com um bloco 'free' de 4,1 GB não cabe no teste; troca stco por co64 à mão
   forceCo64(files.co64);
@@ -44,14 +48,18 @@ async function main() {
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}/?f=`;
-  const { openMp4 } = await import(pathToFileURL(path.join(__dirname, '../web/editor/js/scrub-frames.js')).href);
+  const { openMp4, hevcCodec } = await import(pathToFileURL(path.join(__dirname, '../web/editor/js/scrub-frames.js')).href);
+  // nome do codec HEVC a partir do hvcC: Main nível 3.1 e Main 10 nível 5.1 (os exemplos da especificação)
+  const hvcC = (profile, compat, level) => Uint8Array.from([1, profile, ...compat, 0xB0, 0, 0, 0, 0, 0, level]);
+  assert.equal(hevcCodec('hvc1', hvcC(1, [0x60, 0, 0, 0], 93)), 'hvc1.1.6.L93.B0');
+  assert.equal(hevcCodec('hev1', hvcC(0x22, [0x20, 0, 0, 0], 153)), 'hev1.2.4.H153.B0');
   const report = {};
   try {
-    for (const key of ['gopEnd', 'gopStart', 'co64']) {
+    for (const key of ['gopEnd', 'gopStart', 'co64', 'hevc', 'vfr']) {
       const m = await openMp4(base + key);
       const probe = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,pos,size,flags', '-of', 'json', files[key]], { maxBuffer: 64 << 20 })).packets;
       assert.equal(m.count, probe.length, `${key}: número de amostras`);
-      assert.match(m.codec, /^avc1\.[0-9a-f]{6}$/, `${key}: codec`);
+      assert.match(m.codec, key === 'hevc' ? /^hvc1\.1\.6\.L\d+(\.[0-9A-F]{1,2})*$/ : /^avc1\.[0-9a-f]{6}$/, `${key}: codec`);
       assert.equal(m.codedWidth, 320); assert.equal(m.codedHeight, 180);
       let maxPtsErr = 0;
       for (let i = 0; i < probe.length; i++) {
@@ -66,9 +74,13 @@ async function main() {
       assert.ok([...m.pts].some((p, i) => i > 0 && p < m.pts[i - 1]), `${key}: sem reordenação (quadros B?)`);
       report[key] = { samples: m.count, keys: keys.length, codec: m.codec, maxPtsErr, firstPts: +m.pts[0].toFixed(4) };
     }
+    // o de taxa variável começa depois do zero (edição vazia) e os intervalos entre quadros não são todos iguais
+    const vfr = [...(await openMp4(base + 'vfr')).pts].sort((a, b) => a - b);
+    assert.ok(vfr[0] > 0.01, `vfr: a faixa devia começar atrasada (primeiro quadro em ${vfr[0]})`);
+    assert.ok(new Set(vfr.slice(1).map((p, i) => Math.round((p - vfr[i]) * 1000))).size > 1, 'vfr: intervalos todos iguais');
     await assert.rejects(openMp4(base + 'frag'), /fragmentado|sem moov|incompleta/, 'MP4 fragmentado recusado');
-    await assert.rejects(openMp4(base + 'hevc'), /codec hvc1/, 'HEVC recusado');
-    report.refused = ['frag', 'hevc'];
+    await assert.rejects(openMp4(base + 'mpeg4'), /codec mp4v/, 'codec fora da lista recusado');
+    report.refused = ['frag', 'mpeg4'];
   } finally {
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });

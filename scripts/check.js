@@ -217,6 +217,11 @@ const STEPS = [
   ['node', '--check', 'scripts/bench-crash-recovery.js'],
   ['node', '--check', 'scripts/bench-export-batch.js'],
   ['node', '--check', 'scripts/bench-monitor-vs-file.js'],
+  // vídeo e áudio entregues em pedaços (as 6 conexões do navegador não ficam presas em mídia parada)
+  ['node', '--check', 'scripts/verify-media-range.js'],
+  ['node', 'scripts/verify-media-range.js'],
+  // vídeo de celular no monitor (busca, arrasto, soltar) no editor de verdade: longa, roda à mão
+  ['node', '--check', 'scripts/bench-phone-preview.js'],
   ['node', '--check', 'scripts/verify-publish-copy.js'],
   ['node', 'scripts/verify-publish-copy.js'],
   ['node', '--check', 'scripts/verify-script-markup.js'],
