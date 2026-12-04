@@ -126,6 +126,30 @@ try {
     assert.ok(disk.auditLog.some(a => a.tool === 'timeline_apply_operations' && a.projectId === pid));
   });
 
+  check('temporário de uma gravação interrompida some na próxima abertura (o de um processo vivo e recente fica)', () => {
+    const sid = storage.createProject({ title: 'QA temporários', format: '16:9', resolution: '1080p', fps: 30 }).id;
+    te.applyOperations(sid, texts(3), { client: 'teste' });
+    const tlDir = path.dirname(te.getTimelineFilePath(sid)), revDir = storage.projectPaths(sid).revisions;
+    const now = Date.now();
+    // 999999 não é PID válido no Windows (múltiplos de 4) nem costuma existir no Linux
+    const dead = path.join(tlDir, `timeline.json.999999.${now}.abc123.tmp`);
+    const liveRecent = path.join(tlDir, `timeline.json.${process.pid}.${now}.abcdef.tmp`);
+    const liveOld = path.join(tlDir, `timeline.json.${process.pid}.${now - 1}.fedcba.tmp`);
+    const deadRev = path.join(revDir, `rev-x.json.999999.${now}.aaaaaa.tmp`);
+    const other = path.join(tlDir, 'notas.tmp');
+    for (const f of [dead, liveRecent, liveOld, deadRev, other]) fs.writeFileSync(f, '{"meio":');
+    const old = new Date(now - 20 * 60 * 1000);
+    fs.utimesSync(liveOld, old, old);
+    const r = require('node:child_process').spawnSync(process.execPath, ['-e', `require(${JSON.stringify(path.join(ROOT, 'src/core'))}).timelineEngine.getTimeline(${JSON.stringify(sid)})`], { env: process.env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!fs.existsSync(dead), 'temporário de processo morto');
+    assert.ok(!fs.existsSync(liveOld), 'temporário antigo');
+    assert.ok(!fs.existsSync(deadRev), 'temporário na pasta de revisões');
+    assert.ok(fs.existsSync(liveRecent), 'temporário recente de processo vivo deve ficar');
+    assert.ok(fs.existsSync(other), 'arquivo que não é temporário de gravação deve ficar');
+    assert.equal(te.getTimeline(sid).clips.length, 3);
+  });
+
   let big;
   check('2.000 clipes: uma edição grava e responde em tempo de interface', () => {
     const big2 = storage.createProject({ title: 'QA escala 2000', format: '16:9', resolution: '1080p', fps: 30 }).id;

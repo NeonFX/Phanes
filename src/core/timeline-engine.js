@@ -3,7 +3,7 @@ const timebase = require('./timebase');
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { storage, uid, safeId, atomicWriteJsonSync, atomicWriteFileSync } = require('./storage');
+const { storage, uid, safeId, atomicWriteJsonSync, atomicWriteFileSync, sweepStaleTempFiles } = require('./storage');
 const compositor = require('./compositor');
 const ext = require('./timeline-ops-ext');
 const { bindCaptions, syncLinks } = require('./timeline-links');
@@ -406,6 +406,13 @@ class TimelineEngine {
     const id = safeId(projectId);
     if (!id) throw new Error(`ID de projeto inválido: ${projectId}`);
     const file = this.getTimelineFilePath(id);
+    // primeira leitura do projeto neste processo: some com temporários de uma gravação interrompida (app morto no meio)
+    if (!this._swept) this._swept = new Set();
+    if (!this._swept.has(id)) {
+      this._swept.add(id);
+      sweepStaleTempFiles(path.dirname(file));
+      try { sweepStaleTempFiles(storage.projectPaths(id).revisions); } catch {}
+    }
     if (!fs.existsSync(file)) {
       return this.createInitialTimeline(id);
     }

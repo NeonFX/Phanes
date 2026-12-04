@@ -246,7 +246,13 @@ export function ReviewPanel() {
   };
 
   if (!view.pid) return null;
-  if (!view.clips) return <EmptyState icon="checklist" title="Nada para revisar ainda">Coloque a gravação na timeline.</EmptyState>;
+  // timeline vazia: o "Do agente" continua (uma sessão que apagou tudo precisa do Desfazer justamente aqui)
+  if (!view.clips) return (
+    <div className="cs-review">
+      <EmptyState icon="checklist" title="Nada para revisar ainda">Coloque a gravação na timeline.</EmptyState>
+      <AgentReview />
+    </div>
+  );
 
   const current = brief?.declared ? brief.brief?.genre || '' : '';
   const ruler = current ? nameOf.get(current) || current : (audit?.format && FORMAT_NAME[audit.format]) || audit?.formatLabel?.split(' (')[0] || 'automático';

@@ -1,6 +1,6 @@
 // Organização pessoal: Quadro (kanban) e Roteiros. A tela usa as mesmas operações que os agentes recebem pelo MCP
 // (kanban_board e script_documents, via POST /api/organizer); o que o agente muda aparece aqui em poucos segundos.
-import { h, put, api, toast, cleanUiErrorMessage, copyText, isTauriDesktop, desktopPickPath, desktopOpenExternal } from './store.js';
+import { h, put, api, toast, cleanUiErrorMessage, copyText, isTauriDesktop, desktopPickPath, desktopOpenExternal, onBeforeClose } from './store.js';
 import { icon } from './icons.js';
 import { openModal, openMenu, hint, pillBar, searchBox, iconEl, ago } from './ui.js';
 import { openConfirmModal } from './home.js';
@@ -670,7 +670,9 @@ export function boardPage({ go }) {
     const flushNotes = () => { clearTimeout(notesTimer); if (pendingNotes !== null) { const v = pendingNotes; pendingNotes = null; return save({ notes: v }); } };
     const body = h('div', { class: 'kc' });
     const footer = h('div', { class: 'row', style: { width: '100%' } });
-    const dlg = openModal({ title: 'Cartão', width: 'min(600px, 94vw)', body, footer, onClose: () => { flushNotes(); } });
+    // fechar o aplicativo com o cartão aberto também grava a anotação que ainda esperava (store.js onBeforeClose)
+    const offClose = onBeforeClose(() => flushNotes());
+    const dlg = openModal({ title: 'Cartão', width: 'min(600px, 94vw)', body, footer, onClose: () => { offClose(); flushNotes(); } });
     dlg.modal.classList.add('kc-modal');
 
     const title = h('textarea', { class: 'field kc-title', rows: 1, value: card.title, 'aria-label': 'Título', maxLength: 200,
@@ -989,7 +991,7 @@ async function openHistory(script, { onRestore }) {
 
 export function scriptsPage({ go, openEditor }) {
   let list = null, folders = [], query = '', doc = null, folderOpen = null, dirty = false, saving = false, saveTimer = null, conflict = null, stamp = null, loadError = null;
-  let namingFolder = null, suppressClick = false, briefTimer = null;
+  let namingFolder = null, suppressClick = false, briefTimer = null, pendingBrief = null;
   // editor novo: uma instância para a página; cada texto aberto guarda o próprio estado (com o desfazer)
   let writer = null, writerDoc = null, editorApi = null, zen = false;
   const writerStates = new Map(), hooks = {};
@@ -1424,9 +1426,9 @@ li.done { color: #777; text-decoration: line-through; } a { color: inherit; }
     const name = h('input', { type: 'text', class: 'sc-title', value: f.name, maxLength: 80, 'aria-label': 'Nome da pasta',
       onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } },
       onchange: async e => { const v = e.target.value.replace(/\s+/g, ' ').trim(); if (!v || v === f.name) { e.target.value = f.name; return; } try { await docs('update-folder', { folder: f.id, name: v }); await refresh(); } catch (err) { fail(err); e.target.value = f.name; } } });
-    const saveBrief = async value => { clearTimeout(briefTimer); briefTimer = null; if (value === f.brief) return; saved.textContent = 'Salvando…'; try { const r = await docs('update-folder', { folder: f.id, brief: value }); f.brief = r.folder.brief; saved.textContent = 'Salvo'; } catch (err) { saved.textContent = ''; fail(err); } };
+    const saveBrief = async value => { clearTimeout(briefTimer); briefTimer = null; pendingBrief = null; if (value === f.brief) return; saved.textContent = 'Salvando…'; try { const r = await docs('update-folder', { folder: f.id, brief: value }); f.brief = r.folder.brief; saved.textContent = 'Salvo'; } catch (err) { saved.textContent = ''; fail(err); } };
     const brief = h('textarea', { class: 'field sc-brief', value: f.brief, rows: 5, maxLength: 8000, 'aria-label': 'Briefing da pasta', placeholder: 'Para quem são os vídeos, o tom, o formato, o que evitar…',
-      oninput: e => { saved.textContent = ''; clearTimeout(briefTimer); const v = e.target.value; briefTimer = setTimeout(() => saveBrief(v), 800); }, onblur: e => saveBrief(e.target.value) });
+      oninput: e => { saved.textContent = ''; clearTimeout(briefTimer); const v = e.target.value; pendingBrief = () => saveBrief(v); briefTimer = setTimeout(pendingBrief, 800); }, onblur: e => saveBrief(e.target.value) });
     const setTarget = async v => { try { await docs('update-folder', { folder: f.id, targetSeconds: v }); await refresh(); renderMain(); } catch (err) { fail(err); } };
     const custom = f.targetSeconds && !TARGETS.includes(f.targetSeconds);
     put(editHost,
@@ -1719,6 +1721,16 @@ li.done { color: #777; text-decoration: line-through; } a { color: inherit; }
   // sair da página ou fechar a janela não perde o que foi digitado
   window.addEventListener('hashchange', () => { if (dirty) flush(); });
   window.addEventListener('beforeunload', () => { if (dirty) flush(); });
+  // fechar o aplicativo desktop (store.js onBeforeClose): envia o texto e o briefing que ainda esperavam e aguarda a
+  // gravação, inclusive uma que já estava a caminho. Um conflito de versão fica para a próxima abertura.
+  onBeforeClose(async () => {
+    const brief = pendingBrief?.();
+    for (let i = 0; i < 25 && (dirty || saving) && !conflict; i++) {
+      if (saving) await new Promise(r => setTimeout(r, 50));
+      else if (!(await flush())) break;
+    }
+    await brief;
+  });
 
   async function load(arg) {
     await refresh();

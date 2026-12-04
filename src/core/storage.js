@@ -116,6 +116,39 @@ function atomicWriteFileSync(targetPath, data, { encoding = 'utf8', backup = fal
   atomicRenameSync(tmpFile, targetPath);
 }
 
+/**
+ * Temporários de gravações atômicas interrompidas (processo morto entre o write e o rename) ficavam para sempre ao
+ * lado do arquivo. Remove os de um processo que já não existe e os com mais de 10 min (nenhuma gravação demora isso);
+ * os recentes de um processo vivo (o servidor MCP pode gravar na mesma pasta) ficam. Uma vez por pasta por processo.
+ */
+const STALE_TMP_RE = /\.(\d+)\.(\d{12,})(?:\.[0-9a-f]{6})?\.tmp$/;
+const sweptTmpDirs = new Set();
+function pidAlive(pid) {
+  if (pid === process.pid) return true;
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+}
+function sweepStaleTempFiles(dir, { maxAgeMs = 10 * 60 * 1000 } = {}) {
+  const key = path.resolve(dir).toLowerCase();
+  if (sweptTmpDirs.has(key)) return 0;
+  sweptTmpDirs.add(key);
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return 0; }
+  let removed = 0;
+  const now = Date.now();
+  for (const name of names) {
+    const m = STALE_TMP_RE.exec(name);
+    if (!m) continue;
+    const file = path.join(dir, name);
+    try {
+      const age = now - fs.statSync(file).mtimeMs;
+      if (age < maxAgeMs && pidAlive(Number(m[1]))) continue;
+      fs.unlinkSync(file);
+      removed++;
+    } catch {}
+  }
+  return removed;
+}
+
 function atomicWriteJsonSync(targetPath, obj, options = {}) {
   return atomicWriteFileSync(targetPath, JSON.stringify(obj, null, 2), { encoding: 'utf8', ...options });
 }
@@ -189,6 +222,7 @@ function defaultDesktopSettings() {
 function getDesktopSettings() {
   const defaults = defaultDesktopSettings();
   const settingsPath = getDesktopSettingsPath();
+  sweepStaleTempFiles(path.dirname(settingsPath));
   let raw = {};
   try {
     if (fs.existsSync(settingsPath)) {
@@ -948,6 +982,7 @@ class StorageManager {
 
   loadStateFromDisk(force = false) {
     let stateFileExists = false;
+    sweepStaleTempFiles(DB_DIR);
     try {
       stateFileExists = fs.existsSync(STATE_FILE);
       if (stateFileExists) {
@@ -2052,6 +2087,7 @@ module.exports = {
   atomicRenameSync,
   atomicWriteFileSync,
   atomicWriteJsonSync,
+  sweepStaleTempFiles,
   copyDirRecursiveSync,
   isDesktopMode,
   getAppDataDir,
