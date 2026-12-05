@@ -176,7 +176,9 @@ function findFilesRecursive(baseDir, targetName, maxDepth = 4, currentDepth = 0)
 function resolveTieredCandidates(tierList) {
   const allCandidates = [];
   for (const tier of tierList) {
-    for (const candidate of tier.candidates || []) {
+    // `candidates` pode ser uma função: só roda se nenhuma camada anterior achou o arquivo (ex.: `where`, ~120 ms)
+    const list = typeof tier.candidates === 'function' ? tier.candidates() : tier.candidates || [];
+    for (const candidate of list) {
       if (!candidate || typeof candidate !== 'string') continue;
       const resolved = path.resolve(candidate);
       if (!allCandidates.some(x => x.path.toLowerCase() === resolved.toLowerCase())) {
@@ -719,10 +721,11 @@ function resolveMcpLauncherBinary() {
       candidates: [
         path.join(repoRoot, 'build-runtime', exeName),
         path.join(repoRoot, 'src-tauri', 'target', 'release', exeName),
-        path.join(repoRoot, 'src-tauri', 'target', 'debug', exeName),
-        ...whereBinary('creative-studio-mcp')
+        path.join(repoRoot, 'src-tauri', 'target', 'debug', exeName)
       ]
-    }
+    },
+    // o PATH por último e só quando preciso: o servidor chama isto ao abrir, e o `where` trava o processo ~120 ms
+    { tier: 'system_discovered', candidates: () => whereBinary('creative-studio-mcp') }
   ]);
 
   return {

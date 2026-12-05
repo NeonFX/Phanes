@@ -76,6 +76,20 @@ function projectsPage({ openEditor }) {
   /** vídeos que já têm cartão no Quadro (null enquanto não carregou) */
   let onBoard = null;
 
+  // Última lista conhecida: ao abrir o programa, os cartões aparecem na hora e a lista do servidor os substitui assim
+  // que chega (na abertura com o disco frio, isso é a diferença entre ver os projetos já ou esperar a listagem).
+  const LIST_CACHE_KEY = 'ph.projects.last';
+  const writeListCache = () => { try { localStorage.setItem(LIST_CACHE_KEY, JSON.stringify({ at: Date.now(), projects, templates, userTemplates })); } catch {} };
+  try {
+    const cached = JSON.parse(localStorage.getItem(LIST_CACHE_KEY) || 'null');
+    if (Array.isArray(cached?.projects)) {
+      projects = cached.projects;
+      templates = Array.isArray(cached.templates) ? cached.templates : [];
+      userTemplates = Array.isArray(cached.userTemplates) ? cached.userTemplates : [];
+      loaded = true;
+    }
+  } catch {}
+
   const notices = h('div', { class: 'pg-notices' });
   const needsHost = h('section', { class: 'needs', hidden: true, 'aria-label': 'Precisa de você' });
   const startHost = h('div', { class: 'start-row' });
@@ -481,6 +495,7 @@ function projectsPage({ openEditor }) {
       const [data, rec, att] = await Promise.all([api('/editor/projects'), api('/system/recovery').catch(() => null), api('/hub/attention').catch(() => null)]);
       if (seq !== loadSeq) return;
       projects = data.projects || []; templates = Array.isArray(data.templates) ? data.templates : []; userTemplates = Array.isArray(data.userTemplates) ? data.userTemplates : []; recovery = rec; attention = att; loaded = true; loadError = null;
+      writeListCache();
     } catch (err) {
       if (seq !== loadSeq) return;
       loadError = `Não foi possível carregar os projetos: ${cleanUiErrorMessage(err)}`;
@@ -508,6 +523,7 @@ function projectsPage({ openEditor }) {
   el.addEventListener('dragleave', e => { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) dropVeil.hidden = true; });
   el.addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; dropVeil.hidden = true; startFromFiles([...e.dataTransfer.files]); });
 
+  if (loaded) renderResume(); // lista da última abertura
   renderStart(); renderList();
   return { el, load };
 }

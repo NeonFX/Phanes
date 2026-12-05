@@ -103,6 +103,8 @@ const STEPS = [
   ['node', 'scripts/verify/verify-publish-copy.js'],
   ['node', 'scripts/verify/verify-script-markup.js'],
   ['node', 'scripts/verify/verify-production-stage.js'],
+  // abertura: partida sem o SDK do MCP e resumo de projetos guardado (com revalidação)
+  ['node', 'scripts/verify/verify-startup.js'],
   ['node', 'scripts/verify/verify-audio-mixer.js'],
   ['node', 'scripts/verify/verify-editor-wave.js'],
   ['node', 'scripts/verify/verify-editor-wave-2.js'],
