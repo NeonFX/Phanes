@@ -9,7 +9,7 @@
  *   3. espera o Instagram processar (status_code FINISHED) e publica (media_publish); o link vem do permalink.
  * O token é o "de longa duração" (60 dias), renovado sozinho quando faltam menos de 7 dias. Não há agendamento na API,
  * e o limite é de 100 publicações pela API em 24 h. Páginas oficiais: developers.facebook.com/docs/instagram-platform
- * (lidas em 2026-11-29). NÃO TESTADO com conta de verdade: só com o servidor falso de scripts/verify-publishing-social.js.
+ * (lidas em 2026-11-29). NÃO TESTADO com conta de verdade: só com o servidor falso de scripts/verify/verify-publishing-social.js.
  */
 
 const fsp = require('node:fs/promises');

@@ -1,0 +1,40 @@
+# Phanes
+
+Editor de vídeo desktop (Tauri + WebView2) com backend Node e servidor MCP. O agente conectado pelo MCP decide; o Phanes mede, executa e mostra. Textos, comentários e documentação em português do Brasil.
+
+## Mapa
+
+| Caminho | O que é |
+|---|---|
+| `server.js` | Servidor HTTP: API REST, editor estático, `/mcp` (Streamable HTTP). As rotas ficam em `createHttpServer`. Tauri e `stage-runtime` apontam para este arquivo na raiz. |
+| `src/core/` | Todo o backend, em uma pasta só. Centro: `storage.js` (estado, ids, escrita atômica, pastas do desktop), `timeline-engine.js` + `timeline-ops-ext.js` (operações da timeline), `media-service.js`, `compositor.js`. |
+| `src/core/` (no navegador) | 12 arquivos também rodam no editor por `<script>` (lista em `web/editor/index.html`, rotas `/core/*` em `server.js`): graphics, timebase, color-pipeline, optical-fx, director-camera, motion, color-lut, motion-graph, motion-components, motion-render, compositor, script-markup. Neles, nada de módulo Node no topo do arquivo. |
+| `src/mcp/` | `tools/` e `schemas/` por área; `surface.js` é a superfície pública (ferramenta nova entra lá); `guide.js` e `prompts/` são o texto que o agente lê. |
+| `src/integrations/` | Localizador de ferramentas externas (FFmpeg, Python…), adaptador de publicação, ponte OTIO. |
+| `src/tts/`, `src/addons/` | Workers Python dos motores de voz e dos add-ons opcionais. `transcribe_json.py` (raiz) é o worker do Whisper. |
+| `src/assets/` | Catálogos, bibliotecas visuais, sons e fontes (48 MB, conteúdo, não código). |
+| `web/editor/` | Editor: `js/` (módulos ES carregados direto), `editor.css`, `tokens.css`. `app/` é o bundle React gerado: não editar à mão. |
+| `frontend/editor/` | Fonte React (ilhas montadas dentro do editor). `npm run ui:build` gera `web/editor/app/` e o carimbo `build-stamp.json`. |
+| `src-tauri/` | Shell desktop em Rust; os binários do MCP e do sandbox ficam em `src/bin/`. |
+| `scripts/` | `check.js`, `verify/`, `bench/`, `build/`, `vendor/`, `tools/`, `archive/`, `fixtures/` (ver `scripts/README.md`). |
+| `docs/` | `guias/`, `sistemas/`, `historico/` (ver `docs/README.md`). |
+
+Fora do git: `workspace/` (dados de desenvolvimento), `.qa/` (provas e QA), `dist/`, `build-runtime/`, `references/`, `reposreferences/`, `.agents/` (cópia das skills para outras ferramentas; a versionada é `.claude/skills`).
+
+## Comandos
+
+```powershell
+npm start                          # servidor em http://127.0.0.1:4177
+npm run check                      # sintaxe de todo o JS + verificadores rápidos
+npm run check -- --syntax-only     # só a sintaxe (~7 s)
+npm run ui:build                   # depois de mudar qualquer arquivo em frontend/
+npm run mcp:verify                 # superfície e texto do MCP
+npm run desktop:build              # runtime + binários Tauri; --installer gera dist/Phanes Setup.exe
+```
+
+## Convenções
+
+- Mudou algo em `frontend/` (inclusive `vite.config.mts`)? Rode `npm run ui:build`: `verify-editor-modules` falha com o bundle desatualizado.
+- Verificador novo vai em `scripts/verify/`; se for rápido e não depender de nada externo, entra em `STEPS` de `scripts/check.js`. A sintaxe de arquivos novos já é checada sem editar nada.
+- A marca é Phanes, mas identificadores internos continuam `CreativeStudio`/`creative-studio` de propósito: pasta de dados do app, variáveis `CREATIVE_STUDIO_*`, chave de desinstalação, `creative-studio-mcp.exe`. Não renomear.
+- `src/core` tem muitos `require` dentro de funções para evitar import circular. Ao mover código, prefira depender de módulos menores a importar `storage.js` inteiro.

@@ -24,7 +24,7 @@ function keyframeIntervalOf(times) {
 }
 // Acima deste intervalo entre quadros-chave o preview usa proxy (GOP 15). Gravações de tela e de celular
 // costumam usar GOP longo (x264/OBS: 250 quadros ≈ 8 s) e cada seek decodifica desde o quadro-chave anterior:
-// medido ~250 ms por seek em 1080p com GOP de 8,3 s contra ~11 ms no proxy (scripts/bench-seek.js).
+// medido ~250 ms por seek em 1080p com GOP de 8,3 s contra ~11 ms no proxy (scripts/bench/bench-seek.js).
 const PROXY_GOP_SECONDS = 4;
 // codificações de proxy simultâneas: duas aproveitam a máquina sem tirar o editor do ar
 const PROXY_CONCURRENCY = 2;

@@ -10,7 +10,7 @@
  *            privado ("só eu"); a lista do que a conta aceita vem de creator_info e é respeitada antes de enviar.
  * Envio do arquivo em blocos (5 a 64 MB; o último leva o resto), depois o estado é consultado até sair da fila.
  * Não há agendamento na API. Páginas oficiais: developers.tiktok.com/doc/content-posting-api-* (lidas em 2026-11-29).
- * NÃO TESTADO com conta de verdade: só com o servidor falso de scripts/verify-publishing-social.js.
+ * NÃO TESTADO com conta de verdade: só com o servidor falso de scripts/verify/verify-publishing-social.js.
  */
 
 const crypto = require('node:crypto');

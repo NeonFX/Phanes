@@ -1,0 +1,151 @@
+<!doctype html>
+<!-- Gerador da prancha da marca Phanes (arte original, sem imagens de terceiros).
+     Composição inspirada na iconografia órfica: o ovo cósmico partido, a faixa do zodíaco, a serpente do Tempo
+     enrolada nela, as asas de ouro e a luz (Éter) que irrompe do centro. Desenhada em luminância e convertida em
+     pontilhado ordenado com linhas de varredura, em ouro sobre transparente.
+     Uso: node scripts/build/brand/render-plate.cjs  (grava web/editor/brand/*.png e src-tauri/ui/phanes-plate.png) -->
+<meta charset="utf-8">
+<canvas id="c" width="1600" height="1600"></canvas>
+<script>
+const W = 1600, H = 1600, CX = 800, CY = 812;
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+let seed = 7;
+const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+const lum = (v, a = 1) => `rgba(${v * 255 | 0},${v * 255 | 0},${v * 255 | 0},${a})`;
+g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+
+// A · Éter: raios finos que partem do centro (mais densos no eixo vertical, onde o ovo se abre)
+for (let i = 0; i < 1400; i++) {
+  const bias = rnd() < .45;
+  const a = bias ? (rnd() < .5 ? -Math.PI / 2 : Math.PI / 2) + (rnd() - .5) * .9 : rnd() * Math.PI * 2;
+  const r0 = 90 + rnd() * 140, len = 220 + Math.pow(rnd(), .7) * 640;
+  g.strokeStyle = lum(1, .04 + rnd() * (bias ? .28 : .16));
+  g.lineWidth = .5 + rnd() * 1.3;
+  g.beginPath(); g.moveTo(CX + Math.cos(a) * r0, CY + Math.sin(a) * r0); g.lineTo(CX + Math.cos(a) * (r0 + len), CY + Math.sin(a) * (r0 + len)); g.stroke();
+}
+
+// B · Asas de ouro: dois leques de penas curvas, com barbas
+function wing(side) {
+  for (let i = 0; i < 17; i++) {
+    const t = i / 16;
+    const ang = (-.95 + t * 1.25);               // de cima para o lado
+    const len = 420 + Math.sin(t * Math.PI) * 220 - t * 80;
+    const bx = CX + side * 150, by = CY - 30 + t * 60;
+    const ex = bx + side * Math.cos(ang) * len, ey = by + Math.sin(ang) * len;
+    const mx = bx + side * Math.cos(ang - .35) * len * .55, my = by + Math.sin(ang - .35) * len * .55;
+    g.strokeStyle = lum(.98, .8); g.lineWidth = 3.2 - t * 1.4;
+    g.beginPath(); g.moveTo(bx, by); g.quadraticCurveTo(mx, my, ex, ey); g.stroke();
+    for (let k = 4; k < 30; k++) {
+      const u = k / 30, px = (1 - u) * (1 - u) * bx + 2 * (1 - u) * u * mx + u * u * ex, py = (1 - u) * (1 - u) * by + 2 * (1 - u) * u * my + u * u * ey;
+      const bl = 26 * (1 - u * .6);
+      g.strokeStyle = lum(.9, .3 + .3 * (1 - u)); g.lineWidth = 1.1;
+      g.beginPath(); g.moveTo(px, py); g.lineTo(px + side * Math.cos(ang + 1.2) * bl, py + Math.sin(ang + 1.2) * bl); g.stroke();
+    }
+  }
+}
+
+// C · Faixa do zodíaco (o tempo eterno) — oval com os doze signos
+const RX = 438, RY = 574, BAND = 70;
+function bandPath(rx, ry) { g.beginPath(); g.ellipse(CX, CY, rx, ry, 0, 0, Math.PI * 2); }
+g.save(); bandPath(RX, RY); g.ellipse(CX, CY, RX - BAND, RY - BAND, 0, 0, Math.PI * 2, true); g.fillStyle = lum(.2); g.fill('evenodd');
+g.clip('evenodd');
+for (let y = CY - RY; y < CY + RY; y += 5) { g.strokeStyle = lum(.5, .45); g.lineWidth = .8; g.beginPath(); g.moveTo(CX - RX, y); g.lineTo(CX + RX, y); g.stroke(); }
+g.restore();
+g.lineWidth = 3; g.strokeStyle = lum(.95); bandPath(RX, RY); g.stroke(); bandPath(RX - BAND, RY - BAND); g.stroke();
+g.lineWidth = 1; g.strokeStyle = lum(.7, .7); bandPath(RX + 12, RY + 12); g.stroke(); bandPath(RX - BAND - 12, RY - BAND - 12); g.stroke();
+const SIGNS = ['♈', '♉', '♊', '♋', '♌', '♍', '♎', '♏', '♐', '♑', '♒', '♓'];
+g.fillStyle = lum(1); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 46px "Segoe UI Symbol", "Noto Sans Symbols", serif';
+SIGNS.forEach((s, i) => {
+  const a = -Math.PI / 2 + (i + .5) * Math.PI * 2 / 12;
+  const x = CX + Math.cos(a) * (RX - BAND / 2), y = CY + Math.sin(a) * (RY - BAND / 2);
+  g.save(); g.translate(x, y); g.rotate(a + Math.PI / 2); g.fillText(s + '︎', 0, 2); g.restore();
+  const b = -Math.PI / 2 + i * Math.PI * 2 / 12;   // divisórias entre signos
+  g.strokeStyle = lum(.9); g.lineWidth = 2;
+  g.beginPath(); g.moveTo(CX + Math.cos(b) * RX, CY + Math.sin(b) * RY); g.lineTo(CX + Math.cos(b) * (RX - BAND), CY + Math.sin(b) * (RY - BAND)); g.stroke();
+});
+
+// D · Cascas do ovo (prata, com hachura de gravura) — a de cima e a de baixo, partidas em zigue-zague
+function shell(top) {
+  const ex = 200, ey = 250, cy = top ? CY - 128 : CY + 128;
+  g.save();
+  g.beginPath();
+  const start = top ? Math.PI : 0, end = top ? Math.PI * 2 : Math.PI;
+  for (let k = 0; k <= 60; k++) { const a = start + (end - start) * k / 60; g.lineTo(CX + Math.cos(a) * ex, cy + Math.sin(a) * ey * (top ? 1.08 : .92)); }
+  for (let k = 0; k <= 14; k++) { const x = CX + (top ? -ex : ex) + (top ? 1 : -1) * (2 * ex) * k / 14; g.lineTo(x, cy + (k % 2 ? (top ? 26 : -26) : 0)); }
+  g.closePath();
+  const gr = g.createRadialGradient(CX - 80, cy + (top ? -160 : 140), 20, CX, cy, 380);
+  gr.addColorStop(0, lum(.85)); gr.addColorStop(.6, lum(.42)); gr.addColorStop(1, lum(.16));
+  g.fillStyle = gr; g.fill(); g.clip();
+  for (let k = -12; k <= 12; k++) {      // hachura que segue a curvatura
+    g.strokeStyle = lum(.05, .35); g.lineWidth = 1.1;
+    g.beginPath(); g.ellipse(CX, cy, Math.abs(k) * 21 + 4, ey * 1.1, 0, 0, Math.PI * 2); g.stroke();
+  }
+  g.restore();
+  g.strokeStyle = lum(1); g.lineWidth = 2.5; g.stroke();
+}
+
+// E · Serpente do Tempo, enrolada na faixa: segmentos por baixo primeiro, depois a luz e as cascas, depois os de cima
+const SN = 1400, TURNS = 4.5;
+const sp = t => { const a = Math.PI / 2 - t * Math.PI * 2 * 1.02; const off = Math.sin(t * Math.PI * 2 * TURNS) * 74; return [CX + Math.cos(a) * (RX - BAND / 2 + off), CY + Math.sin(a) * (RY - BAND / 2 + off * 1.1)]; };
+const widthAt = t => 5 + 15 * Math.min(1, t * 6) * (1 - Math.pow(t, 8) * .5);
+function serpent(front) {
+  const runs = []; let cur = null;
+  for (let i = 0; i <= SN; i++) { const t = i / SN; const up = Math.cos(t * Math.PI * 2 * TURNS) > 0; if (up === front) { if (!cur) runs.push(cur = []); cur.push(t); } else cur = null; }
+  for (const run of runs) for (const pass of [0, 1]) {
+    for (let k = 1; k < run.length; k++) {
+      const [x0, y0] = sp(run[k - 1]), [x1, y1] = sp(run[k]), w = widthAt(run[k]);
+      g.strokeStyle = pass ? lum(.82) : lum(0); g.lineWidth = pass ? w : w + 8; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+    }
+    if (!pass) continue;
+    for (let k = 6; k < run.length; k += 9) {             // escamas em chevron
+      const [x0, y0] = sp(run[k - 3]), [x1, y1] = sp(run[k]), w = widthAt(run[k]);
+      const dx = x1 - x0, dy = y1 - y0, l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;
+      g.strokeStyle = lum(.25, .9); g.lineWidth = 1.4;
+      g.beginPath(); g.moveTo(x0 + nx * w * .42, y0 + ny * w * .42); g.lineTo(x1, y1); g.lineTo(x0 - nx * w * .42, y0 - ny * w * .42); g.stroke();
+    }
+  }
+}
+serpent(false);
+
+// F · A luz do primogênito: núcleo, coluna vertical e a centelha de quatro pontas
+const core = g.createRadialGradient(CX, CY, 0, CX, CY, 300);
+core.addColorStop(0, lum(1)); core.addColorStop(.18, lum(.95, .95)); core.addColorStop(.5, lum(.6, .45)); core.addColorStop(1, lum(0, 0));
+g.fillStyle = core; g.beginPath(); g.arc(CX, CY, 300, 0, Math.PI * 2); g.fill();
+shell(true); shell(false);
+wing(-1); wing(1);
+const col = g.createRadialGradient(CX, CY, 0, CX, CY, 1);
+col.addColorStop(0, lum(1)); col.addColorStop(.5, lum(.9, .7)); col.addColorStop(1, lum(1, 0));
+g.save(); g.translate(CX, CY); g.scale(70, 300); g.fillStyle = col; g.beginPath(); g.arc(0, 0, 1, 0, Math.PI * 2); g.fill(); g.restore();
+function star(r, w, a) { g.fillStyle = lum(1, a); g.beginPath(); g.moveTo(CX, CY - r); g.quadraticCurveTo(CX + w, CY - w, CX + r, CY); g.quadraticCurveTo(CX + w, CY + w, CX, CY + r); g.quadraticCurveTo(CX - w, CY + w, CX - r, CY); g.quadraticCurveTo(CX - w, CY - w, CX, CY - r); g.fill(); }
+star(460, 9, .55); star(120, 16, 1);
+serpent(true);
+// cabeça da serpente, no alto, voltada para a luz
+{ const [hx, hy] = sp(1); const [px, py] = sp(.99); g.save(); g.translate(hx, hy); g.rotate(Math.atan2(hy - py, hx - px)); g.fillStyle = lum(.75); g.strokeStyle = lum(.04); g.lineWidth = 4;
+  g.beginPath(); g.moveTo(30, 0); g.quadraticCurveTo(10, -17, -14, -11); g.lineTo(-14, 11); g.quadraticCurveTo(10, 17, 30, 0); g.fill(); g.stroke(); g.fillStyle = lum(.02); g.beginPath(); g.arc(8, -5, 3.2, 0, Math.PI * 2); g.fill(); g.restore(); }
+
+// G · Pontos de poeira estelar fora da faixa
+for (let i = 0; i < 520; i++) { const a = rnd() * Math.PI * 2, r = 640 + rnd() * 300; g.fillStyle = lum(1, .2 + rnd() * .6); g.fillRect(CX + Math.cos(a) * r * .8, CY + Math.sin(a) * r, 1.6, 1.6); }
+
+// Pontilhado ordenado (Bayer 8×8) com linhas de varredura, em ouro/marfim sobre transparente
+function dither(cell, out) {
+  const w = W / cell | 0, h = H / cell | 0;
+  const src = g.getImageData(0, 0, W, H).data;
+  const B = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
+  const o = document.createElement('canvas'); o.width = w * cell; o.height = h * cell;
+  const oc = o.getContext('2d'), img = oc.createImageData(w * cell, h * cell), d = img.data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let s = 0; for (let yy = 0; yy < cell; yy++) for (let xx = 0; xx < cell; xx++) s += src[((y * cell + yy) * W + x * cell + xx) * 4];
+    let v = Math.pow(s / (cell * cell * 255), 1.15);
+    if (y % 3 === 2) v *= .45;                               // varredura
+    const on = v > (B[(y & 7) * 8 + (x & 7)] + .5) / 64;
+    if (!on) continue;
+    const hot = v > .82;
+    const col = hot ? [255, 236, 204] : [238, 184, 121];
+    for (let yy = 0; yy < cell; yy++) for (let xx = 0; xx < cell; xx++) { const p = ((y * cell + yy) * w * cell + x * cell + xx) * 4; d[p] = col[0]; d[p + 1] = col[1]; d[p + 2] = col[2]; d[p + 3] = 255; }
+  }
+  oc.putImageData(img, 0, 0);
+  return o;
+}
+window.renderPlates = () => ({ full: dither(2).toDataURL('image/png'), coarse: dither(3).toDataURL('image/png'), luminance: cv.toDataURL('image/png') });
+</script>

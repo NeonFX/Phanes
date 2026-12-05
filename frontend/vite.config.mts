@@ -21,9 +21,9 @@ function legacyModules(): Plugin {
   };
 }
 
-// Grava o carimbo fonte ↔ bundle (ver scripts/ui-source-hash.js) depois de escrever o bundle.
+// Grava o carimbo fonte ↔ bundle (ver scripts/build/ui-source-hash.js) depois de escrever o bundle.
 function buildStamp(): Plugin {
-  const { sourceHash, bundleHash } = createRequire(import.meta.url)('../scripts/ui-source-hash.js');
+  const { sourceHash, bundleHash } = createRequire(import.meta.url)('../scripts/build/ui-source-hash.js');
   const outDir = path.resolve(__dirname, '../web/editor/app');
   return {
     name: 'creative-studio-build-stamp',

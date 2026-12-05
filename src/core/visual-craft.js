@@ -7,7 +7,7 @@
  * renderizado em baixa resolução e devolve números que separam "slide com texto em caixas" de um insert de
  * referência: quanto do quadro é conteúdo, tamanho do bloco principal, contraste, disciplina de cor, tempo
  * parado, quadro inicial vazio e conteúdo colado na borda. Os alvos vêm da medição dos inserts da referência
- * longa (docs/CREATIVE_STUDIO_RETENTION.md) e são faixas largas: sair da faixa é um aviso para OLHAR os quadros,
+ * longa (docs/sistemas/CREATIVE_STUDIO_RETENTION.md) e são faixas largas: sair da faixa é um aviso para OLHAR os quadros,
  * não um veredito estético.
  */
 const { spawnSync } = require('node:child_process');

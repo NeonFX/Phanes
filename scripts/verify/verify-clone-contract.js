@@ -1,0 +1,44 @@
+'use strict';
+process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
+const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto');
+const OUT = path.resolve(__dirname, '../../.qa/clone-validation/contract'); fs.mkdirSync(OUT, { recursive: true });
+Object.assign(process.env, { CREATIVE_STUDIO_STORAGE: path.join(OUT, 'workspace'), CREATIVE_STUDIO_APPDATA_DIR: path.join(OUT, 'appdata'), CREATIVE_STUDIO_LEGACY_WORKSPACE: path.join(OUT, 'empty'), CREATIVE_STUDIO_TTS_HOME: path.join(OUT, 'optional') });
+const { storage, atomicWriteJsonSync } = require('../../src/core/storage'), { voiceService: voice, config, fingerprintFor } = require('../../src/core/voice-service'), models = require('../../src/core/tts-model-manager');
+const { inspect } = require('../../src/core/voice-reference'), { matches, identity } = require('../../src/core/voice-identity');
+const { executeMcpTool } = require('../../src/mcp/tools');
+const sha = f => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+async function main() {
+  const dir = path.join(models.rootDir(), 'voices'); fs.mkdirSync(dir, { recursive: true });
+  const id = 'voice-contract-fixture', wav = path.join(dir, id + '.wav');
+  await require('../../src/integrations/tool-locator').runExecutable('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=160:duration=3', '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', wav]);
+  const p = { id, name: 'Synthetic contract fixture', mode: 'clone', modelId: '1.7B-Base', speaker: 'Ryan', referenceHash: sha(wav), referenceText: 'Amostra sintética usada somente para testar os contratos.', consent: { authorized: true } };
+  const file = path.join(dir, id + '.json'); atomicWriteJsonSync(file, p); const baseline = [sha(wav), sha(file)];
+  const c = config({ modelId: p.modelId, voiceId: p.id, cloneMode: 'icl' }); assert(!c.speaker && !c.referenceText); assert(c.referenceTextHash);
+  const x = config({ modelId: p.modelId, voiceId: p.id, cloneMode: 'x-vector' }); assert.equal(x.referenceTextHash, null);
+  const catalog = require('../../src/core/voice-catalog'); catalog.update(c, { favorite: true });
+  assert(voice.voices({ cloneMode: 'icl' }).entries.find(e => e.id === p.id).personal.favorite);
+  assert(!voice.voices({ cloneMode: 'x-vector' }).entries.find(e => e.id === p.id).personal.favorite);
+  assert.throws(() => config({ modelId: p.modelId, voiceId: p.id, speaker: 'Ryan' }), /Speaker/);
+  assert.throws(() => config({ modelId: '1.7B-VoiceDesign', speaker: 'Ryan', instructions: 'Clear adult voice' }), /Speaker/);
+  assert.throws(() => config({ modelId: '0.6B-CustomVoice', cloneMode: 'icl' }), /ICL/);
+  assert.throws(() => config({ modelId: p.modelId, voiceId: p.id, mode: 'custom' }), /tipo/);
+  assert.throws(() => config({ modelId: p.modelId, voiceId: p.id, referenceHash: '0'.repeat(64) }), /mudou/);
+  assert.throws(() => config({ modelId: p.modelId, voiceId: p.id, referenceTextHash: '0'.repeat(64) }), /transcrição mudou/);
+  assert.throws(() => inspect(wav, '0'.repeat(64), p.referenceText, 'icl'), /hash/);
+  assert.throws(() => inspect(wav, p.referenceHash, '', 'icl'), /transcrição/);
+  assert.equal(inspect(wav, p.referenceHash, '', 'x-vector').transcriptUsed, false);
+  const empty = { ...p, id: 'voice-empty-text', referenceText: '' }; fs.copyFileSync(wav, path.join(dir, empty.id + '.wav')); atomicWriteJsonSync(path.join(dir, empty.id + '.json'), empty);
+  assert.throws(() => config({ modelId: p.modelId, voiceId: empty.id, cloneMode: 'icl' }), /transcrição/); assert.equal(config({ modelId: p.modelId, voiceId: empty.id }).cloneMode, 'x-vector');
+  assert.notEqual(fingerprintFor(c, 'Novo texto.'), fingerprintFor({ ...c, voiceId: 'other-profile' }, 'Novo texto.')); assert.notEqual(fingerprintFor(c, 'Novo texto.'), fingerprintFor(x, 'Novo texto.'));
+  const project = storage.createProject({ title: 'QA historical clone evidence' }), n = { id: 'tts-contract', projectId: project.id, config: { ...c, contractVersion: undefined, speaker: 'Ryan', referenceText: p.referenceText, cloneMode: undefined }, createdAt: new Date().toISOString(), status: 'completed', version: 1, segments: [{ id: 'seg-fixture', text: 'Novo texto.', status: 'completed', result: { mediaName: 'tts-tts-contract-seg-fixture.wav', duration: 3 } }] };
+  voice.persist(n); const nf = path.join(storage.projectPaths(project.id).analysis, 'narrations', n.id + '.json'), before = sha(nf), old = voice.get(project.id, n.id);
+  assert(!old.identity.verified); assert(!old.identity.label.includes('Ryan')); assert(!old.config.referenceText); assert.equal(sha(nf), before);
+  const e = { contractVersion: 2, modelId: c.modelId, revision: c.revision, mode: 'clone', actualModelType: 'base', sdkMethod: 'generate_voice_clone', voiceId: c.voiceId, referenceHash: c.referenceHash, cloneMode: 'icl', referenceRead: true, transcriptHash: c.referenceTextHash, iclMode: true, xVectorOnly: false, transcriptUsed: true, referenceCodesPresent: true, embeddingElements: 2048, seed: c.seed, sampling: c.sampling, fallbackUsed: false };
+  assert(matches(e, c)); assert(!matches({ ...e, voiceId: 'other-profile' }, c)); assert(!matches({ ...e, fallbackUsed: true }, c)); assert(!matches(e, x)); assert(!identity({ ...n, config: c }).verified);
+  await assert.rejects(() => executeMcpTool('voice_narration', { action: 'preview', projectId: project.id, modelId: p.modelId, voiceId: p.id, speaker: 'Ryan' }, { scopes: ['read', 'edit'] }), /Speaker/);
+  await assert.rejects(() => voice.saveVoice({ voiceId: p.id, modelId: p.modelId, authorized: true }), /preservada/);
+  assert.deepEqual([sha(wav), sha(file)], baseline);
+  const report = { ok: true, syntheticFixtureOnly: true, strictCheckpointModes: true, noSpeakerFallback: true, missingAndChangedReferenceRejected: true, iclRequiresTranscript: true, xVectorIgnoresTranscript: true, cacheIdentitySeparatesProfileMode: true, legacyJobsRemainUnverifiedAndUnmodified: true, originalProfileImmutable: true, workerReceiptCheckedSeparatelyInRealBaseRun: true };
+  atomicWriteJsonSync(path.join(OUT, 'validation.json'), report); console.log(JSON.stringify(report));
+}
+main().catch(e => { console.error(e.message); process.exitCode = 1; });

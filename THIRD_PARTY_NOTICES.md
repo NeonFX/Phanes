@@ -4,7 +4,7 @@
 
 `src/vendor/professional/manifest.json` registra cada arquivo original e cada saída incorporada com SHA-256. O planejador `herk-cut-silences.mjs` foi incorporado sem alterações do snapshot local Herk Edit Kit 2.0.0, sob MIT (Nate Herk, 2026) e com a permissão de pipeline preservada. O executor usa somente seu planejamento de EDL: não usa a concatenação/renderização intermediária do script.
 
-Do HyperFrames, commit `e426ce4eb44517db3f65105f1e05cb7b762cd950`, foram incorporados o adapter WAAPI e `holdAnimationAt` com remoção de tipos/imports e adaptação do diagnóstico. A geometria de `offset-path-traveler` preserva a amostragem de posição/tangente SVG; o setter GSAP foi substituído por transform DOM. O algoritmo de animação WAAPI é o original. Os arquivos completos de licença Apache-2.0 e MIT acompanham esse diretório e o runtime. `scripts/vendor-professional-sources.js` reproduz a adaptação a partir das fontes locais revisadas, sem download ou execução do kit de referência.
+Do HyperFrames, commit `e426ce4eb44517db3f65105f1e05cb7b762cd950`, foram incorporados o adapter WAAPI e `holdAnimationAt` com remoção de tipos/imports e adaptação do diagnóstico. A geometria de `offset-path-traveler` preserva a amostragem de posição/tangente SVG; o setter GSAP foi substituído por transform DOM. O algoritmo de animação WAAPI é o original. Os arquivos completos de licença Apache-2.0 e MIT acompanham esse diretório e o runtime. `scripts/vendor/vendor-professional-sources.js` reproduz a adaptação a partir das fontes locais revisadas, sem download ou execução do kit de referência.
 
 `signal-to-story.html` é uma composição original, com waveform ilustrativa, parâmetros e timing próprios; usa essas unidades HyperFrames no sandbox existente. Não inclui código, sons ou assets do Motion Graphics MAX, motion3js, marcas AIS ou mídia dos exemplos. Não há nova dependência npm transitiva nessa integração (as unidades usam apenas APIs do navegador e built-ins do Node).
 
@@ -117,7 +117,7 @@ Embutidas em `src/assets/fonts` (WOFF2, pesos 400 e 700), sob a SIL Open Font Li
 
 Os sons de origem `synth` da biblioteca (`src/core/sound-library.js`) são **gerados por síntese no próprio computador**, a partir de código deste repositório.
 
-Os sons de origem `pack` vêm de pacotes **CC0 1.0 (domínio público)** da Kenney (www.kenney.nl), copiados sem alteração para `src/assets/sound-packs/` pelo script `scripts/vendor-sound-packs.js`. Cada pacote mantém o `License.txt` original; crédito é opcional e cada item do catálogo registra origem, URL e licença:
+Os sons de origem `pack` vêm de pacotes **CC0 1.0 (domínio público)** da Kenney (www.kenney.nl), copiados sem alteração para `src/assets/sound-packs/` pelo script `scripts/vendor/vendor-sound-packs.js`. Cada pacote mantém o `License.txt` original; crédito é opcional e cada item do catálogo registra origem, URL e licença:
 
 - **Kenney Interface Sounds 1.0**: https://kenney.nl/assets/interface-sounds
 - **Kenney Impact Sounds 1.0**: https://kenney.nl/assets/impact-sounds
@@ -128,7 +128,7 @@ Músicas e vídeos que o usuário importa continuam sob a licença de origem; ve
 
 # Biblioteca visual embutida (modelos 3D, personagens, ícones, HDRIs)
 
-Os arquivos em `src/assets/visual-library/` são **CC0 1.0 (domínio público)**: uso pessoal e comercial livre, sem atribuição obrigatória. Foram copiados sem alteração pelo script `scripts/vendor-visual-library.js`, que exige o `License.txt` com CC0 em cada pacote e registra origem e licença por item em `catalog.json`. Só entram arquivos de dados (`.glb`, `.png`, `.hdr`).
+Os arquivos em `src/assets/visual-library/` são **CC0 1.0 (domínio público)**: uso pessoal e comercial livre, sem atribuição obrigatória. Foram copiados sem alteração pelo script `scripts/vendor/vendor-visual-library.js`, que exige o `License.txt` com CC0 em cada pacote e registra origem e licença por item em `catalog.json`. Só entram arquivos de dados (`.glb`, `.png`, `.hdr`).
 
 - **Kenney Furniture Kit 2.0**: https://kenney.nl/assets/furniture-kit
 - **Kenney City Kit (Commercial)**: https://kenney.nl/assets/city-kit-commercial
@@ -146,7 +146,7 @@ Os addons de `three/examples/jsm` servidos às composições (loaders, ambientes
 
 O provider consulta os checkpoints oficiais Qwen3-TTS 12Hz 0.6B/1.7B, cujas revisões e declarações Apache-2.0 estão em `src/assets/tts/checkpoints.json`. Aviso do upstream: `src/assets/tts/LICENSE-QWEN3-TTS.txt`. Fontes: https://github.com/QwenLM/Qwen3-TTS e https://huggingface.co/Qwen.
 
-Os pesos, qwen-tts, PyTorch/torchaudio, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Phanes**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA, com inventário e avisos próprios dos wheels preservados. qwen-tts 0.1.1: Apache-2.0; torch 2.9.1: BSD-3-Clause; torchaudio 2.9.1: BSD-2-Clause segundo o LICENSE efetivo do wheel; dependências e componentes NVIDIA têm seus próprios termos. Consulte `docs/QWEN3_TTS_INTEGRATION.md` e o recibo local antes de redistribuir qualquer ambiente opcional.
+Os pesos, qwen-tts, PyTorch/torchaudio, CUDA e as dependências Python transitivas **não são redistribuídos no instalador Phanes**. São instalações opcionais, autorizadas e isoladas em LOCALAPPDATA, com inventário e avisos próprios dos wheels preservados. qwen-tts 0.1.1: Apache-2.0; torch 2.9.1: BSD-3-Clause; torchaudio 2.9.1: BSD-2-Clause segundo o LICENSE efetivo do wheel; dependências e componentes NVIDIA têm seus próprios termos. Consulte `docs/guias/QWEN3_TTS_INTEGRATION.md` e o recibo local antes de redistribuir qualquer ambiente opcional.
 
 # Chatterbox Multilingual pt-BR — componentes opcionais locais
 

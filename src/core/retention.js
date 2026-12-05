@@ -7,7 +7,7 @@
  * responde "a peça PRENDE?": gancho, mapa de capítulos, promessas abertas e pagas, CTA, ritmo
  * concentrado no começo, trechos parados do apresentador, cadência de cenas e ritmo de fala.
  *
- * Os alvos vêm de medições próprias de duas peças de referência (docs/CREATIVE_STUDIO_RETENTION.md):
+ * Os alvos vêm de medições próprias de duas peças de referência (docs/sistemas/CREATIVE_STUDIO_RETENTION.md):
  * um vídeo longo de YouTube com apresentador e inserts, e um anúncio motion de 32 s. Nada aqui prevê
  * retenção real: mede se os mecanismos presentes nas referências existem na edição, com a correção de
  * cada item. Funções puras (analyze, blueprint, scriptCheck, detectChapters) recebem dados simples e

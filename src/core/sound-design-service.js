@@ -87,7 +87,7 @@ const HERO_KINDS = new Set(['title-reveal', 'reveal', 'land', 'hit', 'counter-en
 const INSERT_SOURCES = new Set(['composition', 'scene', 'graphic', 'text', 'fx', 'explicit']);
 
 /**
- * Perfis por formato, medidos nas referências (docs/CREATIVE_STUDIO_TIER_S.md): anúncios/motion chegam a
+ * Perfis por formato, medidos nas referências (docs/sistemas/CREATIVE_STUDIO_TIER_S.md): anúncios/motion chegam a
  * um evento a cada 1–1,5 s com trilha quase contínua; explicações longas mantêm o apresentador limpo e
  * concentram os sons nos inserts. perMinute = base (apresentador/plano); insertPerMinute = dentro de inserts.
  * music = cama sintetizada padrão quando o projeto não tem trilha (biblioteca local "music" tem prioridade);
