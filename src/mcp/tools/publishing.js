@@ -42,7 +42,7 @@ async function executePublishingTool(name, args = {}, ctx = {}) {
   if (!names.has(name)) return undefined;
   const a = args.action, edit = publishingActionScope(name, a) === 'edit';
   if (edit) require('../security').authorizeToolCall('timeline_apply_operations', ctx.scopes);
-  const publishing = require('../../core/publishing');
+  const publishing = require('../../core/publishing/publishing');
   const actor = { kind: 'agent', name: ctx.clientName || 'mcp-client' };
   const hint = publication => {
     const next = publication.unconfirmed ? 'O horário agendado passou. Consulte status com refresh=true antes de confirmar que o vídeo foi publicado.' : NEXT[publication.state];
@@ -117,7 +117,7 @@ async function executePublishingTool(name, args = {}, ctx = {}) {
 
 /** Publicações com data no período da agenda do quadro (kanban_board action=agenda). */
 function agendaPublications(agenda) {
-  try { return require('../../core/publishing').agenda({ from: agenda.from, to: agenda.to }); } catch { return []; }
+  try { return require('../../core/publishing/publishing').agenda({ from: agenda.from, to: agenda.to }); } catch { return []; }
 }
 
 module.exports = { executePublishingTool, publishingActionScope, agendaPublications };

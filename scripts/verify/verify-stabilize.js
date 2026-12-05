@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Estabilização (src/core/stabilize.js, MCP stabilize).
+ * Estabilização (src/core/media/stabilize.js, MCP stabilize).
  * Confere que: a medida separa câmera tremida de câmera parada e de panorâmica; o derivado reduz a tremida de verdade
  * no trecho do clipe; a exportação decodifica o derivado no instante certo (offset do trecho); um ajuste fino de corte
  * reaproveita o derivado e um corte fora do trecho pede outro; desligar volta ao original.
@@ -19,9 +19,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
+const fx = require(path.join(ROOT, 'src/core/export/frame-exporter'));
 const comp = require(path.join(ROOT, 'src/engine/compositor'));
-const st = require(path.join(ROOT, 'src/core/stabilize'));
+const st = require(path.join(ROOT, 'src/core/media/stabilize'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 const C = require('@napi-rs/canvas');

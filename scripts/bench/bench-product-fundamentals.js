@@ -112,7 +112,7 @@ async function main() {
   }
   timelineEngine.applyOperations(exp.id, eops, { client: 'bench' });
   const etl = timelineEngine.getTimeline(exp.id);
-  const exporter = require('../../src/core/frame-exporter');
+  const exporter = require('../../src/core/export/frame-exporter');
   const outFile = path.join(OUT, 'bench-export.mp4');
   const runs = [];
   for (const prefetch of [false, true]) {

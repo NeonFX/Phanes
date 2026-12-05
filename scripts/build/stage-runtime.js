@@ -569,7 +569,7 @@ async function buildManifest(runtimeDir, pkg, versions) {
     'backend/src/assets/creative-runtime/signal-to-story.html',
     'backend/src/assets/creative-runtime/creative-kit.js',
     'backend/src/assets/creative-runtime/media-frames.js',
-    'backend/src/core/resource-catalog.js',
+    'backend/src/core/creative/resource-catalog.js',
     'backend/src/assets/creative-catalog/catalog.json',
     'backend/src/assets/fonts/Inter-400.woff2',
     'backend/src/assets/fonts/Inter-900.woff2',
@@ -622,7 +622,7 @@ async function buildManifest(runtimeDir, pkg, versions) {
   };
   // O próprio Node empacotado carrega o catálogo unificado (o mesmo que a interface e o MCP consultam).
   const tmpStore = path.join(require('node:os').tmpdir(), `cs-stage-probe-${process.pid}`);
-  const probe = spawnSync(path.join(runtimeDir, 'node/node.exe'), ['-e', "const r=require('./src/core/resource-catalog').searchResources({kind:'sound,graphic,creative-component,font,look',limit:1});process.stdout.write(JSON.stringify({kinds:r.facets.kind,availability:r.facets.availability,errors:Object.fromEntries(Object.entries(r.health).map(([k,v])=>[k,v.errors]))}))"], { cwd: backendDir, encoding: 'utf8', windowsHide: true, env: { ...process.env, CREATIVE_STUDIO_STORAGE: tmpStore, CREATIVE_STUDIO_DISABLE_SESSION_LOCK: '1' } });
+  const probe = spawnSync(path.join(runtimeDir, 'node/node.exe'), ['-e', "const r=require('./src/core/creative/resource-catalog').searchResources({kind:'sound,graphic,creative-component,font,look',limit:1});process.stdout.write(JSON.stringify({kinds:r.facets.kind,availability:r.facets.availability,errors:Object.fromEntries(Object.entries(r.health).map(([k,v])=>[k,v.errors]))}))"], { cwd: backendDir, encoding: 'utf8', windowsHide: true, env: { ...process.env, CREATIVE_STUDIO_STORAGE: tmpStore, CREATIVE_STUDIO_DISABLE_SESSION_LOCK: '1' } });
   fs.rmSync(tmpStore, { recursive: true, force: true });
   if (probe.status !== 0) fail(`Staged runtime cannot load the resource catalog: ${probe.stderr}`);
   resources.runtimeCatalog = JSON.parse(probe.stdout);

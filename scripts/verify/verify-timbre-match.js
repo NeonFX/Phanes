@@ -24,9 +24,9 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const am = require(path.join(ROOT, 'src/core/audio-match'));
+const am = require(path.join(ROOT, 'src/core/audio/audio-match'));
 const compositor = require(path.join(ROOT, 'src/engine/compositor'));
-const fe = require(path.join(ROOT, 'src/core/frame-exporter'));
+const fe = require(path.join(ROOT, 'src/core/export/frame-exporter'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 
 let passed = 0;

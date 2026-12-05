@@ -39,7 +39,7 @@ const fail = (code, message, status) => { throw new RecipeError(code, message, s
 const iso = () => new Date().toISOString();
 const clone = v => JSON.parse(JSON.stringify(v));
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
-const engine = () => require('../core/timeline-engine').timelineEngine;
+const engine = () => require('../core/timeline/timeline-engine').timelineEngine;
 const toolDefs = () => require('./schemas').TOOL_DEFINITIONS;
 
 /* ══════════════ Diário de chamadas ══════════════ */

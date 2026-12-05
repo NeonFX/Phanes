@@ -16,9 +16,9 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(QA_ROOT, 'legacy');
 
 const { storage, mediaService, timelineEngine, projectPackageService } = require('../../src/core');
 const colorPipeline = require('../../src/engine/color-pipeline');
-const { lutService } = require('../../src/core/lut-service');
+const { lutService } = require('../../src/core/color/lut-service');
 const compositor = require('../../src/engine/compositor');
-const frameExporter = require('../../src/core/frame-exporter');
+const frameExporter = require('../../src/core/export/frame-exporter');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 

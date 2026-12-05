@@ -1,9 +1,9 @@
 'use strict';
 // Jobs em andamento (exportação, legendas, voz, composição…), o cancelamento e o canal de eventos do editor.
 const { storage, timelineEngine, mediaService, renderService, mediaIntelligenceService } = require('../core');
-const { whisperModelManager } = require('../core/whisper-model-manager');
-const { captionService } = require('../core/caption-service');
-const changeFeed = require('../core/change-feed');
+const { whisperModelManager } = require('../core/speech/whisper-model-manager');
+const { captionService } = require('../core/speech/caption-service');
+const changeFeed = require('../core/project/change-feed');
 const { sendJson } = require('./respond');
 
 function getActiveDesktopJobs() {
@@ -62,7 +62,7 @@ function getActiveDesktopJobs() {
   }
   // Narração IA e instalação do runtime TTS: mesmos serviços usados pelo MCP (voice_narration/voice_models).
   try {
-    const voiceActive = require('../core/voice-service').voiceService.active?.narration;
+    const voiceActive = require('../core/voice/voice-service').voiceService.active?.narration;
     if (voiceActive && ['running', 'queued'].includes(voiceActive.status)) {
       active.push({
         id: voiceActive.id,
@@ -75,7 +75,7 @@ function getActiveDesktopJobs() {
         startedAt: voiceActive.createdAt || null
       });
     }
-    const install = require('../core/tts-model-manager').status().installation;
+    const install = require('../core/voice/tts-model-manager').status().installation;
     if (install?.status === 'running') {
       active.push({
         id: 'tts-install',
@@ -90,7 +90,7 @@ function getActiveDesktopJobs() {
   // Render de composições do Creative Engine (mesmo job lido pelo MCP com creative_composition action=status):
   // progresso por quadros reais e ETA pela taxa observada — nada estimado por fórmula.
   try {
-    const { creativeEngine } = require('../core/creative-engine');
+    const { creativeEngine } = require('../core/creative/creative-engine');
     for (const job of creativeEngine.jobs.values()) {
       if (!['running', 'queued'].includes(job.status)) continue;
       const L = creativeEngine.liveProgress(job).live || null;
@@ -165,9 +165,9 @@ function cancelActiveDesktopJob(id) {
   if (!job) return { ok: false, code: 'JOB_NOT_ACTIVE' };
   if (!job.cancellable) return { ok: false, code: 'JOB_NOT_CANCELLABLE', kind: job.kind };
   if (job.kind === 'captions') captionService.cancelJob(id);
-  else if (job.kind === 'tts') require('../core/voice-service').voiceService.cancel(job.projectId, id);
-  else if (job.kind === 'tts-install') require('../core/tts-model-manager').cancelInstall();
-  else if (job.kind === 'composition') require('../core/creative-engine').creativeEngine.cancel(id);
+  else if (job.kind === 'tts') require('../core/voice/voice-service').voiceService.cancel(job.projectId, id);
+  else if (job.kind === 'tts-install') require('../core/voice/tts-model-manager').cancelInstall();
+  else if (job.kind === 'composition') require('../core/creative/creative-engine').creativeEngine.cancel(id);
   else renderService.cancelJob(id);
   return { ok: true, id, kind: job.kind, cancelling: true };
 }

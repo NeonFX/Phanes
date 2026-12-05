@@ -10,7 +10,7 @@ const { storage, timelineEngine, mediaService, renderService, mediaIntelligenceS
 const { uid, safeId, cleanFileName } = require('../../core/lib/ids');
 const { getDesktopSettings } = require('../../core/lib/desktop-settings');
 const { writeFailure: storageWriteFailure } = require('../../core/lib/atomic-fs');
-const { migrationService } = require('../../core/migration-service');
+const { migrationService } = require('../../core/project/migration-service');
 const { MAX_UPLOAD_BYTES, SUPPORTED_UPLOAD_RE } = require('../config');
 const { sendJson, sendError, readJsonBody, mapErrorStatus, streamFileWithRange, NEXT } = require('../respond');
 const { buildRenderEnqueueOptions } = require('../jobs');
@@ -20,7 +20,7 @@ const { buildRenderEnqueueOptions } = require('../jobs');
  * só aqui existem conectar conta, aprovar, recusar, mudar a data de um vídeo enviado e remover.
  */
 async function handlePublishingAction(body) {
-  const publishing = require('../../core/publishing');
+  const publishing = require('../../core/publishing/publishing');
   const who = publishing.HUMAN;
   const { action, id, ...args } = body && typeof body === 'object' ? body : {};
   switch (action) {
@@ -61,36 +61,36 @@ async function handle({ req, res, url, pathname }) {
   // Rotas de Mídia, Upload e Jobs (Compatíveis com Web UI e fluxos existentes)
   // Prévia de um som do catálogo (mesmo arquivo materializado que entra na timeline).
   if (pathname === '/api/voice' && req.method === 'GET') {
-    const { voiceService } = require('../../core/voice-service');
+    const { voiceService } = require('../../core/voice/voice-service');
     const pid = url.searchParams.get('project');
-    return sendJson(res, 200, { ...require('../../core/tts-model-manager').status(), ...voiceService.voices({ language: url.searchParams.get('language') || 'Portuguese', locale: url.searchParams.get('locale') || undefined, cloneMode: url.searchParams.get('cloneMode') || undefined }), ...(pid ? voiceService.list(pid) : {}), providerState: require('../../core/tts-provider').ttsProvider.status() });
+    return sendJson(res, 200, { ...require('../../core/voice/tts-model-manager').status(), ...voiceService.voices({ language: url.searchParams.get('language') || 'Portuguese', locale: url.searchParams.get('locale') || undefined, cloneMode: url.searchParams.get('cloneMode') || undefined }), ...(pid ? voiceService.list(pid) : {}), providerState: require('../../core/voice/tts-provider').ttsProvider.status() });
   }
   // Quadro kanban e roteiros: a interface usa as mesmas operações que os agentes (kanban_board, script_documents).
   if (pathname === '/api/organizer/revision' && req.method === 'GET') {
     // o Calendário do quadro mostra também as publicações com data: a revisão delas vem junto
     let publishingRevision = 0;
-    try { publishingRevision = require('../../core/publishing').revision(); } catch {}
-    return sendJson(res, 200, { ...require('../../core/organizer').revisions(), publishing: publishingRevision });
+    try { publishingRevision = require('../../core/publishing/publishing').revision(); } catch {}
+    return sendJson(res, 200, { ...require('../../core/project/organizer').revisions(), publishing: publishingRevision });
   }
   // Publicação: contas das redes e publicações. Esta rota é a interface do usuário: é por ela que ele conecta a conta
   // e aprova o envio. Os agentes usam a ferramenta MCP "publishing", que não tem essas ações.
   if (pathname === '/api/publishing' && req.method === 'GET') {
-    return sendJson(res, 200, require('../../core/publishing').overview());
+    return sendJson(res, 200, require('../../core/publishing/publishing').overview());
   }
   if (pathname === '/api/publishing' && req.method === 'POST') {
     try { return sendJson(res, 200, await handlePublishingAction(await readJsonBody(req))); }
     catch (err) {
-      if (!(err instanceof require('../../core/publishing').PublishError) && err.code !== 'VAULT_UNAVAILABLE') throw err;
+      if (!(err instanceof require('../../core/publishing/publishing').PublishError) && err.code !== 'VAULT_UNAVAILABLE') throw err;
       return sendError(res, mapErrorStatus(err), err.message, { code: err.code, ...(err.field ? { field: err.field } : {}), ...(err.errors ? { errors: err.errors } : {}), ...(err.retryAt ? { retryAt: err.retryAt } : {}) });
     }
   }
   if (pathname === '/api/publishing/avatar' && req.method === 'GET') {
-    const file = require('../../core/publishing').avatarFile(String(url.searchParams.get('account') || ''));
+    const file = require('../../core/publishing/publishing').avatarFile(String(url.searchParams.get('account') || ''));
     if (!file) return sendError(res, 404, 'Sem foto');
     return await streamFileWithRange(req, res, file, path.basename(file));
   }
   if (pathname === '/api/publishing/thumbnail' && req.method === 'GET') {
-    const file = require('../../core/publishing').thumbnailFile(String(url.searchParams.get('id') || ''), url.searchParams.get('variant') || null);
+    const file = require('../../core/publishing/publishing').thumbnailFile(String(url.searchParams.get('id') || ''), url.searchParams.get('variant') || null);
     if (!file) return sendError(res, 404, 'Sem miniatura');
     return await streamFileWithRange(req, res, file, path.basename(file));
   }
@@ -100,7 +100,7 @@ async function handle({ req, res, url, pathname }) {
     if (typeof dest !== 'string' || !path.isAbsolute(dest)) return sendError(res, 400, 'Caminho inválido');
     const ext = format === 'txt' ? '.txt' : '.md';
     const target = /\.(md|markdown|txt)$/i.test(dest) ? dest : `${dest}${ext}`;
-    const doc = require('../../core/organizer').getScript(script);
+    const doc = require('../../core/project/organizer').getScript(script);
     const markup = require('../../engine/script-markup');
     const content = ext === '.txt' ? `${doc.title}\n\n${markup.plainText(doc.body)}` : (doc.body.endsWith('\n') ? doc.body : `${doc.body}\n`);
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
@@ -128,7 +128,7 @@ async function handle({ req, res, url, pathname }) {
   if (pathname === '/api/color/lut' && req.method === 'GET') {
     const pid = safeId(url.searchParams.get('project'));
     const name = String(url.searchParams.get('name') || '');
-    const cg = require('../../core/color-grade');
+    const cg = require('../../core/color/color-grade');
     if (!pid || !cg.NAME_RE.test(name) || name.startsWith('.')) return sendError(res, 400, 'Parâmetros inválidos');
     let file;
     try { file = cg.resolve(pid, name); } catch { return sendError(res, 404, 'LUT não encontrada'); }
@@ -140,7 +140,7 @@ async function handle({ req, res, url, pathname }) {
     const pid = safeId(url.searchParams.get('project'));
     const id = String(url.searchParams.get('id') || '');
     if (!pid || !/^th-[a-f0-9]{10}$/.test(id)) return sendError(res, 400, 'Parâmetros inválidos');
-    const file = require('../../core/thumbnail-studio').fileFor(pid, id);
+    const file = require('../../core/publishing/thumbnail-studio').fileFor(pid, id);
     if (!fs.existsSync(file)) return sendError(res, 404, 'Miniatura não encontrada');
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=86400, immutable' });
     return fs.createReadStream(file).pipe(res);
@@ -151,7 +151,7 @@ async function handle({ req, res, url, pathname }) {
     const t = Number(url.searchParams.get('t'));
     if (!pid || !Number.isFinite(t) || t < 0) return sendError(res, 400, 'Parâmetros inválidos');
     let file;
-    try { file = await require('../../core/vertical-cuts').poster(pid, t); }
+    try { file = await require('../../core/production/vertical-cuts').poster(pid, t); }
     catch (err) { return sendError(res, err.status || 500, err.message || 'Falha na prévia'); }
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=3600' });
     return fs.createReadStream(file).pipe(res);
@@ -161,7 +161,7 @@ async function handle({ req, res, url, pathname }) {
     const body = await readJsonBody(req);
     const pid = safeId(body.projectId);
     if (!pid) return sendError(res, 400, 'Projeto inválido');
-    const ac = require('../../core/audio-cleanup');
+    const ac = require('../../core/audio/audio-cleanup');
     const items = [];
     for (const it of (Array.isArray(body.items) ? body.items : []).slice(0, 40)) {
       try { const r = await ac.ensure(pid, String(it.mediaName || ''), it.spec); items.push({ mediaName: it.mediaName, status: r.status, key: r.key || null, progress: r.progress ?? null, error: r.error || null }); }
@@ -174,7 +174,7 @@ async function handle({ req, res, url, pathname }) {
     const body = await readJsonBody(req);
     const pid = safeId(body.projectId);
     if (!pid) return sendError(res, 400, 'Projeto inválido');
-    const st = require('../../core/stabilize');
+    const st = require('../../core/media/stabilize');
     const tl = timelineEngine.getTimeline(pid);
     const items = [];
     for (const id of (Array.isArray(body.clipIds) ? body.clipIds : []).slice(0, 40)) {
@@ -190,21 +190,21 @@ async function handle({ req, res, url, pathname }) {
     const name = url.searchParams.get('name');
     const key = String(url.searchParams.get('key') || '');
     if (!pid || !name || !/^[a-f0-9]{16}$/.test(key)) return sendError(res, 400, 'Parâmetros inválidos');
-    return await streamFileWithRange(req, res, require('../../core/stabilize').fileFor(pid, path.basename(name), key), 'stabilized.mp4');
+    return await streamFileWithRange(req, res, require('../../core/media/stabilize').fileFor(pid, path.basename(name), key), 'stabilized.mp4');
   }
   // espectro de uma mídia para o visualizador de áudio (analisa uma vez e guarda em cache)
   if (pathname === '/api/audio/spectrum' && req.method === 'GET') {
     const pid = safeId(url.searchParams.get('project'));
     const name = url.searchParams.get('name');
     if (!pid || !name) return sendError(res, 400, 'Parâmetros inválidos');
-    return sendJson(res, 200, await require('../../core/audio-spectrum').ensure(pid, path.basename(name)));
+    return sendJson(res, 200, await require('../../core/audio/audio-spectrum').ensure(pid, path.basename(name)));
   }
   if (pathname === '/api/audio/clean-file' && req.method === 'GET') {
     const pid = safeId(url.searchParams.get('project'));
     const name = url.searchParams.get('name');
     const key = String(url.searchParams.get('key') || '');
     if (!pid || !name || !/^[a-f0-9]{16}$/.test(key)) return sendError(res, 400, 'Parâmetros inválidos');
-    return await streamFileWithRange(req, res, require('../../core/audio-cleanup').fileFor(pid, path.basename(name), key), 'clean.flac');
+    return await streamFileWithRange(req, res, require('../../core/audio/audio-cleanup').fileFor(pid, path.basename(name), key), 'clean.flac');
   }
   if (pathname === '/api/voice' && req.method === 'POST') {
     const body = await readJsonBody(req);
@@ -214,7 +214,7 @@ async function handle({ req, res, url, pathname }) {
   }
   const sndAudio = /^\/api\/sound-library\/([\w.-]+)\/audio$/.exec(pathname);
   if (sndAudio && req.method === 'GET') {
-    const lib = require('../../core/sound-library');
+    const lib = require('../../core/audio/sound-library');
     const snd = lib.getSound(sndAudio[1]);
     if (!snd) return sendError(res, 404, 'Som inexistente na biblioteca');
     const mat = lib.materializeSound(snd.id, { duration: snd.variableDuration ? 20 : undefined });
@@ -222,22 +222,22 @@ async function handle({ req, res, url, pathname }) {
   }
   // bibliotecas profissionais: o usuário baixa da página oficial; aqui só detecta e importa os zips dele
   if (pathname === '/api/sound-sources' && req.method === 'GET') {
-    return sendJson(res, 200, { sources: require('../../core/sound-sources').status() });
+    return sendJson(res, 200, { sources: require('../../core/audio/sound-sources').status() });
   }
   const srcAct = /^\/api\/sound-sources\/([\w-]+)\/(detect|import)$/.exec(pathname);
   if (srcAct && req.method === 'POST') {
     const body = await readJsonBody(req);
-    const ss = require('../../core/sound-sources');
+    const ss = require('../../core/audio/sound-sources');
     if (srcAct[2] === 'detect') return sendJson(res, 200, ss.detect(srcAct[1], { dir: body.dir }));
     return sendJson(res, 200, ss.importSource(srcAct[1], { dir: body.dir, confirmLicense: body.confirmLicense === true, allowPartial: body.allowPartial === true }));
   }
   if (pathname === '/api/sound-library-local/audio' && req.method === 'GET') {
-    const item = require('../../core/sound-design-service').soundDesignService.findLocal(String(url.searchParams.get('id') || ''));
+    const item = require('../../core/audio/sound-design-service').soundDesignService.findLocal(String(url.searchParams.get('id') || ''));
     if (!item?.file) return sendError(res, 404, 'Som local não encontrado');
     return await streamFileWithRange(req, res, item.file, require('node:path').basename(item.file));
   }
   if (pathname === '/api/sound-library' && req.method === 'GET') {
-    return sendJson(res, 200, { sounds: require('../../core/sound-library').listSounds({ category: url.searchParams.get('category') || undefined }) });
+    return sendJson(res, 200, { sounds: require('../../core/audio/sound-library').listSounds({ category: url.searchParams.get('category') || undefined }) });
   }
   if (pathname === '/api/media' && req.method === 'GET') {
     const pid = safeId(url.searchParams.get('project'));
@@ -407,28 +407,28 @@ async function handle({ req, res, url, pathname }) {
 
   // banco de mídia (Pexels / Openverse): só a busca sai da máquina; a importação baixa o que o provedor indicou
   if (pathname === '/api/stock/providers' && req.method === 'GET') {
-    return sendJson(res, 200, await require('../../core/stock-media').stockMedia.providers());
+    return sendJson(res, 200, await require('../../core/media/stock-media').stockMedia.providers());
   }
   if (pathname === '/api/stock/search' && req.method === 'GET') {
     const q = k => url.searchParams.get(k);
     try {
-      return sendJson(res, 200, await require('../../core/stock-media').stockMedia.search({ kind: q('kind'), query: q('q'), page: q('page'), aspect: q('aspect'), provider: q('provider') || undefined }));
+      return sendJson(res, 200, await require('../../core/media/stock-media').stockMedia.search({ kind: q('kind'), query: q('q'), page: q('page'), aspect: q('aspect'), provider: q('provider') || undefined }));
     } catch (err) { return sendError(res, err.status || 500, err.message, { code: err.code }); }
   }
   if (pathname === '/api/stock/key' && req.method === 'POST') {
     const body = await readJsonBody(req);
-    try { return sendJson(res, 200, await require('../../core/stock-media').stockMedia.setKey(body.provider, body.key)); }
+    try { return sendJson(res, 200, await require('../../core/media/stock-media').stockMedia.setKey(body.provider, body.key)); }
     catch (err) { return sendError(res, err.status || 500, err.message, { code: err.code }); }
   }
   if (pathname === '/api/stock/import' && req.method === 'POST') {
     const body = await readJsonBody(req);
     const pid = safeId(body.projectId);
     if (!pid || !body.id) return sendError(res, 400, 'Parâmetros inválidos');
-    try { return sendJson(res, 200, await require('../../core/stock-media').stockMedia.importItem(pid, body.id)); }
+    try { return sendJson(res, 200, await require('../../core/media/stock-media').stockMedia.importItem(pid, body.id)); }
     catch (err) { return sendError(res, err.status || 500, err.message, { code: err.code }); }
   }
   if (pathname === '/api/stock/downloads' && req.method === 'GET') {
-    return sendJson(res, 200, require('../../core/stock-media').stockMedia.downloadsState());
+    return sendJson(res, 200, require('../../core/media/stock-media').stockMedia.downloadsState());
   }
 
   if (pathname === '/api/jobs' && req.method === 'GET') {
@@ -511,7 +511,7 @@ async function handle({ req, res, url, pathname }) {
     const downloadName = job.outputName || path.basename(finalFile);
     if (url.searchParams.get('download') === '1') {
       const proj = storage.getProject(job.projectId);
-      const nice = cleanFileName(`${proj?.title || job.projectId}-${job.resolution}.${require('../../core/export-formats').formatInfo(job.format).ext}`);
+      const nice = cleanFileName(`${proj?.title || job.projectId}-${job.resolution}.${require('../../core/export/export-formats').formatInfo(job.format).ext}`);
       res.setHeader('content-disposition', `attachment; filename="${nice}"`);
     }
     return await streamFileWithRange(req, res, finalFile, downloadName);
@@ -522,11 +522,11 @@ async function handle({ req, res, url, pathname }) {
   if (pathname === '/api/production/sample' && req.method === 'GET') {
     const projectId = url.searchParams.get('project') || '';
     if (!/^[\w-]+$/.test(projectId) || !storage.getProject(projectId)) return sendError(res, 404, 'Projeto não encontrado');
-    const { autonomousProduction } = require('../../core/autonomous-production');
+    const { autonomousProduction } = require('../../core/production/autonomous-production');
     let file = null;
     // ?obs=<id>: render real de um trecho observado (antes/depois de um pedido de ajuste), dentro do projeto
     const obsId = url.searchParams.get('obs');
-    if (obsId) { try { file = require('../../core/perceptual-review').perceptualReview.get(projectId, obsId).video; if (file && !fs.existsSync(file)) file = null; } catch { file = null; } }
+    if (obsId) { try { file = require('../../core/review/perceptual-review').perceptualReview.get(projectId, obsId).video; if (file && !fs.existsSync(file)) file = null; } catch { file = null; } }
     else try { file = autonomousProduction.sampleFile(projectId, url.searchParams.get('run') || undefined, url.searchParams.get('sample') || ''); } catch { file = null; }
     if (!file) return sendError(res, 404, 'Amostra não encontrada');
     return await streamFileWithRange(req, res, file, path.basename(file));

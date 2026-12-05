@@ -46,7 +46,7 @@ Seções exibidas por tipo: vídeo/imagem (transformação, crop, velocidade, pr
 O polling fixo de 2,5 s foi substituído por **Server-Sent Events** em `GET /api/projects/:id/events`:
 
 ```
-src/core/change-feed.js   barramento único (bootId, seq monotônico) + fs.watch ref-contado por projeto
+src/core/project/change-feed.js   barramento único (bootId, seq monotônico) + fs.watch ref-contado por projeto
    ├─ timeline-engine.saveTimelineToDisk → publishTimeline (gravações deste processo)
    └─ watchers (só com assinantes): timeline.json, raw/, media-index.json, compositions-index.json
       → captura gravações de OUTROS processos (MCP stdio é outro processo Node)

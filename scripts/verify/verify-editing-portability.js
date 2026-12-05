@@ -8,8 +8,8 @@ process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,importing?'import-workspace':'
 process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,importing?'import-appdata':'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE=path.join(OUT,'empty-legacy');
 const {storage,timelineEngine:te,mediaIntelligenceService:mi,projectPackageService:packages}=require('../../src/core');
-const {creativeEngine:engine}=require('../../src/core/creative-engine');
-const {readAndValidateZipIndex,writeStandardZip}=require('../../src/core/project-package-service');
+const {creativeEngine:engine}=require('../../src/core/creative/creative-engine');
+const {readAndValidateZipIndex,writeStandardZip}=require('../../src/core/project/project-package-service');
 const pending=JSON.parse(fs.readFileSync(path.join(OUT,'pending-review.json')));
 const report=JSON.parse(fs.readFileSync(path.join(OUT,'report.json')));
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');

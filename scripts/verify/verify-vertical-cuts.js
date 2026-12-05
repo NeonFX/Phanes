@@ -19,9 +19,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media, mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core'));
-const vc = require(path.join(ROOT, 'src/core/vertical-cuts'));
-const depth = require(path.join(ROOT, 'src/core/presenter-depth-service'));
-const org = require(path.join(ROOT, 'src/core/organizer'));
+const vc = require(path.join(ROOT, 'src/core/production/vertical-cuts'));
+const depth = require(path.join(ROOT, 'src/core/vision/presenter-depth-service'));
+const org = require(path.join(ROOT, 'src/core/project/organizer'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 
@@ -199,7 +199,7 @@ const SPEECH_END = WORDS[WORDS.length - 1].end;
     });
 
     await check('Multi-Shorts vincula o plano à sequência mesmo com revisão coincidente', async () => {
-      const sequences = require(path.join(ROOT, 'src/core/sequences'));
+      const sequences = require(path.join(ROOT, 'src/core/timeline/sequences'));
       const plan = await call({ action: 'shorts-propose', projectId: pid, segments: [{ start: 1, end: 12, reason: 'Introduz erros comuns de edição.' }] });
       assert.equal(plan.sequence, 'main');
       const operations = [{ type: 'addMedia', clipId: 'cam-alt', mediaName: 'cam.mp4', trackId: 'v1', start: 0, duration: 12 }];
@@ -241,7 +241,7 @@ const SPEECH_END = WORDS[WORDS.length - 1].end;
     });
 
     await check('corte herda o instantâneo da marca, com logo ajustado ao quadro e legenda', async () => {
-      const { brandKits } = require(path.join(ROOT, 'src/core/brand-kits'));
+      const { brandKits } = require(path.join(ROOT, 'src/core/project/brand-kits'));
       const logo = path.join(OUT, 'logo.png');
       const surface = require('@napi-rs/canvas').createCanvas(100, 40);
       const ctx = surface.getContext('2d'); ctx.fillStyle = '#ff4488'; ctx.fillRect(0, 0, 100, 40);

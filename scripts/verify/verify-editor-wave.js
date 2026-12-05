@@ -25,8 +25,8 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.join(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
-const fe = require('../../src/core/frame-exporter');
-const ac = require('../../src/core/audio-cleanup');
+const fe = require('../../src/core/export/frame-exporter');
+const ac = require('../../src/core/audio/audio-cleanup');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 
 const caps = getToolCapabilities();
@@ -67,7 +67,7 @@ const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${n
     const p = storage.createProject({ title: 'reverse' });
     await media.importLocalMedia(p.id, src, { targetName: 'ramp.mp4', proxy: false });
     te.applyOperations(p.id, [{ type: 'addMedia', clipId: 'v', mediaName: 'ramp.mp4', trackId: 'v1', duration: 4, inPoint: 2 }], { client: 'verify' });
-    const rev = require('../../src/core/reverse-clip');
+    const rev = require('../../src/core/media/reverse-clip');
     const r = await rev.toggleReverse(p.id, 'v');
     assert.equal(r.reversed, true);
     const c = te.getTimeline(p.id).clips.find(x => x.id === 'v');
@@ -138,7 +138,7 @@ const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${n
       { type: 'addMedia', clipId: 'a', mediaName: 'tones.wav', trackId: 'a1', duration: 4 },
       { type: 'addGraphic', component: 'audio-visualizer', start: 0, duration: 4, params: { style: 'bars', bars: 16, y: 0.8, size: 0.5, width: 0.9 } }
     ], { client: 'verify' });
-    const spec = await require('../../src/core/audio-spectrum').ensure(p.id, 'tones.wav');
+    const spec = await require('../../src/core/audio/audio-spectrum').ensure(p.id, 'tones.wav');
     const f = Buffer.from(spec.data, 'base64');
     const row = i => Array.from(f.subarray(i * spec.bands, (i + 1) * spec.bands));
     const peak = r => r.indexOf(Math.max(...r));
@@ -179,7 +179,7 @@ const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${n
     assert.equal(png.canvas.getContext('2d').getImageData(0, 0, 1, 1).data[3], 0, 'PNG transparente');
     const normal = await fe.renderStill(p.id, tl, 0.5, { width: 320, format: 'png' });
     assert.deepEqual(Array.from(normal.canvas.getContext('2d').getImageData(0, 0, 1, 1).data), [255, 0, 0, 255], 'sem alfa: fundo do projeto');
-    const formats = require('../../src/core/export-formats');
+    const formats = require('../../src/core/export/export-formats');
     assert.equal(formats.normalizeFormat('transparent'), 'alpha');
     assert.equal(formats.formatInfo('alpha').ext, 'mov');
     assert.equal(formats.formatInfo('pngalpha').kind, 'still');
@@ -223,8 +223,8 @@ const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${n
     assert.equal(pkg.credits.length, 1);
     assert.ok(pkg.credits[0].required);
     // busca no banco sem texto falha antes de sair da máquina
-    await assert.rejects(require('../../src/core/stock-media').stockMedia.search({ kind: 'image', query: '  ' }), /Digite/);
-    await assert.rejects(require('../../src/core/stock-media').stockMedia.importItem(p.id, 'pexels-v-1'), /expirado/);
+    await assert.rejects(require('../../src/core/media/stock-media').stockMedia.search({ kind: 'image', query: '  ' }), /Digite/);
+    await assert.rejects(require('../../src/core/media/stock-media').stockMedia.importItem(p.id, 'pexels-v-1'), /expirado/);
   });
 
   console.log(`verify-editor-wave: ${passed} verificações ok`);

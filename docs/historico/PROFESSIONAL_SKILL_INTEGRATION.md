@@ -27,8 +27,8 @@ Os arquivos `.qa/` são evidências locais, ignoradas pelo Git. Não são modelo
 
 | Unidade / estratégia | Origem e licença | Funcionalidade e arquivos principais | Estado / uso pelo agente |
 |---|---|---|---|
-| Planejamento de silêncio — DIRECT + ADAPTER | Herk Edit Kit 2.0.0, snapshot local; MIT + permissão de pipeline preservada | CLI original sem alterações em `src/vendor/professional/herk-cut-silences.mjs`; `src/core/professional-speech.js` normaliza transcrição, verifica silêncio acústico, conserva mapa de origem e conforma a FPS racional | Executado em A/B pelo estágio `speech-plan`. A CLI somente produz EDL; não executa sua concatenação/encode. Decisões passam por `cut-review` |
-| Skill Execution Layer — WORKFLOW | Procedimentos autorizados de `edit-video`, `short-form-edit`, `video-storytelling`, playbook e workflow do Herk; implementação de orquestração própria | `src/core/skill-execution.js`, `src/mcp/{schemas,tools}/workflow.js`, registros em `analysis/professional-workflows` | Dois workflows executados até `complete`. Um único novo MCP, `creative_workflow`; 139 → 140 ferramentas |
+| Planejamento de silêncio — DIRECT + ADAPTER | Herk Edit Kit 2.0.0, snapshot local; MIT + permissão de pipeline preservada | CLI original sem alterações em `src/vendor/professional/herk-cut-silences.mjs`; `src/core/speech/professional-speech.js` normaliza transcrição, verifica silêncio acústico, conserva mapa de origem e conforma a FPS racional | Executado em A/B pelo estágio `speech-plan`. A CLI somente produz EDL; não executa sua concatenação/encode. Decisões passam por `cut-review` |
+| Skill Execution Layer — WORKFLOW | Procedimentos autorizados de `edit-video`, `short-form-edit`, `video-storytelling`, playbook e workflow do Herk; implementação de orquestração própria | `src/core/production/skill-execution.js`, `src/mcp/{schemas,tools}/workflow.js`, registros em `analysis/professional-workflows` | Dois workflows executados até `complete`. Um único novo MCP, `creative_workflow`; 139 → 140 ferramentas |
 | Seek de animação — DIRECT | HyperFrames, Apache-2.0, commit `e426ce4eb44517db3f65105f1e05cb7b762cd950` | `hyperframes-waapi.js` incorpora `waapi.ts` e `holdAnimationAt`; preserva descoberta, offsets autorais, animações tardias e seek reverso. Tipos/imports removidos e diagnóstico adaptado | Exercitado nos renders A/B e no runtime empacotado; integrado no worker existente, sem outro editor |
 | Geometria SVG — DIRECT adaptado | `offset-path-traveler` do mesmo commit HyperFrames, Apache-2.0 | `hyperframes-path-traveler.js` conserva amostragem de ponto/tangente; setter GSAP substituído por transformação DOM explícita | Executado no percurso que conecta os cortes ao resultado revisado |
 | Interface de composição — IMPROVE | Contrato existente do Creative Engine + metadados originais | `composition-adapters.js`, `creative-engine.js`, `creative-source.js`, `creative-render-worker.js`: adapters, duração, FPS racional, resolução, parâmetros, assets, fontes, versão, proveniência, recursos, cache e falhas explícitas | `native`, `hyperframes-waapi`, `three`; motor ausente gera erro. Mesma evidência renderizada chega à timeline canônica |
@@ -239,7 +239,7 @@ Os próximos passos úteis são validar com fala humana bruta e escuta integral 
 
 ## Papéis lógicos e orientação por material (16/11/2026)
 
-Os contratos `professional-talking-head`, `narrative-explainer` e `software-demonstration` (`src/core/skill-execution.js`) declaram:
+Os contratos `professional-talking-head`, `narrative-explainer` e `software-demonstration` (`src/core/production/skill-execution.js`) declaram:
 
 - **`roles`:** os papéis lógicos `director`, `editor`, `author` e `reviewer`, cada um com etapas, decisões e ferramentas. Um único modelo pode cumprir todos, ou cada papel pode ser outro modelo: o MCP é agnóstico.
 - **`materialGuidance`:** princípios por tipo de material, por exemplo:

@@ -1,6 +1,6 @@
 'use strict';
 // Explicit operator command only; never executed by startup, staging or NSIS.
-const manager = require('../../src/core/tts-model-manager');
+const manager = require('../../src/core/voice/tts-model-manager');
 async function wait() {
   let tick = 0;
   for (;;) {

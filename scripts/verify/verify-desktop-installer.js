@@ -765,7 +765,7 @@ function checkCleanPayload(installDir, manifest) {
   }
 
   const sources = [
-    'server.js', 'src/core/creative-engine.js', 'src/core/portable-evidence.js', 'src/core/publishing-vault.js',
+    'server.js', 'src/core/creative/creative-engine.js', 'src/core/project/portable-evidence.js', 'src/core/publishing/publishing-vault.js',
     'src/core/phanes-account.js', 'web/editor/js/desktop-account.js', 'web/editor/js/shell.js'
   ];
   record('Installed ZIP and account code matches the desktop checkout', sources.every(name =>

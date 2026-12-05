@@ -188,7 +188,7 @@ const WORDS = [['Olá', 0.5, 0.8], ['ahn', 1.1, 1.4], ['pessoal', 1.7, 2.2], ['h
     });
 
     await check('retomada curta atravessa grupos de respiração, mas pede revisão explícita', async () => {
-      const { SpeechEditingService, token } = require(path.join(ROOT, 'src/core/speech-editing'));
+      const { SpeechEditingService, token } = require(path.join(ROOT, 'src/core/speech/speech-editing'));
       const speech = new SpeechEditingService();
       const words = [
         ['palavra.', 16, 16.41], ['Depois,', 16.87, 17.33], ['usa', 17.73, 17.91], ['essa.', 17.91, 18.31],

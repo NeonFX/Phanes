@@ -88,14 +88,14 @@ O gargalo escolhido para E7 é **T2**: foi o único que destruiu conteúdo (a me
 ## 7. Melhorias implementadas
 
 ### 7.1 Corte e crítico ouvem o som — **[I] [T] [V]**
-`src/core/text-editing-service.js`, `src/core/perceptual-review.js`
+`src/core/speech/text-editing-service.js`, `src/core/review/perceptual-review.js`
 - `acousticQuiet()` lê os silêncios medidos (media intelligence, tempo da fonte via `compositor.sourceTime`). O ajuste ao silêncio só estende uma borda **enquanto o áudio medido estiver silencioso**. Ele para 0,1 s antes do primeiro som: na prova C, o ataque da sílaba começa a −45 dB em 62,91 s, e o detector só marca o som em 62,96 s.
 - Toda extensão ≥ 0,3 s volta em `adjustments` + `warnings` (no `dryRun` e no aplicado).
 - O documento de fala devolve `untranscribed[]` (lacunas com som medido). Candidatos de remoção que cobrem essas lacunas viram `recommend: keep`, com a nota "fora da transcrição". Pausas com razão acústica < 0,6 ganham `possibleSpeech`.
 - O packet troca `LONG_SPEECH_GAP` por `UNTRANSCRIBED_SPEECH` (medida, info) quando ≥ 40% da lacuna tem som.
 
 ### 7.2 Contrato de intenção criativa (E2) — **[I] [T]**
-`src/core/creative-contract.js` (novo, derivado):
+`src/core/direction/creative-contract.js` (novo, derivado):
 - Separa **restrições duras**, **preferências**, **intenções abertas**, **decisões aprovadas** e **critérios de satisfação**.
 - Fontes: o pedido (`goal.instruction`), as preferências, o plano (`soundIdentity`) e o que o usuário aprovou.
 - Postura sonora lida do texto ("sem efeitos", "sem música", "som do próprio jogo"). Faixa de duração de plano lida de "planos de 3–6 s".
@@ -109,7 +109,7 @@ O gargalo escolhido para E7 é **T2**: foi o único que destruiu conteúdo (a me
 - Decisão aprovada cujo clipe **o próprio usuário** removeu à mão é aviso, não violação. Isso respeita a edição manual, e o verificador de produção pegou esse caso.
 
 ### 7.4 Refino por linguagem natural (E5) — **[I] [T] [V]**
-`src/core/refinement.js` (novo, camada fina sobre os pedidos de direção):
+`src/core/direction/refinement.js` (novo, camada fina sobre os pedidos de direção):
 - **Localiza** o trecho em ordem: seleção, frase citada, "de X a Y s", tempo, sequência do plano, "vídeo todo", começo/meio/final, cursor. O método e a confiança são declarados. Sem pista, pergunta "Em que parte?".
 - **Intenção:** manter, mais ágil, mais calmo, som, imagem, remover, ênfase. Nenhum parâmetro técnico é inventado.
 - **"Não mexa"** cria um trecho protegido. Um ajuste **local** trava o agente fora do trecho (`OUT_OF_REQUEST_SCOPE`, a mesma imposição de `range-protection`; o ripple depois do trecho é permitido).
@@ -269,19 +269,19 @@ Critérios (1–5, por versão): fidelidade ao pedido, narrativa, qualidade visu
 ## 19. Arquivos modificados
 
 Novos:
-- `src/core/creative-contract.js`: contrato derivado + fidelidade
-- `src/core/refinement.js`: refino em linguagem natural
+- `src/core/direction/creative-contract.js`: contrato derivado + fidelidade
+- `src/core/direction/refinement.js`: refino em linguagem natural
 - `scripts/verify/verify-creative-excellence.js`: 7 verificações; `npm run excellence:verify`
 - `docs/historico/PHANES_CREATIVE_EXCELLENCE.md`
 
 Alterados:
-- `src/core/text-editing-service.js`: corte ouve o som, folga antes da voz, `untranscribed`, candidatos protegidos
-- `src/core/perceptual-review.js`: `UNTRANSCRIBED_SPEECH`
-- `src/core/autonomous-production.js`: contrato, fidelidade no deliver/status/report, refine, refinements, blind-pair, human-review E6
-- `src/core/creative-direction.js`: escopo/locator no pedido, `patchRequest`, rejeitar volta à revisão exata
-- `src/core/range-protection.js` e `src/core/timeline-engine.js`: escopo de pedido local como trava virtual
-- `src/core/sound-design-service.js`: audit segue a postura do contrato
-- `src/core/change-feed.js` e `server.js`: watcher de produção/pedidos, canal SSE correto, rota `/api/production/sample?obs=`
+- `src/core/speech/text-editing-service.js`: corte ouve o som, folga antes da voz, `untranscribed`, candidatos protegidos
+- `src/core/review/perceptual-review.js`: `UNTRANSCRIBED_SPEECH`
+- `src/core/production/autonomous-production.js`: contrato, fidelidade no deliver/status/report, refine, refinements, blind-pair, human-review E6
+- `src/core/direction/creative-direction.js`: escopo/locator no pedido, `patchRequest`, rejeitar volta à revisão exata
+- `src/core/timeline/range-protection.js` e `src/core/timeline/timeline-engine.js`: escopo de pedido local como trava virtual
+- `src/core/audio/sound-design-service.js`: audit segue a postura do contrato
+- `src/core/project/change-feed.js` e `server.js`: watcher de produção/pedidos, canal SSE correto, rota `/api/production/sample?obs=`
 - `src/mcp/schemas/autonomy.js`, `src/mcp/tools/autonomy.js`, `src/mcp/guide.js`
 - `web/editor/js/production-run.js`, `web/editor/js/shell.js`, `web/editor/editor.css`
 - `package.json`: check + `excellence:verify`

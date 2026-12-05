@@ -202,8 +202,8 @@ async function browserConsent(authUrl) {
     tuning: { chunkBytes: 100000, pollMs: 5, retryBaseMs: 2 }
   });
   try {
-    const publishing = require(path.join(ROOT, 'src/core/publishing'));
-    const vault = require(path.join(ROOT, 'src/core/publishing-vault'));
+    const publishing = require(path.join(ROOT, 'src/core/publishing/publishing'));
+    const vault = require(path.join(ROOT, 'src/core/publishing/publishing-vault'));
     const { storage } = require(path.join(ROOT, 'src/core'));
     const HUMAN = publishing.HUMAN, AGENT = { kind: 'agent', name: 'agente-teste' };
     const project = storage.createProject({ title: 'Reel dos atalhos' });
@@ -373,7 +373,7 @@ async function browserConsent(authUrl) {
     });
   } finally {
     await net.stop();
-    try { require(path.join(ROOT, 'src/core/publishing')).stopBackground?.(); } catch {}
+    try { require(path.join(ROOT, 'src/core/publishing/publishing')).stopBackground?.(); } catch {}
   }
   console.log(`verify-publishing-social: ${passed} verificações ok`);
   fs.rmSync(tmp, { recursive: true, force: true });

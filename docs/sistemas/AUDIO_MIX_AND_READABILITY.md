@@ -12,7 +12,7 @@ Motivação: no Short "Roblox + IA", a voz clonada ficou baixa, os efeitos altos
 | Efeitos fracos | O catálogo não tinha graves modernos (sub-drop, boom), swipes curtos, glitch digital nem digitação real. |
 | Textos rápidos | Nenhuma medição de quanto tempo cada texto fica legível; as saídas eram ligadas ao beat seguinte. |
 
-## 2. Níveis medidos (BS.1770) — `src/core/audio-levels.js`
+## 2. Níveis medidos (BS.1770) — `src/core/audio/audio-levels.js`
 
 - Loudness K-ponderada em Node (filtros de 48 kHz da BS.1770), conferida contra o ffmpeg: narração −30,0 vs −29,9; trilha −18,8 vs −18,8.
 - **Voz e trilha**: loudness integrada com gate. **Efeitos**: loudness momentânea máxima (400 ms), a medida que funciona para sons curtos.
@@ -31,7 +31,7 @@ Motivação: no Short "Roblox + IA", a voz clonada ficou baixa, os efeitos altos
 
 Efeito que cai sobre uma palavra fica mais 3 dB abaixo. O campo `level` desloca o alvo, em dB.
 
-## 3. Balanceamento — tool `audio_balance` (`src/core/audio-balance.js`)
+## 3. Balanceamento — tool `audio_balance` (`src/core/audio/audio-balance.js`)
 
 Uma transação na timeline canônica:
 
@@ -56,7 +56,7 @@ O balanceamento respeita clipes com `audio.levelLocked`, faixas bloqueadas e, pa
 
 ## 4. Kit moderno de efeitos (sintetizado localmente, original)
 
-São 16 sons em `src/core/sound-library.js`:
+São 16 sons em `src/core/audio/sound-library.js`:
 
 - Graves: `sub-drop`, `sub-drop-short`, `bass-boom` (no máximo 1 por vídeo curto).
 - Impactos curtos: `punch-hit`, `punch-hit-2`.
@@ -66,7 +66,7 @@ São 16 sons em `src/core/sound-library.js`:
 - Digitação: `typing-burst`, `typing-burst-short`.
 - Interface: `shutter`, `notify-soft`.
 
-## 5. Bibliotecas profissionais (Sonniss GDC) — `src/core/sound-sources.js`
+## 5. Bibliotecas profissionais (Sonniss GDC) — `src/core/audio/sound-sources.js`
 
 **Licença** (lida em sonniss.com/gdc-bundle-license):
 
@@ -90,7 +90,7 @@ São 16 sons em `src/core/sound-library.js`:
 
 **HTTP**: `GET /api/sound-sources`, `POST /api/sound-sources/:id/detect|import`.
 
-## 6. QA de mixagem — `src/core/mix-check.js`
+## 6. QA de mixagem — `src/core/audio/mix-check.js`
 
 - **Timeline (sem renderizar)**:
   - `VOICE_LOW` (voz efetiva abaixo de −24 LUFS);
@@ -102,7 +102,7 @@ São 16 sons em `src/core/sound-library.js`:
 - **Arquivo renderizado**: `EXPORT_MIX_SPIKE` aponta blocos de 400 ms mais de 5 dB acima da mediana da fala no próprio MP4, com os efeitos que caem ali. `qa_analyze_export` devolve `exportAudio.spikes`.
 - `VOICE_PEAK_LIMITED` (info): ganho alto contido pelo limitador do master, porque a mixagem é em ponto flutuante. Só vira `VOLUME_TOO_HIGH` quando passaria do que o limitador contém sem achatar a voz.
 
-## 7. Tempo de leitura — `src/core/text-timing.js` + worker do sandbox
+## 7. Tempo de leitura — `src/core/speech/text-timing.js` + worker do sandbox
 
 **Medição.** O worker de render das composições e mundos registra, a cada quadro, os textos desenhados:
 

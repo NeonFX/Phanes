@@ -5,8 +5,8 @@ const OUT = path.resolve(__dirname, '../../.qa/clone-validation/real'); fs.mkdir
 const app = path.join(process.env.LOCALAPPDATA, 'CreativeStudio');
 process.env.CREATIVE_STUDIO_TTS_HOME = path.join(app, 'optional/qwen3-tts');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace'); process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata'); process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty');
-const { voiceService: voice, config, fingerprintFor } = require('../../src/core/voice-service'), { storage, atomicWriteJsonSync } = require('../../src/core/storage');
-const { computeFileSha256, mediaService } = require('../../src/core/media-service'); const models = require('../../src/core/tts-model-manager');
+const { voiceService: voice, config, fingerprintFor } = require('../../src/core/voice/voice-service'), { storage, atomicWriteJsonSync } = require('../../src/core/storage');
+const { computeFileSha256, mediaService } = require('../../src/core/media/media-service'); const models = require('../../src/core/voice/tts-model-manager');
 const sha = f => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 async function main() {
   assert(models.installed('1.7B-Base'), 'Already installed Base required; no downloads');

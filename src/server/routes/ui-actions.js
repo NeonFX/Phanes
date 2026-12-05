@@ -25,10 +25,10 @@ async function handle({ req, res, pathname }) {
     const body = await readJsonBody(req);
     const pid = safeId(body.projectId);
     if (!pid) return sendError(res, 400, 'Projeto inválido');
-    const screen = require('../../core/screen-studio');
+    const screen = require('../../core/media/screen-studio');
     if (body.action === 'pending') return sendJson(res, 200, { pending: screen.pending(pid) });
     if (body.action === 'import') {
-      const result = await require('../../core/agent-context').run({ clientName: 'desktop-user', transport: 'web' }, () => screen.importRecording(pid, body));
+      const result = await require('../../core/agent/agent-context').run({ clientName: 'desktop-user', transport: 'web' }, () => screen.importRecording(pid, body));
       return sendJson(res, 200, result);
     }
     return sendError(res, 404, 'Ação do Screen Studio inválida');

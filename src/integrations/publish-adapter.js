@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { storage, safeId } = require('../core/storage');
-const { timelineEngine } = require('../core/timeline-engine');
+const { timelineEngine } = require('../core/timeline/timeline-engine');
 
 /** 0:00 em diante; passa a H:MM:SS quando o vídeo tem uma hora ou mais (formato que o YouTube lê como capítulo). */
 function fmtChapterTime(seconds, withHours = false) {
@@ -44,7 +44,7 @@ function chaptersOf(timeline, { markersOnly = false } = {}) {
  */
 function creditsBlock(projectId, timeline, { short = false } = {}) {
   let list = [];
-  try { list = require('../core/stock-media').stockMedia.credits(projectId, timeline); } catch {}
+  try { list = require('../core/media/stock-media').stockMedia.credits(projectId, timeline); } catch {}
   if (short) list = list.filter(c => c.credit);
   if (!list.length) return '';
   const lines = list.map(c => short ? `${c.title} — ${c.creator || 'autor'} (${c.licenseLabel})` : c.line);
@@ -129,7 +129,7 @@ function copyPackage(projectId) {
     youtube: { title, description: ytDescription, tags: tagsText },
     instagram: { caption: social(intro || title, 5).slice(0, LIMITS.instagram) },
     tiktok: { caption: social(intro ? `${title ? `${title} · ` : ''}${intro}` : title, 5).slice(0, LIMITS.tiktok) },
-    credits: (() => { try { return require('../core/stock-media').stockMedia.credits(id, timeline).map(c => ({ mediaName: c.mediaName, line: c.line, required: Boolean(c.credit) })); } catch { return []; } })(),
+    credits: (() => { try { return require('../core/media/stock-media').stockMedia.credits(id, timeline).map(c => ({ mediaName: c.mediaName, line: c.line, required: Boolean(c.credit) })); } catch { return []; } })(),
     chapters: ch.chapters,
     chaptersValid: ch.valid,
     chaptersProblem: ch.valid ? null : !ch.chapters.length ? 'Sem capítulos: marque na régua (M) e ligue "Capítulo"' : ch.chapters.length < 3 ? `${ch.chapters.length} de 3 capítulos que o YouTube pede` : 'O primeiro capítulo precisa começar em 0:00',
@@ -162,13 +162,13 @@ class PublishAdapter {
 
   /**
    * Grava o pacote do projeto (exports/publish-package.json) e abre um pedido de aprovação humana.
-   * Não envia nada: o envio é da área Publicação (src/core/publishing.js), depois que o usuário aprova na interface.
+   * Não envia nada: o envio é da área Publicação (src/core/publishing/publishing.js), depois que o usuário aprova na interface.
    */
   async preparePackage(projectId, input = {}) {
     const built = buildPackage(projectId, input);
     const id = built.projectId;
     let accounts = [];
-    try { accounts = require('../core/publishing').listAccounts().accounts.filter(a => a.status === 'connected').map(a => ({ id: a.id, provider: a.provider, title: a.title })); } catch {}
+    try { accounts = require('../core/publishing/publishing').listAccounts().accounts.filter(a => a.status === 'connected').map(a => ({ id: a.id, provider: a.provider, title: a.title })); } catch {}
     const pkg = {
       ...built,
       preparedAt: new Date().toISOString(),
@@ -221,7 +221,7 @@ class PublishAdapter {
     const state = storage.getState();
     const approvals = (state.pendingApprovals || []).filter(a => a.projectId === id);
     let publications = [];
-    try { publications = require('../core/publishing').listPublications({ projectId: id, limit: 20 }).publications.map(p => ({ id: p.id, provider: p.provider, state: p.state, title: p.metadata.title, when: p.when, url: p.remote?.url || null })); } catch {}
+    try { publications = require('../core/publishing/publishing').listPublications({ projectId: id, limit: 20 }).publications.map(p => ({ id: p.id, provider: p.provider, state: p.state, title: p.metadata.title, when: p.when, url: p.remote?.url || null })); } catch {}
 
     return {
       projectId: id,

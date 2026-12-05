@@ -31,16 +31,16 @@ async function handle({ req, res, url, pathname }) {
   // Editor de Vídeo — projetos e modelos
   // tela inicial: o que mudou ou espera você em todos os projetos
   if (pathname === '/api/hub/attention' && req.method === 'GET') {
-    return sendJson(res, 200, require('../../core/hub-attention').hubAttention.attention());
+    return sendJson(res, 200, require('../../core/agent/hub-attention').hubAttention.attention());
   }
   // o que o usuário está olhando (o agente lê com project action=context); sendBeacon manda text/plain
   if (pathname === '/api/editor/focus' && req.method === 'POST') {
-    try { return sendJson(res, 200, require('../../core/editor-focus').editorFocus.setLive(await readJsonBody(req))); }
+    try { return sendJson(res, 200, require('../../core/agent/editor-focus').editorFocus.setLive(await readJsonBody(req))); }
     catch (err) { if (err.status) return sendError(res, err.status, err.message, { code: err.code }); throw err; }
   }
   if (pathname === '/api/editor/projects' && req.method === 'GET') {
-    const { projectTemplates } = require('../../core/project-templates');
-    const stageCtx = require('../../core/production-stage').context();
+    const { projectTemplates } = require('../../core/project/project-templates');
+    const stageCtx = require('../../core/project/production-stage').context();
     return sendJson(res, 200, { projects: storage.listProjects().map(p => editorProjectSummary(p, stageCtx)), templates: PROJECT_TEMPLATES.map(({ operations, ...t }) => t), userTemplates: projectTemplates.list().templates });
   }
   if (pathname === '/api/editor/projects' && req.method === 'POST') {
@@ -48,7 +48,7 @@ async function handle({ req, res, url, pathname }) {
     // modelo do usuário: vinheta, encerramento, trilha e marca já montados, espaço para a gravação
     if (body.userTemplateId) {
       return brandRoute(res, async () => {
-        const out = await require('../../core/project-templates').projectTemplates.create(String(body.userTemplateId), { title: body.title });
+        const out = await require('../../core/project/project-templates').projectTemplates.create(String(body.userTemplateId), { title: body.title });
         return { project: editorProjectSummary(out.project), template: out.template };
       }, 201);
     }
@@ -64,7 +64,7 @@ async function handle({ req, res, url, pathname }) {
     });
     timelineEngine.getTimeline(project.id);
     // nasce com o kit de marca padrão (antes dos textos do modelo, que já saem na marca)
-    if (body.brand !== false) { try { await require('../../core/brand-kits').brandKits.applyDefault(project.id); } catch (err) { console.warn('[brand] kit padrão:', err.message); } }
+    if (body.brand !== false) { try { await require('../../core/project/brand-kits').brandKits.applyDefault(project.id); } catch (err) { console.warn('[brand] kit padrão:', err.message); } }
     if (template.operations?.length) {
       timelineEngine.applyOperations(project.id, template.operations, { client: 'web-ui', summary: `Modelo "${template.name}" aplicado` });
     }
@@ -72,7 +72,7 @@ async function handle({ req, res, url, pathname }) {
   }
   // Presets de clipe: o visual de um clipe salvo com nome, para qualquer projeto
   if (pathname === '/api/clip-presets' || pathname.startsWith('/api/clip-presets/')) {
-    const { clipPresets } = require('../../core/clip-presets');
+    const { clipPresets } = require('../../core/timeline/clip-presets');
     const id = decodeURIComponent(pathname.slice('/api/clip-presets/'.length));
     try {
       if (pathname === '/api/clip-presets' && req.method === 'GET') return sendJson(res, 200, { presets: clipPresets.list() });
@@ -82,7 +82,7 @@ async function handle({ req, res, url, pathname }) {
   }
   // Kit de marca: logo, cores, fontes, estilo de legenda (aplicado por padrão em projetos novos)
   if (pathname.startsWith('/api/brand/')) {
-    const { brandKits } = require('../../core/brand-kits');
+    const { brandKits } = require('../../core/project/brand-kits');
     const seg = pathname.slice('/api/brand/'.length).split('/').map(decodeURIComponent);
     if (seg[0] === 'kits') {
       if (seg.length === 1 && req.method === 'GET') return brandRoute(res, () => brandKits.list());
@@ -115,10 +115,10 @@ async function handle({ req, res, url, pathname }) {
   }
   // Modelos do usuário ("Salvar como modelo")
   if (pathname === '/api/templates' && req.method === 'GET') {
-    return brandRoute(res, () => require('../../core/project-templates').projectTemplates.list());
+    return brandRoute(res, () => require('../../core/project/project-templates').projectTemplates.list());
   }
   if (pathname.startsWith('/api/templates/')) {
-    const { projectTemplates } = require('../../core/project-templates');
+    const { projectTemplates } = require('../../core/project/project-templates');
     const tid = decodeURIComponent(pathname.slice('/api/templates/'.length));
     if (req.method === 'PATCH') return brandRoute(res, async () => projectTemplates.rename(tid, await readJsonBody(req)));
     if (req.method === 'DELETE') return brandRoute(res, () => projectTemplates.remove(tid));

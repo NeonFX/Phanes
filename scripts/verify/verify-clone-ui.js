@@ -14,7 +14,7 @@ let browser, server, createdProfile;
 const requests = [], errors = [];
 async function post(body) { const r = await fetch(base + '/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await r.json(); if (!r.ok) throw Error(data.error || 'Request failed'); return data; }
 async function main() {
-  const { mediaService } = require('../../src/core/media-service');
+  const { mediaService } = require('../../src/core/media/media-service');
   await mediaService.importLocalMedia(projectId, path.join(ROOT, 'dist/voice-studio-validation/fast-pt-BR.wav'), { targetName: 'qa-synthetic-reference.wav' });
   server = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); const log = fs.createWriteStream(path.join(OUT, 'server.log')); server.stdout.pipe(log); server.stderr.pipe(log);
   for (let i = 0; i < 100; i++) { try { if ((await fetch(base + '/api/voice?project=' + projectId)).ok) break; } catch {} await delay(200); }

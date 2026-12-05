@@ -26,7 +26,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const derive = require(path.join(ROOT, 'src/core/clip-derive'));
+const derive = require(path.join(ROOT, 'src/core/media/clip-derive'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 
 let passed = 0;

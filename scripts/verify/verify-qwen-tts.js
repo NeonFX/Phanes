@@ -9,21 +9,21 @@ process.env.CREATIVE_STUDIO_TTS_HOME ||= path.join(process.env.LOCALAPPDATA, 'Cr
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
-const { voiceService: voice, segmentText, config } = require('../../src/core/voice-service');
+const { voiceService: voice, segmentText, config } = require('../../src/core/voice/voice-service');
 const { storage, atomicWriteJsonSync } = require('../../src/core/storage');
-const { ttsProvider } = require('../../src/core/tts-provider');
-const { mediaService, computeFileSha256 } = require('../../src/core/media-service');
-const { timelineEngine } = require('../../src/core/timeline-engine');
+const { ttsProvider } = require('../../src/core/voice/tts-provider');
+const { mediaService, computeFileSha256 } = require('../../src/core/media/media-service');
+const { timelineEngine } = require('../../src/core/timeline/timeline-engine');
 const { executeMcpTool: call } = require('../../src/mcp/tools');
-const { renderService } = require('../../src/core/render-service');
+const { renderService } = require('../../src/core/export/render-service');
 const ctx = { scopes: ['read', 'edit', 'render'], clientName: 'tts-directed-validation' };
 const text = 'Hoje vamos montar um vídeo completo, do roteiro até a exportação.';
 const reportFile = path.join(OUT, 'validation.json');
-const report = require('../../src/core/tts-model-manager').read(reportFile, {});
+const report = require('../../src/core/voice/tts-model-manager').read(reportFile, {});
 const save = () => atomicWriteJsonSync(reportFile, report);
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function preflight() {
-  assert.equal(require('../../src/core/tts-model-manager').MODELS.length, 5);
+  assert.equal(require('../../src/core/voice/tts-model-manager').MODELS.length, 5);
   assert.throws(() => config({ modelId: '0.6B-CustomVoice', instructions: 'happy' }), e => e.code === 'TTS_UNSUPPORTED_CONTROL');
   assert.throws(() => config({ modelId: '0.6B-Base' }), e => e.code === 'TTS_INVALID_ID' || e.code === 'TTS_CONSENT_REQUIRED');
   assert.deepEqual(segmentText('Uma frase. Outra frase!'), ['Uma frase.', 'Outra frase!']);
@@ -46,7 +46,7 @@ async function generate(label, modelId, script, instructions) {
 }
 async function align(p, n) {
   const r = await call('voice_narration', { action: 'align', projectId: p.id, narrationId: n.id }, ctx);
-  const mi = require('../../src/core/media-intelligence-service').mediaIntelligenceService;
+  const mi = require('../../src/core/vision/media-intelligence-service').mediaIntelligenceService;
   for (;;) {
     const j = mi.getJob(p.id, r.analysisJob.id);
     if (!j || !['running', 'queued'].includes(j.status)) { if (j?.status === 'failed') throw Error(JSON.stringify(j.error)); break; }
@@ -77,7 +77,7 @@ async function segments() {
   const { p, n } = await generate('segments', '0.6B-CustomVoice', script);
   await call('voice_narration', { action: 'insert', projectId: p.id, narrationId: n.id }, ctx);
   await align(p, n);
-  const { creativeEngine: engine } = require('../../src/core/creative-engine');
+  const { creativeEngine: engine } = require('../../src/core/creative/creative-engine');
   const comp = await engine.create(p.id, { id: 'tts-sync-proof', name: 'TTS sync check', mode: 'code', duration: Math.min(15, n.duration), width: 640, height: 360, html: '<!doctype html><body style="background:#151518;color:white"><h1>Narração em português</h1><script>window.__creativeRender=t=>{};</script></body>', sync: { timelineStart: 0, envelope: true } });
   assert.equal((await engine.syncState(p.id, comp.composition)).stale, false);
   const before = n.segments.map(s => ({ id: s.id, sha256: s.result.sha256 }));
@@ -95,7 +95,7 @@ async function segments() {
   await packageSegments(p);
 }
 async function packageSegments(p) {
-  const { projectPackageService: packages } = require('../../src/core/project-package-service');
+  const { projectPackageService: packages } = require('../../src/core/project/project-package-service');
   const packaged = packages.exportProjectPackage(p.id, { mode: 'full', outputPath: path.join(OUT, 'tts-segments.zip'), overwrite: true });
   report.segments.package = packaged;
   const reopened = packages.importProjectPackage(packaged.outputPath || packaged.filePath || packaged.path, { conflictPolicy: 'new_project', customTitle: 'QA TTS reaberto' });
@@ -112,7 +112,7 @@ async function packageSegments(p) {
   if (process.argv.includes('--measure')) {
     for (const label of ['fast', 'quality', 'segments']) {
       const entry = report[label], n = voice.get(entry.projectId, entry.narrationId);
-      entry.audioAnalysis = await require('../../src/core/audio-service').audioService.analyzeAudio(entry.projectId, n.mediaName);
+      entry.audioAnalysis = await require('../../src/core/audio/audio-service').audioService.analyzeAudio(entry.projectId, n.mediaName);
       assert.notEqual(entry.audioAnalysis.integratedLufs, null); assert.notEqual(entry.audioAnalysis.truePeakDbfs, null);
       save();
     }

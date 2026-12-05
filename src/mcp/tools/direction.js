@@ -23,11 +23,11 @@ async function executeDirectionTool(name, args, context = {}) {
   const def = DIRECTION_TOOL_DEFINITIONS.find(d => d.name === name), action = args.action, pid = args.projectId;
   if (!def.inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', `Ação desconhecida em ${name}`);
   if (directionActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
-  const actor = require('../../core/agent-context').current() || require('../../core/agent-context').describe(context);
+  const actor = require('../../core/agent/agent-context').current() || require('../../core/agent/agent-context').describe(context);
   const by = context.clientName || actor.clientName;
 
   if (name === 'creative_direction') {
-    const d = require('../../core/creative-direction').creativeDirection;
+    const d = require('../../core/direction/creative-direction').creativeDirection;
     switch (action) {
       case 'context': return d.context(pid, args);
       case 'plan': return d.plan(pid);
@@ -44,7 +44,7 @@ async function executeDirectionTool(name, args, context = {}) {
       case 'take-save': {
         authorizeToolCall('render_preview', context.scopes);
         const r = await d.saveTake(pid, args, actor);
-        const obs = r.take.observationId ? require('../../core/perceptual-review').perceptualReview.get(pid, r.take.observationId) : null;
+        const obs = r.take.observationId ? require('../../core/review/perceptual-review').perceptualReview.get(pid, r.take.observationId) : null;
         return { ...r, ...(obs ? { observation: { id: obs.id, measurements: obs.measurements, flags: obs.flags, notJudged: obs.notJudged }, _images: await Promise.all(obs.strips.slice(0, 2).map(s => jpeg(s.file))) } : {}) };
       }
       case 'takes': return d.takes(pid, args);
@@ -58,7 +58,7 @@ async function executeDirectionTool(name, args, context = {}) {
       case 'loop-step': {
         authorizeToolCall('render_preview', context.scopes);
         const r = await d.loopStep(pid, args, actor);
-        const obs = r.iteration.observationId ? require('../../core/perceptual-review').perceptualReview.get(pid, r.iteration.observationId) : null;
+        const obs = r.iteration.observationId ? require('../../core/review/perceptual-review').perceptualReview.get(pid, r.iteration.observationId) : null;
         return { ...r, ...(obs ? { observation: { id: obs.id, measurements: obs.measurements, flags: obs.flags, notJudged: obs.notJudged }, _images: await Promise.all(obs.strips.slice(0, 2).map(s => jpeg(s.file))) } : {}) };
       }
       case 'loop-close': return d.closeLoop(pid, args, actor);
@@ -66,11 +66,11 @@ async function executeDirectionTool(name, args, context = {}) {
       case 'loop-get': return d.getLoop(pid, args.loopId);
       case 'assess': return d.assess(pid, args, actor);
       case 'assessments': return d.assessments(pid, { beatId: args.beatId });
-      case 'protections': return { protectedRanges: require('../../core/range-protection').active(require('../../core/timeline-engine').timelineEngine.getTimeline(pid)) };
+      case 'protections': return { protectedRanges: require('../../core/timeline/range-protection').active(require('../../core/timeline/timeline-engine').timelineEngine.getTimeline(pid)) };
     }
   }
   if (name === 'media_semantics') {
-    const sem = require('../../core/scene-semantics').sceneSemantics;
+    const sem = require('../../core/vision/scene-semantics').sceneSemantics;
     const img = sh => sh ? { sheet: { width: sh.width, height: sh.height, columns: sh.columns, rows: sh.rows }, _images: [{ data: sh.buffer.toString('base64'), mimeType: sh.mime }] } : {};
     const withSheet = r => { const { sheet, ...rest } = r; return { ...rest, ...img(sheet) }; };
     switch (action) {
@@ -85,18 +85,18 @@ async function executeDirectionTool(name, args, context = {}) {
         return { ...r, ...img(g.sheet) };
       }
       case 'match': return sem.matchNarration(pid, { phrases: args.phrases, start: args.start ?? 0, end: args.end ?? Infinity, perPhrase: args.perPhrase || 3, minScore: args.minScore ?? 0.2, mediaNames: args.mediaNames, excludeMedia: args.excludeMedia, catalog: args.catalog !== false });
-      case 'track': return require('../../core/motion-track').motionTrack.track(pid, args, { client: by });
-      case 'pin': return require('../../core/motion-track').motionTrack.pin(pid, { clipId: args.clipId, hostClipId: args.hostClipId, rect: args.rect, time: args.time, followScale: args.followScale !== false, label: args.label }, { client: by });
-      case 'unpin': return require('../../core/motion-track').motionTrack.unpin(pid, args.clipId, { client: by });
+      case 'track': return require('../../core/vision/motion-track').motionTrack.track(pid, args, { client: by });
+      case 'pin': return require('../../core/vision/motion-track').motionTrack.pin(pid, { clipId: args.clipId, hostClipId: args.hostClipId, rect: args.rect, time: args.time, followScale: args.followScale !== false, label: args.label }, { client: by });
+      case 'unpin': return require('../../core/vision/motion-track').motionTrack.unpin(pid, args.clipId, { client: by });
     }
   }
   if (name === 'editorial_preferences') {
-    const prefs = require('../../core/editorial-preferences').editorialPreferences;
+    const prefs = require('../../core/direction/editorial-preferences').editorialPreferences;
     if (action === 'get') return { preferences: prefs.get(pid), learned: prefs.learned(pid) }; // learned: lições do workspace (creative_preferences) que valem aqui
     if (action === 'set') return prefs.set(pid, args.preferences || {}, { source: context.transport === 'web' ? 'user' : 'agent', by, userInstruction: args.userInstruction, expectedRevision: args.expectedRevision });
   }
   if (name === 'creative_world') {
-    const w = require('../../core/creative-world').creativeWorld;
+    const w = require('../../core/creative/creative-world').creativeWorld;
     switch (action) {
       case 'save': return w.save(pid, args, by);
       case 'get': return { world: w.get(pid, args.worldId), html: w.source(pid, args.worldId) };

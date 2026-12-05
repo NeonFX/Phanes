@@ -104,7 +104,7 @@ Sem mudança de UI necessária: o Inspector (`web/editor/js/creative.js`, `param
 
 ## 11. Análise visual
 
-`src/core/visual-framing.js` + `vision-worker.js`:
+`src/core/vision/visual-framing.js` + `vision-worker.js`:
 
 - **rostos**: detector em quadro inteiro + 9 recortes de meia escala (rostos pequenos dentro de UI gravada); decodifica cada instante uma vez a 2× e recorta em memória (de 371 s com *timeout* para ~100–130 s em 41 amostras); limiar 0,8 (abaixo disso havia falsos positivos em áreas escuras/plantas com 0,56–0,76; rostos reais ≈ 0,97);
 - **rosto cortado**: o detector não vê um rosto do qual só aparece o queixo; por isso a geometria — rosto medido na origem levado ao quadro pela transformação do clipe — sinaliza também "logo fora da borda" (corpo em quadro, cabeça cortada);

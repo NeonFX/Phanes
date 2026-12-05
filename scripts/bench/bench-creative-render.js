@@ -12,7 +12,7 @@ process.env.CREATIVE_STUDIO_STORAGE = path.resolve(arg('storage'));
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.resolve(arg('appdata'));
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.resolve(arg('appdata'), '../no-legacy');
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
-const { creativeEngine, projectDir } = require('../../src/core/creative-engine');
+const { creativeEngine, projectDir } = require('../../src/core/creative/creative-engine');
 
 // soma do working set de todos os descendentes deste processo (msedge, ffmpeg, supervisor, workers)
 function treeMemory() {

@@ -24,7 +24,7 @@ let n = 0;
 const tests = [];
 const ok = (name, fn) => tests.push([name, fn]);
 
-const { retention: R, RETENTION_FORMATS } = req('src/core/retention.js');
+const { retention: R, RETENTION_FORMATS } = req('src/core/direction/retention.js');
 
 /** fala sintética: frases com tempo → palavras */
 function speech(lines, { wps = 3.2, gap = 0.15 } = {}) {
@@ -187,10 +187,10 @@ ok('modelo de atenção: reenquadre por transform, punch-in com hold e corte sec
   assert.ok(m.events.some(e => e.type === 'reframe' && Math.abs(e.t - 20) < 0.01), 'punch-in dentro do clipe conta como mudança');
 });
 
-const { narrativeScenes: N } = req('src/core/narrative-scenes.js');
+const { narrativeScenes: N } = req('src/core/creative/narrative-scenes.js');
 ok('cena roadmap: mapa (intro) e marcador (current) em 16:9 e 9:16, sem estouro nem item fora do quadro', () => {
   const { storage } = req('src/core/storage.js');
-  const { artDirection, ART_SYSTEMS } = req('src/core/art-direction.js');
+  const { artDirection, ART_SYSTEMS } = req('src/core/direction/art-direction.js');
   assert.ok(N.KINDS.includes('roadmap'));
   for (const format of ['16:9', '9:16']) {
     const p = storage.createProject({ name: `roadmap ${format}`, format });
@@ -212,7 +212,7 @@ ok('cena roadmap: mapa (intro) e marcador (current) em 16:9 e 9:16, sem estouro 
 });
 
 ok('diretor editorial: capítulos viram mapa + marcadores e as cenas que colidem cedem o lugar', () => {
-  const { editorialDirector: ED } = req('src/core/editorial-director.js');
+  const { editorialDirector: ED } = req('src/core/direction/editorial-director.js');
   const sents = R.sentencesOf(speech(LIST_VIDEO)), ch = R.detectChapters(sents, 210);
   const an = { total: 210, sentences: sents, blocks: [], chapters: { noun: ch.noun, announced: ch.announced, items: ch.chapters } };
   const scenes = [{ id: 's1', decision: 'scene', kind: 'statement', blockType: 'hook', start: 0, end: 4.5, content: { kind: 'statement' } }, { id: 's2', decision: 'scene', kind: 'list', blockType: 'list', start: 59.5, end: 70, content: { kind: 'list', items: [] } }];
@@ -228,7 +228,7 @@ ok('diretor editorial: capítulos viram mapa + marcadores e as cenas que colidem
   assert.deepEqual(scenes.map(s => s.id), scenes.map((_, i) => `s${i + 1}`));
 });
 
-const { visualCraft: V, CRAFT_FRAME } = req('src/core/visual-craft.js');
+const { visualCraft: V, CRAFT_FRAME } = req('src/core/review/visual-craft.js');
 ok('acabamento visual: ocupação, escala, quadros parados e disciplina de cor em quadros sintéticos', () => {
   const { W, H } = CRAFT_FRAME, size = W * H * 3;
   const frame = (boxes, bg = [16, 18, 24]) => { const b = Buffer.alloc(size); for (let i = 0; i < size; i += 3) { b[i] = bg[0]; b[i + 1] = bg[1]; b[i + 2] = bg[2]; } for (const [x, y, w, h, c] of boxes) for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) { const i = (yy * W + xx) * 3; b[i] = c[0]; b[i + 1] = c[1]; b[i + 2] = c[2]; } return b; };
@@ -291,7 +291,7 @@ ok('MCP: tool retention exposta, ações de edição protegidas, guia e catálog
   assert.match(guide.TIER_S_GUIDE, /roadmap/);
   assert.match(guide.TIER_S_GUIDE, /captionLine/);
   assert.ok(guide.SERVER_INSTRUCTIONS.length < 6000, 'instruções continuam curtas');
-  const { techniques } = req('src/core/technique-catalog.js');
+  const { techniques } = req('src/core/creative/technique-catalog.js');
   const all = techniques({ limit: 40 });
   for (const id of ['typography.caption-line', 'real-media.device-frame', 'motion.shutter-blur']) assert.ok(JSON.stringify(all).includes(id), id);
   const ed = TOOL_DEFINITIONS.find(t => t.name === 'editorial_director');
@@ -320,7 +320,7 @@ ok('biblioteca visual CC0: catálogo íntegro, licenças presentes, busca pelo M
   for (const f of walk(dir)) assert.ok(/\.(glb|png|hdr|jpg|json|txt)$/i.test(f), f);
   const chars = cat.items.filter(i => i.kind === 'character');
   assert.ok(chars.length >= 20 && chars.every(c => c.animations.includes('walk') && c.animations.includes('idle')));
-  const rc = req('src/core/resource-catalog.js');
+  const rc = req('src/core/creative/resource-catalog.js');
   const r = rc.searchResources({ kind: 'visual-asset', query: 'laptop' });
   assert.equal(r.items[0].id, 'kenney-furniture-kit/laptop'); assert.ok(/loadModel\(/.test(r.items[0].parameters.use));
   assert.equal(rc.searchResources({ kind: 'visual-asset', category: 'hdri' }).total, 2);
@@ -329,10 +329,10 @@ ok('biblioteca visual CC0: catálogo íntegro, licenças presentes, busca pelo M
   for (const name of ['loadModel', 'environment', 'post']) assert.ok(src.includes(`export async function ${name}(`), name);
   assert.ok(src.includes('export const libraryUrl'));
   // sandbox: addons do Three.js e biblioteca servidos; rede externa continua fechada
-  const worker = fs.readFileSync(path.join(ROOT, 'src/core/creative-render-worker.js'), 'utf8');
+  const worker = fs.readFileSync(path.join(ROOT, 'src/core/creative/creative-render-worker.js'), 'utf8');
   assert.ok(worker.includes("'runtime/three-addons/'") && worker.includes("'library/'"));
   assert.ok(/connect-src data: blob: \$\{host\}\/assets\/ \$\{host\}\/library\/;/.test(worker) && !/connect-src[^;]*https?:\/\/(?!127)/.test(worker));
-  assert.ok(fs.readFileSync(path.join(ROOT, 'src/core/creative-source.js'), 'utf8').includes("'three/addons/'"));
+  assert.ok(fs.readFileSync(path.join(ROOT, 'src/core/creative/creative-source.js'), 'utf8').includes("'three/addons/'"));
   const T = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/assets/creative-runtime/techniques.json'), 'utf8')).techniques.map(t => t.id);
   for (const id of ['3d.library-models', '3d.animated-characters', 'look.environment-lighting', 'workflow.look-loop']) assert.ok(T.includes(id), id);
 });
@@ -346,7 +346,7 @@ ok('look: ação exposta no MCP e guia orienta a iterar olhando', () => {
   const g = req('src/mcp/guide.js');
   assert.ok(g.SERVER_INSTRUCTIONS.includes('action=look') && g.SERVER_INSTRUCTIONS.length < 4500);
   assert.ok(g.TIER_S_GUIDE.includes('loadModel') && g.TIER_S_GUIDE.includes('action=look') && g.TIER_S_GUIDE.includes('visual-asset'));
-  assert.equal(typeof req('src/core/creative-engine.js').creativeEngine.look, 'function');
+  assert.equal(typeof req('src/core/creative/creative-engine.js').creativeEngine.look, 'function');
 });
 
 ok('kit 3: mecanismos puros (frases, cursor, tremor, squash, passo) e exports', async () => {
@@ -402,7 +402,7 @@ ok('kit 4: néon, traço à mão, ramos, roda, painel em perspectiva e foco — 
   const [ax, ay, az] = tl.at(0.25, 0.25); assert.ok(Math.abs(ax - 960) < 1e-6 && Math.abs(ay - 540) < 1e-6 && Math.abs(az) < 1e-6);
   const tilted = kit.tiltQuad([960, 540], 800, 400, { rx: 50 });
   assert.ok(tilted.depth[0] !== tilted.depth[3] && (tilted.quad[1][0] - tilted.quad[0][0]) !== (tilted.quad[2][0] - tilted.quad[3][0]), 'perspectiva: borda de cima e de baixo com larguras diferentes');
-  const { techniques } = req('src/core/technique-catalog.js');
+  const { techniques } = req('src/core/creative/technique-catalog.js');
   const ids = 'look.neon,typography.hot-words,reveal.hand-drawn-mark,composition.branch-diagram,typography.wheel-list,space.perspective-panel,look.selective-focus,transition.rack-focus,look.dark-stage,typography.typed-line,real-media.presenter-keyword';
   const found = techniques({ techniqueId: ids }).techniques;
   assert.equal(found.length, ids.split(',').length);
@@ -418,12 +418,12 @@ ok('kit 4: néon, traço à mão, ramos, roda, painel em perspectiva e foco — 
 ok('apresentador: efeito keyword sem recorte, fundo de destaque (backdrop) e modo cinético heat', () => {
   const compositor = req('src/engine/compositor.js');
   assert.ok(compositor.KINETIC_MODES.includes('heat'));
-  const { PRESENTER_EFFECTS } = req('src/core/presenter-fx.js');
+  const { PRESENTER_EFFECTS } = req('src/core/creative/presenter-fx.js');
   assert.equal(PRESENTER_EFFECTS.keyword.depth, false, 'keyword não pede segmentação');
   const { DEPTH_TOOL_DEFINITIONS } = req('src/mcp/schemas/depth.js');
   const fx = DEPTH_TOOL_DEFINITIONS.find(t => t.name === 'presenter_fx');
   assert.ok(fx.inputSchema.properties.effect.enum.includes('keyword') && /keyword NÃO usa recorte/.test(fx.description));
-  const { storage } = req('src/core/storage.js'); const { timelineEngine: te } = req('src/core/timeline-engine.js');
+  const { storage } = req('src/core/storage.js'); const { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
   const p = storage.createProject({ name: 'backdrop' });
   te.applyOperations(p.id, [{ type: 'addText', clipId: 'kw', text: 'custo menor', start: 0, duration: 2, words: [{ w: 'custo', t: 0, d: .3 }, { w: 'menor', t: .4, d: .3 }], style: { kinetic: { mode: 'heat', activeColor: '#ffb020', cool: .5 } }, backdrop: { dim: 2, blur: .5, glow: '#ffb020', tint: 'nope', fadeOut: 0 } }], { client: 'qa' });
   let c = te.getTimeline(p.id).clips.find(x => x.id === 'kw');
@@ -435,7 +435,7 @@ ok('apresentador: efeito keyword sem recorte, fundo de destaque (backdrop) e mod
 });
 
 ok('gêneros × níveis: catálogo íntegro, perfis resolvidos, roteiro por gênero e sugestão pelo pedido/material', () => {
-  const G = req('src/core/edit-genres.js');
+  const G = req('src/core/direction/edit-genres.js');
   assert.equal(G.GENRE_IDS.length, 17); assert.deepEqual(G.LEVEL_IDS, ['clean', 'polished', 'produced', 'showcase']);
   const { DEPTH_TOOL_DEFINITIONS } = req('src/mcp/schemas/depth.js');
   const brief = DEPTH_TOOL_DEFINITIONS.find(t => t.name === 'edit_brief');
@@ -533,10 +533,10 @@ ok('auditoria por gênero: a mesma timeline muda de veredito conforme a régua; 
 });
 
 ok('brief do projeto e montagem na batida: persistência, régua em audit e som, variedade, grade, snap e MCP', async () => {
-  const G = req('src/core/edit-genres.js');
-  const { storage } = req('src/core/storage.js'); const { timelineEngine: te } = req('src/core/timeline-engine.js');
+  const G = req('src/core/direction/edit-genres.js');
+  const { storage } = req('src/core/storage.js'); const { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
   const { executeDepthTool } = req('src/mcp/tools/depth.js');
-  const { soundDesignService } = req('src/core/sound-design-service.js');
+  const { soundDesignService } = req('src/core/audio/sound-design-service.js');
   const { DEPTH_TOOL_DEFINITIONS, DEPTH_EDIT_ACTIONS } = req('src/mcp/schemas/depth.js');
   assert.deepEqual(DEPTH_EDIT_ACTIONS.edit_brief, ['set', 'clear', 'calibrate']); assert.deepEqual(DEPTH_EDIT_ACTIONS.montage, ['grid', 'build', 'snap']);
   assert.ok(DEPTH_TOOL_DEFINITIONS.find(t => t.name === 'retention').inputSchema.properties.genre.enum.includes('documentary'));
@@ -583,7 +583,7 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   assert.deepEqual(await executeDepthTool('edit_brief', { projectId: c, action: 'clear' }), { ok: true, cleared: true });
   assert.equal((await executeDepthTool('edit_brief', { projectId: c, action: 'get' })).declared, false);
   // montagem: padrões, ajuste de grade a batidas detectadas, grade persistida e snap
-  const { montage, fitGrid } = req('src/core/montage.js');
+  const { montage, fitGrid } = req('src/core/direction/montage.js');
   assert.ok((await executeDepthTool('montage', { action: 'patterns' })).patterns.some(x => x.id === 'crescendo'));
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const beats = Array.from({ length: 64 }, (_, i) => 0.31 + i * (60 / 128) + (rnd() - 0.5) * 0.02).filter((_, i) => i % 9 !== 4);
@@ -606,7 +606,7 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   assert.ok(v.every((x, i) => !i || Math.abs(v[i - 1].start + v[i - 1].duration - x.start) < 1e-6), 'sem buracos nem sobreposição');
   assert.equal(v[1].inPoint, 29.9, 'o material acompanha o corte (roll edit)');
   // fala: levar um corte à batida não pode cortar uma palavra nem devolver uma que a edição tirou
-  const se = req('src/core/speech-editing.js').speechEditingService, realWords = se.words;
+  const se = req('src/core/speech/speech-editing.js').speechEditingService, realWords = se.words;
   const fid = storage.createProject({ name: 'montagem com fala' }).id;
   te.applyOperations(fid, [
     { type: 'addClip', clipId: 'f0', trackId: 'v1', clipType: 'media', mediaName: 'fala.mp4', start: 0, duration: 2.1, inPoint: 10 },
@@ -626,9 +626,9 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
 });
 
 ok('batida medida no áudio: andamento fixo, contratempo, andamento variável, ruído sem pulso e grade por lista de batidas', async () => {
-  const bt = req('src/core/beat-track.js'), RATE = bt.BEAT_RATE;
+  const bt = req('src/core/audio/beat-track.js'), RATE = bt.BEAT_RATE;
   const { executeDepthTool } = req('src/mcp/tools/depth.js');
-  const { storage } = req('src/core/storage.js'), { timelineEngine: te } = req('src/core/timeline-engine.js');
+  const { storage } = req('src/core/storage.js'), { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
   // bumbo sintético (seno grave com queda) nos instantes dados; chimbal opcional no contratempo
   const synth = (times, dur, { hat = false, noise = 0.02 } = {}) => {
     const n = Math.round(dur * RATE), x = new Float32Array(n); let s = 3;
@@ -681,7 +681,7 @@ ok('batida medida no áudio: andamento fixo, contratempo, andamento variável, r
 });
 
 ok('olheiro de planos: nota por janela, corte interno com a incerteza da amostragem, melhor trecho por faixa e vizinhos quase iguais', () => {
-  const S = req('src/core/shot-scout.js');
+  const S = req('src/core/vision/shot-scout.js');
   // curvas sintéticas a 4 amostras/s, 40 s: preto até 6 s, bom de 6 a 20, corte em 20, parado de 20 a 28, bom de 28 a 40
   const fps = 4, n = 160, t = [], sharp = [], motion = [], luma = [], lo = [], hi = [], color = [], sig = [];
   const sigOf = v => Buffer.from(Uint8Array.from({ length: 48 }, (_, k) => Math.max(0, Math.min(255, v + (k % 8) * 6)))).toString('base64');
@@ -714,10 +714,10 @@ ok('olheiro de planos: nota por janela, corte interno com a incerteza da amostra
 });
 
 ok('falantes: vozes separadas por timbre, turnos, enquadramento por quem fala (horizontal e vertical) e a régua SPEAKER_FRAMING', async () => {
-  const SP = req('src/core/speaker-turns.js');
+  const SP = req('src/core/speech/speaker-turns.js');
   const { executeDepthTool } = req('src/mcp/tools/depth.js');
   const { DEPTH_TOOL_DEFINITIONS, DEPTH_EDIT_ACTIONS } = req('src/mcp/schemas/depth.js');
-  const { storage } = req('src/core/storage.js'), { timelineEngine: te } = req('src/core/timeline-engine.js');
+  const { storage } = req('src/core/storage.js'), { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
   // janelas sintéticas: duas vozes com timbre e altura diferentes alternando a cada 8 s; depois uma voz só
   let seed = 11; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
   const win = (t, who) => { const v = new Float64Array(26); for (let k = 0; k < 12; k++) { v[k] = (who ? 1 : -1) * (k % 3 === 0 ? 4 : 1.5) + rnd() * 1.2; v[12 + k] = 2 + rnd() * 0.4; } v[24] = Math.log2(who ? 210 : 115) + rnd() * 0.05; v[25] = 0.2 + rnd() * 0.05; return { t, speech: true, v, pitch: who ? 210 : 115, voiced: 0.8 }; };
@@ -735,7 +735,7 @@ ok('falantes: vozes separadas por timbre, turnos, enquadramento por quem fala (h
   const turnsIn = [{ start: 0, end: 9, speaker: 'S1' }, { start: 9, end: 10.4, speaker: 'S2' }, { start: 10.4, end: 12, speaker: 'S1' }, { start: 12, end: 24, speaker: 'S2' }, { start: 24, end: 40, speaker: 'S1' }];
   const regions = { S1: { x: 0.16, y: 0.3, w: 0.1, h: 0.18 }, S2: { x: 0.72, y: 0.32, w: 0.1, h: 0.18 } };
   // a gravação é 16:9 (1920×1080) nos dois casos; sem arquivo real, a biblioteca de mídia é simulada
-  const ms = req('src/core/media-service.js').mediaService, listMedia = ms.listMedia;
+  const ms = req('src/core/media/media-service.js').mediaService, listMedia = ms.listMedia;
   ms.listMedia = async () => [{ name: 'conversa.mp4', width: 1920, height: 1080, duration: 40, video: true }];
   try {
   for (const vertical of [false, true]) {
@@ -778,7 +778,7 @@ ok('falantes: vozes separadas por timbre, turnos, enquadramento por quem fala (h
 });
 
 ok('calibração por referência medida: alvos tolerantes só nos campos medidos, perfil calibrado, reaproveitamento e limpeza', async () => {
-  const cal = req('src/core/genre-calibration.js'), G = req('src/core/edit-genres.js');
+  const cal = req('src/core/direction/genre-calibration.js'), G = req('src/core/direction/edit-genres.js');
   const { executeDepthTool } = req('src/mcp/tools/depth.js');
   const { storage } = req('src/core/storage.js');
   const m = { range: { start: 0, end: 300 }, seconds: 300,
@@ -812,7 +812,7 @@ ok('calibração por referência medida: alvos tolerantes só nos campos medidos
   assert.ok(seen.calibrationAvailable?.some(x => x.projectId === p.id), 'o outro projeto vê a calibração disponível');
   const copy = await executeDepthTool('edit_brief', { projectId: q.id, action: 'calibrate', fromProject: p.id });
   assert.ok(copy.copied && /calibrados/.test(copy.profile.basis) && copy.calibration.copiedFrom === p.id);
-  req('src/core/timeline-engine.js').timelineEngine.applyOperations(q.id, [{ type: 'addClip', clipId: 'c0', trackId: 'v1', clipType: 'media', label: 'conversa', start: 0, duration: 30, inPoint: 0 }], { client: 'qa' });
+  req('src/core/timeline/timeline-engine.js').timelineEngine.applyOperations(q.id, [{ type: 'addClip', clipId: 'c0', trackId: 'v1', clipType: 'media', label: 'conversa', start: 0, duration: 30, inPoint: 0 }], { client: 'qa' });
   const a = await executeDepthTool('retention', { projectId: q.id, action: 'audit' });
   assert.match(a.targetBasis, /refer/i);
   const other = storage.createProject({ name: 'cal-outro', workspaceId: p.workspaceId });

@@ -23,9 +23,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te } = require(path.join(ROOT, 'src/core'));
-const { brandKits } = require(path.join(ROOT, 'src/core/brand-kits'));
-const { projectTemplates } = require(path.join(ROOT, 'src/core/project-templates'));
-const { mediaService } = require(path.join(ROOT, 'src/core/media-service'));
+const { brandKits } = require(path.join(ROOT, 'src/core/project/brand-kits'));
+const { projectTemplates } = require(path.join(ROOT, 'src/core/project/project-templates'));
+const { mediaService } = require(path.join(ROOT, 'src/core/media/media-service'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 const { createCanvas } = require(path.join(ROOT, 'node_modules/@napi-rs/canvas'));
@@ -110,8 +110,8 @@ const agent = { clientName: 'agente-teste', transport: 'stdio', scopes: ['read',
     });
 
     await check('composição Motion nova veste a marca (cores e fonte de títulos); paleta fixa pedida continua valendo', async () => {
-      const { motionService } = require(path.join(ROOT, 'src/core/motion-service'));
-      const { creativeEngine } = require(path.join(ROOT, 'src/core/creative-engine'));
+      const { motionService } = require(path.join(ROOT, 'src/core/creative/motion-service'));
+      const { creativeEngine } = require(path.join(ROOT, 'src/core/creative/creative-engine'));
       const a = await motionService.createComposition(pid, { template: 'cinematic-title', text: 'Na marca', duration: 2 });
       const html = creativeEngine.source(pid, a.composition.id);
       assert.equal(a.composition.classic?.style?.palette, 'brand');

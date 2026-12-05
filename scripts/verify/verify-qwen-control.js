@@ -5,7 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
 const OUT=path.resolve(__dirname,'../../.qa/tts');
 process.env.CREATIVE_STUDIO_TTS_HOME ||= path.join(process.env.LOCALAPPDATA,'CreativeStudio/optional/qwen3-tts');
 process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE=path.join(OUT,'empty-legacy');
-const {voiceService:voice}=require('../../src/core/voice-service'),{storage,atomicWriteJsonSync}=require('../../src/core/storage');
+const {voiceService:voice}=require('../../src/core/voice/voice-service'),{storage,atomicWriteJsonSync}=require('../../src/core/storage');
 async function main(){
  if(process.argv.includes('--worker')){
   const p=storage.createProject({title:'QA TTS cross-process control'});
@@ -23,7 +23,7 @@ async function main(){
  assert.equal(voice.get(target.projectId,target.narrationId).status,'cancelled');
  voice.resume(target.projectId,target.narrationId);await voice.wait();
  const n=voice.get(target.projectId,target.narrationId);assert.equal(n.status,'completed',JSON.stringify(n.error));
- const r={ok:true,crossProcessCancel:true,resumeRealInference:true,projectId:target.projectId,narrationId:target.narrationId,workerAfter:require('../../src/core/tts-provider').ttsProvider.status()};
+ const r={ok:true,crossProcessCancel:true,resumeRealInference:true,projectId:target.projectId,narrationId:target.narrationId,workerAfter:require('../../src/core/voice/tts-provider').ttsProvider.status()};
  atomicWriteJsonSync(path.join(OUT,'control-validation.json'),r);console.log(JSON.stringify(r));
 }
 main().catch(e=>{console.error(e);voice.shutdown();process.exitCode=1;});

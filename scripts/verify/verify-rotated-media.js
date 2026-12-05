@@ -24,10 +24,10 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
+const fx = require(path.join(ROOT, 'src/core/export/frame-exporter'));
 const comp = require(path.join(ROOT, 'src/engine/compositor'));
-const vc = require(path.join(ROOT, 'src/core/vertical-cuts'));
-const depth = require(path.join(ROOT, 'src/core/presenter-depth-service'));
+const vc = require(path.join(ROOT, 'src/core/production/vertical-cuts'));
+const depth = require(path.join(ROOT, 'src/core/vision/presenter-depth-service'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 const C = require('@napi-rs/canvas');
 

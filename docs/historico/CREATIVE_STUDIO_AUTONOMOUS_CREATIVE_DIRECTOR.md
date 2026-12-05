@@ -148,7 +148,7 @@ Ficaram fora, com motivo: desempenho de render, qualidade de ilustração e perc
 
 ## 2. O Diretor registra intenções, não componentes
 
-Arquivo: `src/core/editorial-intent.js`.
+Arquivo: `src/core/direction/editorial-intent.js`.
 
 `INTENTS` é um vocabulário **aberto**: qualquer `kind` é aceito, e os conhecidos carregam obrigações verificáveis. Exemplos:
 
@@ -182,7 +182,7 @@ Na prova, a sugestão errou o lado "depois" de uma comparação: citou "A difere
 
 ## 3. Liberdade de autoria dentro do sandbox
 
-Arquivo: `src/core/creative-world.js`.
+Arquivo: `src/core/creative/creative-world.js`.
 
 Nada novo de composição: a autoria continua sendo HTML/Canvas/JS livre no sandbox (Chromium em Job do Windows, iframe opaco, CSP). O que mudou foi o mundo:
 
@@ -344,7 +344,7 @@ Estado: implementado · testado · demonstrado na UI.
 
 ## 11. Workflows generalizados com papéis lógicos
 
-Arquivo: `src/core/skill-execution.js`.
+Arquivo: `src/core/production/skill-execution.js`.
 
 Os contratos `professional-talking-head`, `narrative-explainer` e `software-demonstration` agora declaram:
 

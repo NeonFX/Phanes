@@ -46,7 +46,7 @@ A edição tradicional já é madura: transições (dissolve, slides, wipes, zoo
 
 ## 3. Funcionalidades implementadas ou melhoradas
 
-### 3.1 Render em blocos, paralelo e retomável (`src/core/creative-engine.js`)
+### 3.1 Render em blocos, paralelo e retomável (`src/core/creative/creative-engine.js`)
 - Renders longos são divididos em **blocos de 4 s**, cada um em **sandbox novo** (memória do Job zerada a cada bloco), com cache e evidência próprios.
 - Blocos já renderizados são **reaproveitados**: uma falha ou cancelamento retoma do ponto onde parou, e a mensagem de erro diz o bloco e o intervalo.
 - **Faixas paralelas** (`parallel` 1–4). O padrão vem dos núcleos e da RAM (`min(4, núcleos/3, RAM/2,5 GiB)`), porque cada Job tem 50% de CPU e 1,5 GiB.
@@ -255,7 +255,7 @@ Contrato completo, diagnóstico e tabela de equivalências em [CREATIVE_STUDIO_U
 **Diagnóstico.** O app instalado era de um build anterior (14/11 21:18) aos pacotes CC0, ao Creative Kit, ao render em blocos e à sincronia: a aba Sons mostrava 21 sons, o MCP do repositório 362. O carregamento dos pacotes falhava em silêncio, a aba Sons não tinha busca nem prévia, e o editor não expunha parâmetros, progresso nem estado das composições do agente. O cache do navegador foi descartado (`no-store`).
 
 **Correções.**
-- **Fonte única** `src/core/resource-catalog.js`, exposta como `creative_catalog action=resources` e consumida pelo editor pela mesma tool: sons, gráficos nativos, componentes do Creative Engine, composições do projeto, fontes, looks e modelos opcionais, com licença, origem, parâmetros, disponibilidade com motivo, facetas e saúde de carregamento por tipo.
+- **Fonte única** `src/core/creative/resource-catalog.js`, exposta como `creative_catalog action=resources` e consumida pelo editor pela mesma tool: sons, gráficos nativos, componentes do Creative Engine, composições do projeto, fontes, looks e modelos opcionais, com licença, origem, parâmetros, disponibilidade com motivo, facetas e saúde de carregamento por tipo.
 - **Aba Sons:**
   - Todos os 362 sons, com busca instantânea.
   - Categorias com contagem; os jingles ficam numa categoria própria e entram no playhead, nunca como trilha.

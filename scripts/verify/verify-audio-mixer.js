@@ -20,7 +20,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
 const C = require('../../src/engine/compositor');
-const { exportTimelineToFile: render } = require('../../src/core/frame-exporter');
+const { exportTimelineToFile: render } = require('../../src/core/export/frame-exporter');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 
 const ffmpeg = getToolCapabilities().ffmpeg.path;

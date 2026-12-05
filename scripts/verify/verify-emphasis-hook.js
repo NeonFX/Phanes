@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Ênfase na fala e gancho (src/core/speech-emphasis.js, retention action=emphasis|hook, publishing openingHistory).
+ * Ênfase na fala e gancho (src/core/speech/speech-emphasis.js, retention action=emphasis|hook, publishing openingHistory).
  * Fala sintética com prosódia conhecida (palavras harmônicas com F0 e nível controlados): uma palavra mais alta, uma
  * mais aguda, uma alongada depois de pausa. Confere a medida (pitch e volume), a ordem dos candidatos com a evidência,
  * o cache, as frases de abertura fria (sem as que apontam para trás, CTA e saudação) e o histórico das aberturas.
@@ -18,9 +18,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const { mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core/media-intelligence-service'));
-const se = require(path.join(ROOT, 'src/core/speech-emphasis'));
-const publishing = require(path.join(ROOT, 'src/core/publishing'));
+const { mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core/vision/media-intelligence-service'));
+const se = require(path.join(ROOT, 'src/core/speech/speech-emphasis'));
+const publishing = require(path.join(ROOT, 'src/core/publishing/publishing'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 
 let passed = 0;
@@ -145,7 +145,7 @@ function synth() {
     await check('histórico: aberturas publicadas (retrato em disco) por tipo de abertura', async () => {
       // openingHistory lê só o retrato em disco do desempenho do vídeo
       const root = path.join(OUT, 'pubroot');
-      const createAnalytics = require(path.join(ROOT, 'src/core/publishing-analytics'));
+      const createAnalytics = require(path.join(ROOT, 'src/core/publishing/publishing-analytics'));
       const pts = Array.from({ length: 100 }, (_, i) => ({ ratio: i / 99, watch: 1 - i / 99 * 0.6, relative: null }));
       fs.mkdirSync(path.join(root, 'analytics', 'acc1'), { recursive: true });
       fs.writeFileSync(path.join(root, 'analytics', 'acc1', 'video-vid1.json'), JSON.stringify({ videoId: 'vid1', title: 'Vídeo 1', publishedAt: '2026-10-01T10:00:00Z', durationSeconds: 300, totals: { views: 900 }, retention: { points: pts }, fetchedAt: '2026-10-05T00:00:00Z' }));

@@ -17,9 +17,9 @@ const OUT = path.join(root, '.qa/excellence', `verify-${Date.now()}`);
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');
-const { timelineEngine: te } = require('../../src/core/timeline-engine');
-const { mediaService: media } = require('../../src/core/media-service');
-const { mediaIntelligenceService: mi } = require('../../src/core/media-intelligence-service');
+const { timelineEngine: te } = require('../../src/core/timeline/timeline-engine');
+const { mediaService: media } = require('../../src/core/media/media-service');
+const { mediaIntelligenceService: mi } = require('../../src/core/vision/media-intelligence-service');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const AGENT = { clientName: 'qa-agent', transport: 'stdio', scopes: ['read', 'edit', 'render'] };
@@ -106,7 +106,7 @@ async function main() {
   });
 
   await check('refino: localização e intenção pelas palavras', async () => {
-    const { locate, intentOf } = require('../../src/core/refinement');
+    const { locate, intentOf } = require('../../src/core/direction/refinement');
     assert.deepEqual(intentOf('essa parte está lenta').includes('pace-faster'), true);
     assert(intentOf('não mexa no final').includes('preserve'));
     assert(intentOf('a música no começo está alta demais').includes('audio'));
@@ -160,7 +160,7 @@ async function main() {
     await call('creative_production', { projectId: pid, action: 'human-review', pairId: p.id, versions: { A: R(3), B: R(4) }, preferred: 'B', mainProblem: 'meio lento', mainQuality: 'frase final', segmentToFix: { start: 4, end: 9 }, wouldPublish: 'with-changes', manualWork: 'apertar o meio', reviewer: 'QA sintético' }, USER);
     const rep = await call('creative_production', { projectId: pid, action: 'report' });
     const b = rep.benchmark; assert.equal(b.blindReviews, 1);
-    const run = require('../../src/core/autonomous-production').autonomousProduction.get(pid);
+    const run = require('../../src/core/production/autonomous-production').autonomousProduction.get(pid);
     const kindB = run.blindPairs.find(x => x.id === p.id).kinds.B;
     assert.equal(b.preferred[kindB], 1); assert.equal(b.meanRatings[kindB].overall, 4);
     return { preferredKind: kindB };

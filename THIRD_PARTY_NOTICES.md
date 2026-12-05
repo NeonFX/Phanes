@@ -18,8 +18,8 @@ Fonte: https://github.com/nateherkai/herk-edit-kit, commit `10511e5af86fc47756ea
 
 O que foi aproveitado:
 
-- `src/core/speech-editing.js`: a lógica de candidatos de corte (hesitações, gaguejos, palavras recomeçadas, retomadas) é uma **adaptação para português** do `find-cut-candidates` do kit. Ela foi reescrita em JavaScript sobre a transcrição local do Phanes.
-- `src/core/style-profiles.js` e `src/core/sound-library.js`: orientação de ritmo, legenda e mixagem adaptada do playbook; números reajustados, nenhum áudio copiado.
+- `src/core/speech/speech-editing.js`: a lógica de candidatos de corte (hesitações, gaguejos, palavras recomeçadas, retomadas) é uma **adaptação para português** do `find-cut-candidates` do kit. Ela foi reescrita em JavaScript sobre a transcrição local do Phanes.
+- `src/core/direction/style-profiles.js` e `src/core/audio/sound-library.js`: orientação de ritmo, legenda e mixagem adaptada do playbook; números reajustados, nenhum áudio copiado.
 - `src/assets/creative-catalog`: 406 registros, HTML elegível e 15 documentos de workflow, tratados como dados de referência. IDs de estilos upstream são preservados como metadados de procedência; não implicam afiliação. Templates usam tokens próprios e fontes locais. Fontes, alterações e hashes constam no catálogo.
 
 O que **não** foi usado:
@@ -115,7 +115,7 @@ Embutidas em `src/assets/fonts` (WOFF2, pesos 400 e 700), sob a SIL Open Font Li
 
 ## Sons
 
-Os sons de origem `synth` da biblioteca (`src/core/sound-library.js`) são **gerados por síntese no próprio computador**, a partir de código deste repositório.
+Os sons de origem `synth` da biblioteca (`src/core/audio/sound-library.js`) são **gerados por síntese no próprio computador**, a partir de código deste repositório.
 
 Os sons de origem `pack` vêm de pacotes **CC0 1.0 (domínio público)** da Kenney (www.kenney.nl), copiados sem alteração para `src/assets/sound-packs/` pelo script `scripts/vendor/vendor-sound-packs.js`. Cada pacote mantém o `License.txt` original; crédito é opcional e cada item do catálogo registra origem, URL e licença:
 

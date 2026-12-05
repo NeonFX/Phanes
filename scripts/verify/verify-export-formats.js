@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Formatos de exportação (src/core/export-formats.js + render-service): MP4 H.264, HEVC, ProRes, GIF, MP3, WAV e PNG
+ * Formatos de exportação (src/core/export/export-formats.js + render-service): MP4 H.264, HEVC, ProRes, GIF, MP3, WAV e PNG
  * saem pelo mesmo job, com a extensão, o codec e a duração certos; nome escolhido troca só a extensão; nada de
  * ".part" fica na pasta; cancelar uma conversão não deixa arquivo; só vídeo aparece para publicar.
  * Projeto sintético (vídeo em movimento + tom). Storage temporário; codificador CPU.
@@ -18,8 +18,8 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const { renderService } = require(path.join(ROOT, 'src/core/render-service'));
-const formats = require(path.join(ROOT, 'src/core/export-formats'));
+const { renderService } = require(path.join(ROOT, 'src/core/export/render-service'));
+const formats = require(path.join(ROOT, 'src/core/export/export-formats'));
 const caps = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities();
 const ffmpeg = caps.ffmpeg.path, ffprobe = caps.ffprobe.path;
 
@@ -124,12 +124,12 @@ const probe = file => {
     });
 
     await check('publicar e "exportado" só contam vídeo (MP4/HEVC/ProRes)', async () => {
-      const pub = require(path.join(ROOT, 'src/core/publishing'));
+      const pub = require(path.join(ROOT, 'src/core/publishing/publishing'));
       const sources = pub.listSources({ projectId: pid }).sources;
       const names = sources.map(s => path.extname(s.fileName));
       assert.ok(names.length >= 3 && names.every(x => x === '.mp4' || x === '.mov'), names.join(','));
       // o último job foi um WAV (e um cancelado): o selo "exportado" do projeto continua apontando para um vídeo
-      const att = await require(path.join(ROOT, 'src/core/hub-attention')).hubAttention.attention();
+      const att = await require(path.join(ROOT, 'src/core/agent/hub-attention')).hubAttention.attention();
       const exported = att.projects?.[pid]?.exported?.file;
       assert.ok(/\.(mp4|mov)$/.test(exported || ''), `exportado: ${exported}`);
     });
@@ -138,7 +138,7 @@ const probe = file => {
       const main = te.getTimeline(pid);
       const queued = renderService.enqueueRenderJob(pid, { mode: 'export', quality: 'draft', encoder: 'libx264', includeAudio: false });
       te.applyOperations(pid, [{ type: 'deleteClips', clipIds: ['cam', 'tom', 'titulo'] }]);
-      const sequences = require(path.join(ROOT, 'src/core/sequences'));
+      const sequences = require(path.join(ROOT, 'src/core/timeline/sequences'));
       sequences.create(pid, { name: 'Outro corte' });
       te.applyOperations(pid, [{ type: 'addText', trackId: 'tx1', text: 'Outro corte', start: 0, duration: 1 }]);
       assert.equal(te.getTimeline(pid).revision, main.revision);

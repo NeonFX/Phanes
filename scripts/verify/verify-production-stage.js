@@ -16,8 +16,8 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
-const stage = require(path.join(ROOT, 'src/core/production-stage'));
-const organizer = require(path.join(ROOT, 'src/core/organizer'));
+const stage = require(path.join(ROOT, 'src/core/project/production-stage'));
+const organizer = require(path.join(ROOT, 'src/core/project/organizer'));
 const { storage } = require(path.join(ROOT, 'src/core/storage'));
 
 let passed = 0;
@@ -84,8 +84,8 @@ try {
 
   check('apenas vídeo da sequência ativa conta como exportado, inclusive com jobs antigos', () => {
     const pid = storage.createProject({ title: 'Versões de entrega' }).id;
-    const te = require(path.join(ROOT, 'src/core/timeline-engine')).timelineEngine;
-    const sequences = require(path.join(ROOT, 'src/core/sequences'));
+    const te = require(path.join(ROOT, 'src/core/timeline/timeline-engine')).timelineEngine;
+    const sequences = require(path.join(ROOT, 'src/core/timeline/sequences'));
     const addText = { type: 'addText', trackId: 'tx1', text: 'Entrega', start: 0, duration: 2 };
     const main = te.applyOperations(pid, [addText]).timeline;
     const jobs = storage.getState().jobs;

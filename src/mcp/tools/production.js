@@ -5,7 +5,7 @@ const path = require('node:path');
 const { storage, renderService, qaService, mediaIntelligenceService: mi, creativePlanService, productionService, timelineEngine } = require('../../core');
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const { correctWithCaptions } = require('../../core/transcript-correction-service');
+const { correctWithCaptions } = require('../../core/speech/transcript-correction-service');
 const image = (buffer, mimeType = 'image/jpeg') => ({ data: Buffer.isBuffer(buffer) ? buffer.toString('base64') : buffer, mimeType });
 const SEV = { error: 0, warning: 1, info: 2 };
 
@@ -99,7 +99,7 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
       // evidência visual dos resultados: um quadro por segmento (o do meio), numerado na ordem da lista
       if (args.evidence && res.segments.length) {
         const cells = [];
-        const { mediaService: ms } = require('../../core/media-service');
+        const { mediaService: ms } = require('../../core/media/media-service');
         for (const [i, s] of res.segments.entries()) {
           if (cells.length >= 24) break;
           // só trechos com imagem: segmento de mídia só de áudio viraria um quadro vazio na folha
@@ -234,9 +234,9 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
       });
       const out = renderResult(await waitRender(completionPromise, job, args));
       // aviso (não bloqueia): peça sem SFX/trilha ou inserts mudos chegam ao agente junto com o job
-      if (!preview) { try { const a = require('../../core/sound-design-service').soundDesignService.audit(pid); if (a.verdict !== 'ready') out.soundReadiness = { verdict: a.verdict, mode: a.mode, issues: a.issues.filter(i => i.severity === 'warning').map(i => ({ code: i.code, message: i.message, fix: i.fix })) }; } catch {} }
+      if (!preview) { try { const a = require('../../core/audio/sound-design-service').soundDesignService.audit(pid); if (a.verdict !== 'ready') out.soundReadiness = { verdict: a.verdict, mode: a.mode, issues: a.issues.filter(i => i.severity === 'warning').map(i => ({ code: i.code, message: i.message, fix: i.fix })) }; } catch {} }
       // idem para retenção e estrutura (gancho, capítulos, ritmo, CTA): aviso, não bloqueio
-      if (!preview) { try { const rr = require('../../core/retention').retention.readiness(pid); if (rr.verdict !== 'ready') out.retentionReadiness = { verdict: rr.verdict, format: rr.format, genre: rr.genre, level: rr.level, issues: rr.warnings.map(w => ({ code: w.code, message: w.message, fix: w.fix })), next: 'retention action=audit' }; } catch {} }
+      if (!preview) { try { const rr = require('../../core/direction/retention').retention.readiness(pid); if (rr.verdict !== 'ready') out.retentionReadiness = { verdict: rr.verdict, format: rr.format, genre: rr.genre, level: rr.level, issues: rr.warnings.map(w => ({ code: w.code, message: w.message, fix: w.fix })), next: 'retention action=audit' }; } catch {} }
       return out;
     }
 

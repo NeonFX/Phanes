@@ -8,7 +8,7 @@ async function main() {
   const real = read(path.join(QA, 'real/validation.json')), ui = read(path.join(QA, 'ui-validation.json')), desktop = read(path.join(QA, desktopFolder, 'desktop-validation.json')), reference = read(path.join(QA, 'reference-audit.json'));
   assert(real.ok && ui.ok && desktop.ok && read(path.join(QA, 'contract/validation.json')).ok);
   process.env.CREATIVE_STUDIO_TTS_HOME = path.join(process.env.LOCALAPPDATA, 'CreativeStudio/optional/qwen3-tts'); process.env.CREATIVE_STUDIO_STORAGE = path.join(QA, 'real/workspace'); process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(QA, 'real/appdata'); process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(QA, 'real/empty');
-  const { voiceService } = require('../../src/core/voice-service');
+  const { voiceService } = require('../../src/core/voice/voice-service');
   const comparison = await voiceService.comparison(real.projectId, real.runs.slice(0, 2).map(r => r.id)); assert(comparison.samples.every(s => s.identity.verified));
   const profileDir = path.join(process.env.CREATIVE_STUDIO_TTS_HOME, 'voices'); assert.equal(sha(path.join(profileDir, real.profileId + '.wav')), reference.referenceHash); assert.equal(sha(path.join(profileDir, real.profileId + '.json')), reference.profileMetadataHash);
   const installer = path.join(ROOT, 'dist/Creative Studio Setup.exe'); assert.equal(sha(installer), desktop.installer.sha256);

@@ -98,7 +98,7 @@ A semelhança de timbre com a referência (cosseno no codificador de voz do pró
 
 ### Conferência do texto falado
 
-O gerador não confia mais no áudio: cada trecho é transcrito no próprio computador (Faster-Whisper) e alinhado com o texto pedido (`src/core/voice-fidelity.js`). Se a fala difere, o trecho é refeito, até 3 tomadas, e fica a melhor; palavras inventadas depois do fim do texto são cortadas. O resultado vai no recibo: `narration.fidelity.verdict` (`exact`, `close` ou `different`) e, por trecho, `segments[].result.fidelity` (`heard`, `substitutions`, `missing`, `extra`, `attempts`, `usedAttempt`, `trimmedSeconds`). Em **Vozes IA** aparece como “Texto conferido”, “Quase igual” ou “Fala diferente do texto”, com o que foi ouvido em cada trecho. `CREATIVE_STUDIO_TTS_VERIFY_TEXT=0` desliga a conferência; sem transcritor instalado o recibo traz `checked:false`.
+O gerador não confia mais no áudio: cada trecho é transcrito no próprio computador (Faster-Whisper) e alinhado com o texto pedido (`src/core/voice/voice-fidelity.js`). Se a fala difere, o trecho é refeito, até 3 tomadas, e fica a melhor; palavras inventadas depois do fim do texto são cortadas. O resultado vai no recibo: `narration.fidelity.verdict` (`exact`, `close` ou `different`) e, por trecho, `segments[].result.fidelity` (`heard`, `substitutions`, `missing`, `extra`, `attempts`, `usedAttempt`, `trimmedSeconds`). Em **Vozes IA** aparece como “Texto conferido”, “Quase igual” ou “Fala diferente do texto”, com o que foi ouvido em cada trecho. `CREATIVE_STUDIO_TTS_VERIFY_TEXT=0` desliga a conferência; sem transcritor instalado o recibo traz `checked:false`.
 
 Medido em 2026-11-17 no motor real, com 8 textos de 15 a 24 palavras (164 no total) e conferência pelo Faster-Whisper `small`:
 

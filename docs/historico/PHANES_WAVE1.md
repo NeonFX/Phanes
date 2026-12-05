@@ -14,8 +14,8 @@ Em todas as partes, o preview e a exportação usam o mesmo código ou o mesmo a
 
 ## 2. Cor: LUT `.cube` e igualar cor
 
-- `color_grade` (`src/core/color-grade.js`, `src/engine/color-lut.js`): `luts`, `import`, `apply` (intensidade 0–1), `remove`, `measure`, `match`, `delete`.
-- **Looks iniciais originais** (`src/core/starter-looks.js`): seis LUTs geradas por fórmula entram uma vez na biblioteca do workspace — Quente suave, Teal e laranja, Filme desbotado, PB contraste, Noite fria, Vivo limpo (prefixo "Phanes - "). Quem apaga um look não o vê voltar, e um arquivo do usuário com o mesmo nome não é tocado.
+- `color_grade` (`src/core/color/color-grade.js`, `src/engine/color-lut.js`): `luts`, `import`, `apply` (intensidade 0–1), `remove`, `measure`, `match`, `delete`.
+- **Looks iniciais originais** (`src/core/color/starter-looks.js`): seis LUTs geradas por fórmula entram uma vez na biblioteca do workspace — Quente suave, Teal e laranja, Filme desbotado, PB contraste, Noite fria, Vivo limpo (prefixo "Phanes - "). Quem apaga um look não o vê voltar, e um arquivo do usuário com o mesmo nome não é tocado.
 - **Igualar cor** mede os quadros do plano e da referência (luminância, cor no Lab, neutros) e grava uma LUT que leva um ao outro, com a distância de look antes e depois.
 - **Preview** em WebGL2 com textura 3D (`web/editor/js/lut-gl.js`), igual ao `lut3d` trilinear da exportação; sem WebGL2, a mesma tabela em CPU.
 - A LUT usada vai junto na duplicação e no pacote do projeto.
@@ -23,14 +23,14 @@ Em todas as partes, o preview e a exportação usam o mesmo código ou o mesmo a
 
 ## 3. Estabilização
 
-- `stabilize` (`src/core/stabilize.js`): `analyze` mede a tremida (% da largura) e a panorâmica intencional e recomenda ou não; `apply` gera o derivado com vid.stab em duas passadas (deshake como reserva); `status`; `remove`.
+- `stabilize` (`src/core/media/stabilize.js`): `analyze` mede a tremida (% da largura) e a panorâmica intencional e recomenda ou não; `apply` gera o derivado com vid.stab em duas passadas (deshake como reserva); `status`; `remove`.
 - Modos `smooth` (mantém o movimento intencional) e `tripod` (trava o quadro); bordas `static` (zoom único), `adaptive` ou `none`.
 - O derivado cobre só o trecho que o clipe usa (com folga, em passos de 2 s), então um ajuste fino de corte não refaz tudo.
 - **Editor**: inspetor → Estabilização (medir tremida, ligar, modo, força, zoom, progresso). O preview troca para o derivado quando ele fica pronto (`web/editor/js/stabilize.js`).
 
 ## 4. Ênfase na fala (zoom guiado pela fala)
 
-- `retention action=emphasis` (`src/core/speech-emphasis.js`): por palavra, no tempo da timeline, mede volume e altura contra as palavras vizinhas, alongamento e pausas, e soma o peso da palavra (número, contraste, negação forte, superlativo, curiosidade, fala direta).
+- `retention action=emphasis` (`src/core/speech/speech-emphasis.js`): por palavra, no tempo da timeline, mede volume e altura contra as palavras vizinhas, alongamento e pausas, e soma o peso da palavra (número, contraste, negação forte, superlativo, curiosidade, fala direta).
 - Devolve as palavras candidatas, o melhor ponto de cada frase, a cobertura da medida e a densidade por minuto. Score ≥ 0,55 é ênfase clara.
 - É evidência, não decisão: o agente escolhe pelo sentido onde aproximar (keyframe de escala), pôr texto ou cortar.
 
@@ -40,7 +40,7 @@ Em todas as partes, o preview e a exportação usam o mesmo código ou o mesmo a
 
 ## 6. Teste A/B na Publicação
 
-- `publishing` ganhou `variants` (até 3 versões de título + miniatura; a principal é a que vai no envio), `test-start`, `test-result` e `test-history` (`src/core/publishing-variants.js`).
+- `publishing` ganhou `variants` (até 3 versões de título + miniatura; a principal é a que vai no envio), `test-start`, `test-result` e `test-history` (`src/core/publishing/publishing-variants.js`).
 - O "Testar e comparar" do YouTube não tem API. Depois do envio, `test-start` devolve os passos, os títulos e os arquivos; a pessoa inicia o teste no Studio; `test-result` registra a vencedora e as fatias de tempo de exibição e **propõe** uma preferência editorial (nada fica ativo sem aprovação).
 - `test-history` compara o que as vencedoras tinham contra as perdedoras (tamanho, número, pergunta, fala direta, caixa alta, dois-pontos, negação, colchetes).
 - **Editor**: Publicar → Teste A/B (versões, miniatura por versão, trocar a principal, iniciar, registrar o resultado).

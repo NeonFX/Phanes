@@ -67,7 +67,7 @@ function transcribe(a, b, dir) {
   const wav = path.join(dir, 'speech.wav'), json = path.join(dir, 'speech.json');
   run(['-y', '-ss', String(a), '-t', String(b - a), '-i', video, '-vn', '-ac', '1', '-ar', '16000', wav]);
   const py = process.env.CREATIVE_STUDIO_PYTHON || require('../../src/integrations/tool-locator').getToolCapabilities().python?.path || 'python';
-  const modelDir = require('../../src/core/whisper-model-manager').whisperModelManager.resolveModelPath('small')?.path;
+  const modelDir = require('../../src/core/speech/whisper-model-manager').whisperModelManager.resolveModelPath('small')?.path;
   const r = spawnSync(py, [path.join(__dirname, '../..', 'transcribe_json.py'), wav, json, 'pt', 'small', ...(modelDir ? ['--model-dir', modelDir] : []), '--local-files-only'], { encoding: 'utf8', windowsHide: true, timeout: 600000 });
   if (r.status !== 0 || !fs.existsSync(json)) return { error: String(r.stderr || r.stdout).slice(-300) };
   const j = JSON.parse(fs.readFileSync(json, 'utf8'));

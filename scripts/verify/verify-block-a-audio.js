@@ -29,9 +29,9 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 
 const { storage, timelineEngine, mediaService } = require('../../src/core');
-const { computeFileSha256 } = require('../../src/core/media-service');
-const { exportTimelineToFile } = require('../../src/core/frame-exporter');
-const vp = require('../../src/core/voice-processing');
+const { computeFileSha256 } = require('../../src/core/media/media-service');
+const { exportTimelineToFile } = require('../../src/core/export/frame-exporter');
+const vp = require('../../src/core/voice/voice-processing');
 const C = require('../../src/engine/compositor');
 const { createHttpServer } = require('../../server');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');

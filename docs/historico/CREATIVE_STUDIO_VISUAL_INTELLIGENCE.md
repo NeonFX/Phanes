@@ -59,13 +59,13 @@ Antes de implementar, o fluxo foi lido de ponta a ponta para achar as causas, n�
 
 | Área | O que existe agora | Arquivos |
 |---|---|---|
-| Preferências editoriais | Legendas (`free` padrão, `none`, `selective`, `full`), intensidade, ritmo, estilo em texto livre, objetivo, público, formato, política de texto, restrições, material obrigatório; histórico com origem (`user`/`agent`) e revisão | `src/core/editorial-preferences.js` (novo) |
+| Preferências editoriais | Legendas (`free` padrão, `none`, `selective`, `full`), intensidade, ritmo, estilo em texto livre, objetivo, público, formato, política de texto, restrições, material obrigatório; histórico com origem (`user`/`agent`) e revisão | `src/core/direction/editorial-preferences.js` (novo) |
 | Transcrição ≠ legenda | Plano com `captions.mode` `none` / `transcript` / `custom` / `phrases` + `reason`; bloqueios por preferência no compilador e no transporte MCP; SRT exportável pela transcrição sem legenda visível | `creative-plan-service.js`, `caption-service.js`, `mcp/tools/index.js`, `style-profiles.js`, `skill-execution.js`, `voice-service.js` |
-| Leitura semântica | Cenas → quadros representativos → folha → leitura (observado / hipótese / incerto, salientes com caixa, eventos com tempo, pontos de inserção, o que manter visível) → cache por hash da mídia, provedor, modelo e parâmetros | `src/core/scene-semantics.js` (novo) |
+| Leitura semântica | Cenas → quadros representativos → folha → leitura (observado / hipótese / incerto, salientes com caixa, eventos com tempo, pontos de inserção, o que manter visível) → cache por hash da mídia, provedor, modelo e parâmetros | `src/core/vision/scene-semantics.js` (novo) |
 | Quem lê as cenas | O modelo conectado ao MCP, com a assinatura do próprio usuário (provedores por chave de API foram removidos em 2026-11-28) | `scene-semantics.js` |
 | Busca e casamento | `search` por consulta; `match` frase → cena com candidatos, termos casados, campo de origem, sugestão sem repetir mídia, `noFootage` | `scene-semantics.js` |
 | Revisão de insertos | `insertRelation` na evidência: o que se diz × o que se mostra por inserto, vínculo lexical, `INSERTS_UNREAD`, `INSERTS_WITHOUT_LEXICAL_LINK` | `review-evidence.js` |
-| Rastreio | Caixa de um saliente (ou retângulo) seguida no material; cache; `applyTo` grava keyframes x/y em um clipe | `src/core/motion-track.js` (novo) |
+| Rastreio | Caixa de um saliente (ou retângulo) seguida no material; cache; `applyTo` grava keyframes x/y em um clipe | `src/core/vision/motion-track.js` (novo) |
 | Creative Engine | `sync.tracks` → `__creativeContext.tracks`; `trackAt(id, srcTime)` no Creative Kit | `creative-engine.js`, `creative-kit.js` |
 | Direção de arte | Sistema `custom` com paleta completa, fontes embarcadas e fundo validados; `chosenBy` e `provisional` | `art-direction.js` |
 | Revisão crítica | `creative_direction` `assess`/`assessments`: veredito, 15 critérios editoriais, 12 tipos de causa, evidência obrigatória, origem modelo/humano, diagnóstico sistêmico | `creative-direction.js` |
@@ -482,9 +482,9 @@ Entre `prepare` e `verify`, o modelo conectado olha as folhas e escreve `annotat
 
 Novos:
 
-- `src/core/editorial-preferences.js`
-- `src/core/scene-semantics.js`
-- `src/core/motion-track.js`
+- `src/core/direction/editorial-preferences.js`
+- `src/core/vision/scene-semantics.js`
+- `src/core/vision/motion-track.js`
 - `scripts/verify/verify-visual-intelligence.js`
 - `docs/historico/CREATIVE_STUDIO_VISUAL_INTELLIGENCE.md`
 - `docs/images/visual-intel-*.jpg`

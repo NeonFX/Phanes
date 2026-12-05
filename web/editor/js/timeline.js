@@ -185,7 +185,7 @@ function totalWidth() {
 }
 
 // Batidas da grade do projeto (timeline.settings.beatGrid: BPM fixo ou tempos medidos) entre a e b — a mesma conta de
-// src/core/beat-track.js › gridBeats, para a régua mostrar exatamente onde montage/retention consideram "no tempo".
+// src/core/audio/beat-track.js › gridBeats, para a régua mostrar exatamente onde montage/retention consideram "no tempo".
 function beatsIn(a, b) {
   const grid = state.timeline?.settings?.beatGrid;
   if (!grid) return [];

@@ -204,7 +204,7 @@ try {
   });
 
   check('microfade de áudio só nas bordas que são corte de verdade', () => {
-    const { edgeMicrofades } = require(path.join(ROOT, 'src/core/frame-exporter'));
+    const { edgeMicrofades } = require(path.join(ROOT, 'src/core/export/frame-exporter'));
     const pid = fresh();
     apply(pid, { type: 'split', clipId: 'a', at: 4 });
     const t = tl(pid);

@@ -39,7 +39,7 @@ Leituras:
 ## 3. Reformulação (implementada nesta etapa)
 
 1. **Instruções do servidor MCP** (`src/mcp/guide.js`): o padrão de produção chega a todo cliente na inicialização. Cobre o caminho por tipo de trabalho, a regra de que som é obrigatório, as barras de qualidade e o ciclo de verificação. Recurso `studio://guide/tier-s` com o padrão completo e os números medidos. Prompt novo `tier-s-production` e prompts antigos atualizados para as tools atuais.
-2. **Canal de eventos da composição** (`src/core/composition-events.js`):
+2. **Canal de eventos da composição** (`src/core/creative/composition-events.js`):
    - **Declarados:** o agente marca os beats da cena com `creative_composition action=events` ou `soundEvents` no `create`. Isso fica fora do hash, então não exige novo render.
    - **Medidos:** a energia de movimento do render final aprovado é medida quadro a quadro, a 96×54 em cinza. Ela vira eventos `land`, `pass`, `reveal` ou `swap`, com cache pelo hash do arquivo.
    - O `sound_design` usa os declarados e, na falta deles, os medidos, respeitando `start`/`inPoint`/`speed` de cada trecho anexado.

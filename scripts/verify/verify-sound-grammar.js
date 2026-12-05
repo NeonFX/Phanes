@@ -22,7 +22,7 @@ const req = p => require(path.join(ROOT, p));
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} - ${name}`); };
 
-const ce = req('src/core/composition-events.js');
+const ce = req('src/core/creative/composition-events.js');
 ok('beats declarados: sinônimos, limites e validação', () => {
   const ev = ce.normalizeDeclared([{ t: 1.2, kind: 'impact', strength: 2 }, { t: 0.4, kind: 'whoosh' }, { t: 2, kind: 'riser', label: 'x'.repeat(90) }], 3);
   assert.deepEqual(ev.map(e => e.kind), ['pass', 'hit', 'build']);
@@ -49,7 +49,7 @@ ok('beats medidos: pop pequeno, entrada sustentada e troca de tela', () => {
   assert.ok(at(70 / 30).strength > at(20 / 30).strength, 'troca da tela inteira é mais forte que o pop');
 });
 
-const sd = req('src/core/sound-design-service.js');
+const sd = req('src/core/audio/sound-design-service.js');
 ok('collectEvents: beats internos respeitam inPoint/velocidade; sem beats, um reveal', () => {
   const tl = { duration: 10, tracks: [], clips: [{ id: 'c1', type: 'composition', compositionId: 'k', trackId: 'ov1', start: 2, duration: 3, inPoint: 1, speed: 1, label: 'cena' }] };
   const resolver = () => ({ declared: [{ t: 0.5, kind: 'land', strength: 0.6 }, { t: 1.5, kind: 'hit', strength: 0.9 }, { t: 3.9, kind: 'pass', strength: 0.5 }], measured: [{ t: 2.5, kind: 'card-in', strength: 0.7 }] });
@@ -103,8 +103,8 @@ ok('MCP: schemas expõem audit/formatos e beats de composição', () => {
 });
 
 ok('loudness: alvo padrão único de −14 LUFS', () => {
-  assert.equal(req('src/core/audio-levels.js').DEFAULT_MASTER_LUFS, -14);
-  for (const f of ['src/core/frame-exporter.js', 'src/core/render-service.js']) assert.ok(!/loudnorm=I=-16|: -16;/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')), f);
+  assert.equal(req('src/core/audio/audio-levels.js').DEFAULT_MASTER_LUFS, -14);
+  for (const f of ['src/core/export/frame-exporter.js', 'src/core/export/render-service.js']) assert.ok(!/loudnorm=I=-16|: -16;/.test(fs.readFileSync(path.join(ROOT, f), 'utf8')), f);
 });
 
 fs.rmSync(TMP, { recursive: true, force: true });

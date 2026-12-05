@@ -32,9 +32,9 @@ process.env.CREATIVE_STUDIO_WHISPER_MODELS_DIR ||= path.join(local, 'CreativeStu
 
 const { storage, timelineEngine: te, mediaService: media, mediaIntelligenceService: mi } = require('../../src/core');
 const { executeMcpTool } = require('../../src/mcp/tools');
-const { renderStill } = require('../../src/core/frame-exporter');
-const { reviewEvidence } = require('../../src/core/review-evidence');
-const { projectPackageService } = require('../../src/core/project-package-service');
+const { renderStill } = require('../../src/core/export/frame-exporter');
+const { reviewEvidence } = require('../../src/core/review/review-evidence');
+const { projectPackageService } = require('../../src/core/project/project-package-service');
 
 const SCOPES = { scopes: ['read', 'edit', 'render'], clientName: 'verify-presenter-depth', transport: 'script' };
 const call = (tool, args) => executeMcpTool(tool, args, SCOPES);

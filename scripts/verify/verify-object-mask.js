@@ -29,10 +29,10 @@ const ADDON_CACHE = path.join(ROOT, '.qa', 'addons-cache');
 const HAS_MODEL = fs.existsSync(path.join(ADDON_CACHE, 'mobile_sam_image_encoder.onnx')) && fs.existsSync(path.join(ADDON_CACHE, 'sam_mask_decoder_multi.onnx'));
 if (HAS_MODEL) process.env.CREATIVE_STUDIO_ADDON_SOURCE = ADDON_CACHE;
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
-const fe = require('../../src/core/frame-exporter');
+const fe = require('../../src/core/export/frame-exporter');
 const C = require('../../src/engine/compositor');
-const { objectMask } = require('../../src/core/object-mask');
-const { between, centroid } = require('../../src/core/object-mask-worker');
+const { objectMask } = require('../../src/core/vision/object-mask');
+const { between, centroid } = require('../../src/core/vision/object-mask-worker');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 
 const ffmpeg = getToolCapabilities().ffmpeg.path;

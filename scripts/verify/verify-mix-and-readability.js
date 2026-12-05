@@ -4,9 +4,9 @@
  *   node scripts/verify/verify-mix-and-readability.js
  */
 const assert = require('node:assert/strict');
-const levels = require('../../src/core/audio-levels');
-const tt = require('../../src/core/text-timing');
-const soundLibrary = require('../../src/core/sound-library');
+const levels = require('../../src/core/audio/audio-levels');
+const tt = require('../../src/core/speech/text-timing');
+const soundLibrary = require('../../src/core/audio/sound-library');
 
 let n = 0; const ok = (name, fn) => { fn(); n++; console.log(`  ok  ${name}`); };
 

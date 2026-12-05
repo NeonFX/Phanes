@@ -65,10 +65,10 @@ Evidências: `native-report.json`, `native-export.png`, `native-reopened.png`, `
 | Área | Arquivos principais |
 |---|---|
 | Tempo e mídia | `src/engine/timebase.js`, `timeline-engine.js`, `media-service.js`, `render-service.js`, `creative-engine.js` |
-| Edição e preview | `src/core/timeline-ops-ext.js`, `timeline-links.js`, `compositor.js`, `web/editor/js/player.js`, `inspector.js` |
-| Mix e export | `src/core/frame-exporter.js`, `creative-plan-service.js`, `qa-service.js`, `web/editor/js/exporter.js` |
-| Portabilidade | `src/core/project-package-service.js`, `portable-evidence.js` |
-| Transcrição e legendas | `src/core/transcript-correction-service.js`, `media-intelligence-service.js`, `caption-service.js`, `speech-editing.js`, `web/editor/js/intelligence.js` |
+| Edição e preview | `src/core/timeline/timeline-ops-ext.js`, `timeline-links.js`, `compositor.js`, `web/editor/js/player.js`, `inspector.js` |
+| Mix e export | `src/core/export/frame-exporter.js`, `creative-plan-service.js`, `qa-service.js`, `web/editor/js/exporter.js` |
+| Portabilidade | `src/core/project/project-package-service.js`, `portable-evidence.js` |
+| Transcrição e legendas | `src/core/speech/transcript-correction-service.js`, `media-intelligence-service.js`, `caption-service.js`, `speech-editing.js`, `web/editor/js/intelligence.js` |
 | MCP/REST | `src/mcp/schemas/{index,production,creative}.js`, `src/mcp/tools/{index,production}.js`, `server.js` |
 | Verificação | `scripts/verify/verify-editing-{fundamentals,audio,portability,contracts,desktop}.js` |
 

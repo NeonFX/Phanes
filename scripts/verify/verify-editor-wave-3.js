@@ -27,11 +27,11 @@ process.env.CREATIVE_STUDIO_ADDONS_DIR = path.join(OUT, 'addons');
 const ADDON_CACHE = path.join(ROOT, '.qa', 'addons-cache');
 if (fs.existsSync(path.join(ADDON_CACHE, 'face_detection_yunet_2023mar.onnx'))) process.env.CREATIVE_STUDIO_ADDON_SOURCE = ADDON_CACHE;
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
-const fe = require('../../src/core/frame-exporter');
+const fe = require('../../src/core/export/frame-exporter');
 const C = require('../../src/engine/compositor');
-const { matchColor } = require('../../src/core/color-match');
-const fb = require('../../src/core/face-blur');
-const compound = require('../../src/core/compound-service');
+const { matchColor } = require('../../src/core/color/color-match');
+const fb = require('../../src/core/vision/face-blur');
+const compound = require('../../src/core/timeline/compound-service');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 
 const caps = getToolCapabilities();

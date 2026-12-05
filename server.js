@@ -21,9 +21,9 @@ const { sanitizeNativeError, appendBackendLog, pickPathNativeDialog } = require(
 if (require.main === module) {
   try { storage.initSessionRecovery(); } catch {}
   // um envio que estava em andamento quando o programa fechou vira "retomar" (continua de onde parou)
-  try { require('./src/core/publishing').recoverInterrupted(); } catch {}
+  try { require('./src/core/publishing/publishing').recoverInterrupted(); } catch {}
   // com o programa aberto, confirma na rede quando um vídeo agendado vai ao ar (move o cartão e avisa)
-  try { require('./src/core/publishing').startBackground(); } catch {}
+  try { require('./src/core/publishing/publishing').startBackground(); } catch {}
   const server = createHttpServer();
   server.listen(PORT, HOST, () => {
     // sobras de uma queda nas pastas dos projetos (temporários de gravação e de envio de mídia); depois de o app
@@ -56,7 +56,7 @@ if (require.main === module) {
   });
 
   const handleTerm = () => {
-    try { require('./src/core/voice-service').voiceService.shutdown(); } catch {}
+    try { require('./src/core/voice/voice-service').voiceService.shutdown(); } catch {}
     try { storage.flushOnShutdown(); } catch {}
     try {
       server.close(() => process.exit(0));

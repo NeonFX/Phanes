@@ -18,7 +18,7 @@ const { storage, mediaService, timelineEngine } = require('../../src/core');
 const colorPipeline = require('../../src/engine/color-pipeline');
 const opticalFx = require('../../src/engine/optical-fx');
 const compositor = require('../../src/engine/compositor');
-const frameExporter = require('../../src/core/frame-exporter');
+const frameExporter = require('../../src/core/export/frame-exporter');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 

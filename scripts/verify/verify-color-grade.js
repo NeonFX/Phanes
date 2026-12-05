@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Cor por LUT e igualar cor (src/engine/color-lut.js, src/core/color-grade.js, MCP color_grade).
+ * Cor por LUT e igualar cor (src/engine/color-lut.js, src/core/color/color-grade.js, MCP color_grade).
  * Confere que: o .cube lê e grava (3D, 1D, domínio próprio) e recusa arquivo quebrado; a biblioteca e o projeto
  * guardam a LUT (nome igual com conteúdo diferente ganha sufixo); a exportação (lut3d trilinear no decodificador do
  * FFmpeg) sai igual à tabela trilinear (a mesma do preview), em vídeo e em imagem, com intensidade; igualar cor
@@ -20,12 +20,12 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
+const fx = require(path.join(ROOT, 'src/core/export/frame-exporter'));
 const comp = require(path.join(ROOT, 'src/engine/compositor'));
 const L = require(path.join(ROOT, 'src/engine/color-lut'));
-const cg = require(path.join(ROOT, 'src/core/color-grade'));
+const cg = require(path.join(ROOT, 'src/core/color/color-grade'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
-const { projectPackageService: packages } = require(path.join(ROOT, 'src/core/project-package-service'));
+const { projectPackageService: packages } = require(path.join(ROOT, 'src/core/project/project-package-service'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 const C = require('@napi-rs/canvas');
 
@@ -178,7 +178,7 @@ const maeRGB = (a, b) => { let s = 0, n = 0; for (let i = 0; i < a.length; i += 
     });
 
     await check('looks iniciais: originais na biblioteca, uma vez só, sem sobrescrever', async () => {
-      const { STARTER_LOOKS, ensureStarterLooks } = require(path.join(ROOT, 'src/core/starter-looks'));
+      const { STARTER_LOOKS, ensureStarterLooks } = require(path.join(ROOT, 'src/core/color/starter-looks'));
       const list = (await tool({ action: 'luts' })).luts;
       for (const s of STARTER_LOOKS) {
         const e = list.find(x => x.name === s.name);

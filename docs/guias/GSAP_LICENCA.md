@@ -11,7 +11,7 @@ O GSAP 3.15.1 é distribuído pela Webflow sob a [licença padrão "no charge"](
 
 Medido no código em 03/12/2026:
 
-- **Onde roda:** só dentro das composições renderizadas. `src/core/creative-render-worker.js` serve `runtime/gsap.js`, e `src/core/creative-source.js` injeta o script quando o código da composição usa `gsap`.
+- **Onde roda:** só dentro das composições renderizadas. `src/core/creative/creative-render-worker.js` serve `runtime/gsap.js`, e `src/core/creative/creative-source.js` injeta o script quando o código da composição usa `gsap`.
 - **Quem escreve as animações:**
   - Os modelos do catálogo: 751 de 851 fontes em `src/assets/creative-catalog/sources/`.
   - O agente de IA, ao gerar composições em código.

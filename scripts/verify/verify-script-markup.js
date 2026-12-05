@@ -17,8 +17,8 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const markup = require(path.join(ROOT, 'src/engine/script-markup'));
-const organizer = require(path.join(ROOT, 'src/core/organizer'));
-const takes = require(path.join(ROOT, 'src/core/script-takes'));
+const organizer = require(path.join(ROOT, 'src/core/project/organizer'));
+const takes = require(path.join(ROOT, 'src/core/speech/script-takes'));
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`); };

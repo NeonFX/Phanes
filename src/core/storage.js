@@ -4,7 +4,7 @@ const timebase = require('../engine/timebase');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { migrationService } = require('./migration-service');
+const { migrationService } = require('./project/migration-service');
 // Utilitários sem estado moram em ./lib. Continuam exportados daqui para quem já importa de storage; código novo que
 // só precisa deles importa direto de ./lib (não puxa o estado nem fecha ciclo com storage).
 const { uid, safeId, cleanFileName, normalizeMp4FileName } = require('./lib/ids');
@@ -1040,7 +1040,7 @@ class StorageManager {
       client: entry.client || 'local',
       transport: entry.transport || 'internal',
       // quem agiu: agente (MCP) ou o usuário, mesmo quando a ação passa por serviços internos
-      agent: entry.agent ?? (() => { try { const a = require('./agent-context').current(); return a ? Boolean(a.agent) : null; } catch { return null; } })(),
+      agent: entry.agent ?? (() => { try { const a = require('./agent/agent-context').current(); return a ? Boolean(a.agent) : null; } catch { return null; } })(),
       tool: entry.tool || 'unknown',
       projectId: entry.projectId || null,
       status: entry.status || 'ok',

@@ -25,13 +25,13 @@ process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const ROOT = path.resolve(__dirname, '../..');
 const req = p => require(path.join(ROOT, p));
 const { storage } = req('src/core/storage.js');
-const { timelineEngine: te } = req('src/core/timeline-engine.js');
-const { mediaService: media } = req('src/core/media-service.js');
-const { mediaIntelligenceService: mi } = req('src/core/media-intelligence-service.js');
-const { creativeEngine } = req('src/core/creative-engine.js');
+const { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
+const { mediaService: media } = req('src/core/media/media-service.js');
+const { mediaIntelligenceService: mi } = req('src/core/vision/media-intelligence-service.js');
+const { creativeEngine } = req('src/core/creative/creative-engine.js');
 const { getToolCapabilities } = req('src/integrations/tool-locator.js');
 const { executeDepthTool } = req('src/mcp/tools/depth.js');
-const { visualCraft } = req('src/core/visual-craft.js');
+const { visualCraft } = req('src/core/review/visual-craft.js');
 
 const ff = args => { const r = spawnSync(getToolCapabilities().ffmpeg.path, args, { windowsHide: true, encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); };
 let n = 0;
@@ -153,7 +153,7 @@ async function main() {
   });
 
   await check('frase-chave sobre o apresentador: sem recorte, no tempo da fala, fundo escurece e a remoção restaura', async () => {
-    const { renderStill } = req('src/core/frame-exporter.js');
+    const { renderStill } = req('src/core/export/frame-exporter.js');
     const { loadImage, createCanvas } = require('@napi-rs/canvas');
     const luma = async t => { const s = await renderStill(pid, te.getTimeline(pid), t, { width: 320, format: 'png' }), img = await loadImage(s.buffer), cv = createCanvas(img.width, img.height), cx = cv.getContext('2d'); cx.drawImage(img, 0, 0); const d = cx.getImageData(0, 0, img.width, img.height).data; let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; return sum / (d.length / 4); };
     const before = te.getTimeline(pid).clips.length;
@@ -180,7 +180,7 @@ async function main() {
   });
 
   await check('gênero montagem pelo MCP: sugestão pelo material, brief, planos na grade da trilha, auditoria do gênero e cortes conferidos em quadros reais', async () => {
-    const { renderStill } = req('src/core/frame-exporter.js');
+    const { renderStill } = req('src/core/export/frame-exporter.js');
     const { loadImage, createCanvas } = require('@napi-rs/canvas');
     const m = storage.createProject({ title: 'QA montagem', resolution: '720p', fps: 30 }), mid = m.id;
     // quatro "planos" distinguíveis pela cor, sem áudio
@@ -212,7 +212,7 @@ async function main() {
     const st = id => a.checks.find(c => c.id === id)?.status;
     assert.equal(a.genre, 'montage'); assert.equal(st('BEAT_SYNC'), 'pass'); assert.equal(a.measured.beatSync.share, 1); assert.equal(st('SHOT_LENGTH'), 'pass');
     assert.equal(a.verdict, 'ready', JSON.stringify(a.checks.filter(c => c.status === 'warn').map(c => c.id)));
-    const sa = req('src/core/sound-design-service.js').soundDesignService.audit(mid);
+    const sa = req('src/core/audio/sound-design-service.js').soundDesignService.audit(mid);
     assert.ok(!sa.issues.some(i => i.code === 'NO_MUSIC_BED' && i.severity === 'warning'), 'trilha presente');
     // quadros reais: a cor muda exatamente em cada corte e se mantém dentro do plano
     const mean = async t => { const s = await renderStill(mid, te.getTimeline(mid), t, { width: 160, format: 'png' }), img = await loadImage(s.buffer), cv = createCanvas(img.width, img.height), cx = cv.getContext('2d'); cx.drawImage(img, 0, 0); const d = cx.getImageData(0, 0, img.width, 40).data; let R = 0, G = 0, B = 0; for (let i = 0; i < d.length; i += 4) { R += d[i]; G += d[i + 1]; B += d[i + 2]; } const n = d.length / 4; return [R / n, G / n, B / n]; };
@@ -238,7 +238,7 @@ async function main() {
 
   await check('gênero × nível no projeto real: o mesmo corte de apresentador muda de veredito com o brief (clean × produced) e o som acompanha', async () => {
     // pid: a gravação de apresentador já reenquadrada pelas verificações acima
-    const sd = req('src/core/sound-design-service.js').soundDesignService;
+    const sd = req('src/core/audio/sound-design-service.js').soundDesignService;
     await executeDepthTool('edit_brief', { projectId: pid, action: 'set', genre: 'short', level: 'produced' });
     const full = await executeDepthTool('retention', { projectId: pid, action: 'audit' });
     const soundFull = sd.audit(pid);
@@ -283,7 +283,7 @@ async function main() {
     assert.equal(best.selection.mode, 'best'); assert.ok(best.selection.scored === best.shots && best.selection.meanScore > 0.4);
     assert.ok(capIn().length >= 3 && capIn().every(t => t >= 12), 'com o olheiro, nenhum plano sai da tela preta (' + capIn().join(', ') + ')');
     // quadros reais: nenhum plano preto, e os cortes caem nas batidas medidas
-    const { renderStill } = req('src/core/frame-exporter.js'), { loadImage, createCanvas } = require('@napi-rs/canvas');
+    const { renderStill } = req('src/core/export/frame-exporter.js'), { loadImage, createCanvas } = require('@napi-rs/canvas');
     const tl = te.getTimeline(mid), v = tl.clips.filter(c => c.trackId === 'v1').sort((a, b) => a.start - b.start);
     let dark = 0;
     for (const c of v) { const s = await renderStill(mid, tl, c.start + c.duration / 2, { width: 160, format: 'png' }), img = await loadImage(s.buffer), cv = createCanvas(img.width, img.height), cx = cv.getContext('2d'); cx.drawImage(img, 0, 0); const d = cx.getImageData(0, 0, img.width, img.height).data; let L = 0; for (let i = 0; i < d.length; i += 4) L += d[i] + d[i + 1] + d[i + 2]; if (L / (d.length / 4) / 3 < 12) dark++; }

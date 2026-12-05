@@ -63,10 +63,10 @@ Agente MCP ──► executeMcpTool ──► prod().guard()  (autonomia, orçam
               timeline canônica ◄───────────┘  (nunca substituída; decisões apontam para clipes)
 ```
 
-- **`src/core/autonomous-production.js`** (novo): run, plano hierárquico, decisões, fases, medidor, conformidade com preferências, retomada, entrega, amostras, revisão humana, métricas e relatório.
-- **`src/core/reference-blueprint.js`** (novo): medição de linguagem, blueprint, adaptação, remoção da influência e comparação.
+- **`src/core/production/autonomous-production.js`** (novo): run, plano hierárquico, decisões, fases, medidor, conformidade com preferências, retomada, entrega, amostras, revisão humana, métricas e relatório.
+- **`src/core/direction/reference-blueprint.js`** (novo): medição de linguagem, blueprint, adaptação, remoção da influência e comparação.
 - **`src/mcp/tools/autonomy.js` e `src/mcp/schemas/autonomy.js`** (novos): uma ferramenta, `creative_production`. As ações de blueprint entram no `creative_reference` que já existia. Isso evita multiplicar ferramentas MCP.
-- **`src/core/perceptual-review.js`**: `packet` com o render real em MP4 e WAV, a evidência sonora, o contexto editorial e os limites da evidência.
+- **`src/core/review/perceptual-review.js`**: `packet` com o render real em MP4 e WAV, a evidência sonora, o contexto editorial e os limites da evidência.
 - **`web/editor/js/production-run.js`** (novo): a aba Produção dentro do painel Agente, que já existia.
 
 ## 3. Capacidades reaproveitadas

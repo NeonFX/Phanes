@@ -4,11 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { storage, timelineEngine, mediaService, renderService, mediaIntelligenceService: mi, productionService, creativePlanService } = require('../../core');
-const { speechEditingService: speech, fold } = require('../../core/speech-editing');
-const styleProfiles = require('../../core/style-profiles');
-const soundLibrary = require('../../core/sound-library');
+const { speechEditingService: speech, fold } = require('../../core/speech/speech-editing');
+const styleProfiles = require('../../core/direction/style-profiles');
+const soundLibrary = require('../../core/audio/sound-library');
 const graphicsLib = require('../../engine/graphics');
-const { reviewEvidence } = require('../../core/review-evidence');
+const { reviewEvidence } = require('../../core/review/review-evidence');
 const { getToolCapabilities } = require('../../integrations/tool-locator');
 const { DIRECTOR_TOOL_SCOPES } = require('../schemas/director');
 
@@ -196,7 +196,7 @@ async function graphicsPreview(ids, profile) {
 
 /** Operações de importação + clipes para sons da biblioteca. */
 function placeSounds(pid, items, timeline) {
-  return require('../../core/sound-placement').placeSounds(pid, items, timeline, { spokenAt, profile: profileFor(pid) });
+  return require('../../core/audio/sound-placement').placeSounds(pid, items, timeline, { spokenAt, profile: profileFor(pid) });
 }
 
 async function executeDirectorTool(toolName, args = {}, { clientName, transport, scopes } = {}) {
@@ -225,8 +225,8 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
       if (SPEECH_EDIT_EDIT.has(action) && args.dryRun !== true) {
         require('../security').authorizeToolCall('timeline_apply_operations', scopes);
       }
-      const { textEditingService } = require('../../core/text-editing-service');
-      const { overdubService } = require('../../core/overdub-service');
+      const { textEditingService } = require('../../core/speech/text-editing-service');
+      const { overdubService } = require('../../core/voice/overdub-service');
       // testAudioPath é um gancho interno dos verificadores (lê um arquivo local arbitrário): nunca via MCP/REST
       const { testAudioPath: _internalOnly, ...publicArgs } = args;
       const ctx = { ...publicArgs, client: clientName, transport };
@@ -260,7 +260,7 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
       const ws = pid ? styleProfiles.workspaceOf(pid) : null;
       if (args.profileId) return { ok: true, profile: styleProfiles.resolveProfile(args.profileId, args.overrides, ws) };
       // o gênero declarado (edit_brief) indica os perfis: na interface o estilo não é escolhido à parte, vem do tipo de vídeo
-      let recommended; try { const G = require('../../core/edit-genres'), b = pid ? G.editBrief.get(pid) : null; if (b?.explicit && b.genre) recommended = G.describe(b.genre, b.level).styleProfiles; } catch {}
+      let recommended; try { const G = require('../../core/direction/edit-genres'), b = pid ? G.editBrief.get(pid) : null; if (b?.explicit && b.genre) recommended = G.describe(b.genre, b.level).styleProfiles; } catch {}
       return { ok: true, profiles: styleProfiles.listProfiles(ws), ...(recommended?.length ? { recommended } : {}), note: 'Use o id em direction.styleProfile do plano (com direction.styleOverrides para ajustes pontuais) ou style_apply_profile numa edição pronta. Perfis combinam via "extends". recommended: os perfis do gênero declarado em edit_brief.' };
     }
 
@@ -341,7 +341,7 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
         const norm = v => String(v || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
         const cats = args.category ? String(args.category).split(',').map(x => x.trim()) : null;
         const terms = args.query ? norm(args.query).split(/\s+/).filter(Boolean) : [];
-        const local = require('../../core/sound-design-service').soundDesignService.localSounds()
+        const local = require('../../core/audio/sound-design-service').soundDesignService.localSounds()
           .filter(x => (!cats || cats.includes(x.category) || cats.includes(x.role)) && terms.every(t => norm(`${x.name} ${x.category} ${x.role} ${x.context}`).includes(t)))
           .sort((a, b) => (b.quality ?? 0) - (a.quality ?? 0))
           .map(x => ({ id: x.id, category: x.category, role: x.role, duration: Math.round(x.durationMs) / 1000, hit: Math.round(x.hitMs) / 1000, name: x.name, use: x.context, source: 'local', library: x.libraryName, license: x.rights?.license?.split(' — ')[0], redistribution: x.rights?.redistribution, momentaryMaxLufs: x.analysis?.momentaryMaxLufs, attackMs: x.analysis?.attackMs, tailMs: x.analysis?.tailMs, brightness: x.analysis?.brightness, quality: x.quality }));
@@ -359,7 +359,7 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
     }
 
     case 'audio_balance': {
-      const r = await require('../../core/audio-balance').balance(pid, {
+      const r = await require('../../core/audio/audio-balance').balance(pid, {
         preset: args.preset,
         treatVoice: args.treatVoice,
         denoise: args.denoise,

@@ -9,9 +9,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(out, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(out, 'no-legacy');
 const { storage, timelineEngine } = require('../../src/core');
 const { executeMcpTool } = require('../../src/mcp/tools');
-const { professionalSpeech } = require('../../src/core/professional-speech');
-const { editorialLearning } = require('../../src/core/editorial-learning');
-const { compositionHash, sha } = require('../../src/core/creative-engine');
+const { professionalSpeech } = require('../../src/core/speech/professional-speech');
+const { editorialLearning } = require('../../src/core/direction/editorial-learning');
+const { compositionHash, sha } = require('../../src/core/creative/creative-engine');
 const checks = [];
 const pass = n => { checks.push(n); console.log('PASS', n); };
 async function main() {
@@ -36,17 +36,17 @@ async function main() {
   assert.throws(() => professionalSpeech.conform({ ...speech, candidates: [{ id: 'bad', cut: { start: .4, end: 2.2 } }] }, { acceptedCutIds: ['bad'] }, fps), /truncate/); pass('Explicit cuts cannot silently truncate source words');
   const legacy = { version: 'creative-composition/1', mode: 'code', duration: 2, fps: 30, width: 1280, height: 720, parameters: {}, parameterSchema: {}, assets: [], seed: 1 };
   assert.equal(compositionHash(legacy, 'source'), compositionHash({ ...legacy, provenance: { license: 'legacy' } }, 'source')); pass('Legacy composition source hash contract is preserved');
-  const { portableMetadata } = require('../../src/core/portable-evidence');
+  const { portableMetadata } = require('../../src/core/project/portable-evidence');
   assert.equal(portableMetadata('Original + https://github.com/heygen-com/hyperframes'), 'Original + https://github.com/heygen-com/hyperframes');
   assert.equal(portableMetadata('From C:\\private\\file.mp4'), 'From [local-path]');
   assert.equal(portableMetadata('https://example.com/asset?token=secret'), 'https://example.com/asset?token=[redacted]');
-  const external = { ...legacy, adapter: require('../../src/core/composition-adapters').resolveAdapter({ id: 'hyperframes-waapi' }), provenance: { source: 'https://github.com/heygen-com/hyperframes', license: 'Apache-2.0' } };
+  const external = { ...legacy, adapter: require('../../src/core/creative/composition-adapters').resolveAdapter({ id: 'hyperframes-waapi' }), provenance: { source: 'https://github.com/heygen-com/hyperframes', license: 'Apache-2.0' } };
   assert.equal(compositionHash(external, 'source'), compositionHash(portableMetadata(external), 'source')); pass('Portability preserves public provenance/hash while redacting local paths and credentials');
-  assert.throws(() => require('../../src/core/composition-adapters').resolveAdapter({ id: 'motion-canvas' }), /Unsupported/); pass('Unavailable engines fail explicitly without placeholder fallback');
-  assert.throws(() => require('../../src/core/professional-components').prepare({ parameters: { cues: [0, 2, 1, 4] } }), /ordered/); pass('Persistent scene rejects inconsistent narration cues');
-  assert.equal(require('../../src/core/professional-components').prepare({ duration: 15 }).parameters.cues.at(-1), 12); pass('Catalog minimum duration has a valid editable default timing');
-  const art = require('../../src/core/art-direction').artDirection.set(p.id, { system: 'night-lab' });
-  const emptyIntro = require('../../src/core/narrative-scenes').narrativeScenes.layout({ kind: 'comparison', duration: 7, eyebrow: 'Comparação', sides: { before: { title: 'Antes', at: 2, items: [{ label: 'Pequeno', at: 2 }] }, after: { title: 'Agora', at: 4, items: [{ label: 'Legível', at: 4 }] } } }, art);
+  assert.throws(() => require('../../src/core/creative/composition-adapters').resolveAdapter({ id: 'motion-canvas' }), /Unsupported/); pass('Unavailable engines fail explicitly without placeholder fallback');
+  assert.throws(() => require('../../src/core/creative/professional-components').prepare({ parameters: { cues: [0, 2, 1, 4] } }), /ordered/); pass('Persistent scene rejects inconsistent narration cues');
+  assert.equal(require('../../src/core/creative/professional-components').prepare({ duration: 15 }).parameters.cues.at(-1), 12); pass('Catalog minimum duration has a valid editable default timing');
+  const art = require('../../src/core/direction/art-direction').artDirection.set(p.id, { system: 'night-lab' });
+  const emptyIntro = require('../../src/core/creative/narrative-scenes').narrativeScenes.layout({ kind: 'comparison', duration: 7, eyebrow: 'Comparação', sides: { before: { title: 'Antes', at: 2, items: [{ label: 'Pequeno', at: 2 }] }, after: { title: 'Agora', at: 4, items: [{ label: 'Legível', at: 4 }] } } }, art);
   assert(emptyIntro.report.firstMeaningfulAt >= 2); pass('Empty-intro control exposes late explanatory content despite an early eyebrow');
   // Regressions from the actual upstream WAAPI adapter: wall-clock drift at
   // discovery, authored paused offset, late animation and reverse seek.

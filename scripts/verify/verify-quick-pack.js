@@ -22,10 +22,10 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const { storage, timelineEngine: te } = require('../../src/core');
-const subs = require('../../src/core/subtitle-formats');
-const { captionService } = require('../../src/core/caption-service');
-const { clipPresets } = require('../../src/core/clip-presets');
-const fe = require('../../src/core/frame-exporter');
+const subs = require('../../src/core/speech/subtitle-formats');
+const { captionService } = require('../../src/core/speech/caption-service');
+const { clipPresets } = require('../../src/core/timeline/clip-presets');
+const fe = require('../../src/core/export/frame-exporter');
 
 let passed = 0;
 async function check(name, fn) {

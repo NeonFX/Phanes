@@ -27,7 +27,7 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const ffmpeg = getToolCapabilities().ffmpeg.path;
-const vp = require('../../src/core/voice-processing');
+const vp = require('../../src/core/voice/voice-processing');
 const C = require('../../src/engine/compositor');
 
 function run(args) {

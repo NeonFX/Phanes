@@ -18,7 +18,7 @@ function verifyOptionalTtsExcluded(runtime) {
     }
   }
   walk(runtime); assert.deepEqual(forbidden, [], 'Optional TTS data leaked into desktop payload');
-  for (const f of ['backend/src/tts/qwen_worker.py', 'backend/src/tts/requirements.txt', 'backend/src/core/voice-service.js', 'backend/src/assets/tts/checkpoints.json', 'backend/web/editor/js/voices.js', 'backend/src/tts/chatterbox_worker.py', 'backend/src/tts/chatterbox_runtime_probe.py', 'backend/src/tts/chatterbox-requirements.txt', 'backend/src/assets/tts/chatterbox-checkpoints.json', 'backend/src/assets/tts/LICENSE-CHATTERBOX.txt']) assert(fs.existsSync(path.join(runtime, f)), `Missing provider source: ${f}`);
+  for (const f of ['backend/src/tts/qwen_worker.py', 'backend/src/tts/requirements.txt', 'backend/src/core/voice/voice-service.js', 'backend/src/assets/tts/checkpoints.json', 'backend/web/editor/js/voices.js', 'backend/src/tts/chatterbox_worker.py', 'backend/src/tts/chatterbox_runtime_probe.py', 'backend/src/tts/chatterbox-requirements.txt', 'backend/src/assets/tts/chatterbox-checkpoints.json', 'backend/src/assets/tts/LICENSE-CHATTERBOX.txt']) assert(fs.existsSync(path.join(runtime, f)), `Missing provider source: ${f}`);
   return { ok: true, fileCount: files.length, bytes: files.reduce((s, f) => s + f.bytes, 0), excluded: ['Qwen checkpoints', 'Chatterbox checkpoints', 'PyTorch/CUDA', 'Qwen and Chatterbox Python environments', 'private voice references'], providerSourceIncluded: true };
 }
 if (require.main === module) {

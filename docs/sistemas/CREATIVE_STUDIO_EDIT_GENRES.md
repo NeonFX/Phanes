@@ -4,7 +4,7 @@ O Studio media retenção com três réguas (explicação longa, short, anúncio
 
 Esta camada dá ao agente duas decisões explícitas antes do primeiro corte: **que vídeo é este** (gênero) e **quanto construir por cima do material** (nível). O resto do Studio passa a obedecer a essa decisão.
 
-Arquivos: `src/core/edit-genres.js` (catálogo, perfis, sugestão, brief), `src/core/montage.js` (montagem na batida), `src/core/retention.js` (auditoria por gênero), `src/core/sound-design-service.js` (exigência de som pelo brief), tools MCP `edit_brief` e `montage`.
+Arquivos: `src/core/direction/edit-genres.js` (catálogo, perfis, sugestão, brief), `src/core/direction/montage.js` (montagem na batida), `src/core/direction/retention.js` (auditoria por gênero), `src/core/audio/sound-design-service.js` (exigência de som pelo brief), tools MCP `edit_brief` e `montage`.
 
 ## 1. Gêneros
 
@@ -58,8 +58,8 @@ Sem brief nada muda: a auditoria infere o formato como antes e avisa que a régu
 
 ### 4.1 Montagem (`montage`)
 
-- `grid`: andamento da trilha — BPM conhecido (camas da biblioteca), informado, ou **medido no áudio** (`src/core/beat-track.js`: fluxo espectral em três bandas → autocorrelação com preferência por 70–180 BPM → fase por soma em pente → refino por regressão sobre os ataques). Devolve `bpm`, `offset` (primeira batida) e `confidence`; quando o andamento varia mais do que uma grade fixa aceita, grava a lista de tempos (`times`). Trilha sem ataque claro devolve "sem batida" em vez de inventar. Grava `timeline.settings.beatGrid`.
-- `scout`: o olheiro de planos (`src/core/shot-scout.js`) lê cada fonte a 128×72 e até 4 quadros/s e mede nitidez, movimento, exposição, cortes internos, tela preta e trecho parado; devolve as melhores janelas, as fracas e se o material parece captura de tela.
+- `grid`: andamento da trilha — BPM conhecido (camas da biblioteca), informado, ou **medido no áudio** (`src/core/audio/beat-track.js`: fluxo espectral em três bandas → autocorrelação com preferência por 70–180 BPM → fase por soma em pente → refino por regressão sobre os ataques). Devolve `bpm`, `offset` (primeira batida) e `confidence`; quando o andamento varia mais do que uma grade fixa aceita, grava a lista de tempos (`times`). Trilha sem ataque claro devolve "sem batida" em vez de inventar. Grava `timeline.settings.beatGrid`.
+- `scout`: o olheiro de planos (`src/core/vision/shot-scout.js`) lê cada fonte a 128×72 e até 4 quadros/s e mede nitidez, movimento, exposição, cortes internos, tela preta e trecho parado; devolve as melhores janelas, as fracas e se o material parece captura de tela.
 - `build`: planos distribuídos na grade. Cada plano dura um número inteiro de tempos, segundo `pattern`: `crescendo` (4 → 2 → 1 e um plano longo), `steady`, `impact`, `breathe` ou uma lista (`[4,4,2,2,1,1,1,1]`). `select=best` (padrão) usa as janelas do olheiro, não repete trecho, evita janela com corte interno e troca o plano quando dois vizinhos ficariam quase iguais (o corte pareceria salto); `select=spread` só espalha os trechos pelo material. O som das fontes entra mudo; planos de 2+ tempos ganham um avanço lento.
 - `snap`: move para a batida mais próxima os cortes de uma montagem feita à mão (roll edit: a duração total não muda). Funciona também em grade de andamento variável.
 - O editor mostra a grade na régua da timeline (traços âmbar) e arrastar/aparar encaixam na batida.
@@ -68,14 +68,14 @@ A nota do olheiro é **técnica**: tira o que é ruim, não sabe qual momento im
 
 ### 4.2 Quem fala (`speakers`)
 
-- `detect`: `src/core/speaker-turns.js` descreve a fala em janelas de 1,6 s (MFCC + altura da voz), agrupa sem rótulo prévio e escolhe o número de pessoas pelo melhor agrupamento em que **cada** voz sustenta ao menos ~3,6 s seguidos (janelas de transição não viram uma "terceira pessoa"). Com rostos visíveis (`faces`), associa cada voz ao lado do quadro que ela ocupa. Devolve turnos, `confidence` e o que foi tentado (`tried`).
+- `detect`: `src/core/speech/speaker-turns.js` descreve a fala em janelas de 1,6 s (MFCC + altura da voz), agrupa sem rótulo prévio e escolhe o número de pessoas pelo melhor agrupamento em que **cada** voz sustenta ao menos ~3,6 s seguidos (janelas de transição não viram uma "terceira pessoa"). Com rostos visíveis (`faces`), associa cada voz ao lado do quadro que ela ocupa. Devolve turnos, `confidence` e o que foi tentado (`tried`).
 - `set`: grava turnos, nomes e regiões informados pelo agente (quando a detecção não basta).
 - `frame`: cria o plano de quem fala — corte na troca de turno, plano aberto em fala cruzada, permanência mínima. Fonte sem pixels para o recorte no formato do projeto é pulada com o motivo, em vez de ampliar e borrar.
 - `retention audit` confere com `SPEAKER_FRAMING` (e `SPEAKER_ID`).
 
 ### 4.3 Régua da referência (`edit_brief action=calibrate`)
 
-`src/core/genre-calibration.js` mede uma peça apontada pelo usuário — duração dos planos, mudanças por minuto, proporção de fala, palavras por minuto, respiros, presença de trilha — e grava esses alvos no brief. A auditoria passa a declarar `basis: alvos calibrados pela referência do projeto`. Mede forma, não qualidade; trecho que não começa no início do arquivo não calibra os alvos de abertura; a referência não entra na edição.
+`src/core/direction/genre-calibration.js` mede uma peça apontada pelo usuário — duração dos planos, mudanças por minuto, proporção de fala, palavras por minuto, respiros, presença de trilha — e grava esses alvos no brief. A auditoria passa a declarar `basis: alvos calibrados pela referência do projeto`. Mede forma, não qualidade; trecho que não começa no início do arquivo não calibra os alvos de abertura; a referência não entra na edição.
 
 ## 5. Variedade
 

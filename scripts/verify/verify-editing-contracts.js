@@ -5,7 +5,7 @@ const OUT=path.resolve(process.argv[2]);
 process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE=path.join(OUT,'empty-legacy');
 const backend=process.env.CREATIVE_STUDIO_TEST_BACKEND || path.resolve(__dirname,'../..');
 const {storage,timelineEngine:te,mediaIntelligenceService:mi,captionService,projectPackageService:packages}=require(path.join(backend,'src/core'));
-const {correctWithCaptions}=require(path.join(backend,'src/core/transcript-correction-service'));
+const {correctWithCaptions}=require(path.join(backend,'src/core/speech/transcript-correction-service'));
 const C=require(path.join(backend,'src/engine/compositor'));
 const checks=[];const pass=name=>{checks.push(name);console.log('PASS',name);};
 async function main(){

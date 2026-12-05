@@ -16,7 +16,7 @@ delete process.env.CREATIVE_STUDIO_APPDATA_DIR;
 
 const { storage } = require('../../src/core');
 const { executeMcpTool } = require('../../src/mcp/tools');
-const { timelineEngine } = require('../../src/core/timeline-engine');
+const { timelineEngine } = require('../../src/core/timeline/timeline-engine');
 const recipes = require('../../src/mcp/recipes');
 
 let passed = 0;

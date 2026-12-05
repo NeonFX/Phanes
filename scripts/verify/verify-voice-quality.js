@@ -8,10 +8,10 @@ process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'no-legacy');
 process.env.CREATIVE_STUDIO_TTS_HOME = process.argv.includes('--real') ? path.join(process.env.LOCALAPPDATA, 'CreativeStudio/optional/qwen3-tts') : path.join(OUT, 'optional');
 const { storage, uid, atomicWriteJsonSync } = require('../../src/core/storage');
-const { voiceService: voice, config } = require('../../src/core/voice-service');
-const { mediaService, computeFileSha256 } = require('../../src/core/media-service');
-const { timelineEngine } = require('../../src/core/timeline-engine');
-const models = require('../../src/core/tts-model-manager'), catalog = require('../../src/core/voice-catalog'), audio = require('../../src/core/voice-audio-management');
+const { voiceService: voice, config } = require('../../src/core/voice/voice-service');
+const { mediaService, computeFileSha256 } = require('../../src/core/media/media-service');
+const { timelineEngine } = require('../../src/core/timeline/timeline-engine');
+const models = require('../../src/core/voice/tts-model-manager'), catalog = require('../../src/core/voice/voice-catalog'), audio = require('../../src/core/voice/voice-audio-management');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const ctx = { scopes: ['read', 'edit'], clientName: 'voice-quality-directed' };
 const call = (name, args, scopes = ctx.scopes) => executeMcpTool(name, args, { ...ctx, scopes });
@@ -40,7 +40,7 @@ async function runDirected() {
   assert.notEqual(catalog.identity(d).key, catalog.identity({ ...d, sampling: { temperature: .7 } }).key);
   await lv({ action: 'favorite', projectId: p.id, narrationId: a.id, favorite: true });
   const favs = await lv({ action: 'catalog', language: 'Portuguese', locale: 'pt-BR', modelId: a.config.modelId, favoritesOnly: true }); assert.equal(favs.entries.length, 1); assert.equal(favs.entries[0].id, 'Ryan');
-  const restart = spawnSync(process.execPath, ['-e', "const c=require('./src/core/voice-catalog');process.stdout.write(JSON.stringify(c.read().entries))"], { cwd: path.resolve(__dirname, '../..'), env: process.env, encoding: 'utf8', windowsHide: true }); assert.equal(restart.status, 0, restart.stderr); assert(JSON.parse(restart.stdout)[review.key].favorite);
+  const restart = spawnSync(process.execPath, ['-e', "const c=require('./src/core/voice/voice-catalog');process.stdout.write(JSON.stringify(c.read().entries))"], { cwd: path.resolve(__dirname, '../..'), env: process.env, encoding: 'utf8', windowsHide: true }); assert.equal(restart.status, 0, restart.stderr); assert(JSON.parse(restart.stdout)[review.key].favorite);
   await assert.rejects(() => lv({ action: 'evaluate', projectId: p.id, narrationId: a.id, scores: { naturalness: 5 } }), /ouça|escuta|Ouça/);
   await assert.rejects(() => nv({ action: 'cleanup', projectId: p.id, narrationIds: [a.id], confirm: true, planToken: 'fake' }, ['read']), /Permissão negada/);
   await nv({ action: 'hide', projectId: p.id, narrationIds: [a.id] }); assert(voice.get(p.id, a.id).hiddenAt); await nv({ action: 'unhide', projectId: p.id, narrationIds: [a.id] }); assert(!voice.get(p.id, a.id).hiddenAt);
@@ -83,7 +83,7 @@ async function runDirected() {
   const fresh = await fixture(p); const stale = await nv({ action: 'cleanup-plan', projectId: p.id, narrationIds: [fresh.id] });
   atomicWriteJsonSync(path.join(paths.snapshots, 'fixture.json'), { clips: [{ mediaName: fresh.mediaName }] }); await assert.rejects(() => nv({ action: 'cleanup', projectId: p.id, narrationIds: [fresh.id], confirm: true, planToken: stale.planToken }), /mudaram/);
   // A portable preserved project still reopens after unrelated cleanup.
-  const { projectPackageService: packages } = require('../../src/core/project-package-service');
+  const { projectPackageService: packages } = require('../../src/core/project/project-package-service');
   timelineEngine.getTimeline(p.id); const zipped = packages.exportProjectPackage(p.id, { mode: 'full', outputPath: path.join(OUT, 'preserved.zip'), overwrite: true });
   const reopened = packages.importProjectPackage(zipped.outputPath, { conflictPolicy: 'new_project', customTitle: 'Reopened after audio cleanup' }); const reopenedId = reopened.project?.id || reopened.projectId; assert(storage.getProject(reopenedId)); assert(voice.list(reopenedId).narrations.some(n => n.id === used.id));
   const report = { ok: true, out: OUT, metadata: true, persistentIdentityAndFavorites: true, ratingsAreIsolatedFixtures: true, realInference: false, comparisonPlayback: 'covered by separate --real run', preservedSavedProjectAndComposition: true, protectedSegmentsAndResumableJobs: true, historyUndoAndProjectRestore: true, individualAndBatchCleanup: true, hardlinkedHumanOriginalPreserved: true, logicalUnlinkedBytes: result.logicalUnlinkedBytes, physicalRecoveredBytes: result.physicalRecoveredBytes, observedVolumeFreeDeltaBytes: result.observedVolumeFreeDeltaBytes, stalePlanRefused: true, portableReopened: reopenedId };

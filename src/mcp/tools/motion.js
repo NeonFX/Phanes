@@ -32,7 +32,7 @@ function resolveCompositions(pid, value) {
     if (Array.isArray(v)) return v.forEach(walk);
     if (!v || typeof v !== 'object') return;
     if (typeof v.composition === 'string') {
-      const { creativeEngine } = require('../../core/creative-engine');
+      const { creativeEngine } = require('../../core/creative/creative-engine');
       const spec = creativeEngine.get(pid, v.composition);
       if (!spec.renderedMediaName) fail('COMPOSITION_NOT_RENDERED', `A composição ${v.composition} ainda não foi renderizada (creative_composition action=render)`);
       v.mediaName = spec.renderedMediaName;
@@ -121,7 +121,7 @@ async function executeMotionTool(name, args, context = {}) {
   if (action === 'components') return { components: C.catalog().map(c => ({ ...c, params: C.build(c.id, {}, { W: 1920, H: 1080 }).schema })) };
   if (!pid) fail('PROJECT_REQUIRED', 'Abra um projeto primeiro.', `${name} action=${action} exige projectId`);
   if (motionActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
-  const { timelineEngine } = require('../../core/timeline-engine');
+  const { timelineEngine } = require('../../core/timeline/timeline-engine');
   const who = { client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: 'motion_scene', expectedRevision: args.expectedRevision };
   const compact = res => ({ ok: true, revision: res.revision, summaries: res.summaries, duration: res.duration });
 

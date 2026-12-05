@@ -7,7 +7,7 @@ const cache = new Map(); // "mídia|limpeza" → { status, key, progress, error,
 let timer = null, busy = false;
 let bypass = false;
 
-// efeitos de voz: os mesmos ids de VOICE_FX em src/core/audio-cleanup.js (o verificador confere)
+// efeitos de voz: os mesmos ids de VOICE_FX em src/core/audio/audio-cleanup.js (o verificador confere)
 export const VOICE_FX = [['radio', 'Rádio'], ['telefone', 'Telefone'], ['megafone', 'Megafone'], ['robo', 'Robô'], ['eco', 'Eco'], ['caverna', 'Caverna'], ['grave', 'Grave'], ['agudo', 'Agudo']];
 const FX_IDS = new Set(VOICE_FX.map(([id]) => id));
 export const cleanupActive = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01 || FX_IDS.has(spec.fx)));

@@ -11,7 +11,7 @@ const { pathToFileURL } = require('node:url');
   let n = 0; const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 
   // 1) catálogo de técnicas: descobrível, entradas completas, rejeitados explícitos
-  const { techniques } = require('../../src/core/technique-catalog');
+  const { techniques } = require('../../src/core/creative/technique-catalog');
   const all = techniques({});
   ok('catalog lists techniques', () => { assert.ok(all.total >= 20); assert.ok(all.techniques.length >= 10); });
   const one = techniques({ techniqueId: 'real-media.face-safe-framing' });
@@ -34,7 +34,7 @@ const { pathToFileURL } = require('node:url');
   ok('boxMix interpolates boxes', () => assert.deepEqual(k.boxMix([0, 0, 10, 10, 0], [10, 10, 20, 20, 4], .5), [5, 5, 15, 15, 2]));
 
   // 3) enquadramento: quadro sintético (fundo escuro, 3 linhas de texto, um bloco de conteúdo)
-  const { analyzeRGB } = require('../../src/core/visual-framing');
+  const { analyzeRGB } = require('../../src/core/vision/visual-framing');
   const W = 960, H = 540, rgb = Buffer.alloc(W * H * 3, 12);
   const fill = (x, y, w, h, v) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) rgb.fill(v, (j * W + i) * 3, (j * W + i) * 3 + 3); };
   for (let line = 0; line < 3; line++) for (let c = 0; c < 50; c++) fill(100 + c * 7, 120 + line * 40, 3, 26, 230);
@@ -46,7 +46,7 @@ const { pathToFileURL } = require('node:url');
   ok('analyzeRGB empty frame', () => { assert.ok(empty.occupancy < .01); assert.equal(empty.textLines, 0); });
 
   // 4) movimentos: início, fim e parada brusca
-  const { movementSegments } = require('../../src/core/perceptual-review');
+  const { movementSegments } = require('../../src/core/review/perceptual-review');
   const fps = 12, frames = Array.from({ length: 48 }, (_, i) => ({ t: i / fps, motion: i >= 12 && i < 30 ? (i < 26 ? .3 + (i - 12) * .08 : 1.5) : 0 }));
   const segs = movementSegments(frames, fps, []);
   ok('movementSegments finds one movement', () => assert.equal(segs.length, 1));
@@ -56,7 +56,7 @@ const { pathToFileURL } = require('node:url');
   ok('movementSegments: ease in/out is not a hard stop', () => { const s = movementSegments(soft, fps, []); assert.equal(s.length, 1); assert.ok(s[0].endRatio < .7 && s[0].startRatio < .7, JSON.stringify(s[0])); });
 
   // 5) mídia declarada carregada em modo CORS (pixels legíveis no frame de origem opaca)
-  const { prepareDocument } = require('../../src/core/creative-source');
+  const { prepareDocument } = require('../../src/core/creative/creative-source');
   const html = await prepareDocument('<video id="v" src="asset:rec"></video><img src="asset:pic"><img src="data:image/png;base64,AA==">', { assets: [{ id: 'rec' }, { id: 'pic' }], parameters: {}, width: 640, height: 360, duration: 1, fps: 30 }, { nonce: 'n', host: 'http://127.0.0.1:1/t' });
   ok('declared media get crossorigin=anonymous', () => { assert.match(html, /<video[^>]*crossorigin="anonymous"/); assert.match(html, /<img src="http:\/\/127\.0\.0\.1:1\/t\/assets\/pic"[^>]*crossorigin/); assert.doesNotMatch(html, /data:image[^>]*crossorigin/); });
 

@@ -16,7 +16,8 @@
  *   4. Só server.js e src/server importam src/server: o servidor HTTP fica na ponta, nada do core ou do MCP depende dele.
  *   5. src/engine também roda no navegador (por <script>, sem require): de topo, só importa outro arquivo de src/engine.
  *      Precisa de algo do Node ou do core? require preguiçoso dentro de try, como graphics -> audio-spectrum.
- *   6. Catraca: o maior ciclo do grafo completo (topo + preguiçoso) não cresce. Quando diminuir, baixe MAX_LAZY_CYCLE.
+ *   6. A raiz de src/core é só o centro (CORE_ROOT); arquivo novo vai na pasta da área (src/core/README.md).
+ *   7. Catraca: o maior ciclo do grafo completo (topo + preguiçoso) não cresce. Quando diminuir, baixe MAX_LAZY_CYCLE.
  *
  * node scripts/verify/verify-module-graph.js [--measure]   (--measure imprime as contagens e o tamanho de cada ciclo)
  */
@@ -34,6 +35,8 @@ const MAX_LAZY_CYCLE = 77;
 const CORE_TO_MCP_ALLOWED = new Map([
   ['src/core/dependency-manager.js', new Set(['src/mcp/surface.js', 'src/mcp/tools/index.js'])]
 ]);
+const CORE_ROOT = new Set(['index', 'storage', 'tool-dispatch', 'dependency-manager', 'dependency-check-worker', 'gpu-lease', 'addons', 'fonts', 'phanes-account']
+  .map(n => `src/core/${n}.js`));
 const LIB_DIR = 'src/core/lib/';
 const LIB_MAY_USE = new Set(['src/integrations/tool-locator.js']);
 const BUILTINS = new Set(builtinModules.flatMap(m => [m, `node:${m}`]));
@@ -208,6 +211,10 @@ check('src/engine, de topo, só importa src/engine (também roda no navegador)',
 check('só server.js e src/server importam src/server (o servidor HTTP fica na ponta)', () => edgesAt
   .filter(e => e.to && (e.to.startsWith('src/server/') || e.to === 'server.js') && !(e.from === 'server.js' || e.from.startsWith('src/server/')))
   .map(e => `${e.from}:${e.line} -> ${e.to}`));
+
+check('a raiz de src/core só tem o centro (arquivo novo vai na pasta da área)', () => files
+  .filter(f => /^src\/core\/[^/]+\.c?js$/.test(f) && !CORE_ROOT.has(f))
+  .map(f => `${f}: mova para a pasta da área (lista em src/core/README.md)`));
 
 check('src/core/lib só usa node:*, a própria lib e tool-locator', () => edgesAt
   .filter(e => e.from.startsWith(LIB_DIR))

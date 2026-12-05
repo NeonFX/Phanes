@@ -104,7 +104,7 @@ async function handle({ req, res, pathname, options, serverInstance, resolveReqP
     const fallbackDir = settings.exportsDir || (pid ? storage.projectPaths(pid).exports : path.join(STORAGE_ROOT, 'exports'));
     const resolvedDir = path.resolve(rawOutDir || fallbackDir);
     const projectObj = pid ? storage.getProject(pid) : null;
-    const fileName = require('../../core/export-formats').exportFileName(body.fileName || body.outputFileName, projectObj?.title || pid || 'video-exportado', body.format);
+    const fileName = require('../../core/export/export-formats').exportFileName(body.fileName || body.outputFileName, projectObj?.title || pid || 'video-exportado', body.format);
     const fullPath = path.join(resolvedDir, fileName);
     const writeCheck = checkDirectoryWritable(resolvedDir);
     const exists = fs.existsSync(fullPath);
@@ -131,7 +131,7 @@ async function handle({ req, res, pathname, options, serverInstance, resolveReqP
   if (pathname === '/api/desktop/shutdown' && req.method === 'POST') {
     sendJson(res, 200, { ok: true, shuttingDown: true });
     setTimeout(() => {
-      try { require('../../core/voice-service').voiceService.shutdown(); } catch {}
+      try { require('../../core/voice/voice-service').voiceService.shutdown(); } catch {}
       try { storage.flushOnShutdown(); } catch {}
       for (const entry of httpTransports.values()) {
         try { entry.transport.close(); } catch {}

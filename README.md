@@ -125,7 +125,7 @@ A parte de organização pessoal usa as **mesmas operações** na tela e no MCP 
 - **MCP `script_documents`:** `list`, `get`, `create`, `update`, `append`, `delete`, `restore`, pastas (`folders`, `create-folder`, `update-folder`, `delete-folder`), histórico (`versions`, `version`, `restore-version`), `start-video`, `takes` e `rough-cut`.
 
 ### Corte pelo roteiro
-Para quem grava a si mesmo lendo o roteiro (errando, repetindo, improvisando). `src/core/script-takes.js` casa a transcrição local das gravações com o texto, fala por fala:
+Para quem grava a si mesmo lendo o roteiro (errando, repetindo, improvisando). `src/core/speech/script-takes.js` casa a transcrição local das gravações com o texto, fala por fala:
 - todas as **tomadas** de cada fala com nota 0–1, a escolhida (`prefer: "last"` = a última boa; `"best"` = a de maior nota), o que **falta gravar**, o que ficou **incompleto** e o que foi dito **fora do roteiro**;
 - tolerante ao que o reconhecimento de fala faz de verdade: palavras coladas ou partidas, números por extenso × dígitos (pt/en, 0–9999), pequenas trocas de letra;
 - `rough-cut` monta a timeline na ordem do texto (um clipe por trecho, corte no silêncio, marcador de capítulo por seção; áudio puro vai para `a1`), com `dryRun` para só ver o plano.
@@ -166,7 +166,7 @@ Limite honesto: essa trava vale para o MCP. A API HTTP local (`/api/publishing`)
 `accounts` (redes e contas, sem credenciais, com os padrões de cada canal), `sources` (exportações prontas), `playlists`, `prepare`, `update` (inclui `playlistIds`, `captions`, `captionLanguage`), `schedule`, `check` (checagem técnica do arquivo), `list`, `status` (`refresh=true` consulta a rede), `cancel` (`confirm=true` para envio em andamento ou vídeo já agendado), `performance` (números do canal ou de um vídeo no período) e `retention` (curva real em segundos do vídeo, maiores quedas, trechos revistos e o que se fala em cada ponto — para o agente aprender com o vídeo anterior antes de editar o próximo). `publish_prepare_package` continua gerando o pacote de metadados do projeto e `kanban_board` `agenda` inclui as publicações do período.
 
 ### Outras redes
-YouTube tem upload, agendamento e métricas conforme os escopos da conta. Instagram envia Reels em contas elegíveis. TikTok envia rascunho ao aplicativo e usa envio direto quando a conta e o aplicativo têm as permissões correspondentes. `src/core/publishing.js` coordena estado, aprovação, cofre e calendário entre os provedores.
+YouTube tem upload, agendamento e métricas conforme os escopos da conta. Instagram envia Reels em contas elegíveis. TikTok envia rascunho ao aplicativo e usa envio direto quando a conta e o aplicativo têm as permissões correspondentes. `src/core/publishing/publishing.js` coordena estado, aprovação, cofre e calendário entre os provedores.
 
 ### Verificação e limites
 `npm run publishing:verify` verifica o fluxo do YouTube em armazenamento isolado com servidor simulado. `node scripts/verify/verify-publishing-social.js` cobre os adaptadores de TikTok e Instagram com simuladores. `node scripts/verify/verify-tier-s-journey.js` percorre a jornada do roteiro à proposta no MCP local, com `--http` para usar Streamable HTTP.
@@ -208,7 +208,7 @@ Detalhes e o que ainda não foi verificado: [docs/historico/PHANES_WAVE1.md](doc
 - **Ciclo de vida seguro**: renomear (`updateProject` / `PATCH /api/projects/:id`), **duplicar** (`duplicateProject` — clona projeto, `timeline.json`, composições e `analysis/media-index.json` + mídias para um `projectId` novo e independente, iniciando desafixado) e **excluir com backup** (`deleteProject` salva `deleted-project-*.json` em `backups/`, recuperável via `restoreDeletedProjectBackup`).
 
 ### Projetos Portáteis (`.zip`)
-O `ProjectPackageService` (`src/core/project-package-service.js`) permite estimar, exportar, inspecionar e importar projetos portáteis:
+O `ProjectPackageService` (`src/core/project/project-package-service.js`) permite estimar, exportar, inspecionar e importar projetos portáteis:
 - **Modo Completo (`full`)**: inclui `manifest.json`, `project.json`, `timeline/timeline.json`, `analysis/` (incluindo `media-index.json`), `compositions/`, `fonts/` e todas as mídias físicas de `raw/`, com checksum **SHA-256** para cada arquivo declarado.
 - **Modo Leve (`lightweight`)**: empacota apenas projeto, timeline, análises, composições e manifesto com referências e hashes **SHA-256** das mídias (sem copiar os arquivos brutos de vídeo/áudio), permitindo transporte rápido e reconexão no destino.
 - **Sanitização e importação segura**:

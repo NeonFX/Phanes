@@ -24,7 +24,7 @@ const BUNDLED_FONTS = [
 let registered = false;
 function registerBundledFonts(canvasLib) {
   // fontes enviadas nos kits de marca (podem chegar com o app aberto: verifica toda vez, é barato)
-  try { require('./brand-kits').brandKits.registerFonts(canvasLib); } catch { /* opcional */ }
+  try { require('./project/brand-kits').brandKits.registerFonts(canvasLib); } catch { /* opcional */ }
   if (registered) return;
   registered = true;
   let lib = canvasLib;

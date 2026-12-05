@@ -18,7 +18,7 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const ts = require(path.join(ROOT, 'src/core/thumbnail-studio'));
+const ts = require(path.join(ROOT, 'src/core/publishing/thumbnail-studio'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 
@@ -91,7 +91,7 @@ const jpegSize = file => { // largura × altura do SOF0/SOF2
     });
 
     await check('a candidata vale como miniatura proposta pelo agente num rascunho', async () => {
-      const pub = require(path.join(ROOT, 'src/core/publishing'));
+      const pub = require(path.join(ROOT, 'src/core/publishing/publishing'));
       // rascunho criado pela pessoa; o agente propõe a miniatura (regra: arquivo do agente só dentro do projeto)
       const prep = await pub.prepare({ provider: 'youtube', assisted: true, projectId: pid, title: 'Rascunho' }, pub.HUMAN);
       const id = (prep.publication || prep).id;

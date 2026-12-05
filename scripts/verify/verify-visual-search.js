@@ -32,7 +32,7 @@ const addons = require(path.join(ROOT, 'src/core/addons'));
 const HAS_MODEL = addons.ADDONS.find(a => a.id === 'search').files.every(f => fs.existsSync(path.join(ADDON_CACHE, f.name)));
 if (HAS_MODEL) process.env.CREATIVE_STUDIO_ADDON_SOURCE = ADDON_CACHE;
 const { storage, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const vs = require(path.join(ROOT, 'src/core/visual-search'));
+const vs = require(path.join(ROOT, 'src/core/vision/visual-search'));
 const { createCanvas } = require(path.join(ROOT, 'node_modules/@napi-rs/canvas'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 

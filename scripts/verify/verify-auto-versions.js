@@ -17,7 +17,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0'; // o temporizador fica de fora; o teste chama autoVersion direto
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te } = require(path.join(ROOT, 'src/core'));
-const { backupRecoveryService: br, AUTO_VERSION_GAP_MS: GAP } = require(path.join(ROOT, 'src/core/backup-recovery-service'));
+const { backupRecoveryService: br, AUTO_VERSION_GAP_MS: GAP } = require(path.join(ROOT, 'src/core/project/backup-recovery-service'));
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`); };

@@ -11,13 +11,13 @@ process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const { storage, timelineEngine: te, mediaService: media, mediaIntelligenceService: mi, projectPackageService: packages, creativePlanService: plans, qaService } = require('../../src/core');
-const { creativeEngine: engine } = require('../../src/core/creative-engine');
+const { creativeEngine: engine } = require('../../src/core/creative/creative-engine');
 const { executeMcpTool: call } = require('../../src/mcp/tools');
 const C = require('../../src/engine/compositor');
 const T = require('../../src/engine/timebase');
-const { exportTimelineToFile: render, renderStill } = require('../../src/core/frame-exporter');
+const { exportTimelineToFile: render, renderStill } = require('../../src/core/export/frame-exporter');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
-const { readAndValidateZipIndex, writeStandardZip } = require('../../src/core/project-package-service');
+const { readAndValidateZipIndex, writeStandardZip } = require('../../src/core/project/project-package-service');
 const report = { output: OUT, checks: [], scenarios: {} };
 function check(name, fn) { fn(); report.checks.push(name); console.log('PASS', name); }
 function ff(args, binary = getToolCapabilities().ffmpeg.path) {

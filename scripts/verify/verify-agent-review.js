@@ -18,8 +18,8 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te } = require(path.join(ROOT, 'src/core'));
-const ctx = require(path.join(ROOT, 'src/core/agent-context'));
-const { agentSessions } = require(path.join(ROOT, 'src/core/agent-sessions'));
+const ctx = require(path.join(ROOT, 'src/core/agent/agent-context'));
+const { agentSessions } = require(path.join(ROOT, 'src/core/agent/agent-sessions'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 
 let passed = 0;
@@ -119,7 +119,7 @@ const markers = pid => te.getTimeline(pid).markers.map(m => m.label);
     });
 
     await check('o agente vê o que o usuário aponta agora (playhead, clipes, trecho marcado)', async () => {
-      const { editorFocus } = require(path.join(ROOT, 'src/core/editor-focus'));
+      const { editorFocus } = require(path.join(ROOT, 'src/core/agent/editor-focus'));
       const agent = { clientName: 'agente-teste', transport: 'stdio', scopes: ['read', 'edit'] };
       const unknown = await executeMcpTool('project_get_editor_context', { projectId: pid }, agent);
       assert.equal(unknown.now.view, 'unknown');
@@ -139,7 +139,7 @@ const markers = pid => te.getTimeline(pid).markers.map(m => m.label);
     });
 
     await check('referência copiada segue a fala depois de um corte antes dela', async () => {
-      const { editorFocus } = require(path.join(ROOT, 'src/core/editor-focus'));
+      const { editorFocus } = require(path.join(ROOT, 'src/core/agent/editor-focus'));
       const agent = { clientName: 'agente-teste', transport: 'stdio', scopes: ['read', 'edit'] };
       // clipe de vídeo de 20 s começando em 0, mídia de origem a partir de 5 s
       const p3 = storage.createProject({ title: 'QA referência', resolution: '720p', fps: 30 }).id;
@@ -165,7 +165,7 @@ const markers = pid => te.getTimeline(pid).markers.map(m => m.label);
     });
 
     await check('referência de clipe de texto cita o texto', async () => {
-      const { editorFocus } = require(path.join(ROOT, 'src/core/editor-focus'));
+      const { editorFocus } = require(path.join(ROOT, 'src/core/agent/editor-focus'));
       te.applyOperations(pid, [{ type: 'addText', clipId: 'txt-qa-title', trackId: 'tx1', text: 'Passo 1 · Abrir', start: 2, duration: 2 }], { client: 'web-ui' });
       const made = editorFocus.makeRef(pid, { clipIds: ['txt-qa-title'] });
       assert.match(made.text, /texto “Passo 1 · Abrir”/);
@@ -190,7 +190,7 @@ const markers = pid => te.getTimeline(pid).markers.map(m => m.label);
     });
 
     await check('"Precisa de você" mostra o que o agente mudou desde que você abriu', async () => {
-      const { hubAttention } = require(path.join(ROOT, 'src/core/hub-attention'));
+      const { hubAttention } = require(path.join(ROOT, 'src/core/agent/hub-attention'));
       const pid2 = storage.createProject({ title: 'QA hub', resolution: '720p', fps: 30 }).id;
       storage.touchProjectOpened(pid2);
       await new Promise(r => setTimeout(r, 20));

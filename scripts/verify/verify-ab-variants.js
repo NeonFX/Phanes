@@ -16,10 +16,10 @@ process.env.CREATIVE_STUDIO_STORAGE = tmp;
 delete process.env.CREATIVE_STUDIO_APPDATA_DIR;
 
 const { storage } = require('../../src/core');
-const publishing = require('../../src/core/publishing');
-const variantsMod = require('../../src/core/publishing-variants');
+const publishing = require('../../src/core/publishing/publishing');
+const variantsMod = require('../../src/core/publishing/publishing-variants');
 const { executePublishingTool } = require('../../src/mcp/tools/publishing');
-const learning = require('../../src/core/editorial-learning').editorialLearning;
+const learning = require('../../src/core/direction/editorial-learning').editorialLearning;
 
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${name}`); };

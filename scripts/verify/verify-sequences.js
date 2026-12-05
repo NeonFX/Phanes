@@ -19,8 +19,8 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const sequences = require(path.join(ROOT, 'src/core/sequences'));
-const feed = require(path.join(ROOT, 'src/core/change-feed'));
+const sequences = require(path.join(ROOT, 'src/core/timeline/sequences'));
+const feed = require(path.join(ROOT, 'src/core/project/change-feed'));
 const { createCanvas } = require('@napi-rs/canvas');
 
 let passed = 0;

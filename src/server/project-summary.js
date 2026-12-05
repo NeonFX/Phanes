@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { storage, timelineEngine } = require('../core');
-const { migrationService, getDirByteSize } = require('../core/migration-service');
+const { migrationService, getDirByteSize } = require('../core/project/migration-service');
 
 function editorProjectSummary(project, stageCtx = null) {
   let tl = null;
@@ -76,7 +76,7 @@ function editorProjectSummary(project, stageCtx = null) {
     updatedAt: tl?.updatedAt || project.updatedAt,
     created: project.created,
     // etapa da produção (gravado, editando, exportado, publicado…): o Quadro e a tela de Projetos mostram a mesma
-    stage: (() => { try { const ps = require('../core/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null, sequence: paths?.sequence }, stageCtx || ps.context()); } catch { return null; } })()
+    stage: (() => { try { const ps = require('../core/project/production-stage'); return ps.stageOf({ id: project.id, mediaCount: integrity?.totalMediaCount || 0, clipCount, revision: tl?.revision ?? null, sequence: paths?.sequence }, stageCtx || ps.context()); } catch { return null; } })()
   };
 }
 

@@ -30,8 +30,8 @@ const {
   getDesktopDirectories,
   getDesktopSettings
 } = require('./storage');
-const { whisperModelManager } = require('./whisper-model-manager');
-const { migrationService } = require('./migration-service');
+const { whisperModelManager } = require('./speech/whisper-model-manager');
+const { migrationService } = require('./project/migration-service');
 
 const VALID_STATUSES = new Set([
   'available_compatible',
@@ -80,7 +80,7 @@ function canonicalPath(target) {
 }
 
 function storageInventoryPaths(paths) {
-  const { PROVIDERS, rootDir } = require('./tts-model-manager');
+  const { PROVIDERS, rootDir } = require('./voice/tts-model-manager');
   const bundled = getRuntimeDir();
   const optionalDirs = [path.join(paths.appDataDir, 'optional'), require('./addons').addonsDir(),
     ...Object.keys(PROVIDERS).map(rootDir)].map(canonicalPath);
@@ -593,12 +593,12 @@ class DependencyManager {
       }
 
       case 'qwen3_tts': {
-        const s = require('./tts-model-manager').status();
+        const s = require('./voice/tts-model-manager').status();
         const ready = s.runtime.installed && s.models.some(m => m.installed && m.provider === 'qwen3-tts');
         return this._normalizeEntry({ id: 'qwen3_tts', name: 'Vozes IA — Qwen3-TTS (opcional)', requiredVersion: 'qwen-tts 0.1.1 / PyTorch 2.9.1', detectedVersion: s.runtime.receipt?.qwenTts || null, architecture: process.arch, expectedPath: s.root, resolvedPath: s.runtime.installed ? s.runtime.python : null, sourceTier: 'managed', status: ready ? 'ready' : 'requires_download', lastVerifiedAt: now, functionalCheckPassed: false, optional: true, details: ready ? 'Runtime e checkpoint presentes; a homologação depende de geração real. Gerencie em Vozes IA.' : 'Instalação e remoção opcionais em Vozes IA. O editor funciona sem Qwen.', fallback: 'Gravação humana, importação de áudio e TTS Windows continuam disponíveis.' });
       }
       case 'chatterbox_tts': {
-        const s = require('./tts-model-manager').status(), p = s.providers.find(x => x.id === 'chatterbox');
+        const s = require('./voice/tts-model-manager').status(), p = s.providers.find(x => x.id === 'chatterbox');
         const ready = p.runtime.installed && s.models.some(m => m.installed && m.provider === 'chatterbox');
         return this._normalizeEntry({ id: 'chatterbox_tts', name: 'Vozes IA — Chatterbox pt-BR (opcional)', requiredVersion: `chatterbox-tts ${p.package.version} / PyTorch 2.6.0`, detectedVersion: p.runtime.receipt?.chatterboxTts || null, architecture: process.arch, expectedPath: p.root, resolvedPath: p.runtime.installed ? p.runtime.python : null, sourceTier: 'managed', status: ready ? 'ready' : 'requires_download', lastVerifiedAt: now, functionalCheckPassed: false, optional: true, details: ready ? 'Runtime e checkpoint pt-BR presentes; a homologação depende de geração real. Gerencie em Vozes IA.' : 'Instalação e remoção opcionais em Vozes IA (modelo ajustado para português do Brasil, MIT). O editor funciona sem ele.', fallback: 'Qwen3-TTS, gravação humana, importação de áudio e TTS Windows continuam disponíveis.' });
       }

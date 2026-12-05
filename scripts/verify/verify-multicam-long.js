@@ -19,8 +19,8 @@ process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 fs.mkdirSync(out, { recursive: true });
 
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
-const multicam = require('../../src/core/multicam-service');
-const { exportTimelineToFile } = require('../../src/core/frame-exporter');
+const multicam = require('../../src/core/timeline/multicam-service');
+const { exportTimelineToFile } = require('../../src/core/export/frame-exporter');
 const { createHttpServer } = require('../../server');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const tools = getToolCapabilities();

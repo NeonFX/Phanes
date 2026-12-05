@@ -373,16 +373,16 @@ async function runPhase2CoreAndOverdub({ a1ExportMp4, a1VideoMp4, a1SpeechAudioW
   console.log('\n[Fase 2] Core Direto — Re-transcrição MP4, Undo/Redo, Segurança & Stage A4 Overdub Local');
 
   const { storage } = require('../../src/core/storage');
-  const { mediaService } = require('../../src/core/media-service');
-  const { mediaIntelligenceService: mi } = require('../../src/core/media-intelligence-service');
-  const { timelineEngine } = require('../../src/core/timeline-engine');
-  const { textEditingService } = require('../../src/core/text-editing-service');
-  const { overdubService } = require('../../src/core/overdub-service');
-  const voiceFidelity = require('../../src/core/voice-fidelity');
+  const { mediaService } = require('../../src/core/media/media-service');
+  const { mediaIntelligenceService: mi } = require('../../src/core/vision/media-intelligence-service');
+  const { timelineEngine } = require('../../src/core/timeline/timeline-engine');
+  const { textEditingService } = require('../../src/core/speech/text-editing-service');
+  const { overdubService } = require('../../src/core/voice/overdub-service');
+  const voiceFidelity = require('../../src/core/voice/voice-fidelity');
   const { executeMcpTool } = require('../../src/mcp/tools');
   const { executeDirectorTool } = require('../../src/mcp/tools/director');
-  const { renderService } = require('../../src/core/render-service');
-  const { qaService } = require('../../src/core/qa-service');
+  const { renderService } = require('../../src/core/export/render-service');
+  const { qaService } = require('../../src/core/review/qa-service');
 
   // 2.1 Re-transcrição local do MP4 exportado na Fase 1
   const txExport = await transcribeWordsOf(voiceFidelity, a1ExportMp4, 'Portuguese');

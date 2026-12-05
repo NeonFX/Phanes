@@ -3,9 +3,9 @@
 const { timelineEngine } = require('../../core');
 const colorPipeline = require('../../engine/color-pipeline');
 const opticalFx = require('../../engine/optical-fx');
-const frameExporter = require('../../core/frame-exporter');
+const frameExporter = require('../../core/export/frame-exporter');
 const directorCamera = require('../../engine/director-camera');
-const { lutService } = require('../../core/lut-service');
+const { lutService } = require('../../core/color/lut-service');
 const { authorizeToolCall } = require('../security');
 
 const VISUAL_EDIT_ACTIONS = new Set([
@@ -53,32 +53,32 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
 
   switch (action) {
     case 'screen-list':
-      return { recordings: require('../../core/screen-studio').recordings(pid) };
+      return { recordings: require('../../core/media/screen-studio').recordings(pid) };
     case 'screen-events':
-      return require('../../core/screen-studio').telemetry(pid, args);
+      return require('../../core/media/screen-studio').telemetry(pid, args);
     case 'screen-zoom':
-      return require('../../core/screen-studio').zoom(pid, args, { client: context.clientName, transport: context.transport });
+      return require('../../core/media/screen-studio').zoom(pid, args, { client: context.clientName, transport: context.transport });
     case 'reframe-analyze':
-      return require('../../core/continuous-reframe').analyze(pid, args);
+      return require('../../core/vision/continuous-reframe').analyze(pid, args);
     case 'reframe-preview':
-      return require('../../core/continuous-reframe').preview(pid, args);
+      return require('../../core/vision/continuous-reframe').preview(pid, args);
     case 'cutout': {
-      const { cutoutService } = require('../../core/cutout-service');
+      const { cutoutService } = require('../../core/vision/cutout-service');
       const st = cutoutService.start(pid, args.clipId, { client: context.clientName });
       return args.wait === true ? cutoutService.wait(pid, args.clipId) : st;
     }
     case 'color-match':
-      return require('../../core/color-match').matchColor(pid, {
+      return require('../../core/color/color-match').matchColor(pid, {
         referenceClipId: args.referenceClipId, clipIds: args.clipIds || (args.clipId ? [args.clipId] : []), all: args.all === true,
         strength: args.strength, keepLook: args.keepLook === true, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision
       }, { client: context.clientName });
     case 'faces-detect': {
-      const { faceBlur } = require('../../core/face-blur');
+      const { faceBlur } = require('../../core/vision/face-blur');
       const st = faceBlur.start(pid, args.clipId, { client: context.clientName });
       return args.wait === true ? faceBlur.wait(pid, args.clipId) : st;
     }
     case 'faces-status':
-      return require('../../core/face-blur').faceBlur.status(pid, args.clipId);
+      return require('../../core/vision/face-blur').faceBlur.status(pid, args.clipId);
     case 'faces-set': {
       const op = { type: 'setFaceBlur', clipId: args.clipId };
       if (args.remove === true) op.remove = true;
@@ -90,19 +90,19 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
       return { ok: true, revision: r.timeline.revision, faceBlur: fb ? { enabled: fb.enabled, style: fb.style, amount: fb.amount, grow: fb.grow, faces: fb.tracks.map(t => ({ id: t.id, label: t.label, on: t.on, from: t.from, to: t.to })) } : null };
     }
     case 'object-pick': {
-      const { objectMask } = require('../../core/object-mask');
+      const { objectMask } = require('../../core/vision/object-mask');
       const r = await objectMask.preview(pid, args.clipId, { time: Number(args.time), points: args.points, size: Number.isInteger(args.size) ? args.size : null });
       objectMask.cancelPick(pid, args.clipId);
       const { mask, ...rest } = r;
       return { ok: true, ...rest, found: r.area > 0.00002 };
     }
     case 'object-track': {
-      const { objectMask } = require('../../core/object-mask');
+      const { objectMask } = require('../../core/vision/object-mask');
       const st = objectMask.start(pid, args.clipId, { time: Number(args.time), points: args.points, size: Number.isInteger(args.size) ? args.size : null, mode: args.objectMode, client: context.clientName });
       return args.wait === true ? objectMask.wait(pid, args.clipId) : st;
     }
     case 'object-status':
-      return require('../../core/object-mask').objectMask.status(pid, args.clipId);
+      return require('../../core/vision/object-mask').objectMask.status(pid, args.clipId);
     case 'object-set': {
       const op = { type: 'setObjectMask', clipId: args.clipId };
       if (args.remove === true) op.remove = true;
@@ -113,9 +113,9 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
       return { ok: true, revision: r.timeline.revision, objectMask: om ? { enabled: om.enabled, mode: om.mode, feather: om.feather, coverage: om.coverage, srcStart: om.srcStart, srcEnd: om.srcEnd, lost: om.lost } : null };
     }
     case 'cutout-status':
-      return require('../../core/cutout-service').cutoutService.status(pid, args.clipId);
+      return require('../../core/vision/cutout-service').cutoutService.status(pid, args.clipId);
     case 'reframe-apply':
-      return require('../../core/continuous-reframe').apply(pid, args, { client: context.clientName, transport: context.transport });
+      return require('../../core/vision/continuous-reframe').apply(pid, args, { client: context.clientName, transport: context.transport });
     case 'capabilities':
       return {
         ok: true,
@@ -340,25 +340,25 @@ async function executeVisualTool(toolName, args = {}, context = {}) {
     }
 
     case 'camera-presets':
-      return { presets: require('../../core/camera-presets').list(pid) };
+      return { presets: require('../../core/timeline/camera-presets').list(pid) };
 
     case 'camera-preset-save':
-      return { preset: require('../../core/camera-presets').save(pid, args) };
+      return { preset: require('../../core/timeline/camera-presets').save(pid, args) };
 
     case 'direction-context':
-      return require('../../core/visual-direction').context(pid, args);
+      return require('../../core/direction/visual-direction').context(pid, args);
 
     case 'direction-audition':
-      return require('../../core/visual-direction').audition(pid, args);
+      return require('../../core/direction/visual-direction').audition(pid, args);
 
     case 'direction-list':
-      return require('../../core/visual-direction').list(pid);
+      return require('../../core/direction/visual-direction').list(pid);
 
     case 'direction-get':
-      return require('../../core/visual-direction').get(pid, args.auditionId);
+      return require('../../core/direction/visual-direction').get(pid, args.auditionId);
 
     case 'direction-review': {
-      const result = require('../../core/visual-direction').finish(pid, args, {
+      const result = require('../../core/direction/visual-direction').finish(pid, args, {
         client: context.clientName || 'mcp-client', transport: context.transport || 'mcp', tool: 'visual_pipeline'
       });
       return compactTimelineResult(result, args.includeTimeline === true);

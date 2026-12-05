@@ -1321,7 +1321,7 @@
   /* Visualizador de áudio -------------------------------------------- */
 
   /**
-   * Espectros por mídia (análise feita uma vez no servidor: src/core/audio-spectrum.js). Chave "projeto|mídia".
+   * Espectros por mídia (análise feita uma vez no servidor: src/core/audio/audio-spectrum.js). Chave "projeto|mídia".
    * get() devolve null enquanto a análise não chegou; o loader do ambiente busca (no Node lê do disco na hora,
    * no navegador pede ao servidor e redesenha quando chega). Valores 0..1 em escala de dB (−60..0).
    */
@@ -1348,7 +1348,7 @@
     }
   };
   if (typeof module === 'object' && module.exports && typeof require === 'function') {
-    try { const loadSync = require('../core/audio-spectrum').loadSync; spectra.loader = key => loadSync(key); } catch { /* sem disco: sem análise */ }
+    try { const loadSync = require('../core/audio/audio-spectrum').loadSync; spectra.loader = key => loadSync(key); } catch { /* sem disco: sem análise */ }
   }
 
   /** Mistura os espectros do que toca agora (o maior valor por banda, já com o ganho de cada clipe). */

@@ -71,7 +71,7 @@ O `DependencyManager` (`src/core/dependency-manager.js`) resolve cada componente
 
 ## 4. Modelos Whisper
 
-O `WhisperModelManager` (`src/core/whisper-model-manager.js`) gerencia os modelos locais:
+O `WhisperModelManager` (`src/core/speech/whisper-model-manager.js`) gerencia os modelos locais:
 - Catálogo suportado: `tiny`, `base`, `small` (recomendado por padrão), `medium`, `large-v3-turbo`.
 - Detecta automaticamente modelos já existentes tanto em `%LOCALAPPDATA%\CreativeStudio\models\whisper\` quanto no cache local do HuggingFace (`%USERPROFILE%\.cache\huggingface\hub\models--*`), evitando downloads duplicados.
 - Permite baixar, acompanhar progresso, cancelar, definir modelo padrão e excluir modelos diretamente pela aba **Modelos Whisper** nas Configurações do Desktop.

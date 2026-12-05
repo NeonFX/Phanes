@@ -17,8 +17,8 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const cleanup = require(path.join(ROOT, 'src/core/audio-cleanup'));
-const { exportTimelineToFile } = require(path.join(ROOT, 'src/core/frame-exporter'));
+const cleanup = require(path.join(ROOT, 'src/core/audio/audio-cleanup'));
+const { exportTimelineToFile } = require(path.join(ROOT, 'src/core/export/frame-exporter'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 

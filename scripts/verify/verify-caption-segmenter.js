@@ -16,7 +16,7 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
-const seg = require(path.join(ROOT, 'src/core/caption-segmenter'));
+const seg = require(path.join(ROOT, 'src/core/speech/caption-segmenter'));
 const { storage, timelineEngine: te, captionService } = require(path.join(ROOT, 'src/core'));
 const compositor = require(path.join(ROOT, 'src/engine/compositor'));
 

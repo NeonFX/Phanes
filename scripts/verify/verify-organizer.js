@@ -20,7 +20,7 @@ const throwsCode = (fn, code) => { try { fn(); } catch (err) { assert.strictEqua
 
 (async () => {
   try {
-    const organizer = require(path.join(ROOT, 'src/core/organizer'));
+    const organizer = require(path.join(ROOT, 'src/core/project/organizer'));
     const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
     const { TOOL_DEFINITIONS } = require(path.join(ROOT, 'src/mcp/schemas'));
     const agent = { clientName: 'agente-teste', transport: 'http', scopes: ['read', 'edit'] };
@@ -195,7 +195,7 @@ const throwsCode = (fn, code) => { try { fn(); } catch (err) { assert.strictEqua
     check('outro processo (como o MCP stdio) grava e este processo enxerga', () => {
       const before = organizer.revisions();
       const child = spawnSync(process.execPath, ['-e', `
-        const o = require(${JSON.stringify(path.join(ROOT, 'src/core/organizer'))});
+        const o = require(${JSON.stringify(path.join(ROOT, 'src/core/project/organizer'))});
         o.moveCard('Da interface', { column: 'Publicado' }, 'processo-externo');
         o.createScript({ title: 'Escrito por fora', body: 'texto' }, 'processo-externo');
       `], { env: { ...process.env, CREATIVE_STUDIO_STORAGE: tmp }, encoding: 'utf8' });

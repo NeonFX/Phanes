@@ -84,7 +84,7 @@ Ordenadas por impacto × frequência ÷ custo, respeitando dependências:
 
 - **Problema**: em `compile()`, `totalF` era declarado `const` e reatribuído depois para incluir B-roll, títulos e composições. Todo `creative_plan_validate` e `creative_plan_apply` lançava `Assignment to constant variable`. O bug está no código commitado (HEAD) e só apareceu quando um cliente MCP externo executou o fluxo de ponta a ponta.
 - **Fluxos**: todos os fluxos do agente (o plano é o caminho principal de montagem).
-- **Implementação**: `let totalF` (`src/core/creative-plan-service.js`).
+- **Implementação**: `let totalF` (`src/core/direction/creative-plan-service.js`).
 - **Evidência**: a suíte de aceitação falhava em `creative_plan_validate`; depois da correção, valida e aplica nas três classes.
 - **Limite**: `npm run check` só faz `node --check` e não executa o compilador do plano. A suíte nova cobre esse caminho.
 
@@ -134,7 +134,7 @@ Ordenadas por impacto × frequência ÷ custo, respeitando dependências:
 ### 3.5 Índice visual consultável (camada multimodal)
 
 - **Problema**: o índice tinha cenas, movimento, preto e transcrição, mas não sabia se um trecho é tela ou câmera, se há pessoa, em que enquadramento, se há texto na tela, nem se a imagem está nítida ou exposta. O agente escolhia B-roll e cortes sem ver.
-- **Implementação** (`src/core/visual-index.js`, passo `look` da análise):
+- **Implementação** (`src/core/vision/visual-index.js`, passo `look` da análise):
   - descritores por quadro sobre os quadros já extraídos (480 px): luminância e percentis, recorte de altas/baixas, nitidez (Laplaciano), colorido, regiões de texto, ocupação e escore de "tela";
   - rostos pelo MediaPipe já instalado (vision-worker);
   - agregação por segmento: conteúdo `screen/camera/mixed`, nitidez relativa à mediana da mídia, pessoas e enquadramento (`close-up/medium/wide`, lado), linhas de texto, mudanças visuais alinhadas à palavra falada naquele instante;
@@ -327,4 +327,4 @@ Em ordem de impacto no uso competitivo:
 
 ### Arquivos alterados nesta etapa
 
-`src/core/creative-plan-service.js`, `timeline-engine.js`, `timeline-links.js`, `compositor.js`, `voice-processing.js`, `audio-balance.js`, `media-service.js`, `media-intelligence-service.js`, `visual-index.js` (novo), `visual-framing.js`, `review-evidence.js`, `frame-exporter.js`, `render-service.js`; `src/mcp/tools/production.js`, `src/mcp/tools/director.js`, `src/mcp/schemas/production.js`, `src/mcp/schemas/director.js`; `web/editor/js/audio-chain.js` (novo), `web/editor/js/player.js`; `scripts/bench/bench-product-fundamentals.js`, `bench-seek.js`, `verify-preview-parity.js`, `verify-product-parity.js` (novos); `package.json` (`check` inclui `visual-index.js`).
+`src/core/direction/creative-plan-service.js`, `timeline-engine.js`, `timeline-links.js`, `compositor.js`, `voice-processing.js`, `audio-balance.js`, `media-service.js`, `media-intelligence-service.js`, `visual-index.js` (novo), `visual-framing.js`, `review-evidence.js`, `frame-exporter.js`, `render-service.js`; `src/mcp/tools/production.js`, `src/mcp/tools/director.js`, `src/mcp/schemas/production.js`, `src/mcp/schemas/director.js`; `web/editor/js/audio-chain.js` (novo), `web/editor/js/player.js`; `scripts/bench/bench-product-fundamentals.js`, `bench-seek.js`, `verify-preview-parity.js`, `verify-product-parity.js` (novos); `package.json` (`check` inclui `visual-index.js`).

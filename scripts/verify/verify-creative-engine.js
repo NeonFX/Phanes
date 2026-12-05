@@ -10,11 +10,11 @@ process.env.CREATIVE_STUDIO_STORAGE = process.env.PHANES_QA_CREATIVE_STORAGE ||
   path.join(root, '.qa/open-engine/verification', `run-${Date.now()}`);
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = requireRuntime('./src/core/storage');
-const { timelineEngine } = requireRuntime('./src/core/timeline-engine');
-const { creativeEngine: e } = requireRuntime('./src/core/creative-engine');
-const { projectPackageService: packages } = requireRuntime('./src/core/project-package-service');
+const { timelineEngine } = requireRuntime('./src/core/timeline/timeline-engine');
+const { creativeEngine: e } = requireRuntime('./src/core/creative/creative-engine');
+const { projectPackageService: packages } = requireRuntime('./src/core/project/project-package-service');
 const { executeMcpTool } = requireRuntime('./src/mcp/tools');
-const { editorialLearning: prefs } = requireRuntime('./src/core/editorial-learning');
+const { editorialLearning: prefs } = requireRuntime('./src/core/direction/editorial-learning');
 const checks = [];
 async function check(name, fn) { const started = Date.now(); await fn(); checks.push({ name, passed: true, ms: Date.now() - started }); console.log(`PASS ${name}`); }
 const source = `<canvas width="640" height="360"></canvas><script>
@@ -38,7 +38,7 @@ async function main() {
     e.attach(p.id, comp.id, { expectedRevision: timelineEngine.getTimeline(p.id).revision });
   });
   await check('Canonical MP4 preserves the reviewed composition and its alpha background', async () => {
-    const { renderService } = requireRuntime('./src/core/render-service');
+    const { renderService } = requireRuntime('./src/core/export/render-service');
     const { runExecutable } = requireRuntime('./src/integrations/tool-locator');
     const { job, completionPromise } = renderService.enqueueRenderJob(p.id, { mode: 'preview', range: { start: 0, end: 1 }, encoder: 'libx264' });
     const finished = await completionPromise; assert.equal(finished.status, 'completed');
@@ -120,14 +120,14 @@ async function main() {
     assert.deepEqual(got.learned.active.map(x => x.feedback), ['Títulos discretos.']);
     assert.ok(got.learned.pending.some(x => x.feedback === 'Trilha mais baixa.' && x.scope === 'general-proposal'), 'proposals awaiting the user are listed');
     assert.equal(got.learned.revision, c.revision);
-    const { editorialPreferences } = requireRuntime('./src/core/editorial-preferences');
+    const { editorialPreferences } = requireRuntime('./src/core/direction/editorial-preferences');
     assert.deepEqual(editorialPreferences.digest(p.id).learned, ['Títulos discretos.'], 'agents reading the digest see the lesson');
     const d = prefs.apply(p.id, { action: 'retire', preferenceId: b.active.at(-1).id, expectedRevision: c.revision });
     prefs.apply(p.id, { action: 'reject', preferenceId: c.entries.at(-1).id, expectedRevision: d.revision });
     assert.equal(editorialPreferences.digest(p.id).learned, undefined, 'no lessons, no field');
   });
   await check('Color-only edits preserve the effect chain; explicit no-grade direction is retained', async () => {
-    const { creativePlanService } = requireRuntime('./src/core/creative-plan-service');
+    const { creativePlanService } = requireRuntime('./src/core/direction/creative-plan-service');
     assert.equal(creativePlanService.normDirection({ colorGrade: false }).colorGrade, false);
     const tl = timelineEngine.getTimeline(p.id), clip = tl.clips[0];
     const result = timelineEngine.applyOperations(p.id, [{ type: 'setEffects', clipId: clip.id, color: { brightness: .05 } }], { expectedRevision: tl.revision });

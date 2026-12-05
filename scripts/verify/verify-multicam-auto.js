@@ -27,10 +27,10 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const fe = require(path.join(ROOT, 'src/core/frame-exporter'));
-const mcs = require(path.join(ROOT, 'src/core/multicam-service'));
-const auto = require(path.join(ROOT, 'src/core/multicam-auto'));
-const { speakerTurns } = require(path.join(ROOT, 'src/core/speaker-turns'));
+const fe = require(path.join(ROOT, 'src/core/export/frame-exporter'));
+const mcs = require(path.join(ROOT, 'src/core/timeline/multicam-service'));
+const auto = require(path.join(ROOT, 'src/core/timeline/multicam-auto'));
+const { speakerTurns } = require(path.join(ROOT, 'src/core/speech/speaker-turns'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 
 let passed = 0;

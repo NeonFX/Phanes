@@ -27,10 +27,10 @@ Os contratos não usam inferência simulada. `npm run tts:verify` testa apenas v
 
 `Voice Studio / MCP → voice-service → QwenTtsProvider → worker Python isolado → WAV → media-service → timeline canônica → Faster-Whisper → legendas / Creative Engine / exportação`.
 
-- `src/core/tts-model-manager.js`: catálogo, revisões, instalação explícita, progresso, hashes, remoção e deduplicação.
-- `src/core/tts-provider.js`: processo privado NDJSON, timeout, erros específicos, cancelamento, descarregamento e recuperação por novo processo.
+- `src/core/voice/tts-model-manager.js`: catálogo, revisões, instalação explícita, progresso, hashes, remoção e deduplicação.
+- `src/core/voice/tts-provider.js`: processo privado NDJSON, timeout, erros específicos, cancelamento, descarregamento e recuperação por novo processo.
 - `src/tts/qwen_worker.py`: SDK oficial `qwen-tts`, um checkpoint por processo, SDPA, safetensors e geração offline. Não recebe código ou executáveis do agente.
-- `src/core/voice-service.js`: perfis, cache, segmentos duráveis, assets, regeneração, montagem, alinhamento e inserção.
+- `src/core/voice/voice-service.js`: perfis, cache, segmentos duráveis, assets, regeneração, montagem, alinhamento e inserção.
 - `src/core/gpu-lease.js`: exclusão entre processos MCP/backend para TTS e renderização. Exportações aguardam o recurso; uma nova narração recebe `GPU_BUSY` se uma exportação já ocupa o recurso.
 - `web/editor/js/voices.js`: painel integrado à biblioteca. REST e MCP passam pelo mesmo dispatcher e pelos mesmos schemas.
 

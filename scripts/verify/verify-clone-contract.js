@@ -3,8 +3,8 @@ process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é 
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto');
 const OUT = path.resolve(__dirname, '../../.qa/clone-validation/contract'); fs.mkdirSync(OUT, { recursive: true });
 Object.assign(process.env, { CREATIVE_STUDIO_STORAGE: path.join(OUT, 'workspace'), CREATIVE_STUDIO_APPDATA_DIR: path.join(OUT, 'appdata'), CREATIVE_STUDIO_LEGACY_WORKSPACE: path.join(OUT, 'empty'), CREATIVE_STUDIO_TTS_HOME: path.join(OUT, 'optional') });
-const { storage, atomicWriteJsonSync } = require('../../src/core/storage'), { voiceService: voice, config, fingerprintFor } = require('../../src/core/voice-service'), models = require('../../src/core/tts-model-manager');
-const { inspect } = require('../../src/core/voice-reference'), { matches, identity } = require('../../src/core/voice-identity');
+const { storage, atomicWriteJsonSync } = require('../../src/core/storage'), { voiceService: voice, config, fingerprintFor } = require('../../src/core/voice/voice-service'), models = require('../../src/core/voice/tts-model-manager');
+const { inspect } = require('../../src/core/voice/voice-reference'), { matches, identity } = require('../../src/core/voice/voice-identity');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const sha = f => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 async function main() {
@@ -15,7 +15,7 @@ async function main() {
   const file = path.join(dir, id + '.json'); atomicWriteJsonSync(file, p); const baseline = [sha(wav), sha(file)];
   const c = config({ modelId: p.modelId, voiceId: p.id, cloneMode: 'icl' }); assert(!c.speaker && !c.referenceText); assert(c.referenceTextHash);
   const x = config({ modelId: p.modelId, voiceId: p.id, cloneMode: 'x-vector' }); assert.equal(x.referenceTextHash, null);
-  const catalog = require('../../src/core/voice-catalog'); catalog.update(c, { favorite: true });
+  const catalog = require('../../src/core/voice/voice-catalog'); catalog.update(c, { favorite: true });
   assert(voice.voices({ cloneMode: 'icl' }).entries.find(e => e.id === p.id).personal.favorite);
   assert(!voice.voices({ cloneMode: 'x-vector' }).entries.find(e => e.id === p.id).personal.favorite);
   assert.throws(() => config({ modelId: p.modelId, voiceId: p.id, speaker: 'Ryan' }), /Speaker/);

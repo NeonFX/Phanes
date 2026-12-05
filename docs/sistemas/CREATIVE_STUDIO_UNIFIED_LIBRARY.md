@@ -18,7 +18,7 @@ Caminho mapeado de cada recurso: fonte → catálogo → core → MCP/REST → U
 
 Diferenças dev × instalado: todos os caminhos de recursos são relativos a `__dirname` (iguais nos dois); o que muda é só **o que foi empacotado** e o diretório de dados (`workspace/` no dev, `%LOCALAPPDATA%\CreativeStudio\workspace` instalado).
 
-## 2. Fonte única: `src/core/resource-catalog.js`
+## 2. Fonte única: `src/core/creative/resource-catalog.js`
 
 Não é um catálogo novo — projeta os registros canônicos existentes num contrato comum:
 

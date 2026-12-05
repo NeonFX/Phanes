@@ -61,7 +61,7 @@ function sanitizeFileStem(raw) {
   return stem || 'video';
 }
 
-// Formatos de saída (espelha src/core/export-formats.js). kind decide o que o diálogo mostra.
+// Formatos de saída (espelha src/core/export/export-formats.js). kind decide o que o diálogo mostra.
 const FORMATS = {
   mp4: { ext: 'mp4', kind: 'video', label: 'H.264', hint: 'Abre em qualquer lugar' },
   hevc: { ext: 'mp4', kind: 'video', label: 'HEVC', hint: 'Metade do tamanho, mesma qualidade' },

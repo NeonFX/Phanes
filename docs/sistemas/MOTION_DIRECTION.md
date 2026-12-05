@@ -126,7 +126,7 @@ O `creative_reference` ganhou duas ações:
 
 ### 3. Auditoria de direção que influencia o plano
 
-Arquivo: `src/core/motion-direction.js`.
+Arquivo: `src/core/direction/motion-direction.js`.
 
 Com `direction.referenceProfile` no plano, o `creative_plan_validate` reconstrói a sequência real de planos visíveis (composições acima do B-roll, que fica acima do clipe principal) e aponta:
 

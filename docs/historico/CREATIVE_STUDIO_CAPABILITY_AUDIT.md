@@ -184,14 +184,14 @@ Licença: MIT + "Pipeline Use Permission". Nenhuma skill foi "incorporada integr
 |---|---|
 | `src/mcp/tools/index.js`, `src/mcp/schemas/index.js` | Validação Ajv (`INVALID_ARGUMENTS`, `UNKNOWN_TOOL`), `ignoredArguments`, resposta compacta + `includeTimeline`, aquecimento de capacidades |
 | `src/mcp/stdio.js`, `src/integrations/tool-locator.js` | Descoberta assíncrona na partida + cache em disco |
-| `src/core/media-intelligence-service.js` | `correctTranscript`; pausas com critério de 80% de silêncio; `untranscribedSound` |
+| `src/core/vision/media-intelligence-service.js` | `correctTranscript`; pausas com critério de 80% de silêncio; `untranscribedSound` |
 | `src/mcp/tools/production.js`, `src/mcp/schemas/production.js` | Ferramenta `media_correct_transcript` com atualização de legendas |
-| `src/core/speech-editing.js` | Candidato `untranscribed_sound` |
-| `src/core/creative-plan-service.js` | IDs explícitos de disfluência aplicados na borda; `DISFLUENCY_NOT_APPLIED` |
-| `src/core/creative-engine.js` | Duração padrão do componente, `formatWarning`, largura de render padrão |
-| `src/core/creative-render-worker.js` | Tolerância de ruído de raster, encoder rápido lossless, screenshot otimizado, **HTTP Range** |
-| `src/core/creative-source.js` | Richtext seguro em slots |
-| `src/core/qa-service.js` | `CAPTION_COVERS_OVERLAY`, `VISUAL_PACING_GAP` |
+| `src/core/speech/speech-editing.js` | Candidato `untranscribed_sound` |
+| `src/core/direction/creative-plan-service.js` | IDs explícitos de disfluência aplicados na borda; `DISFLUENCY_NOT_APPLIED` |
+| `src/core/creative/creative-engine.js` | Duração padrão do componente, `formatWarning`, largura de render padrão |
+| `src/core/creative/creative-render-worker.js` | Tolerância de ruído de raster, encoder rápido lossless, screenshot otimizado, **HTTP Range** |
+| `src/core/creative/creative-source.js` | Richtext seguro em slots |
+| `src/core/review/qa-service.js` | `CAPTION_COVERS_OVERLAY`, `VISUAL_PACING_GAP` |
 | `web/editor/js/main.js`, `web/editor/js/timeline.js`, `web/editor/editor.css` | Corrida de rota Home↔Projeto, editor inerte durante a troca, guardas de clipe nulo |
 | `src/mcp/prompts/index.js`, `docs/guias/AGENT_VIDEO_PRODUCTION.md`, `docs/sistemas/OPEN_CREATIVE_ENGINE.md`, `docs/historico/EDITOR_BLACK_SCREEN_FIX.md` | Contratos atualizados |
 

@@ -380,7 +380,7 @@ async function main() {
   );
   // Explicit evidence/review gate for this technical portability fixture.
   const evidence = await motionService.renderComposition(projA.id, compRes.composition.id, { width: 640 });
-  require('../../src/core/creative-engine').creativeEngine.review(projA.id, compRes.composition.id, {
+  require('../../src/core/creative/creative-engine').creativeEngine.review(projA.id, compRes.composition.id, {
     sourceHash: compRes.composition.sourceHash, evidenceId: evidence.evidenceId,
     approved: true, reviewer: 'portability-fixture', notes: 'Technical portable-project fixture; no editorial quality certification.'
   });

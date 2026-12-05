@@ -15,9 +15,9 @@ const OUT = path.join(root, '.qa/block-d', `verify-${Date.now()}`);
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');
-const { timelineEngine: te } = require('../../src/core/timeline-engine');
-const { mediaService: media } = require('../../src/core/media-service');
-const { mediaIntelligenceService: mi } = require('../../src/core/media-intelligence-service');
+const { timelineEngine: te } = require('../../src/core/timeline/timeline-engine');
+const { mediaService: media } = require('../../src/core/media/media-service');
+const { mediaIntelligenceService: mi } = require('../../src/core/vision/media-intelligence-service');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const AGENT = { clientName: 'qa-agent', transport: 'stdio', scopes: ['read', 'edit', 'render'] };
@@ -230,7 +230,7 @@ async function main() {
   await check('entrega: export verificado (ffprobe, sha256, duração), amostra e métricas operacionais', async () => {
     const job = await call('render_export', { projectId: pid, resolution: '720p' });
     const jobId = job.jobId || job.job?.id || job.id;
-    const { renderService } = require('../../src/core/render-service');
+    const { renderService } = require('../../src/core/export/render-service');
     for (let i = 0; i < 240; i++) { const j = renderService.getJob(jobId); if (['completed', 'failed', 'cancelled'].includes(j?.status)) break; await new Promise(r => setTimeout(r, 500)); }
     assert.equal(renderService.getJob(jobId).status, 'completed');
     await rejects(call('creative_production', { projectId: pid, action: 'deliver', exportPath: path.join(root, 'package.json') }), 'EXPORT_PATH_NOT_ALLOWED');

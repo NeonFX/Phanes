@@ -13,7 +13,7 @@ const {
   getDesktopSettings,
   validateDirectory
 } = require('../core/lib/desktop-settings');
-const { whisperModelManager } = require('../core/whisper-model-manager');
+const { whisperModelManager } = require('../core/speech/whisper-model-manager');
 
 const FORBIDDEN_OPEN_EXT_RE = /\.(exe|bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|msi|msp|msc|com|scr|hta|cpl|jar|lnk|reg|ps2)$/i;
 

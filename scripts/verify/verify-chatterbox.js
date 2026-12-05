@@ -34,13 +34,13 @@ process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT = '0'; // o motor simulado gera um tom, não fala; o laço de tomadas é testado com um conferidor injetado
 const ROOT = path.resolve(__dirname, '../..');
 const req = p => require(path.join(ROOT, p));
-const models = req('src/core/tts-model-manager.js');
-const { voiceService: voice, config, segmentText, fingerprintFor } = req('src/core/voice-service.js');
-const { ttsProvider, ChatterboxTtsProvider } = req('src/core/tts-provider.js');
-const identity = req('src/core/voice-identity.js');
+const models = req('src/core/voice/tts-model-manager.js');
+const { voiceService: voice, config, segmentText, fingerprintFor } = req('src/core/voice/voice-service.js');
+const { ttsProvider, ChatterboxTtsProvider } = req('src/core/voice/tts-provider.js');
+const identity = req('src/core/voice/voice-identity.js');
 const { storage } = req('src/core/storage.js');
-const { mediaService: media } = req('src/core/media-service.js');
-const { timelineEngine: te } = req('src/core/timeline-engine.js');
+const { mediaService: media } = req('src/core/media/media-service.js');
+const { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
 const { executeMcpTool } = req('src/mcp/tools');
 const { getToolCapabilities } = req('src/integrations/tool-locator.js');
 const ctx = { clientName: 'chatterbox-qa', transport: 'test', scopes: ['read', 'edit'] };
@@ -187,7 +187,7 @@ async function contract() {
   });
 
   await check('conferência do texto falado: alinhamento, números, sobra no fim e veredito', async () => {
-    const f = require('../../src/core/voice-fidelity');
+    const f = require('../../src/core/voice/voice-fidelity');
     const heard = (s, step = 0.4) => s.split(' ').map((word, i) => ({ word, start: i * step, end: i * step + 0.3 }));
     // caso medido no motor real: a fala certa seguida de sons inventados → nenhuma palavra errada, sobra cortável
     const tail = f.compare('Como transformar criatividade em resultados com clareza e expressão?', heard('Como transformar criatividade em resultados com clareza e expressão. Há ex-expressão!'));
@@ -335,7 +335,7 @@ async function simulated() {
     });
 
     await check('motor simulado · conferência: tomada diferente do texto é refeita, a melhor fica e a sobra do fim é cortada', async () => {
-      const real = require('../../src/core/voice-fidelity'); let asked = 0;
+      const real = require('../../src/core/voice/voice-fidelity'); let asked = 0;
       const ok = (text, d, extra) => ({ checked: true, model: 'teste', heard: text, words: 12, heardWords: 12, errors: 0, substitutions: [], missing: [], extra: [], tailWords: [], tailStart: null, speechEnd: d - 0.5, cutAt: null, ...extra });
       // 1ª tomada: fala outra coisa; 2ª: fala certa com meio segundo de sobra no fim
       voice.fidelity = { ...real, status: () => ({ available: true, model: 'teste' }), verify: async (file, text, { duration }) => (++asked === 1 ? ok('outra coisa', duration, { errors: 9, heardWords: 2, missing: ['x'] }) : ok(text, duration, { tailWords: ['sobra'], tailStart: duration - 0.45, cutAt: +(duration - 0.5).toFixed(3) })) };

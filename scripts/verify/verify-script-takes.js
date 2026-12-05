@@ -54,7 +54,7 @@ const RETAKE = speak(['você grava o agente edita em sessenta segundos eu mostro
 
 (async () => {
   try {
-    const takes = require(path.join(ROOT, 'src/core/script-takes'));
+    const takes = require(path.join(ROOT, 'src/core/speech/script-takes'));
     const medias = [{ mediaName: 'sessao-1.mp4', words: SESSION }, { mediaName: 'sessao-2.mp4', words: RETAKE }];
 
     check('falas do roteiro: uma por frase, sem títulos nem marcações', () => {
@@ -157,8 +157,8 @@ const RETAKE = speak(['você grava o agente edita em sessenta segundos eu mostro
     const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
     const { TOOL_DEFINITIONS } = require(path.join(ROOT, 'src/mcp/schemas'));
     const { organizerActionScope } = require(path.join(ROOT, 'src/mcp/tools/organizer'));
-    const { mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core/media-intelligence-service'));
-    const { speechEditingService: speech } = require(path.join(ROOT, 'src/core/speech-editing'));
+    const { mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core/vision/media-intelligence-service'));
+    const { speechEditingService: speech } = require(path.join(ROOT, 'src/core/speech/speech-editing'));
     const { timelineEngine } = require(path.join(ROOT, 'src/core'));
     const agent = { clientName: 'agente-teste', transport: 'http', scopes: ['read', 'edit'] };
     const call = (tool, args, ctx = agent) => executeMcpTool(tool, args, ctx);

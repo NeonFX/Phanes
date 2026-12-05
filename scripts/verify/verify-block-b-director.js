@@ -16,11 +16,11 @@ Object.assign(process.env, {
 });
 
 const { storage, mediaService, timelineEngine } = require('../../src/core');
-const { motionTrack } = require('../../src/core/motion-track');
-const { presenterDepthService } = require('../../src/core/presenter-depth-service');
-const { creativeEngine } = require('../../src/core/creative-engine');
-const { mediaIntelligenceService } = require('../../src/core/media-intelligence-service');
-const { renderStill, exportTimelineToFile } = require('../../src/core/frame-exporter');
+const { motionTrack } = require('../../src/core/vision/motion-track');
+const { presenterDepthService } = require('../../src/core/vision/presenter-depth-service');
+const { creativeEngine } = require('../../src/core/creative/creative-engine');
+const { mediaIntelligenceService } = require('../../src/core/vision/media-intelligence-service');
+const { renderStill, exportTimelineToFile } = require('../../src/core/export/frame-exporter');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { createCanvas, loadImage } = require('@napi-rs/canvas');

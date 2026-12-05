@@ -25,13 +25,13 @@ O texto separa três coisas:
 
 | Área | Arquivo(s) | O que faz |
 |---|---|---|
-| Contexto do ator | `src/core/agent-context.js` | AsyncLocalStorage que distingue usuário (web, rest-api, http, internal, web-ui) de agente (qualquer outro transporte, como o MCP stdio) |
-| Faixas protegidas | `src/core/range-protection.js`, `timeline-engine.js` | Operações `protectRange`, `unprotectRange`, `grantRange` e `revokeGrant`, que só o usuário executa. Depois das operações, `enforce()` compara o conteúdo de cada faixa. Um ripple uniforme é permitido e move a faixa junto. Qualquer outra mudança feita pelo agente é rejeitada com `PROTECTED_RANGE` (409). Undo, redo e restauração de revisão também passam pela proteção |
+| Contexto do ator | `src/core/agent/agent-context.js` | AsyncLocalStorage que distingue usuário (web, rest-api, http, internal, web-ui) de agente (qualquer outro transporte, como o MCP stdio) |
+| Faixas protegidas | `src/core/timeline/range-protection.js`, `timeline-engine.js` | Operações `protectRange`, `unprotectRange`, `grantRange` e `revokeGrant`, que só o usuário executa. Depois das operações, `enforce()` compara o conteúdo de cada faixa. Um ripple uniforme é permitido e move a faixa junto. Qualquer outra mudança feita pelo agente é rejeitada com `PROTECTED_RANGE` (409). Undo, redo e restauração de revisão também passam pela proteção |
 | Takes | `creative-direction.js`, operação `restoreClips` em `timeline-ops-ext.js` | Snapshot dos clipes de um trecho, com observação perceptual; pode ser restaurado de forma transacional |
-| Revisão perceptual | `src/core/perceptual-review.js` | Veja a seção 4 |
-| Mundos criativos | `src/core/creative-world.js`, kit (`world`, `shot`, `stateAt`, `roleOf`) | Veja a seção 3 |
-| Plano editorial livre | `src/core/creative-direction.js` | Brief, beats com vocabulário livre (citações de início e fim), objetos, necessidades de assets, observações, análise estrutural, pedidos do usuário e takes |
-| Workflow generalizado | `src/core/skill-execution.js`, `schemas/workflow.js` | Até 60 cenas. Uma cena pode ser composição autoral (`compositionId`, nunca reescrita), qualquer componente ou `signal-to-story`. Com `useDirector:false` nada é gerado. A montagem é genérica (trilha, inPoint, transform, eventos) |
+| Revisão perceptual | `src/core/review/perceptual-review.js` | Veja a seção 4 |
+| Mundos criativos | `src/core/creative/creative-world.js`, kit (`world`, `shot`, `stateAt`, `roleOf`) | Veja a seção 3 |
+| Plano editorial livre | `src/core/direction/creative-direction.js` | Brief, beats com vocabulário livre (citações de início e fim), objetos, necessidades de assets, observações, análise estrutural, pedidos do usuário e takes |
+| Workflow generalizado | `src/core/production/skill-execution.js`, `schemas/workflow.js` | Até 60 cenas. Uma cena pode ser composição autoral (`compositionId`, nunca reescrita), qualquer componente ou `signal-to-story`. Com `useDirector:false` nada é gerado. A montagem é genérica (trilha, inPoint, transform, eventos) |
 | MCP | `schemas/direction.js`, `tools/direction.js`, `security.js`, `server.js` | Ferramentas `creative_direction` (18 ações) e `creative_world` (9 ações), com escopos read/edit; `creative_review` ganhou observe, observation, observations e compare. Total: 145 ferramentas |
 | Editor | `web/editor/js/direction.js`, `library.js`, `timeline.js`, `editor.css` | Aba **Direção** e faixas protegidas desenhadas na régua |
 

@@ -307,10 +307,10 @@ if (MAIN) (async () => {
   const outputs = []; // tudo que saiu para um agente ou para a interface, para a varredura de segredos no fim
   let httpServer = null;
   try {
-    const vault = require(path.join(ROOT, 'src/core/publishing-vault'));
-    const youtube = require(path.join(ROOT, 'src/core/publishing-youtube'));
-    const publishing = require(path.join(ROOT, 'src/core/publishing'));
-    const organizer = require(path.join(ROOT, 'src/core/organizer'));
+    const vault = require(path.join(ROOT, 'src/core/publishing/publishing-vault'));
+    const youtube = require(path.join(ROOT, 'src/core/publishing/publishing-youtube'));
+    const publishing = require(path.join(ROOT, 'src/core/publishing/publishing'));
+    const organizer = require(path.join(ROOT, 'src/core/project/organizer'));
     const { storage, timelineEngine } = require(path.join(ROOT, 'src/core'));
     const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
     const { TOOL_DEFINITIONS } = require(path.join(ROOT, 'src/mcp/schemas'));
@@ -1020,7 +1020,7 @@ if (MAIN) (async () => {
 
     /* ── checagem do arquivo antes de enviar ── */
     await checkAsync('checagem do arquivo: só os achados do arquivo, guardada na proposta, sem travar o envio', async () => {
-      const { qaService } = require(path.join(ROOT, 'src/core/qa-service'));
+      const { qaService } = require(path.join(ROOT, 'src/core/review/qa-service'));
       const original = qaService.analyzeExport, calls = [];
       let report = { passed: false, exportAudio: { integratedLufs: -22.1, truePeakDbfs: -3.2 }, issues: [
         { severity: 'error', code: 'EXPORT_BLACK_FRAMES', message: 'Tela preta por 2,4 s', timeRange: [41, 43.4] },
@@ -1283,7 +1283,7 @@ if (MAIN) (async () => {
       assert.strictEqual(def.inputSchema.additionalProperties, false);
       const text = fs.readFileSync(path.join(ROOT, 'src/mcp/capabilities.js'), 'utf8');
       assert.match(text, /publishing:/);
-      for (const file of ['src/core/publishing.js', 'src/core/publishing-youtube.js', 'src/core/publishing-vault.js', 'src/mcp/tools/publishing.js']) {
+      for (const file of ['src/core/publishing/publishing.js', 'src/core/publishing/publishing-youtube.js', 'src/core/publishing/publishing-vault.js', 'src/mcp/tools/publishing.js']) {
         assert.ok(!/GOCSPX|client_secret\s*[:=]\s*['"][^'"]/.test(fs.readFileSync(path.join(ROOT, file), 'utf8')), `${file} sem segredo embutido`);
       }
     });

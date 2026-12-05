@@ -7,7 +7,7 @@ process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT,'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT,'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT,'empty-legacy');
 const { storage, timelineEngine: te, mediaService: media, mediaIntelligenceService: mi } = require('../../src/core');
-const { exportTimelineToFile: render } = require('../../src/core/frame-exporter');
+const { exportTimelineToFile: render } = require('../../src/core/export/frame-exporter');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const caps=getToolCapabilities(), ffmpeg=caps.ffmpeg.path;
 function ff(args, raw=false) { const r=spawnSync(ffmpeg,args,{windowsHide:true,encoding:raw?undefined:'utf8',maxBuffer:64*1024*1024});if(r.error||r.status!==0)throw new Error(r.error?.message||String(r.stderr));return r.stdout; }

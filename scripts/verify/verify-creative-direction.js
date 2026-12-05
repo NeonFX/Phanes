@@ -13,10 +13,10 @@ const OUT = path.join(root, '.qa/direction', `verify-${Date.now()}`);
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');
-const { timelineEngine: te } = require('../../src/core/timeline-engine');
-const { mediaService: media } = require('../../src/core/media-service');
-const { mediaIntelligenceService: mi } = require('../../src/core/media-intelligence-service');
-const { creativeEngine: e } = require('../../src/core/creative-engine');
+const { timelineEngine: te } = require('../../src/core/timeline/timeline-engine');
+const { mediaService: media } = require('../../src/core/media/media-service');
+const { mediaIntelligenceService: mi } = require('../../src/core/vision/media-intelligence-service');
+const { creativeEngine: e } = require('../../src/core/creative/creative-engine');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const report = { output: OUT, checks: [] };
@@ -174,7 +174,7 @@ async function main() {
   });
 
   await check('workflow: cena autoral (compositionId) aceita sem o componente único e sem teto de 6', async () => {
-    const { _scenesOf } = require('../../src/core/skill-execution');
+    const { _scenesOf } = require('../../src/core/production/skill-execution');
     const run = { id: 'wfqa', projectId: pid, inputs: {}, decisions: { 'story-review': { compositions: Array.from({ length: 8 }, (_, i) => ({ id: `s${i}`, compositionId: 'w-linha-a', start: i * .5, duration: .5 })) } } };
     const scenes = _scenesOf(run);
     assert.equal(scenes.length, 8); assert(scenes.every(s => s.authored && s.compositionId === 'w-linha-a'));

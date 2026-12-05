@@ -21,8 +21,8 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
-const fe = require(path.join(ROOT, 'src/core/frame-exporter'));
-const mcs = require(path.join(ROOT, 'src/core/multicam-service'));
+const fe = require(path.join(ROOT, 'src/core/export/frame-exporter'));
+const mcs = require(path.join(ROOT, 'src/core/timeline/multicam-service'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 
 let passed = 0;

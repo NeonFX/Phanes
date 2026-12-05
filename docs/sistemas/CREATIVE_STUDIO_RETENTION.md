@@ -63,11 +63,11 @@ Medição dos 46 inserts com ≥ 2,5 s (96×54 px, 6 qps; p10 / mediana / p90): 
 
 ## 3. O que foi implementado
 
-1. **`src/core/retention.js` + tool MCP `retention`**
+1. **`src/core/direction/retention.js` + tool MCP `retention`**
    - `audit`: gancho, estrutura, ritmo e fala, por formato (`longform`, `short`, `ad`). Cada item traz medido, alvo, intervalo e a tool que corrige. Detecta capítulos anunciados (inclusive ordinal errado na transcrição, inferido pela posição), promessa aberta e o ponto em que é paga, CTA e cauda muda.
    - `reframe`: alterna plano aberto e punch-in nos cortes secos e quebra trechos longos num começo de frase. `dryRun` devolve o plano; não toca clipes com movimento, efeito ou escala manual.
    - `blueprint` e `script-check`: ossatura de roteiro por formato (tempo, palavras, o que dizer, o que mostrar, som) e checagem do texto antes da locução, ou da fala já na timeline com `cues` reais por frase.
-   - `visual`: mede o render de uma composição (`src/core/visual-craft.js`) — ocupação, escala do elemento principal, contraste, disciplina de cor, quadros congelados, primeiro quadro, borda — contra os inserts da referência.
+   - `visual`: mede o render de uma composição (`src/core/review/visual-craft.js`) — ocupação, escala do elemento principal, contraste, disciplina de cor, quadros congelados, primeiro quadro, borda — contra os inserts da referência.
    - `targets`: alvos por formato e os números medidos.
 2. **Cena `roadmap` e capítulos no diretor editorial** (`narrative-scenes.js`, `editorial-director.js`): `plan` cria o mapa quando a contagem é anunciada e um marcador de 2,4–3,4 s na entrada de cada capítulo (mesmo objeto, item atual aceso, câmera vai até ele). Marcadores são estruturais (o orçamento de cobertura não os corta); cenas que colidem cedem o lugar; rótulos editados numa cena valem para todas.
 3. **Creative Kit 3** (`src/assets/creative-runtime/creative-kit.js`, 9 técnicas novas em `creative_catalog action=techniques`): `phrases`/`captionLine`, `cursorTrack`/`drawCursor`, `burst`, `deviceFrame`/`drawCover`, `highlight`/`spotlight`, `rollDigits`/`stepAt`, `shake`/`squash`, `sheen`/`softShadow`, `shutter`. São mecanismos, não estilo: o agente continua livre para criar 2D, 3D e efeitos próprios.

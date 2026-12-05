@@ -29,7 +29,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'no-legacy');
 
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
-const { mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core/media-intelligence-service'));
+const { mediaIntelligenceService: mi } = require(path.join(ROOT, 'src/core/vision/media-intelligence-service'));
 const call = (tool, args) => executeMcpTool(tool, args, { scopes: ['read', 'edit', 'render'], clientName: 'pilot-agent' });
 const r3 = v => Math.round(v * 1000) / 1000;
 const stateFile = path.join(OUT, 'state.json');

@@ -156,7 +156,7 @@ async function videoProject(title, seconds = 12) {
       { type: 'setSettings', beatGrid: { bpm: 120, offset: 0, barPhase: 2 } }
     ], { client: 'verify' });
     assert.equal(te.getTimeline(p.id).settings.beatGrid.barPhase, 2, 'grade guarda o 1 do compasso');
-    const { montage } = require('../../src/core/montage');
+    const { montage } = require('../../src/core/direction/montage');
     const r = montage.snap(p.id, { clipIds: ['b', 't'] });
     const tl = te.getTimeline(p.id), at = id => tl.clips.find(c => c.id === id);
     assert.equal(r.moved, 2, JSON.stringify(r));
@@ -172,7 +172,7 @@ async function videoProject(title, seconds = 12) {
     writeWav(wav, 60, music);
     await media.importLocalMedia(p.id, wav, { targetName: 'trilha.wav', proxy: false });
     te.applyOperations(p.id, [{ type: 'addMedia', clipId: 'm', mediaName: 'trilha.wav', trackId: 'a1', start: 0, duration: 60 }], { client: 'verify' });
-    const { fitMusic } = require('../../src/core/music-fit');
+    const { fitMusic } = require('../../src/core/audio/music-fit');
     const dry = await fitMusic(p.id, 'm', { dryRun: true });
     assert.equal(dry.mode, 'cut');
     assert.ok(Math.abs(dry.bpm - 120) < 2, `bpm ${dry.bpm}`);
@@ -210,7 +210,7 @@ async function videoProject(title, seconds = 12) {
       run(ffmpeg, ['-v', 'error', '-y', '-i', speechWav, '-i', musicWav, '-filter_complex', '[0:a]aresample=48000,apad[s];[s][1:a]amix=inputs=2:normalize=0:duration=shortest', '-t', '10', '-c:a', 'pcm_f32le', wav]);
       await media.importLocalMedia(p.id, wav, { targetName: 'mix.wav', proxy: false });
       te.applyOperations(p.id, [{ type: 'addMedia', clipId: 's', mediaName: 'mix.wav', trackId: 'a1', start: 0, duration: 10 }], { client: 'verify' });
-      const { stemsService } = require('../../src/core/stems-service');
+      const { stemsService } = require('../../src/core/audio/stems-service');
       const r = await stemsService.applyStems(p.id, 's', { keep: 'both' });
       const raw = storage.projectPaths(p.id).raw;
       const v = path.join(raw, r.voice), m = path.join(raw, r.music);
@@ -245,7 +245,7 @@ async function videoProject(title, seconds = 12) {
     await media.importLocalMedia(p.id, img, { targetName: 'quadro.png', proxy: false });
     te.applyOperations(p.id, [{ type: 'addMedia', clipId: 'i', mediaName: 'quadro.png', trackId: 'v1', start: 6, duration: 2 }], { client: 'verify' });
     storage.updateProject(p.id, { folder: 'Clientes' });
-    const { formatVersions } = require('../../src/core/format-versions');
+    const { formatVersions } = require('../../src/core/production/format-versions');
     assert.throws(() => formatVersions.start(p.id, ['16:9']), e => e.code === 'NO_FORMATS');
     formatVersions.start(p.id, ['9:16', '4:5', '16:9']);
     assert.throws(() => formatVersions.start(p.id, ['1:1']), e => e.code === 'BUSY');
@@ -286,7 +286,7 @@ async function videoProject(title, seconds = 12) {
       { type: 'addText', clipId: 't', text: 'olha', start: 0.5, duration: 3 },
       { type: 'setTransform', clipId: 't', transform: { x: -300, y: -240 } }
     ], { client: 'verify' });
-    const { motionTrack } = require('../../src/core/motion-track');
+    const { motionTrack } = require('../../src/core/vision/motion-track');
     const C = require('../../src/engine/compositor');
     const r = await motionTrack.pin(p.id, { clipId: 't', rect: [182.5 / 640, 142.5 / 360, 75 / 640, 75 / 360], time: 1, followScale: true });
     assert.ok(r.covers > 0.9 && r.followScale, JSON.stringify(r));
@@ -327,7 +327,7 @@ async function videoProject(title, seconds = 12) {
         { type: 'addMedia', clipId: 'i', mediaName: 'disco.png', trackId: 'top', start: 0, duration: 2 },
         { type: 'addMedia', clipId: 'v', mediaName: 'disco.mp4', trackId: 'top', start: 2, duration: 2, inPoint: 0.5 }
       ], { client: 'verify' });
-      const { cutoutService } = require('../../src/core/cutout-service');
+      const { cutoutService } = require('../../src/core/vision/cutout-service');
       assert.throws(() => cutoutService.start(p.id, 'nada'), e => e.code === 'CLIP_NOT_FOUND');
       const ri = await cutoutService.toggle(p.id, 'i');
       assert.ok(ri.cutout && /-sem-fundo-[a-f0-9]{8}\.png$/.test(ri.mediaName));

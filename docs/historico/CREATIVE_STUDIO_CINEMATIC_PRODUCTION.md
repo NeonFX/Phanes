@@ -33,7 +33,7 @@ afrouxados. Não há ganho de desempenho a reivindicar nesta etapa.
 
 ## 3. Tratamento de voz (novo: `voice_narration action=treat`)
 
-Novo módulo `src/core/voice-processing.js`: cadeia **não destrutiva por clipe** (`clip.audio.voice`),
+Novo módulo `src/core/voice/voice-processing.js`: cadeia **não destrutiva por clipe** (`clip.audio.voice`),
 aplicada pelo exportador antes do ganho do clipe. Cada parâmetro é **derivado da medida** e o motivo
 fica gravado (`reasons`):
 
@@ -113,11 +113,11 @@ Effects Free). As páginas da Mixkit não exibem autor para os vídeos — regis
 
 | Arquivo | Mudança |
 |---|---|
-| `src/core/voice-processing.js` (novo) | análise da voz, cadeia derivada, prévias cru/tratado |
-| `src/core/frame-exporter.js` | aplica `clip.audio.voice` na exportação |
-| `src/core/timeline-ops-ext.js`, `timeline-engine.js` | preservam `audio.voice` e `levelLocked` (antes `setClipProps` descartava `levelLocked`) |
+| `src/core/voice/voice-processing.js` (novo) | análise da voz, cadeia derivada, prévias cru/tratado |
+| `src/core/export/frame-exporter.js` | aplica `clip.audio.voice` na exportação |
+| `src/core/timeline/timeline-ops-ext.js`, `timeline-engine.js` | preservam `audio.voice` e `levelLocked` (antes `setClipProps` descartava `levelLocked`) |
 | `src/mcp/tools/voice.js`, `schemas/voice.js`, `schemas/editor.js` | ação `treat`; documentação de `audio.voice` |
-| `src/core/narrative-scenes.js` | `emphasisTone` (ênfase pelo sentido) e conclusão `tone: 'credit'` |
+| `src/core/creative/narrative-scenes.js` | `emphasisTone` (ênfase pelo sentido) e conclusão `tone: 'credit'` |
 
 ## 9. Limites honestos
 
