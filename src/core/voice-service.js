@@ -412,7 +412,7 @@ class VoiceService {
     return { analysisJob: analysis.job, captions: captions ? { generated: captions.generated, revision: captions.revision } : null, note: 'Timestamps medidos pelo Faster-Whisper; revise a transcrição. Consulte a análise antes de sincronizar composições.' };
   }
   requireWhisper(model) {
-    const selected = model || require('./storage').getDesktopSettings().whisperDefaultModel || 'small';
+    const selected = model || require('./lib/desktop-settings').getDesktopSettings().whisperDefaultModel || 'small';
     if (!/^[a-z][a-z0-9-]{0,40}$/.test(selected)) fail('TTS_WHISPER_MODEL', 'Use um ID de modelo Whisper do gerenciador, sem caminhos');
     if (!require('./whisper-model-manager').whisperModelManager.resolveModelPath(selected)?.path) fail('TTS_WHISPER_MODEL_MISSING', 'Instale um modelo Whisper no gerenciador existente antes de alinhar; nenhum download é iniciado pela geração de voz.');
   }

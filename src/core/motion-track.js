@@ -20,7 +20,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { atomicWriteJsonSync } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 
 const r4 = v => Math.round(v * 10000) / 10000;
 const r3 = v => Math.round(v * 1000) / 1000;

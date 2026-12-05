@@ -195,7 +195,7 @@ async function mouthSeries(pid, angle, info) {
  */
 async function autoSwitch(pid, opts = {}, { client = 'editor' } = {}) {
   const { timelineEngine, mediaService } = require('./index');
-  const { uid } = require('./storage');
+  const { uid } = require('./lib/ids');
   const tl = timelineEngine.getTimeline(pid);
   const groupId = opts.multicamId || (tl.clips || []).find(c => c.id === opts.clipId)?.multicam?.id;
   const mc = groupId ? tl.multicams?.[groupId] : Object.values(tl.multicams || {})[0];

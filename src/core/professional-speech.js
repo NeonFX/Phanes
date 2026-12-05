@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { atomicWriteJsonSync } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 const { projectDir, fail, sha } = require('./creative-engine');
 const { speechEditingService } = require('./speech-editing');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');

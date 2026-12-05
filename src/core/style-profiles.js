@@ -304,7 +304,7 @@ function saveLook(projectId, id, overrides = {}) {
   for (const k of ['ink', 'accent', 'accent2', 'bg', 'panel', 'borderColor']) if (clean[k] !== undefined && !/^#[0-9a-f]{6}$/i.test(clean[k])) throw Object.assign(new Error(`Cor inválida em ${k}`), { code: 'INVALID_LOOK' });
   const file = lookFile(projectId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  require('./storage').atomicWriteJsonSync(file, { id, overrides: clean, updatedAt: new Date().toISOString() });
+  require('./lib/atomic-fs').atomicWriteJsonSync(file, { id, overrides: clean, updatedAt: new Date().toISOString() });
   return resolveLook(id, projectId);
 }
 

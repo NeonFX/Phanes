@@ -15,7 +15,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { STORAGE_ROOT, atomicWriteJsonSync, uid } = require('./storage');
+const { STORAGE_ROOT } = require('./lib/storage-paths');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
+const { uid } = require('./lib/ids');
 
 const ROOT_DIR = path.join(STORAGE_ROOT, 'organizer');
 const BOARD_FILE = path.join(ROOT_DIR, 'board.json');

@@ -1,7 +1,8 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { atomicWriteJsonSync, uid } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
+const { uid } = require('./lib/ids');
 const { mediaService, computeFileSha256 } = require('./media-service');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
 const { projectDir, readJson, fail, sha } = require('./creative-engine');

@@ -23,7 +23,7 @@ const CATALOG = [
 ].map(m => ({ ...m, license: 'Apache-2.0 (Google MediaPipe model card)', source: BASE_URL + m.url }));
 
 function appDataDir() {
-  try { return require('./storage').getAppDataDir?.() || null; } catch { return null; }
+  try { return require('./lib/desktop-settings').getAppDataDir?.() || null; } catch { return null; }
 }
 function modelsDir() {
   if (process.env.CREATIVE_STUDIO_VISION_MODELS) return process.env.CREATIVE_STUDIO_VISION_MODELS;

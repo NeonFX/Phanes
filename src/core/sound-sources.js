@@ -15,7 +15,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { STORAGE_ROOT } = require('./storage');
+const { STORAGE_ROOT } = require('./lib/storage-paths');
 
 const fail = (code, message) => { throw Object.assign(new Error(message), { code }); };
 

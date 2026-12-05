@@ -181,7 +181,7 @@ async function analyze(pid, args) {
     const names = [...new Set(clipsIn(timeline, 0, timeline.duration).map(c => c.mediaName))].slice(0, 8);
     if (!names.length) fail('SHORTS_MEDIA', 'Importe ou selecione um vídeo longo.');
     const analysis = await intelligence.startAnalysis(pid, { mediaNames: names, transcribe: true, localFilesOnly: true,
-      whisperModel: require('./storage').getDesktopSettings().whisperDefaultModel });
+      whisperModel: require('./lib/desktop-settings').getDesktopSettings().whisperDefaultModel });
     return { analysis, note: 'Acompanhe com media_intelligence status. Após concluir, analise os Shorts.' };
   }
   const words = args.mediaName

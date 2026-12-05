@@ -16,7 +16,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORAGE_ROOT, safeId } = require('./storage');
+const { STORAGE_ROOT } = require('./lib/storage-paths');
+const { safeId } = require('./lib/ids');
 
 const SR = 48000;
 const TAU = Math.PI * 2;

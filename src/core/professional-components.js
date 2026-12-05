@@ -44,7 +44,7 @@ function qualifications(pid) {
 function qualify(pid, input) {
   const fs = require('node:fs'), path = require('node:path');
   const { creativeEngine: engine, projectDir, fail, sha, fileHashSync } = require('./creative-engine');
-  const { atomicWriteJsonSync } = require('./storage');
+  const { atomicWriteJsonSync } = require('./lib/atomic-fs');
   const spec = engine.ready(pid, input.compositionId);
   if (spec.componentId !== item.id || spec.adapter?.id !== 'hyperframes-waapi') fail('QUALIFICATION_UNSUPPORTED', 'Only the audited no-GSAP professional family is eligible for this qualification path');
   const status = input.status || 'validated';

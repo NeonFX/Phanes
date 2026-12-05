@@ -59,6 +59,7 @@ function checkSyntax(files) {
 
 /** [comando, ...argumentos], em ordem. */
 const STEPS = [
+  ['node', 'scripts/verify/verify-module-graph.js'],
   ['node', '--no-warnings', 'scripts/verify/verify-scrub-frames.js'],
   ['node', 'scripts/verify/verify-editor-modules.js'],
   ['node', 'scripts/verify/verify-mix-and-readability.js'],

@@ -56,7 +56,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
   };
   // diário das receitas: o que mudou o projeto, com os clipes referenciados já traduzidos em seletores
   let journalPre = null;
-  if (!readOnly) { try { journalPre = require('../../core/recipes').before(args.projectId, toolName, args); } catch {} }
+  if (!readOnly) { try { journalPre = require('../recipes').before(args.projectId, toolName, args); } catch {} }
   // IDs de clipes antes de uma mutação: a resposta compacta informa o que foi criado/removido
   const mutating = toolName !== 'timeline_get' && args && typeof args.projectId === 'string' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(toolName);
   let beforeIds = null;
@@ -89,7 +89,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     const ignored = known && args && typeof args === 'object' ? Object.keys(args).filter(k => !Object.hasOwn(known, k)) : [];
     if (ignored.length && result && typeof result === 'object' && !Array.isArray(result) && !result.ignoredArguments) result.ignoredArguments = ignored;
     log(true, { revision: result?.revision && typeof result.revision === 'string' ? result.revision : undefined, summary: describeResult(result) });
-    if (journalPre && !result?.dryRun) { try { require('../../core/recipes').record(journalPre, result && typeof result === 'object' ? { ...result, note: result.note || describeResult(result) } : result); } catch {} }
+    if (journalPre && !result?.dryRun) { try { require('../recipes').record(journalPre, result && typeof result === 'object' ? { ...result, note: result.note || describeResult(result) } : result); } catch {} }
     return result;
   } catch (err) {
     if (prodToken) { try { prod().after(args.projectId, prodToken, toolName, args, null, false); } catch {} }
@@ -866,6 +866,9 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
   }
 }
+
+// O core (fluxos profissionais de skill-execution) chama ferramentas por este registro, sem importar src/mcp.
+require('../../core/tool-dispatch').registerToolDispatcher({ execute: executeMcpTool, authorize: authorizeToolCall });
 
 module.exports = {
   TOOL_DEFINITIONS,

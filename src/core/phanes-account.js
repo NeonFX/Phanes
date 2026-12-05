@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { atomicWriteFileSync, getAppDataDir } = require('./storage');
+const { atomicWriteFileSync } = require('./lib/atomic-fs');
+const { getAppDataDir } = require('./lib/desktop-settings');
 const { dpapi } = require('./publishing-vault');
 
 const CLIENT_ID = 'phanes-desktop';

@@ -20,7 +20,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { atomicWriteJsonSync, uid } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
+const { uid } = require('./lib/ids');
 const { projectDir, readJson, fail, stable } = require('./creative-engine');
 
 const DIMENSIONS = ['montage', 'composition', 'movement', 'artDirection', 'sound', 'narrative'];

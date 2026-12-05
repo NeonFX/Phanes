@@ -70,9 +70,9 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
   throw Object.assign(new Error(`Ação desconhecida: ${name}.${args.action}`), { code: 'INVALID_ARGUMENTS' });
 }
 
-/** Receitas (src/core/recipes.js): diário → receita → repetir em outro projeto, pelas próprias ferramentas. */
+/** Receitas (src/mcp/recipes.js): diário → receita → repetir em outro projeto, pelas próprias ferramentas. */
 async function recipes(args, who, ctx) {
-  const r = require('../../core/recipes');
+  const r = require('../recipes');
   const id = () => need(args.recipeId, 'recipeId');
   switch (args.action) {
     case 'list': return r.list({ folder: args.folder, tag: args.tags?.[0], query: args.query, limit: args.limit });

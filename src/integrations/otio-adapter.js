@@ -1,7 +1,8 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { uid, atomicWriteJsonSync } = require('../core/storage');
+const { uid } = require('../core/lib/ids');
+const { atomicWriteJsonSync } = require('../core/lib/atomic-fs');
 const { timelineEngine } = require('../core/timeline-engine');
 const { mediaService } = require('../core/media-service');
 const { projectDir, fail } = require('../core/creative-engine');

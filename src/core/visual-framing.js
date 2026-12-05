@@ -15,7 +15,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { atomicWriteJsonSync, uid } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
+const { uid } = require('./lib/ids');
 const { fail, projectDir, readJson } = require('./creative-engine');
 
 const r3 = v => Math.round(v * 1000) / 1000;

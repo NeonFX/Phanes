@@ -10,7 +10,9 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { STORAGE_ROOT, uid, safeId, atomicWriteJsonSync } = require('./storage');
+const { STORAGE_ROOT } = require('./lib/storage-paths');
+const { uid, safeId } = require('./lib/ids');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 
 const DIR = path.join(STORAGE_ROOT, 'presets');
 const FILE = path.join(DIR, 'clip-presets.json');

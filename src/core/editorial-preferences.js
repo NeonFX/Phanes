@@ -25,7 +25,7 @@
  */
 const path = require('node:path');
 const fs = require('node:fs');
-const { atomicWriteJsonSync } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 
 const CAPTIONS = ['free', 'none', 'selective', 'full'];
 const INTENSITY = ['minimal', 'restrained', 'balanced', 'expressive', 'bold'];

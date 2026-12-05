@@ -531,7 +531,7 @@ const editBrief = {
     const keepCal = patch.calibration !== undefined ? patch.calibration : cur.calibration;
     if (keepCal && genreKey(keepCal.genre) === genre) next.calibration = keepCal; // trocar de gênero descarta a calibração do anterior
     next.history = [...(cur.history || []), { revision: next.revision, at: next.updatedAt, by, genre, level, approach: next.approach }].slice(-40);
-    require('./storage').atomicWriteJsonSync(briefFile(pid), next);
+    require('./lib/atomic-fs').atomicWriteJsonSync(briefFile(pid), next);
     return { ok: true, brief: { ...next, history: undefined, explicit: true }, raised: p.raised || undefined, profile: describe(genre, level), ...(cur.calibration && !next.calibration ? { calibrationDropped: `A calibração era do gênero ${cur.calibration.genre}; o brief agora é ${genre}.` } : {}) };
   },
   /** Volta ao automático: sem gênero declarado, a auditoria usa o formato inferido. A calibração vai junto. */
@@ -544,7 +544,7 @@ const editBrief = {
     const cur = this.get(pid);
     const g = genreKey(genre) || cur.genre || fail('GENRE_REQUIRED', 'Escolha o tipo de vídeo antes de calibrar.', 400, 'edit_brief action=set grava o gênero; ou informe genre.');
     const write = calibration => { const base = cur.explicit && cur.genre === g ? {} : { genre: g }; return this.set(pid, { ...base, calibration }, { by }); };
-    if (clear) { const r = write(null); delete r.brief.calibration; const raw = JSON.parse(fs.readFileSync(briefFile(pid), 'utf8')); delete raw.calibration; require('./storage').atomicWriteJsonSync(briefFile(pid), raw); return { ok: true, cleared: true, profile: describe(g, r.brief.level) }; }
+    if (clear) { const r = write(null); delete r.brief.calibration; const raw = JSON.parse(fs.readFileSync(briefFile(pid), 'utf8')); delete raw.calibration; require('./lib/atomic-fs').atomicWriteJsonSync(briefFile(pid), raw); return { ok: true, cleared: true, profile: describe(g, r.brief.level) }; }
     if (fromProject) {
       let other = null; try { other = JSON.parse(fs.readFileSync(briefFile(String(fromProject)), 'utf8')); } catch {}
       const c = other?.calibration || fail('CALIBRATION_NOT_FOUND', `O projeto "${fromProject}" não tem calibração.`);

@@ -122,7 +122,7 @@ const plain = c => !c.speedRamp && !c.reversedFrom && !c.freeze && Math.abs((Num
  */
 async function createMulticam(pid, opts = {}, { client = 'editor' } = {}) {
   const { timelineEngine, mediaService } = require('./index');
-  const { uid } = require('./storage');
+  const { uid } = require('./lib/ids');
   const tl = timelineEngine.getTimeline(pid);
   const medias = await mediaService.listMedia(pid);
   const infoOf = name => medias.find(m => m.name === name) || null;

@@ -33,18 +33,10 @@ const {
   publishAdapter
 } = require('./src/core');
 
-const {
-  isDesktopMode,
-  getAppDataDir,
-  getDesktopDirectories,
-  getDesktopSettings,
-  saveDesktopSettings,
-  validateDirectory,
-  checkDirectoryWritable,
-  normalizeMp4FileName,
-  writeRuntimeEndpoint,
-  writeFailure: storageWriteFailure
-} = require('./src/core/storage');
+const { isDesktopMode } = require('./src/core/lib/storage-paths');
+const { getAppDataDir, getDesktopDirectories, getDesktopSettings, saveDesktopSettings, validateDirectory, checkDirectoryWritable, writeRuntimeEndpoint } = require('./src/core/lib/desktop-settings');
+const { normalizeMp4FileName } = require('./src/core/lib/ids');
+const { writeFailure: storageWriteFailure } = require('./src/core/lib/atomic-fs');
 const { dependencyManager } = require('./src/core/dependency-manager');
 const { whisperModelManager } = require('./src/core/whisper-model-manager');
 const { migrationService, getDirByteSize } = require('./src/core/migration-service');

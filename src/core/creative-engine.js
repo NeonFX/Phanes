@@ -616,7 +616,7 @@ class CreativeEngine {
     // mediaFrames: vídeos das composições decodificados sequencialmente (FFmpeg) em vez de seek por quadro; a
     // equivalência com o seek é conferida em cada bloco e, se falhar, o bloco volta ao seek. Experimental: só com mediaFrames=true (padrão desligado; instável sob o Job de memória, ganho medido insuficiente).
     const tools = getToolCapabilities();
-    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('./storage').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft, backend };
+    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('./lib/desktop-settings').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft, backend };
     // um worker isolado (Job do Windows) por intervalo; o resultado só vale se o processo terminar ok
     const runWorker = (reqFile, resFile) => new Promise((resolve, reject) => {
       if (controller.signal.aborted) { reject(Object.assign(new Error('Composition job cancelled'), { code: 'CANCELLED' })); return; }

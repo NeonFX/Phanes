@@ -19,7 +19,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { atomicWriteJsonSync, atomicWriteFileSync } = require('./storage');
+const { atomicWriteJsonSync, atomicWriteFileSync } = require('./lib/atomic-fs');
 const { creativeEngine: engine, projectDir, validId, readJson, fail, sha, stable } = require('./creative-engine');
 const { timelineEngine } = require('./timeline-engine');
 

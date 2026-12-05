@@ -19,7 +19,7 @@ async function executeWorkflowTool(name, args, ctx) {
     const r = skills.get(args.projectId, args.runId);
     if (r.status === 'running') fail('WORKFLOW_BUSY', 'Cancel the active render/analysis job first; in-flight mutations are never raced');
     if (args.expectedVersion !== r.version) fail('WORKFLOW_CONFLICT', 'Reload current workflow version', 409);
-    const { atomicWriteJsonSync } = require('../../core/storage'), { projectDir } = require('../../core/creative-engine'), path = require('node:path');
+    const { atomicWriteJsonSync } = require('../../core/lib/atomic-fs'), { projectDir } = require('../../core/creative-engine'), path = require('node:path');
     r.status = 'cancelled'; r.version++; atomicWriteJsonSync(path.join(projectDir(args.projectId).analysis, 'professional-workflows', `${r.id}.json`), r);
     return skills.view(r);
   }

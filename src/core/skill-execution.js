@@ -8,6 +8,7 @@ const { timelineEngine } = require('./timeline-engine');
 const { projectDir, validId, readJson, fail, sha, stable, creativeEngine } = require('./creative-engine');
 const { professionalSpeech } = require('./professional-speech');
 const { reviewEvidence } = require('./review-evidence');
+const toolDispatch = require('./tool-dispatch');
 const STAGES = ['inspect', 'transcribe', 'speech-plan', 'cut-review', 'rough-cut', 'story', 'story-review', 'build', 'visual-review', 'assemble', 'mix', 'review', 'export', 'verify', 'delivery-review'];
 const GATES = new Set(['cut-review', 'story-review', 'visual-review', 'delivery-review']);
 const RENDER = new Set(['build', 'review', 'export', 'verify']);
@@ -63,7 +64,7 @@ function view(run) {
   return { ...run, next, autonomy: 'Deterministic steps execute automatically. The external agent supplies contextual decisions and visual reviews; this is not unattended creative judgment.' };
 }
 function definition(id) { return contracts.find(c => c.id === id) || fail('WORKFLOW_UNKNOWN', 'Unknown professional workflow'); }
-function requireScope(ctx, scope) { require('../mcp/security').authorizeToolCall(scope === 'render' ? 'render_export' : scope === 'edit' ? 'timeline_apply_operations' : 'timeline_get', ctx.scopes); }
+function requireScope(ctx, scope) { toolDispatch.authorizeToolCall(scope === 'render' ? 'render_export' : scope === 'edit' ? 'timeline_apply_operations' : 'timeline_get', ctx.scopes); }
 function cas(run, v) { if (v !== run.version) fail('WORKFLOW_CONFLICT', `Reload workflow version ${run.version}`, 409); }
 function timelineGuard(run) { if (timelineEngine.getTimeline(run.projectId).revision !== run.timelineRevision) fail('WORKFLOW_TIMELINE_CHANGED', 'Timeline changed outside the workflow. Inspect and explicitly reconcile at a checkpoint.', 409); }
 async function start(pid, input, ctx) {
@@ -86,7 +87,7 @@ async function start(pid, input, ctx) {
   return view(save(run));
 }
 async function operation(run, ctx, tool, args) {
-  const result = await require('../mcp/tools').executeMcpTool(tool, { projectId: run.projectId, ...args }, ctx);
+  const result = await toolDispatch.executeTool(tool, { projectId: run.projectId, ...args }, ctx);
   const { _images, ...data } = result || {};
   // Individual operation receipts survive an interrupted multi-operation stage.
   run.receipts.push({ stage: STAGES[run.cursor], tool, action: args.action, at: new Date().toISOString(), revision: timelineEngine.getTimeline(run.projectId).revision, jobId: data.job?.id, compositionId: args.compositionId });

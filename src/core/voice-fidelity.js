@@ -115,7 +115,7 @@ function status(language) {
     const { captionService } = require('./caption-service');
     const s = captionService.whisperStatus();
     if (!s.available) return { available: false, reason: 'Transcrição local (Faster-Whisper) não está disponível' };
-    const selected = require('./storage').getDesktopSettings().whisperDefaultModel || 'small';
+    const selected = require('./lib/desktop-settings').getDesktopSettings().whisperDefaultModel || 'small';
     const resolved = require('./whisper-model-manager').whisperModelManager.resolveModelPath(selected);
     if (!resolved?.path) return { available: false, reason: 'Nenhum modelo de transcrição instalado (a conferência não baixa nada sozinha)' };
     return { available: true, python: s.python, model: resolved.id || selected, modelDir: resolved.path };

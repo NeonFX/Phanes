@@ -112,7 +112,7 @@ class CaptionService {
       if (clean.length < (/\d/.test(clean) ? 2 : 3) || clean.length > 48 || clean.split(' ').length > 4 || !nameLike || have.has(clean.toLowerCase())) continue;
       have.add(clean.toLowerCase()); added.push(clean);
     }
-    if (added.length) require('./storage').saveDesktopSettings({ whisperVocabulary: [...added, ...known].join(', ') });
+    if (added.length) require('./lib/desktop-settings').saveDesktopSettings({ whisperVocabulary: [...added, ...known].join(', ') });
     return added;
   }
 
@@ -130,7 +130,7 @@ class CaptionService {
       if (!term || !heard || heard === vocabKey(term) || heard.replace(/ /g, '') === vocabKey(term).replace(/ /g, '') || heard.split(' ').length > 3 || aliases[heard] === term) continue;
       aliases[heard] = term; added++;
     }
-    if (added) require('./storage').saveDesktopSettings({ whisperAliases: aliases });
+    if (added) require('./lib/desktop-settings').saveDesktopSettings({ whisperAliases: aliases });
     return added;
   }
 

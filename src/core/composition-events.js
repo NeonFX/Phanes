@@ -15,7 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { atomicWriteJsonSync } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 const { getToolCapabilities } = require('../integrations/tool-locator');
 
 const W = 96, H = 54, FPS = 30, GX = 6, GY = 3;

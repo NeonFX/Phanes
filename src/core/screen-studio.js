@@ -183,7 +183,7 @@ async function importRecording(pid, args) {
     let analysis;
     if ((args.transcribe ?? loc.manifest.transcribe) === true) {
       try { analysis = await require('./media-intelligence-service').mediaIntelligenceService.startAnalysis(pid, { mediaNames: segments.map(s => s.mediaName),
-        transcribe: true, localFilesOnly: true, whisperModel: require('./storage').getDesktopSettings().whisperDefaultModel }); }
+        transcribe: true, localFilesOnly: true, whisperModel: require('./lib/desktop-settings').getDesktopSettings().whisperDefaultModel }); }
       catch (error) { analysis = { error: error.message }; }
     }
     require('./change-feed').publish(pid, 'creative', { kind: 'screen-import', captureId: id });

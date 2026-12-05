@@ -17,7 +17,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { atomicWriteJsonSync, uid } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
+const { uid } = require('./lib/ids');
 const { timelineEngine } = require('./timeline-engine');
 const { projectDir, readJson, fail } = require('./creative-engine');
 

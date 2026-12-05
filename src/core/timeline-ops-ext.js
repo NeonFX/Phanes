@@ -7,7 +7,7 @@
  * São despachadas por TimelineEngine.executeSingleOperation, portanto valem igualmente
  * para a interface web (REST) e para as ferramentas MCP.
  */
-const { uid, safeId } = require('./storage');
+const { uid, safeId } = require('./lib/ids');
 const compositor = require('./compositor');
 const colorPipeline = require('./color-pipeline');
 const opticalFx = require('./optical-fx');

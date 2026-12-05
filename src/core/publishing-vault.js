@@ -13,7 +13,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { STORAGE_ROOT, getAppDataDir, isDesktopMode, atomicWriteFileSync } = require('./storage');
+const { STORAGE_ROOT, isDesktopMode } = require('./lib/storage-paths');
+const { getAppDataDir } = require('./lib/desktop-settings');
+const { atomicWriteFileSync } = require('./lib/atomic-fs');
 
 const KEY_FILE = 'vault.key.json';
 const NAME_RE = /^[\w.-]{1,96}$/;

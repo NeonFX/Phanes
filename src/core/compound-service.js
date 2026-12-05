@@ -47,7 +47,7 @@ async function renderMixdown(pid, tl, plan, content, id, fileId = id) {
 async function createCompound(pid, opts = {}, { client = 'editor' } = {}) {
   const { timelineEngine } = require('./index');
   const ext = require('./timeline-ops-ext');
-  const { uid } = require('./storage');
+  const { uid } = require('./lib/ids');
   const tl = timelineEngine.getTimeline(pid);
   if (!tl.projectId) tl.projectId = pid;
   let plan;
@@ -110,7 +110,7 @@ function openCompound(pid, opts = {}) {
  */
 async function closeCompound(pid, opts = {}, { client = 'editor' } = {}) {
   const { timelineEngine } = require('./index');
-  const { uid } = require('./storage');
+  const { uid } = require('./lib/ids');
   const sequences = require('./sequences');
   const listed = sequences.list(pid);
   const seq = listed.sequences.find(s => s.id === (opts.sequenceId || listed.active));

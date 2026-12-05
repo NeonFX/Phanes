@@ -13,7 +13,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { STORAGE_ROOT, atomicWriteJsonSync } = require('./storage');
+const { STORAGE_ROOT } = require('./lib/storage-paths');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 
 const SR = 48000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));

@@ -22,7 +22,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { atomicWriteJsonSync, uid } = require('./storage');
+const { atomicWriteJsonSync } = require('./lib/atomic-fs');
+const { uid } = require('./lib/ids');
 const { timelineEngine } = require('./timeline-engine');
 const { projectDir, readJson, fail, sha, stable } = require('./creative-engine');
 const protection = require('./range-protection');

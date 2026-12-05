@@ -47,7 +47,7 @@ Em todas as partes, o preview e a exportação usam o mesmo código ou o mesmo a
 
 ## 7. Receitas
 
-- `recipes` (`src/core/recipes.js`): o programa anota, por projeto, as chamadas que mudam a timeline (com os clipes criados por cada passo). `capture` transforma passos escolhidos numa receita portátil: referências viram seletores (`{{clips:video}}`, `{{clip:first:audio}}`, `{{clips:track:v1}}`) ou o resultado de um passo anterior (`{{step:N.created}}`); `{{param:nome}}` deixa a receita ajustável.
+- `recipes` (`src/mcp/recipes.js`): o programa anota, por projeto, as chamadas que mudam a timeline (com os clipes criados por cada passo). `capture` transforma passos escolhidos numa receita portátil: referências viram seletores (`{{clips:video}}`, `{{clip:first:audio}}`, `{{clips:track:v1}}`) ou o resultado de um passo anterior (`{{step:N.created}}`); `{{param:nome}}` deixa a receita ajustável.
 - `run` aplica em outro projeto (`dryRun`, para no primeiro erro, retoma com `startAt`); passos sem seletor ficam marcados como não portáveis e são pulados.
 - `export`/`import` em `.recipe.json` (formato `phanes-recipe`).
 - **Editor**: barra superior → Receitas (biblioteca, salvar deste projeto, simular, aplicar, retomar, duplicar, exportar, apagar).

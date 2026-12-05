@@ -21,7 +21,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { storage, DB_DIR, uid, atomicWriteJsonSync } = require('./storage');
+const { storage, DB_DIR, uid, atomicWriteJsonSync } = require('../core/storage');
 
 const VERSION = 1;
 const DIR = path.join(DB_DIR, 'recipes');
@@ -39,8 +39,8 @@ const fail = (code, message, status) => { throw new RecipeError(code, message, s
 const iso = () => new Date().toISOString();
 const clone = v => JSON.parse(JSON.stringify(v));
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } };
-const engine = () => require('./timeline-engine').timelineEngine;
-const toolDefs = () => require('../mcp/schemas').TOOL_DEFINITIONS;
+const engine = () => require('../core/timeline-engine').timelineEngine;
+const toolDefs = () => require('./schemas').TOOL_DEFINITIONS;
 
 /* ══════════════ Diário de chamadas ══════════════ */
 
@@ -331,7 +331,7 @@ async function run(id, pid, { params = {}, dryRun = false, startAt = 1, includeN
   for (const p of recipe.params) { if (params[p.name] !== undefined) values[p.name] = params[p.name]; else if (p.default !== undefined) values[p.name] = p.default; }
   const missing = recipe.params.filter(p => !(p.name in values)).map(p => p.name);
   if (missing.length && !dryRun) fail('PARAM_REQUIRED', `Faltam parâmetros: ${missing.join(', ')}.`);
-  const { executeMcpTool } = require('../mcp/tools');
+  const { executeMcpTool } = require('./tools');
   const defs = new Map(toolDefs().map(t => [t.name, t]));
   const ctx = { pid, params: values, results: [] }, out = [];
   const first = Math.max(1, Math.min(recipe.steps.length, Number(startAt) || 1));
