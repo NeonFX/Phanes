@@ -27,5 +27,8 @@ src-tauri/target/
 src-tauri/gen/
 references/
 reposreferences/
-# arte do instalador gerada por scripts/installer-assets/render.cjs
-scripts/installer-assets/*.bmp
+# arte do instalador gerada por scripts/build/installer-assets/render.cjs
+scripts/build/installer-assets/*.bmp
+# Cópia das skills de agente para outras ferramentas (Codex, Gemini): a versionada é .claude/skills;
+# as duas vêm de skills-lock.json e são idênticas
+.agents/

@@ -1,0 +1,145 @@
+<!doctype html>
+<!-- Arte do instalador e do ícone do Phanes (gerada, sem imagens de terceiros).
+     Usa a luminância da prancha órfica (scripts/build/brand/phanes-plate.html) e a converte em pontilhado dourado
+     no tamanho exato de cada escala do Windows, com os títulos em EB Garamond já desenhados.
+     Uso: node scripts/build/installer-assets/render.cjs -->
+<meta charset="utf-8">
+<script>
+const NIGHT = [14, 13, 11];          // #0E0D0B — mesmo tom de C_BG no installer.nsi
+const GOLD = [238, 184, 121], HOT = [255, 236, 204], IVORY = '#ecdcbf', GOLD_CSS = '#eeb879';
+const BAYER = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
+let plate = null;
+
+window.setup = async (lumUrl, fonts) => {
+  plate = new Image(); plate.src = lumUrl; await plate.decode();
+  for (const [family, weight, b64] of fonts) {
+    const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const f = new FontFace(family, bin.buffer, { weight: String(weight) }); await f.load(); document.fonts.add(f);
+  }
+};
+
+function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+
+// Luminância da prancha posicionada, com máscara horizontal (fade) aplicada.
+function plateLayer(w, h, { cx, cy, size, fadeFrom, fadeTo, fadeDir = 1, vfade = 0 }) {
+  const c = canvas(w, h), g = c.getContext('2d');
+  g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(plate, cx - size / 2, cy - size / 2, size, size);
+  g.globalCompositeOperation = 'destination-in';
+  const grad = g.createLinearGradient(fadeFrom, 0, fadeTo, 0);
+  grad.addColorStop(0, fadeDir > 0 ? '#fff' : 'rgba(255,255,255,0)');
+  grad.addColorStop(1, fadeDir > 0 ? 'rgba(255,255,255,0)' : '#fff');
+  g.fillStyle = grad; g.fillRect(0, 0, w, h);
+  if (vfade) {
+    const v = g.createLinearGradient(0, 0, 0, h);
+    v.addColorStop(0, 'rgba(255,255,255,0)'); v.addColorStop(vfade, '#fff'); v.addColorStop(1 - vfade, '#fff'); v.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = v; g.fillRect(0, 0, w, h);
+  }
+  g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
+  return c;
+}
+
+// Pontilhado ordenado com varredura (mesma regra da prancha), pintado sobre o destino.
+function ditherOnto(dst, lumCanvas, cell, gain = 1) {
+  const w = dst.width, h = dst.height, cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
+  const small = canvas(cw, ch), sg = small.getContext('2d');
+  sg.imageSmoothingQuality = 'high'; sg.drawImage(lumCanvas, 0, 0, cw, ch);
+  const src = sg.getImageData(0, 0, cw, ch).data;
+  const g = dst.getContext('2d'), img = g.getImageData(0, 0, w, h), d = img.data;
+  for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+    let v = Math.min(1, Math.pow(src[(y * cw + x) * 4] / 255, 1.15) * gain);
+    if (y % 3 === 2) v *= .45;
+    if (!(v > (BAYER[(y & 7) * 8 + (x & 7)] + .5) / 64)) continue;
+    const col = v > .82 ? HOT : GOLD;
+    for (let yy = 0; yy < cell; yy++) for (let xx = 0; xx < cell; xx++) {
+      const px = x * cell + xx, py = y * cell + yy; if (px >= w || py >= h) continue;
+      const p = (py * w + px) * 4; d[p] = col[0]; d[p + 1] = col[1]; d[p + 2] = col[2];
+    }
+  }
+  g.putImageData(img, 0, 0);
+}
+
+function night(w, h) { const c = canvas(w, h), g = c.getContext('2d'); g.fillStyle = `rgb(${NIGHT})`; g.fillRect(0, 0, w, h); return c; }
+
+function glow(c, x, y, r, a) {
+  const g = c.getContext('2d'), grad = g.createRadialGradient(x, y, 0, x, y, r);
+  grad.addColorStop(0, `rgba(${GOLD},${a})`); grad.addColorStop(.55, `rgba(${GOLD},${a * .35})`); grad.addColorStop(1, `rgba(${GOLD},0)`);
+  g.fillStyle = grad; g.fillRect(0, 0, c.width, c.height);
+}
+
+function spaced(g, text, x, y, spacing) { g.letterSpacing = spacing + 'px'; g.fillText(text, x, y); g.letterSpacing = '0px'; }
+
+// Páginas de boas-vindas e conclusão: arte à esquerda, coluna de texto lisa à direita (os rótulos do NSIS ficam
+// sobre ela com o mesmo fundo). Base 579×362 px a 100% (Segoe UI 9).
+window.renderPage = ({ w, h, s, eyebrow, title }) => {
+  const c = night(w, h);
+  const artCx = 146 * s, artCy = 181 * s;
+  glow(c, artCx, artCy, 210 * s, .16);
+  // a coluna de texto precisa ser lisa: limpa o brilho a partir de onde os rótulos começam
+  const g = c.getContext('2d');
+  const clear = g.createLinearGradient(222 * s, 0, 282 * s, 0);
+  clear.addColorStop(0, `rgba(${NIGHT},0)`); clear.addColorStop(1, `rgb(${NIGHT})`);
+  g.fillStyle = clear; g.fillRect(222 * s, 0, 60 * s, h); g.fillStyle = `rgb(${NIGHT})`; g.fillRect(282 * s, 0, w, h);
+  const lum = plateLayer(w, h, { cx: artCx, cy: artCy, size: 470 * s, fadeFrom: 196 * s, fadeTo: 272 * s, vfade: .05 });
+  ditherOnto(c, lum, s >= 1.4 ? 2 : 1, .92);
+  // fio vertical dourado separando arte e texto
+  const rule = g.createLinearGradient(0, 40 * s, 0, h - 40 * s);
+  rule.addColorStop(0, 'rgba(238,184,121,0)'); rule.addColorStop(.5, 'rgba(238,184,121,.22)'); rule.addColorStop(1, 'rgba(238,184,121,0)');
+  g.fillStyle = rule; g.fillRect(Math.round(276 * s), 40 * s, Math.max(1, Math.round(s)), h - 80 * s);
+  // títulos
+  const x = 298 * s;
+  g.textBaseline = 'alphabetic'; g.fillStyle = GOLD_CSS; g.font = `400 ${10.5 * s}px "EB Garamond"`;
+  spaced(g, eyebrow, x, 50 * s, 3.2 * s);
+  let size = 31; g.font = `400 ${size * s}px "EB Garamond"`;
+  while (g.measureText(title).width > 258 * s && size > 22) { size -= .5; g.font = `400 ${size * s}px "EB Garamond"`; }
+  g.fillStyle = IVORY; g.fillText(title, x - 1 * s, 88 * s);
+  g.fillStyle = GOLD_CSS; g.fillRect(x, 104 * s, 30 * s, Math.max(1, Math.round(s)));
+  return pixels(c);
+};
+
+// Cabeçalho das páginas internas: faixa da prancha (asas e ovo) à direita, dissolvendo para a esquerda.
+window.renderHeader = ({ w, h, s }) => {
+  const c = night(w, h);
+  glow(c, w - 58 * s, h / 2, 80 * s, .14);
+  const lum = plateLayer(w, h, { cx: w - 58 * s, cy: h / 2 + 1 * s, size: 150 * s, fadeFrom: 10 * s, fadeTo: 110 * s, fadeDir: -1 });
+  ditherOnto(c, lum, s >= 1.4 ? 2 : 1);
+  return pixels(c);
+};
+
+function pixels(c) {
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let bin = ''; const CH = 0x8000;
+  for (let i = 0; i < d.length; i += CH) bin += String.fromCharCode.apply(null, d.subarray(i, i + CH));
+  return { w: c.width, h: c.height, rgba: btoa(bin) };
+}
+
+// Ícone do aplicativo: placa noturna com o ovo órfico e a centelha de luz (sem pontilhado: limpo em 16 px).
+const EGG = new Path2D('M12 3c3.6 0 6.5 5.6 6.5 10.2a6.5 6.5 0 01-13 0C5.5 8.6 8.4 3 12 3z');
+const SPARK = new Path2D('M12 9.2l1 2.6 2.6 1-2.6 1-1 2.6-1-2.6-2.6-1 2.6-1z');
+window.renderIcon = (n) => {
+  const c = canvas(n, n), g = c.getContext('2d');
+  const tiny = n <= 20, small = n <= 32;
+  const inset = small ? 0 : n * .03, r = n * .22, x0 = inset, size = n - inset * 2;
+  g.beginPath(); g.roundRect(x0, x0, size, size, r);
+  const bg = g.createLinearGradient(0, x0, 0, x0 + size); bg.addColorStop(0, '#211a11'); bg.addColorStop(1, '#0b0a08');
+  g.fillStyle = bg; g.fill();
+  g.save(); g.clip();
+  const gl = g.createRadialGradient(n / 2, n * .56, 0, n / 2, n * .56, n * .52);
+  gl.addColorStop(0, 'rgba(238,184,121,.36)'); gl.addColorStop(.6, 'rgba(238,184,121,.08)'); gl.addColorStop(1, 'rgba(238,184,121,0)');
+  g.fillStyle = gl; g.fillRect(0, 0, n, n);
+  g.restore();
+  if (!small) { g.beginPath(); g.roundRect(x0 + .5, x0 + .5, size - 1, size - 1, r); g.strokeStyle = 'rgba(238,184,121,.4)'; g.lineWidth = Math.max(1, n / 128); g.stroke(); }
+  // o ovo ocupa mais da placa nos tamanhos pequenos, com traço mais grosso
+  const k = (tiny ? .98 : small ? .86 : .7) * n / 24;
+  g.save(); g.translate(n / 2 - 12 * k, n / 2 - 12.7 * k); g.scale(k, k);
+  g.lineJoin = 'round'; g.lineWidth = tiny ? 2.3 : small ? 1.9 : n >= 128 ? 1.3 : 1.6;
+  const eg = g.createLinearGradient(0, 3, 0, 20); eg.addColorStop(0, '#ffe4b8'); eg.addColorStop(1, '#dc9d58');
+  g.strokeStyle = eg; g.stroke(EGG);
+  g.fillStyle = '#fff3dc';
+  if (tiny) { g.translate(12, 12.8); g.scale(1.35, 1.35); g.translate(-12, -12.8); }
+  g.fill(SPARK);
+  g.restore();
+  return c.toDataURL('image/png');
+};
+</script>

@@ -12,7 +12,7 @@ async function executeOrganizerTool(name, args = {}, ctx = {}) {
   if (!names.has(name)) return undefined;
   const a = args.action, edit = organizerActionScope(name, a) === 'edit';
   if (edit) require('../security').authorizeToolCall('timeline_apply_operations', ctx.scopes);
-  const organizer = require('../../core/organizer');
+  const organizer = require('../../core/project/organizer');
   const by = ctx.clientName || 'mcp-client';
   let result;
 
@@ -97,7 +97,7 @@ async function startVideo(organizer, args, { by, ctx, name }) {
  * rough-cut: monta a timeline com as tomadas escolhidas, na ordem do roteiro, com um marcador por seção.
  */
 async function scriptTakes(organizer, a, args, { by, ctx, name }) {
-  const takes = require('../../core/script-takes');
+  const takes = require('../../core/speech/script-takes');
   const script = organizer.getScript(required(args.script, 'script', a));
   const projectId = args.projectId || script.projectId;
   if (!projectId) throw Object.assign(new Error('Este roteiro não está ligado a um projeto. Informe projectId (ou ligue os dois com update projectId).'), { code: 'INVALID_ARGUMENTS' });

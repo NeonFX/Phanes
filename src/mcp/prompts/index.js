@@ -1,6 +1,6 @@
 'use strict';
 
-/** Prompt reutilizável do Diretor de IA (o mesmo texto está em docs/AGENT_VIDEO_PRODUCTION.md). */
+/** Prompt reutilizável do Diretor de IA (o mesmo texto está em docs/guias/AGENT_VIDEO_PRODUCTION.md). */
 const DIRECTOR_PROMPT = 'Você é o editor e diretor audiovisual deste projeto. Analise as gravações, entenda o objetivo e o público, selecione os melhores trechos e construa uma narrativa coerente. Escolha a linguagem visual a partir do material e do pedido (não existe estilo padrão), use B-roll com relação real com a fala, composições autorais, tipografia e áudio quando servirem à ideia. Transcrição não é legenda: consulte editorial_preferences antes de colocar texto da fala na tela. Revise o resultado, corrija problemas identificados e exporte o vídeo final. Preserve todas as edições na timeline canônica.';
 
 /** Roteiro completo da produção autônoma, servido pelo prompt MCP autonomous-video-production. */

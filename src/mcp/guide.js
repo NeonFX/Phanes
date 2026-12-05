@@ -6,7 +6,7 @@
  *                         a ordem de trabalho e as barras de qualidade (curto, entra em todo cliente).
  *   GUIDE_TOPICS        → temas lidos sob demanda (studio action=guide topic=<id>).
  *   TIER_S_GUIDE        → todos os temas juntos (recurso studio://guide/tier-s).
- * Números de referência vêm de medições próprias (docs/CREATIVE_STUDIO_TIER_S.md); nada de cena,
+ * Números de referência vêm de medições próprias (docs/sistemas/CREATIVE_STUDIO_TIER_S.md); nada de cena,
  * texto ou asset de terceiros.
  */
 

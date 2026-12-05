@@ -62,7 +62,7 @@ const fail = (code, message, status = 400, extra = {}) => { throw Object.assign(
 function baseDir() {
   if (process.env.CREATIVE_STUDIO_ADDONS_DIR) return process.env.CREATIVE_STUDIO_ADDONS_DIR;
   let app = null;
-  try { app = require('./storage').getAppDataDir?.(); } catch {}
+  try { app = require('./lib/desktop-settings').getAppDataDir?.(); } catch {}
   return path.join(app || path.join(process.env.LOCALAPPDATA || process.env.HOME || '.', 'CreativeStudio'), 'addons');
 }
 const dirOf = id => path.join(baseDir(), id);

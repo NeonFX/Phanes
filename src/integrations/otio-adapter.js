@@ -1,10 +1,11 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { uid, atomicWriteJsonSync } = require('../core/storage');
-const { timelineEngine } = require('../core/timeline-engine');
-const { mediaService } = require('../core/media-service');
-const { projectDir, fail } = require('../core/creative-engine');
+const { uid } = require('../core/lib/ids');
+const { atomicWriteJsonSync } = require('../core/lib/atomic-fs');
+const { timelineEngine } = require('../core/timeline/timeline-engine');
+const { mediaService } = require('../core/media/media-service');
+const { projectDir, fail } = require('../core/creative/creative-engine');
 const { getToolCapabilities, runExecutable } = require('./tool-locator');
 const bridge = path.join(__dirname, 'otio-bridge.py');
 const python = () => process.env.CREATIVE_STUDIO_OTIO_PYTHON || getToolCapabilities().python.path;

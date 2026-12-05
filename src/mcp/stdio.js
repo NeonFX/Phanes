@@ -22,7 +22,7 @@ async function main() {
   const transport = new StdioServerTransport();
 
   const shutdown = () => {
-    try { require('../core/voice-service').voiceService.shutdown(); } catch {}
+    try { require('../core/voice/voice-service').voiceService.shutdown(); } catch {}
     removeMcpSession(session.sessionId);
     process.exit(0);
   };

@@ -60,20 +60,20 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
     case 'timeline_redo':
       return timelineEngine.redo(args.projectId, meta);
     case 'timeline_reverse_clip': {
-      const r = await require('../../core/reverse-clip').toggleReverse(args.projectId, args.clipId, { client: clientName });
+      const r = await require('../../core/media/reverse-clip').toggleReverse(args.projectId, args.clipId, { client: clientName });
       const clip = timelineEngine.getTimeline(args.projectId).clips.find(c => c.id === args.clipId);
       return { ...r, clip: clip ? { id: clip.id, mediaName: clip.mediaName, inPoint: clip.inPoint, duration: clip.duration, reversedFrom: clip.reversedFrom || null } : null };
     }
     case 'timeline_clean_image': {
-      const r = await require('../../core/clip-derive').cleanImage(args.projectId, args.clipId, { denoise: args.denoise, deflicker: args.deflicker === true, deband: args.deband === true, expectedRevision: args.expectedRevision }, { client: clientName });
+      const r = await require('../../core/media/clip-derive').cleanImage(args.projectId, args.clipId, { denoise: args.denoise, deflicker: args.deflicker === true, deband: args.deband === true, expectedRevision: args.expectedRevision }, { client: clientName });
       return { ...r, revision: timelineEngine.getTimeline(args.projectId).revision };
     }
     case 'timeline_smooth_slow': {
-      const r = await require('../../core/clip-derive').smoothSlow(args.projectId, args.clipId, { on: typeof args.on === 'boolean' ? args.on : undefined, expectedRevision: args.expectedRevision }, { client: clientName });
+      const r = await require('../../core/media/clip-derive').smoothSlow(args.projectId, args.clipId, { on: typeof args.on === 'boolean' ? args.on : undefined, expectedRevision: args.expectedRevision }, { client: clientName });
       return { ...r, revision: timelineEngine.getTimeline(args.projectId).revision };
     }
     case 'timeline_multicam': {
-      const ms = require('../../core/multicam-service');
+      const ms = require('../../core/timeline/multicam-service');
       const mode = args.mode || (args.angle !== undefined ? 'switch' : (Array.isArray(args.clipIds) && args.clipIds.length) || (Array.isArray(args.medias) && args.medias.length) ? 'create' : args.audio !== undefined ? 'audio' : 'list');
       if (mode === 'list') return { multicams: ms.describeMulticams(timelineEngine.getTimeline(args.projectId)) };
       if (mode === 'create') {
@@ -81,7 +81,7 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
         return { multicamId: r.multicamId, clipId: r.clipId, audio: r.audio, angles: r.angles, unsynced: r.unsynced, summary: r.summary, revision: r.timeline?.revision };
       }
       if (mode === 'auto') {
-        const { timeline, ...r } = await require('../../core/multicam-auto').autoSwitch(args.projectId, { multicamId: args.multicamId, clipId: args.clipId, method: args.method, minShot: args.minShot, lead: args.lead, wide: args.wide, map: args.map, clipIds: args.clipIds, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision }, { client: clientName });
+        const { timeline, ...r } = await require('../../core/timeline/multicam-auto').autoSwitch(args.projectId, { multicamId: args.multicamId, clipId: args.clipId, method: args.method, minShot: args.minShot, lead: args.lead, wide: args.wide, map: args.map, clipIds: args.clipIds, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision }, { client: clientName });
         return r;
       }
       const op = mode === 'switch' ? { type: 'switchAngle', clipId: args.clipId, angle: args.angle, at: args.at }
@@ -93,7 +93,7 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       return { summary: r.summaries?.[0], revision: tl.revision, multicams: ms.describeMulticams(tl) };
     }
     case 'timeline_compound': {
-      const cs = require('../../core/compound-service');
+      const cs = require('../../core/timeline/compound-service');
       const mode = args.mode || (Array.isArray(args.clipIds) && args.clipIds.length ? 'create' : args.clipId ? 'break' : 'list');
       if (mode === 'list') return { compounds: cs.describeCompounds(timelineEngine.getTimeline(args.projectId)) };
       if (mode === 'break') { const r = cs.breakCompound(args.projectId, { clipId: args.clipId, expectedRevision: args.expectedRevision }, { client: clientName }); return { summary: r.summary, revision: r.timeline?.revision }; }
@@ -107,9 +107,9 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       throw Object.assign(new Error('mode deve ser create, break, list, open ou close'), { code: 'INVALID_ARGUMENT' });
     }
     case 'timeline_fit_music':
-      return require('../../core/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });
+      return require('../../core/audio/music-fit').fitMusic(args.projectId, args.clipId, { end: args.end, dryRun: args.dryRun === true, client: clientName });
     case 'media_visual_search': {
-      const vs = require('../../core/visual-search');
+      const vs = require('../../core/vision/visual-search');
       if (args.action === 'search') return vs.search(args.projectId, { query: args.query, limit: args.limit, perMedia: args.perMedia, mediaNames: args.mediaNames });
       if (args.action === 'index') return vs.start(args.projectId, { mediaNames: args.mediaNames });
       if (args.action === 'status') return vs.status(args.projectId);
@@ -117,12 +117,12 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       throw Object.assign(new Error('action deve ser search, index, status ou cancel'), { code: 'INVALID_ARGUMENT' });
     }
     case 'audio_match_timbre':
-      return require('../../core/audio-match').matchTimbre(args.projectId, {
+      return require('../../core/audio/audio-match').matchTimbre(args.projectId, {
         referenceClipId: String(args.referenceClipId || ''), clipIds: Array.isArray(args.clipIds) ? args.clipIds.map(String) : [], off: args.off === true,
         strength: args.strength, sameMedia: args.sameMedia !== false, dryRun: args.dryRun === true, expectedRevision: args.expectedRevision
       }, { client: clientName });
     case 'audio_stems': {
-      const { stemsService } = require('../../core/stems-service');
+      const { stemsService } = require('../../core/audio/stems-service');
       if (args.action === 'separate') return stemsService.start(args.projectId, String(args.mediaName || ''));
       if (args.action === 'status') return stemsService.status(args.projectId, String(args.mediaName || ''));
       if (args.action === 'apply') return stemsService.applyStems(args.projectId, args.clipId, { keep: args.keep || 'voice', client: clientName });

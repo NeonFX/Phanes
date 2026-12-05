@@ -8,10 +8,10 @@ async function executeAutonomyTool(name, args, context = {}) {
   const action = args.action, pid = args.projectId;
   if (!AUTONOMY_TOOL_DEFINITIONS[0].inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', 'Ação desconhecida em creative_production');
   if (autonomyActionScope(name, action) === 'edit') authorizeToolCall('timeline_apply_operations', context.scopes);
-  const ac = require('../../core/agent-context');
+  const ac = require('../../core/agent/agent-context');
   const actor = { ...(ac.current() || ac.describe(context)) };
   actor.clientName = context.clientName || actor.clientName;
-  const ap = require('../../core/autonomous-production').autonomousProduction;
+  const ap = require('../../core/production/autonomous-production').autonomousProduction;
   switch (action) {
     case 'start': return ap.start(pid, args, actor);
     case 'status': return ap.status(pid, args);

@@ -8,8 +8,8 @@ function getStudioCapabilities(forceRefresh = false) {
 
   return {
     product: 'Phanes MCP-First',
-    voiceStudio: { provider: 'Qwen3-TTS · Chatterbox Multilingual pt-BR', providers: Object.keys(require('../core/tts-model-manager').PROVIDERS), optional: true, tools: ['voice_models', 'voice_library', 'voice_narration'], models: require('../core/tts-model-manager').status(), supportsScriptWithoutRecording: true },
-    creativeEngine: require('../core/creative-engine').creativeEngine.capabilities(),
+    voiceStudio: { provider: 'Qwen3-TTS · Chatterbox Multilingual pt-BR', providers: Object.keys(require('../core/voice/tts-model-manager').PROVIDERS), optional: true, tools: ['voice_models', 'voice_library', 'voice_narration'], models: require('../core/voice/tts-model-manager').status(), supportsScriptWithoutRecording: true },
+    creativeEngine: require('../core/creative/creative-engine').creativeEngine.capabilities(),
     organizer: { tools: ['kanban_board', 'script_documents'], board: 'Quadro kanban do usuário (colunas e cartões com prazo, ligados a projetos e roteiros) e agenda por período', scripts: 'Roteiros de texto do usuário em pastas, com tempo estimado de fala, histórico e corte pelo roteiro (takes/rough-cut)', liveInInterface: true },
     finishing: {
       audioTreatment: { tool: 'audio_treatment', cleanup: 'ruído (perfil medido), zumbido 50/60 Hz, estalos, saturação, fundo entre frases — arquivo derivado alinhado ao original, igual no preview e na exportação', voice: 'graves, abafado, compressão, sibilância, presença, brilho — predefinições ou derivado pela medida', liveInInterface: 'Inspetor → Tratamento (A/B com o original)' },
@@ -74,14 +74,14 @@ function getStudioCapabilities(forceRefresh = false) {
     },
     director: {
       workflow: ['A análise (media_analyze_project → media_get_overview)', 'B montagem (creative_plan_apply passes=["assembly"])', 'C visual (passes=["visual"])', 'D áudio (passes=["audio"])', 'E revisão (review_get_evidence + render_frame/render_preview) → correções → render_export'],
-      styleProfiles: require('../core/style-profiles').listProfiles(null).map(p => p.id),
-      graphicsComponents: Object.keys(require('../core/graphics').COMPONENTS),
-      soundLibrary: { count: require('../core/sound-library').SOUND_CATALOG.length, source: 'gerado localmente (sem licença de terceiros)' },
-      kineticCaptionModes: require('../core/compositor').KINETIC_MODES.filter(m => m !== 'none'),
+      styleProfiles: require('../core/direction/style-profiles').listProfiles(null).map(p => p.id),
+      graphicsComponents: Object.keys(require('../engine/graphics').COMPONENTS),
+      soundLibrary: { count: require('../core/audio/sound-library').SOUND_CATALOG.length, source: 'gerado localmente (sem licença de terceiros)' },
+      kineticCaptionModes: require('../engine/compositor').KINETIC_MODES.filter(m => m !== 'none'),
       cameraMoves: ['push-in', 'pull-out', 'punch-in', 'focus', 'pan-left', 'pan-right', 'ken-burns', 'drift'],
-      transitions: require('../core/compositor').TRANSITION_TYPES,
-      animations: { inOut: require('../core/compositor').ANIMATION_TYPES, loop: require('../core/compositor').LOOP_ANIMATION_TYPES },
-      effects: require('../core/optical-fx').ALL_EFFECT_TYPES,
+      transitions: require('../engine/compositor').TRANSITION_TYPES,
+      animations: { inOut: require('../engine/compositor').ANIMATION_TYPES, loop: require('../engine/compositor').LOOP_ANIMATION_TYPES },
+      effects: require('../engine/optical-fx').ALL_EFFECT_TYPES,
       speechEditing: 'hesitações, gaguejos, correções ("quer dizer"), retomadas — heurísticas locais para PT e EN (speech_find_edit_candidates)',
       internalModel: false
     },

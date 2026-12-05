@@ -2781,7 +2781,7 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
    Phanes ("o que traz à luz"), o primogênito órfico nascido do ovo cósmico. A interface é a noite (Nyx) e o trabalho
    é a luz (Aether): fundo quente quase preto, ouro e marfim só no que importa, capitulares clássicas (EB Garamond)
    para nomes e títulos, mono para estado e versão. A prancha do ovo (web/editor/brand, gerada por
-   scripts/brand/render-plate.cjs) fica atrás das páginas da casa; preview e timeline nunca recebem arte nem tinta.
+   scripts/build/brand/render-plate.cjs) fica atrás das páginas da casa; preview e timeline nunca recebem arte nem tinta.
    Tema Nyx (html[data-ph-theme="nyx"]): mesma estrutura, sem prancha, brilho nem grão. */
 
 /* Moldura */

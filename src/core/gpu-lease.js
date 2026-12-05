@@ -2,7 +2,7 @@
 // Cross-process lease shared by MCP, desktop backend, renders and TTS.
 const fs = require('node:fs');
 const path = require('node:path');
-const { rootDir, read } = require('./tts-model-manager');
+const { rootDir, read } = require('./voice/tts-model-manager');
 function acquire(kind, leaseName = 'gpu-lease.json') {
   const dir = rootDir(); fs.mkdirSync(dir, { recursive: true });
   if (!/^[a-z-]+\.json$/.test(leaseName)) throw new Error('Invalid internal lease');

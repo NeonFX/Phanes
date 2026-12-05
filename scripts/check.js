@@ -1,311 +1,152 @@
 'use strict';
-// Verificação completa do projeto (npm run check). Fica num arquivo porque a linha única do package.json
-// passou do limite do cmd do Windows (8191 caracteres) e o npm parava com "Linha de comando muito longa".
-// A ordem é a mesma de antes: cada passo roda só se o anterior passou.
-const { spawnSync } = require('node:child_process');
+// Verificação completa do projeto (npm run check).
+// 1. Sintaxe de todo o JavaScript do projeto ("node --check", sem executar). Os arquivos são encontrados
+//    sozinhos: um arquivo novo em server.js, src/, web/editor/js/ ou scripts/ entra sem editar esta lista.
+// 2. Os verificadores rápidos, em ordem; cada um roda só se o anterior passou.
+// Fica num arquivo porque a linha única do package.json passou do limite do cmd do Windows (8191 caracteres).
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 
-/** [comando, ...argumentos] na ordem original; "node --check X" valida a sintaxe sem executar. */
+/** Onde procurar JavaScript nosso. src/assets fica de fora (catálogos e bibliotecas de terceiros), exceto o runtime criativo. */
+const SYNTAX_ROOTS = ['server.js', 'src', 'web/editor/js', 'scripts'];
+const SYNTAX_SKIP = [/^src\/assets\/(?!creative-runtime\/)/];
+const JS_FILE = /\.(c?m?js)$/;
+
+function listJs(rel, out = []) {
+  const abs = path.join(ROOT, rel);
+  const st = fs.statSync(abs, { throwIfNoEntry: false });
+  if (!st) return out;
+  if (st.isFile()) {
+    if (JS_FILE.test(rel) && !SYNTAX_SKIP.some(re => re.test(rel))) out.push(rel);
+    return out;
+  }
+  for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
+    if (ent.name === 'node_modules' || ent.name.startsWith('.')) continue;
+    listJs(`${rel}/${ent.name}`, out);
+  }
+  return out;
+}
+
+/** "node --check" em paralelo; devolve as falhas com a saída de erro de cada uma. */
+function checkSyntax(files) {
+  const limit = Math.max(2, Math.min(16, (os.availableParallelism?.() || os.cpus().length)));
+  const failures = [];
+  let next = 0;
+  return new Promise(resolve => {
+    let running = 0;
+    const pump = () => {
+      if (next >= files.length && running === 0) return resolve(failures);
+      while (running < limit && next < files.length) {
+        const file = files[next++];
+        running++;
+        const child = spawn(process.execPath, ['--check', file], { cwd: ROOT, windowsHide: true });
+        let err = '';
+        child.stderr.on('data', d => { err += d; });
+        child.on('close', code => {
+          if (code !== 0) failures.push({ file, err: err.trim() });
+          running--;
+          pump();
+        });
+      }
+    };
+    pump();
+  });
+}
+
+/** [comando, ...argumentos], em ordem. */
 const STEPS = [
-  ['node', '--check', 'server.js'],
-  ['node', '--check', 'src/mcp/stdio.js'],
-  ['node', '--check', 'src/core/compositor.js'],
-  ['node', '--check', 'src/core/timebase.js'],
-  ['node', '--check', 'src/core/timeline-links.js'],
-  ['node', '--check', 'src/core/transcript-correction-service.js'],
-  ['node', '--check', 'src/core/portable-evidence.js'],
-  ['node', '--check', 'src/core/caption-service.js'],
-  ['node', '--check', 'src/core/frame-exporter.js'],
-  ['node', '--check', 'web/editor/js/main.js'],
-  ['node', '--check', 'web/editor/js/intelligence.js'],
-  ['node', '--check', 'web/editor/js/player.js'],
-  ['node', '--check', 'web/editor/js/scrub-frames.js'],
-  ['node', '--no-warnings', 'scripts/verify-scrub-frames.js'],
-  ['node', '--check', 'src/core/media-intelligence-service.js'],
-  ['node', '--check', 'src/core/visual-index.js'],
-  ['node', '--check', 'src/core/scene-semantics.js'],
-  ['node', '--check', 'src/core/motion-track.js'],
-  ['node', '--check', 'src/core/editorial-preferences.js'],
-  ['node', '--check', 'src/core/creative-plan-service.js'],
-  ['node', '--check', 'src/core/production-service.js'],
-  ['node', '--check', 'src/core/qa-service.js'],
-  ['node', '--check', 'src/mcp/tools/production.js'],
-  ['node', '--check', 'src/mcp/schemas/production.js'],
-  ['node', '--check', 'scripts/agent-production-acceptance.js'],
-  ['node', '--check', 'src/core/graphics.js'],
-  ['node', '--check', 'src/core/fonts.js'],
-  ['node', '--check', 'src/core/style-profiles.js'],
-  ['node', '--check', 'src/core/sound-library.js'],
-  ['node', '--check', 'src/core/resource-catalog.js'],
-  ['node', '--check', 'src/core/speech-editing.js'],
-  ['node', '--check', 'src/core/review-evidence.js'],
-  ['node', '--check', 'src/core/timeline-ops-ext.js'],
-  ['node', '--check', 'src/mcp/tools/director.js'],
-  ['node', '--check', 'src/mcp/schemas/director.js'],
-  ['node', '--check', 'src/core/backup-recovery-service.js'],
-  ['node', '--check', 'src/core/project-package-service.js'],
-  ['node', '--check', 'src/core/migration-service.js'],
-  ['node', '--check', 'src/core/dependency-manager.js'],
-  ['node', '--check', 'src/core/dependency-check-worker.js'],
-  ['node', '--check', 'web/editor/js/store.js'],
-  ['node', '--check', 'web/editor/js/home.js'],
-  ['node', '--check', 'web/editor/js/library.js'],
-  ['node', '--check', 'scripts/verify-project-manager-portability.js'],
-  ['node', 'scripts/verify-editor-modules.js'],
-  ['node', '--check', 'src/core/creative-engine.js'],
-  ['node', '--check', 'src/core/motion-direction.js'],
-  ['node', '--check', 'src/assets/creative-runtime/stage-kit.js'],
-  ['node', '--check', 'src/core/creative-source.js'],
-  ['node', '--check', 'src/core/creative-render-worker.js'],
-  ['node', '--check', 'src/core/creative-assets.js'],
-  ['node', '--check', 'src/core/creative-review.js'],
-  ['node', '--check', 'src/core/reference-direction.js'],
-  ['node', '--check', 'src/core/editorial-learning.js'],
-  ['node', '--check', 'src/mcp/tools/creative.js'],
-  ['node', '--check', 'src/mcp/schemas/creative.js'],
-  ['node', '--check', 'src/integrations/otio-adapter.js'],
-  ['node', '--check', 'src/integrations/tool-discovery-worker.js'],
-  ['node', '--check', 'src/core/vision-models.js'],
-  ['node', '--check', 'src/core/vision-worker.js'],
-  ['node', '--check', 'src/core/presenter-depth-service.js'],
-  ['node', '--check', 'src/core/presenter-fx.js'],
-  ['node', '--check', 'src/core/sound-design-service.js'],
-  ['node', '--check', 'src/core/direction-storyboard.js'],
-  ['node', '--check', 'src/core/adaptive-qa.js'],
-  ['node', '--check', 'src/mcp/schemas/depth.js'],
-  ['node', '--check', 'src/mcp/tools/depth.js'],
-  ['node', '--check', 'src/core/art-direction.js'],
-  ['node', '--check', 'src/core/narrative-scenes.js'],
-  ['node', '--check', 'src/core/editorial-director.js'],
-  ['node', '--check', 'src/core/editorial-review.js'],
-  ['node', '--check', 'scripts/verify-editorial-pilot.js'],
-  ['node', '--check', 'src/core/tts-model-manager.js'],
-  ['node', '--check', 'src/core/tts-provider.js'],
-  ['node', '--check', 'src/core/voice-service.js'],
-  ['node', '--check', 'src/core/gpu-lease.js'],
-  ['node', '--check', 'src/mcp/schemas/voice.js'],
-  ['node', '--check', 'src/mcp/tools/voice.js'],
-  ['node', '--check', 'src/core/voice-catalog.js'],
-  ['node', '--check', 'src/core/voice-audio-management.js'],
-  ['node', '--check', 'src/core/voice-reference.js'],
-  ['node', '--check', 'src/core/voice-identity.js'],
-  ['node', '--check', 'src/core/audio-levels.js'],
-  ['node', '--check', 'src/core/audio-balance.js'],
-  ['node', '--check', 'src/core/sound-placement.js'],
-  ['node', '--check', 'src/core/sound-sources.js'],
-  ['node', '--check', 'src/core/mix-check.js'],
-  ['node', '--check', 'src/core/text-timing.js'],
-  ['node', '--check', 'src/core/perceptual-review.js'],
-  ['node', '--check', 'web/editor/js/director.js'],
-  ['node', '--check', 'web/editor/js/production-run.js'],
-  ['node', '--check', 'src/core/autonomous-production.js'],
-  ['node', '--check', 'src/core/reference-blueprint.js'],
-  ['node', '--check', 'src/mcp/tools/autonomy.js'],
-  ['node', '--check', 'src/mcp/schemas/autonomy.js'],
-  ['node', '--check', 'scripts/verify-autonomous-production.js'],
-  ['node', '--check', 'src/core/creative-contract.js'],
-  ['node', '--check', 'src/core/refinement.js'],
-  ['node', '--check', 'scripts/verify-creative-excellence.js'],
-  ['node', 'scripts/verify-mix-and-readability.js'],
-  ['node', '--check', 'src/core/composition-events.js'],
-  ['node', '--check', 'src/mcp/guide.js'],
-  ['node', 'scripts/verify-sound-grammar.js'],
-  ['node', 'scripts/verify-retention.js'],
-  ['node', '--check', 'web/editor/js/islands.js'],
+  ['node', 'scripts/verify/verify-module-graph.js'],
+  ['node', '--no-warnings', 'scripts/verify/verify-scrub-frames.js'],
+  ['node', 'scripts/verify/verify-editor-modules.js'],
+  ['node', 'scripts/verify/verify-mix-and-readability.js'],
+  ['node', 'scripts/verify/verify-sound-grammar.js'],
+  ['node', 'scripts/verify/verify-retention.js'],
   ['npm', 'run', 'ui:typecheck'],
-  ['node', '--check', 'src/core/organizer.js'],
-  ['node', '--check', 'src/core/script-takes.js'],
-  ['node', '--check', 'src/mcp/schemas/organizer.js'],
-  ['node', '--check', 'src/mcp/tools/organizer.js'],
-  ['node', '--check', 'web/editor/js/organizer.js'],
-  ['node', '--check', 'web/editor/js/shell.js'],
-  ['node', '--check', 'web/editor/js/script-tab.js'],
-  ['node', '--check', 'scripts/verify-organizer.js'],
-  ['node', '--check', 'scripts/verify-script-takes.js'],
-  ['node', '--check', 'src/core/text-editing-service.js'],
-  ['node', '--check', 'src/core/overdub-service.js'],
-  ['node', '--check', 'scripts/verify-block-a-speech.js'],
-  ['node', '--check', 'scripts/verify-block-a-audio.js'],
-  ['node', '--check', 'src/core/publishing-vault.js'],
-  ['node', '--check', 'src/core/publishing-youtube.js'],
-  ['node', '--check', 'src/core/publishing-assisted.js'],
-  ['node', '--check', 'src/core/publishing.js'],
-  ['node', '--check', 'src/core/publishing-analytics.js'],
-  ['node', '--check', 'src/mcp/schemas/publishing.js'],
-  ['node', '--check', 'src/mcp/tools/publishing.js'],
-  ['node', '--check', 'src/integrations/publish-adapter.js'],
-  ['node', '--check', 'scripts/verify-publishing.js'],
-  ['node', 'scripts/verify-publishing.js'],
-  ['node', '--check', 'src/core/publishing-social.js'],
-  ['node', '--check', 'src/core/publishing-tiktok.js'],
-  ['node', '--check', 'src/core/publishing-instagram.js'],
-  ['node', '--check', 'scripts/verify-publishing-social.js'],
-  ['node', 'scripts/verify-publishing-social.js'],
-  ['node', '--check', 'src/core/audio-cleanup.js'],
-  ['node', '--check', 'src/core/audio-treatment.js'],
-  ['node', '--check', 'src/core/audio-worker.js'],
-  ['node', '--check', 'src/mcp/schemas/finishing.js'],
-  ['node', '--check', 'src/mcp/tools/finishing.js'],
-  ['node', '--check', 'scripts/verify-audio-cleanup.js'],
-  ['node', 'scripts/verify-audio-cleanup.js'],
-  ['node', '--check', 'src/core/transcript-editing.js'],
-  ['node', '--check', 'scripts/verify-transcript-edit.js'],
-  ['node', 'scripts/verify-transcript-edit.js'],
-  ['node', '--check', 'src/core/thumbnail-studio.js'],
-  ['node', '--check', 'scripts/verify-thumbnail-studio.js'],
-  ['node', 'scripts/verify-thumbnail-studio.js'],
-  ['node', '--check', 'src/core/vertical-cuts.js'],
-  ['node', '--check', 'scripts/verify-vertical-cuts.js'],
-  ['node', 'scripts/verify-vertical-cuts.js'],
-  ['node', '--check', 'src/core/frame-export-worker.js'],
-  ['node', '--check', 'scripts/verify-parallel-export.js'],
-  ['node', 'scripts/verify-parallel-export.js'],
-  ['node', '--check', 'scripts/verify-export-direct.js'],
-  ['node', 'scripts/verify-export-direct.js'],
-  ['node', '--check', 'scripts/verify-export-region.js'],
-  ['node', 'scripts/verify-export-region.js'],
-  ['node', '--check', 'src/core/export-formats.js'],
-  ['node', '--check', 'scripts/verify-export-formats.js'],
-  ['node', 'scripts/verify-export-formats.js'],
-  ['node', '--check', 'scripts/verify-markers.js'],
-  ['node', 'scripts/verify-markers.js'],
-  ['node', '--check', 'scripts/verify-insert-overwrite.js'],
-  ['node', 'scripts/verify-insert-overwrite.js'],
-  ['node', '--check', 'scripts/verify-timeline-trim.js'],
-  ['node', 'scripts/verify-timeline-trim.js'],
-  ['node', '--check', 'scripts/verify-timeline-scale.js'],
-  ['node', 'scripts/verify-timeline-scale.js'],
-  ['node', '--check', 'scripts/verify-library.js'],
-  ['node', 'scripts/verify-library.js'],
-  ['node', '--check', 'scripts/verify-color-curves.js'],
-  ['node', 'scripts/verify-color-curves.js'],
-  ['node', '--check', 'scripts/verify-keyframe-graph.js'],
-  ['node', 'scripts/verify-keyframe-graph.js'],
-  ['node', '--check', 'scripts/verify-sequences.js'],
-  ['node', 'scripts/verify-sequences.js'],
-  ['node', '--check', 'scripts/verify-compound-edit.js'],
-  ['node', 'scripts/verify-compound-edit.js'],
-  ['node', '--check', 'scripts/verify-multicam.js'],
-  ['node', 'scripts/verify-multicam.js'],
-  ['node', '--check', 'scripts/verify-multicam-auto.js'],
-  ['node', 'scripts/verify-multicam-auto.js'],
-  ['node', '--check', 'scripts/verify-clip-derive.js'],
-  ['node', 'scripts/verify-clip-derive.js'],
-  ['node', '--check', 'scripts/verify-lottie-import.js'],
-  ['node', 'scripts/verify-lottie-import.js'],
-  ['node', '--check', 'scripts/verify-timbre-match.js'],
-  ['node', 'scripts/verify-timbre-match.js'],
-  ['node', '--check', 'scripts/verify-visual-search.js'],
-  ['node', 'scripts/verify-visual-search.js'],
-  ['node', '--check', 'src/core/object-mask.js'],
-  ['node', '--check', 'src/core/object-mask-worker.js'],
-  ['node', '--check', 'scripts/verify-object-mask.js'],
-  ['node', 'scripts/verify-object-mask.js'],
-  ['node', '--check', 'scripts/verify-auto-versions.js'],
-  ['node', 'scripts/verify-auto-versions.js'],
-  ['node', '--check', 'scripts/verify-caption-styles.js'],
-  ['node', 'scripts/verify-caption-styles.js'],
-  ['node', '--check', 'scripts/verify-caption-segmenter.js'],
-  ['node', 'scripts/verify-caption-segmenter.js'],
-  ['node', '--check', 'scripts/bench-captions-ptbr.js'],
+  ['node', 'scripts/verify/verify-publishing.js'],
+  ['node', 'scripts/verify/verify-publishing-social.js'],
+  ['node', 'scripts/verify/verify-audio-cleanup.js'],
+  ['node', 'scripts/verify/verify-transcript-edit.js'],
+  ['node', 'scripts/verify/verify-thumbnail-studio.js'],
+  ['node', 'scripts/verify/verify-vertical-cuts.js'],
+  ['node', 'scripts/verify/verify-parallel-export.js'],
+  ['node', 'scripts/verify/verify-export-direct.js'],
+  ['node', 'scripts/verify/verify-export-region.js'],
+  ['node', 'scripts/verify/verify-export-formats.js'],
+  ['node', 'scripts/verify/verify-markers.js'],
+  ['node', 'scripts/verify/verify-insert-overwrite.js'],
+  ['node', 'scripts/verify/verify-timeline-trim.js'],
+  ['node', 'scripts/verify/verify-timeline-scale.js'],
+  ['node', 'scripts/verify/verify-library.js'],
+  ['node', 'scripts/verify/verify-color-curves.js'],
+  ['node', 'scripts/verify/verify-keyframe-graph.js'],
+  ['node', 'scripts/verify/verify-sequences.js'],
+  ['node', 'scripts/verify/verify-compound-edit.js'],
+  ['node', 'scripts/verify/verify-multicam.js'],
+  ['node', 'scripts/verify/verify-multicam-auto.js'],
+  ['node', 'scripts/verify/verify-clip-derive.js'],
+  ['node', 'scripts/verify/verify-lottie-import.js'],
+  ['node', 'scripts/verify/verify-timbre-match.js'],
+  ['node', 'scripts/verify/verify-visual-search.js'],
+  ['node', 'scripts/verify/verify-object-mask.js'],
+  ['node', 'scripts/verify/verify-auto-versions.js'],
+  ['node', 'scripts/verify/verify-caption-styles.js'],
+  ['node', 'scripts/verify/verify-caption-segmenter.js'],
   // confiança: o que acontece com o projeto quando a gravação falha (rápido, no mesmo processo); as réguas com o
-  // servidor real sendo morto, o lote de exportações e monitor × arquivo são longas e rodam à mão
-  ['node', '--check', 'scripts/verify-save-failures.js'],
-  ['node', 'scripts/verify-save-failures.js'],
-  ['node', '--check', 'scripts/bench-crash-recovery.js'],
-  ['node', '--check', 'scripts/bench-export-batch.js'],
-  ['node', '--check', 'scripts/bench-monitor-vs-file.js'],
+  // servidor real sendo morto, o lote de exportações e monitor × arquivo (scripts/bench/) são longas e rodam à mão
+  ['node', 'scripts/verify/verify-save-failures.js'],
   // vídeo e áudio entregues em pedaços (as 6 conexões do navegador não ficam presas em mídia parada)
-  ['node', '--check', 'scripts/verify-media-range.js'],
-  ['node', 'scripts/verify-media-range.js'],
-  // vídeo de celular no monitor (busca, arrasto, soltar) no editor de verdade: longa, roda à mão
-  ['node', '--check', 'scripts/bench-phone-preview.js'],
-  ['node', '--check', 'scripts/verify-publish-copy.js'],
-  ['node', 'scripts/verify-publish-copy.js'],
-  ['node', '--check', 'scripts/verify-script-markup.js'],
-  ['node', 'scripts/verify-script-markup.js'],
-  ['node', '--check', 'scripts/verify-production-stage.js'],
-  ['node', 'scripts/verify-production-stage.js'],
-  ['node', '--check', 'scripts/verify-audio-mixer.js'],
-  ['node', 'scripts/verify-audio-mixer.js'],
-  ['node', '--check', 'scripts/verify-editor-wave.js'],
-  ['node', 'scripts/verify-editor-wave.js'],
-  ['node', '--check', 'src/core/addons.js'],
-  ['node', '--check', 'src/core/stems-service.js'],
-  ['node', '--check', 'src/core/music-fit.js'],
-  ['node', '--check', 'src/core/format-versions.js'],
-  ['node', '--check', 'src/core/cutout-service.js'],
-  ['node', '--check', 'src/core/cutout-worker.js'],
-  ['node', '--check', 'scripts/verify-editor-wave-2.js'],
-  ['node', 'scripts/verify-editor-wave-2.js'],
-  ['node', '--check', 'src/core/color-match.js'],
-  ['node', '--check', 'src/core/face-blur.js'],
-  ['node', '--check', 'src/core/compound-service.js'],
-  ['node', '--check', 'src/core/multicam-service.js'],
-  ['node', '--check', 'scripts/verify-editor-wave-3.js'],
-  ['node', 'scripts/verify-editor-wave-3.js'],
-  ['node', '--check', 'scripts/verify-quick-pack.js'],
-  ['node', 'scripts/verify-quick-pack.js'],
-  ['node', '--check', 'scripts/verify-rotated-media.js'],
-  ['node', 'scripts/verify-rotated-media.js'],
-  ['node', '--check', 'src/core/motion.js'],
-  ['node', '--check', 'src/core/color-lut.js'],
-  ['node', '--check', 'src/core/color-grade.js'],
-  ['node', '--check', 'src/core/starter-looks.js'],
-  ['node', '--check', 'src/core/stabilize.js'],
-  ['node', '--check', 'src/core/speech-emphasis.js'],
-  ['node', '--check', 'src/core/publishing-variants.js'],
-  ['node', '--check', 'src/core/recipes.js'],
-  ['node', '--check', 'web/editor/js/lut-gl.js'],
-  ['node', '--check', 'web/editor/js/stabilize.js'],
-  ['node', '--check', 'scripts/verify-motion-pro.js'],
-  ['node', 'scripts/verify-motion-pro.js'],
-  ['node', '--check', 'scripts/verify-color-grade.js'],
-  ['node', 'scripts/verify-color-grade.js'],
-  ['node', '--check', 'scripts/verify-stabilize.js'],
-  ['node', 'scripts/verify-stabilize.js'],
-  ['node', '--check', 'scripts/verify-emphasis-hook.js'],
-  ['node', 'scripts/verify-emphasis-hook.js'],
-  ['node', '--check', 'scripts/verify-ab-variants.js'],
-  ['node', 'scripts/verify-ab-variants.js'],
-  ['node', '--check', 'scripts/verify-recipes.js'],
-  ['node', 'scripts/verify-recipes.js'],
-  ['node', '--check', 'src/core/motion-graph.js'],
-  ['node', '--check', 'src/core/motion-render.js'],
-  ['node', '--check', 'src/core/motion-components.js'],
-  ['node', '--check', 'src/mcp/schemas/motion.js'],
-  ['node', '--check', 'src/mcp/tools/motion.js'],
-  ['node', '--check', 'web/editor/js/motion-studio.js'],
-  ['node', '--check', 'scripts/verify-motion-studio.js'],
-  ['node', 'scripts/verify-motion-studio.js'],
-  ['node', '--check', 'src/core/agent-sessions.js'],
-  ['node', '--check', 'src/core/editor-focus.js'],
-  ['node', '--check', 'src/core/hub-attention.js'],
-  ['node', '--check', 'web/editor/js/agent-focus.js'],
-  ['node', '--check', 'web/editor/js/markers.js'],
-  ['node', '--check', 'web/editor/js/publish-copy.js'],
-  ['node', 'scripts/verify-agent-review.js'],
-  ['node', '--check', 'src/mcp/surface.js'],
-  ['node', 'scripts/verify-mcp-surface.js'],
-  ['node', '--check', 'src/core/brand-kits.js'],
-  ['node', '--check', 'src/core/project-templates.js'],
-  ['node', '--check', 'web/editor/js/brand.js'],
-  ['node', 'scripts/verify-brand-templates.js'],
+  ['node', 'scripts/verify/verify-media-range.js'],
+  ['node', 'scripts/verify/verify-publish-copy.js'],
+  ['node', 'scripts/verify/verify-script-markup.js'],
+  ['node', 'scripts/verify/verify-production-stage.js'],
+  ['node', 'scripts/verify/verify-audio-mixer.js'],
+  ['node', 'scripts/verify/verify-editor-wave.js'],
+  ['node', 'scripts/verify/verify-editor-wave-2.js'],
+  ['node', 'scripts/verify/verify-editor-wave-3.js'],
+  ['node', 'scripts/verify/verify-quick-pack.js'],
+  ['node', 'scripts/verify/verify-rotated-media.js'],
+  ['node', 'scripts/verify/verify-motion-pro.js'],
+  ['node', 'scripts/verify/verify-color-grade.js'],
+  ['node', 'scripts/verify/verify-stabilize.js'],
+  ['node', 'scripts/verify/verify-emphasis-hook.js'],
+  ['node', 'scripts/verify/verify-ab-variants.js'],
+  ['node', 'scripts/verify/verify-recipes.js'],
+  ['node', 'scripts/verify/verify-motion-studio.js'],
+  ['node', 'scripts/verify/verify-agent-review.js'],
+  ['node', 'scripts/verify/verify-mcp-surface.js'],
+  ['node', 'scripts/verify/verify-brand-templates.js'],
 ];
 
-const started = Date.now();
-for (const [cmd, ...args] of STEPS) {
-  const isCheck = cmd === 'node' && args[0] === '--check';
-  if (!isCheck) console.log(`\n> ${cmd} ${args.join(' ')}`);
-  // npm é um .cmd no Windows e só roda por shell; como uma linha única (os argumentos são fixos, sem entrada externa)
-  const r = cmd === 'npm'
-    ? spawnSync(`npm ${args.join(' ')}`, { cwd: ROOT, stdio: 'inherit', shell: true })
-    : spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit' });
-  if (r.status !== 0) {
-    console.error(`\nFalhou: ${cmd} ${args.join(' ')}`);
-    process.exit(r.status || 1);
+async function main() {
+  const started = Date.now();
+  const only = process.argv.includes('--syntax-only');
+
+  const files = SYNTAX_ROOTS.flatMap(r => listJs(r)).sort();
+  const failures = await checkSyntax(files);
+  if (failures.length) {
+    for (const f of failures) console.error(`\nSintaxe inválida: ${f.file}\n${f.err}`);
+    console.error(`\nFalhou: sintaxe de ${failures.length} de ${files.length} arquivos`);
+    process.exit(1);
   }
+  console.log(`Sintaxe ok: ${files.length} arquivos em ${((Date.now() - started) / 1000).toFixed(1)} s`);
+  if (only) return;
+
+  for (const [cmd, ...args] of STEPS) {
+    console.log(`\n> ${cmd} ${args.join(' ')}`);
+    // npm é um .cmd no Windows e só roda por shell; como uma linha única (os argumentos são fixos, sem entrada externa)
+    const r = cmd === 'npm'
+      ? spawnSync(`npm ${args.join(' ')}`, { cwd: ROOT, stdio: 'inherit', shell: true })
+      : spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit' });
+    if (r.status !== 0) {
+      console.error(`\nFalhou: ${cmd} ${args.join(' ')}`);
+      process.exit(r.status || 1);
+    }
+  }
+  console.log(`\nTudo certo: sintaxe de ${files.length} arquivos e ${STEPS.length} verificadores em ${Math.round((Date.now() - started) / 1000)} s`);
 }
-console.log(`\nTudo certo: ${STEPS.length} passos em ${Math.round((Date.now() - started) / 1000)} s`);
+
+main().catch(err => { console.error(err); process.exit(1); });

@@ -20,20 +20,20 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
   const pid = need(args.projectId, 'projectId');
 
   if (name === 'audio_treatment') {
-    const at = require('../../core/audio-treatment');
+    const at = require('../../core/audio/audio-treatment');
     if (args.action === 'analyze') return at.analyze(pid, args);
     if (args.action === 'voice') return at.analyzeVoice(pid, args);
     if (args.action === 'apply') return at.apply(pid, args, who);
     if (args.action === 'status') return at.overview(pid);
   }
   if (name === 'transcript_edit') {
-    const te = require('../../core/transcript-editing');
+    const te = require('../../core/speech/transcript-editing');
     if (args.action === 'get') return te.get(pid, { includeCandidates: args.includeCandidates !== false });
     if (args.action === 'delete') return te.remove(pid, args, who);
     if (args.action === 'fillers') return te.removeFillers(pid, args, who);
   }
   if (name === 'thumbnail_studio') {
-    const ts = require('../../core/thumbnail-studio');
+    const ts = require('../../core/publishing/thumbnail-studio');
     if (args.action === 'frames') { const r = await ts.frames(pid, args); delete r._frames; return r; }
     if (args.action === 'propose') return ts.propose(pid, args, who);
     if (args.action === 'adjust') return ts.adjust(pid, args);
@@ -43,17 +43,17 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
   }
   if (name === 'stabilize') return stabilize(pid, args, who);
   if (name === 'vertical_cuts') {
-    const vc = require('../../core/vertical-cuts');
+    const vc = require('../../core/production/vertical-cuts');
     if (args.action === 'propose') return vc.propose(pid, args);
     if (args.action === 'create') {
       if (args.captions === true) {
-        const block = require('../../core/editorial-preferences').editorialPreferences.captionBlock(pid, 'full', { reason: args.captionReason, userAction: ctx.transport === 'web' });
+        const block = require('../../core/direction/editorial-preferences').editorialPreferences.captionBlock(pid, 'full', { reason: args.captionReason, userAction: ctx.transport === 'web' });
         if (block) throw Object.assign(new Error(block.message), { code: block.code, statusCode: 409 });
       }
       return vc.create(pid, args, who);
     }
     if (args.action === 'list') return vc.list(pid);
-    const shorts = require('../../core/multi-shorts');
+    const shorts = require('../../core/production/multi-shorts');
     if (args.action === 'shorts-analyze') {
       if (args.analyzeMedia) require('../security').authorizeToolCall('render_preview', ctx.scopes);
       return shorts.analyze(pid, args);
@@ -70,9 +70,9 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
   throw Object.assign(new Error(`Ação desconhecida: ${name}.${args.action}`), { code: 'INVALID_ARGUMENTS' });
 }
 
-/** Receitas (src/core/recipes.js): diário → receita → repetir em outro projeto, pelas próprias ferramentas. */
+/** Receitas (src/mcp/recipes.js): diário → receita → repetir em outro projeto, pelas próprias ferramentas. */
 async function recipes(args, who, ctx) {
-  const r = require('../../core/recipes');
+  const r = require('../recipes');
   const id = () => need(args.recipeId, 'recipeId');
   switch (args.action) {
     case 'list': return r.list({ folder: args.folder, tag: args.tags?.[0], query: args.query, limit: args.limit });
@@ -91,10 +91,10 @@ async function recipes(args, who, ctx) {
   throw Object.assign(new Error(`Ação desconhecida: recipes.${args.action}`), { code: 'INVALID_ARGUMENTS' });
 }
 
-/** Estabilização (src/core/stabilize.js): medir, ligar com os parâmetros, acompanhar o derivado. */
+/** Estabilização (src/core/media/stabilize.js): medir, ligar com os parâmetros, acompanhar o derivado. */
 async function stabilize(pid, args, who) {
-  const st = require('../../core/stabilize');
-  const { timelineEngine } = require('../../core/timeline-engine');
+  const st = require('../../core/media/stabilize');
+  const { timelineEngine } = require('../../core/timeline/timeline-engine');
   const list = Array.isArray(args.clipIds) && args.clipIds.length ? args.clipIds.map(String) : args.clipId ? [String(args.clipId)] : [];
   if (!list.length) need(null, 'clipIds');
   const clipsOf = () => { const tl = timelineEngine.getTimeline(pid); return list.map(id => { const c = (tl.clips || []).find(x => x.id === id); if (!c) throw Object.assign(new Error(`Clipe não encontrado: ${id}`), { code: 'NOT_FOUND', status: 404 }); return c; }); };
@@ -122,10 +122,10 @@ async function stabilize(pid, args, who) {
   throw Object.assign(new Error(`Ação desconhecida: stabilize.${args.action}`), { code: 'INVALID_ARGUMENTS' });
 }
 
-/** Cor: LUTs e igualar cor (src/core/color-grade.js). A biblioteca não precisa de projeto; o resto, sim. */
+/** Cor: LUTs e igualar cor (src/core/color/color-grade.js). A biblioteca não precisa de projeto; o resto, sim. */
 async function colorGrade(args, who) {
-  const cg = require('../../core/color-grade');
-  const { timelineEngine } = require('../../core/timeline-engine');
+  const cg = require('../../core/color/color-grade');
+  const { timelineEngine } = require('../../core/timeline/timeline-engine');
   const pid = args.projectId || null;
   const ids = () => { const l = Array.isArray(args.clipIds) ? args.clipIds : args.clipId ? [args.clipId] : []; if (!l.length) need(null, 'clipIds'); return l.map(String); };
   switch (args.action) {

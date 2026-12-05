@@ -56,21 +56,21 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
   };
   // diário das receitas: o que mudou o projeto, com os clipes referenciados já traduzidos em seletores
   let journalPre = null;
-  if (!readOnly) { try { journalPre = require('../../core/recipes').before(args.projectId, toolName, args); } catch {} }
+  if (!readOnly) { try { journalPre = require('../recipes').before(args.projectId, toolName, args); } catch {} }
   // IDs de clipes antes de uma mutação: a resposta compacta informa o que foi criado/removido
   const mutating = toolName !== 'timeline_get' && args && typeof args.projectId === 'string' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(toolName);
   let beforeIds = null;
   if (mutating && args.includeTimeline !== true) { try { beforeIds = new Set(timelineEngine.getTimeline(args.projectId).clips.map(c => c.id)); } catch {} }
   // produção autônoma ativa no projeto: autonomia, orçamento e idempotência aplicados aqui (não por boa vontade do agente)
   let prodToken = null;
-  const prod = () => require('../../core/autonomous-production').autonomousProduction;
+  const prod = () => require('../../core/production/autonomous-production').autonomousProduction;
   try {
     if (args && typeof args.projectId === 'string') {
-      const g = prod().guard(args.projectId, toolName, args, scopeOf(), require('../../core/agent-context').describe(context));
+      const g = prod().guard(args.projectId, toolName, args, scopeOf(), require('../../core/agent/agent-context').describe(context));
       if (g?.replay) { log(true, { summary: 'repetição idempotente (nada reexecutado)' }); return g.replay; }
       prodToken = g;
     }
-    const result = await require('../../core/agent-context').run(context, () => runMcpTool(toolName, args, context));
+    const result = await require('../../core/agent/agent-context').run(context, () => runMcpTool(toolName, args, context));
     if (prodToken) { try { prod().after(args.projectId, prodToken, toolName, args, result, true); } catch {} }
     // A timeline inteira (centenas de KB num vídeo longo) só volta quando pedida: a resposta traz
     // revisão, duração, contagens e os clipes criados/removidos; timeline_get continua completo.
@@ -89,7 +89,7 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
     const ignored = known && args && typeof args === 'object' ? Object.keys(args).filter(k => !Object.hasOwn(known, k)) : [];
     if (ignored.length && result && typeof result === 'object' && !Array.isArray(result) && !result.ignoredArguments) result.ignoredArguments = ignored;
     log(true, { revision: result?.revision && typeof result.revision === 'string' ? result.revision : undefined, summary: describeResult(result) });
-    if (journalPre && !result?.dryRun) { try { require('../../core/recipes').record(journalPre, result && typeof result === 'object' ? { ...result, note: result.note || describeResult(result) } : result); } catch {} }
+    if (journalPre && !result?.dryRun) { try { require('../recipes').record(journalPre, result && typeof result === 'object' ? { ...result, note: result.note || describeResult(result) } : result); } catch {} }
     return result;
   } catch (err) {
     if (prodToken) { try { prod().after(args.projectId, prodToken, toolName, args, null, false); } catch {} }
@@ -131,7 +131,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     const capOps = toolName === 'timeline_apply_operations' ? (args.operations || []).filter(o => o && (o.type === 'addCaptions' || o.type === 'add_captions')) : [];
     if (toolName !== 'timeline_apply_operations' || capOps.length) {
       const kind = toolName === 'captions_generate' ? 'full' : 'selective';
-      const block = require('../../core/editorial-preferences').editorialPreferences.captionBlock(args.projectId, kind, { reason: args.reason });
+      const block = require('../../core/direction/editorial-preferences').editorialPreferences.captionBlock(args.projectId, kind, { reason: args.reason });
       if (block) throw Object.assign(new Error(block.message), { code: block.code, status: 409 });
     }
   }
@@ -262,7 +262,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
 
     case 'project_get_editor_context': {
       // o que o usuário aponta: o "agora" do editor e as referências que ele colou no chat
-      const { editorFocus } = require('../../core/editor-focus');
+      const { editorFocus } = require('../../core/agent/editor-focus');
       const refs = editorFocus.parseRefs([].concat(args.ref || [], args.refs || []).join(' ')).slice(0, 12);
       const live = editorFocus.live();
       const state = storage.getState();
@@ -273,7 +273,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       const timeline = timelineEngine.getTimeline(pid);
       let script = null;
       try {
-        const linked = require('../../core/organizer').listScripts({ projectId: pid })[0];
+        const linked = require('../../core/project/organizer').listScripts({ projectId: pid })[0];
         if (linked) script = { id: linked.id, title: linked.title, estimatedSeconds: linked.estimatedSeconds, targetSeconds: linked.targetSeconds || null, folder: linked.folderName || null, read: 'script_documents get (texto, seções e briefing da pasta) · takes (o que já foi gravado de cada fala)' };
       } catch {}
       return {
@@ -282,14 +282,14 @@ async function runMcpTool(toolName, args = {}, context = {}) {
         now: editorFocus.now(pid),
         ...(refs.length ? { refs: refs.map(r => editorFocus.resolveRef(r)) } : (args.ref || args.refs) ? { refs: [], refNote: 'Nenhuma referência phanes:… encontrada no texto.' } : {}),
         script,
-        brand: require('../../core/brand-kits').brandKits.summary(timeline),
+        brand: require('../../core/project/brand-kits').brandKits.summary(timeline),
         ...(timeline.template && !timeline.template.filled ? { template: { name: timeline.template.name, waiting: 'A gravação ainda não entrou: importe e use project action=template-fill' } } : {}),
         recent: timelineEngine.getHistory(pid).slice(0, 6).map(h => ({ revision: h.revision, at: h.savedAt || h.at, summary: h.summary, ...(h.by?.agent ? { byAgent: true } : {}) }))
       };
     }
 
     case 'project_sequences': {
-      const sequences = require('../../core/sequences');
+      const sequences = require('../../core/timeline/sequences');
       if (args.action !== 'list') authorizeToolCall('timeline_apply_operations', context.scopes);
       const need = () => { if (!args.sequenceId) throw Object.assign(new Error(`sequenceId é obrigatório em ${args.action}`), { code: 'INVALID_ARGUMENTS' }); return args.sequenceId; };
       switch (args.action) {
@@ -303,7 +303,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'clip_presets': {
-      const { clipPresets } = require('../../core/clip-presets');
+      const { clipPresets } = require('../../core/timeline/clip-presets');
       if (args.action === 'list') return { presets: clipPresets.list() };
       authorizeToolCall('timeline_apply_operations', context.scopes);
       if (args.action === 'save') {
@@ -318,7 +318,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'brand_kits': {
-      const { brandKits } = require('../../core/brand-kits');
+      const { brandKits } = require('../../core/project/brand-kits');
       if (['save', 'logo', 'apply'].includes(args.action)) authorizeToolCall('timeline_apply_operations', context.scopes);
       switch (args.action) {
         case 'list': return brandKits.list();
@@ -334,7 +334,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'project_templates': {
-      const { projectTemplates } = require('../../core/project-templates');
+      const { projectTemplates } = require('../../core/project/project-templates');
       if (['save', 'create', 'fill', 'delete'].includes(args.action)) authorizeToolCall('timeline_apply_operations', context.scopes);
       switch (args.action) {
         case 'list': return projectTemplates.list();
@@ -366,7 +366,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'project_formats': {
-      const { formatVersions } = require('../../core/format-versions');
+      const { formatVersions } = require('../../core/production/format-versions');
       if (args.action === 'create') {
         const started = formatVersions.start(args.projectId, args.formats);
         storage.recordAudit({ client: clientName, transport, tool: toolName, projectId: args.projectId, summary: `Versões em ${started.queue.join(', ')}` });
@@ -866,6 +866,9 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
   }
 }
+
+// O core (fluxos profissionais de skill-execution) chama ferramentas por este registro, sem importar src/mcp.
+require('../../core/tool-dispatch').registerToolDispatcher({ execute: executeMcpTool, authorize: authorizeToolCall });
 
 module.exports = {
   TOOL_DEFINITIONS,

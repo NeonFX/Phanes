@@ -16,7 +16,7 @@ A Biblioteca → Creative agora reúne 406 cards Herk, 457 registros HyperFrames
 
 O MCP inclui catálogo, composições, assets/proveniência, referências com timestamps, preferências com histórico, revisão por intervalo e exportação OTIO opcional. Os workflows são documentos locais para o agente; não há IA criativa interna nem serviço pago obrigatório. Windows + Edge/Chrome instalado são necessários para executar código criativo com o supervisor nativo.
 
-Consulte [contrato e uso](docs/OPEN_CREATIVE_ENGINE.md), [inventário de fontes/licenças](docs/CREATIVE_REUSE_INVENTORY.json) e [relatório da demonstração real](docs/OPEN_CREATIVE_ENGINE_DELIVERY.md). O catálogo não equivale a 863 componentes já homologados, e os testes técnicos não certificam qualidade editorial profissional.
+Consulte [contrato e uso](docs/sistemas/OPEN_CREATIVE_ENGINE.md), [inventário de fontes/licenças](docs/CREATIVE_REUSE_INVENTORY.json) e [relatório da demonstração real](docs/historico/OPEN_CREATIVE_ENGINE_DELIVERY.md). O catálogo não equivale a 863 componentes já homologados, e os testes técnicos não certificam qualidade editorial profissional.
 
 `npm run creative:verify` verifica os pontos críticos. `npm run desktop:installer` gera o instalador atualizado.
 
@@ -68,7 +68,7 @@ npm run desktop:verify
 npm run desktop:diagnose
 ```
 
-Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão em [docs/DESKTOP_INSTALL_AND_BUILD.md](docs/DESKTOP_INSTALL_AND_BUILD.md).
+Detalhes completos de arquitetura, empacotamento e assinatura de comandos estão em [docs/guias/DESKTOP_INSTALL_AND_BUILD.md](docs/guias/DESKTOP_INSTALL_AND_BUILD.md).
 
 ---
 
@@ -125,7 +125,7 @@ A parte de organização pessoal usa as **mesmas operações** na tela e no MCP 
 - **MCP `script_documents`:** `list`, `get`, `create`, `update`, `append`, `delete`, `restore`, pastas (`folders`, `create-folder`, `update-folder`, `delete-folder`), histórico (`versions`, `version`, `restore-version`), `start-video`, `takes` e `rough-cut`.
 
 ### Corte pelo roteiro
-Para quem grava a si mesmo lendo o roteiro (errando, repetindo, improvisando). `src/core/script-takes.js` casa a transcrição local das gravações com o texto, fala por fala:
+Para quem grava a si mesmo lendo o roteiro (errando, repetindo, improvisando). `src/core/speech/script-takes.js` casa a transcrição local das gravações com o texto, fala por fala:
 - todas as **tomadas** de cada fala com nota 0–1, a escolhida (`prefer: "last"` = a última boa; `"best"` = a de maior nota), o que **falta gravar**, o que ficou **incompleto** e o que foi dito **fora do roteiro**;
 - tolerante ao que o reconhecimento de fala faz de verdade: palavras coladas ou partidas, números por extenso × dígitos (pt/en, 0–9999), pequenas trocas de letra;
 - `rough-cut` monta a timeline na ordem do texto (um clipe por trecho, corte no silêncio, marcador de capítulo por seção; áudio puro vai para `a1`), com `dryRun` para só ver o plano.
@@ -166,10 +166,10 @@ Limite honesto: essa trava vale para o MCP. A API HTTP local (`/api/publishing`)
 `accounts` (redes e contas, sem credenciais, com os padrões de cada canal), `sources` (exportações prontas), `playlists`, `prepare`, `update` (inclui `playlistIds`, `captions`, `captionLanguage`), `schedule`, `check` (checagem técnica do arquivo), `list`, `status` (`refresh=true` consulta a rede), `cancel` (`confirm=true` para envio em andamento ou vídeo já agendado), `performance` (números do canal ou de um vídeo no período) e `retention` (curva real em segundos do vídeo, maiores quedas, trechos revistos e o que se fala em cada ponto — para o agente aprender com o vídeo anterior antes de editar o próximo). `publish_prepare_package` continua gerando o pacote de metadados do projeto e `kanban_board` `agenda` inclui as publicações do período.
 
 ### Outras redes
-YouTube tem upload, agendamento e métricas conforme os escopos da conta. Instagram envia Reels em contas elegíveis. TikTok envia rascunho ao aplicativo e usa envio direto quando a conta e o aplicativo têm as permissões correspondentes. `src/core/publishing.js` coordena estado, aprovação, cofre e calendário entre os provedores.
+YouTube tem upload, agendamento e métricas conforme os escopos da conta. Instagram envia Reels em contas elegíveis. TikTok envia rascunho ao aplicativo e usa envio direto quando a conta e o aplicativo têm as permissões correspondentes. `src/core/publishing/publishing.js` coordena estado, aprovação, cofre e calendário entre os provedores.
 
 ### Verificação e limites
-`npm run publishing:verify` verifica o fluxo do YouTube em armazenamento isolado com servidor simulado. `node scripts/verify-publishing-social.js` cobre os adaptadores de TikTok e Instagram com simuladores. `node scripts/verify-tier-s-journey.js` percorre a jornada do roteiro à proposta no MCP local, com `--http` para usar Streamable HTTP.
+`npm run publishing:verify` verifica o fluxo do YouTube em armazenamento isolado com servidor simulado. `node scripts/verify/verify-publishing-social.js` cobre os adaptadores de TikTok e Instagram com simuladores. `node scripts/verify/verify-tier-s-journey.js` percorre a jornada do roteiro à proposta no MCP local, com `--http` para usar Streamable HTTP.
 
 **A homologação em conta real continua pendente.** A disponibilidade depende do cliente OAuth, escopos, cotas e elegibilidade do aplicativo e da conta em cada rede. [Histórico oficial da API do YouTube](https://developers.google.com/youtube/data/revision_history) · [TikTok Direct Post](https://developers.tiktok.com/docs/en/content-posting-api-get-started)
 
@@ -177,7 +177,7 @@ YouTube tem upload, agendamento e métricas conforme os escopos da conta. Instag
 
 ## Acabamento: áudio, edição pelo texto, miniaturas, cortes verticais e exportação
 
-Quatro ferramentas MCP (`audio_treatment`, `transcript_edit`, `thumbnail_studio`, `vertical_cuts`) e as telas que as usam. A interface chama as mesmas ferramentas por `POST /api/finishing`, então o que um agente faz aparece na tela. Tudo é local, e nada é publicado sem aprovação. Os detalhes, as medidas e os limites estão em [docs/CREATIVE_STUDIO_FINISHING.md](docs/CREATIVE_STUDIO_FINISHING.md).
+Quatro ferramentas MCP (`audio_treatment`, `transcript_edit`, `thumbnail_studio`, `vertical_cuts`) e as telas que as usam. A interface chama as mesmas ferramentas por `POST /api/finishing`, então o que um agente faz aparece na tela. Tudo é local, e nada é publicado sem aprovação. Os detalhes, as medidas e os limites estão em [docs/historico/CREATIVE_STUDIO_FINISHING.md](docs/historico/CREATIVE_STUDIO_FINISHING.md).
 
 - **Tratamento de áudio** (Inspetor › **Tratamento**). Primeiro, a medida da gravação: fundo, fala, margem, zumbido e saturação. Depois vem a **Limpeza**: redução de ruído pelo perfil medido, fundo entre frases, zumbido 50/60 Hz, estalos e saturação. Por fim, a **Voz**: Auto, Natural, Podcast, Locução, Celular e ajuste fino. O ajuste vale para a gravação inteira ou só para o clipe, e **A/B** compara com o original. A limpeza vira um arquivo derivado em cache, alinhado amostra a amostra, que o preview e a exportação tocam igual. Ela não remove reverberação.
 - **Edição pelo texto** (Biblioteca › **Transcrição**). O texto é o que a timeline toca. Selecione palavras e aperte `Delete`: o corte vale para todas as faixas, com ripple e as bordas ajustadas à fala, e um `Ctrl+Z` desfaz. Hesitações ficam marcadas e saem num clique, e a busca anda pelo texto.
@@ -196,7 +196,7 @@ Verificação: `npm run finishing:verify` (48 verificações, em armazenamento t
 - **Teste A/B** (**Publicar** › Teste A/B; MCP `publishing` `variants`/`test-*`): até 3 versões de título + miniatura para o "Testar e comparar" do YouTube; a vencedora vira preferência editorial proposta.
 - **Receitas** (barra superior › **Receitas**; MCP `recipes`): os passos de um projeto viram receita reaproveitável em outro.
 
-Detalhes e o que ainda não foi verificado: [docs/PHANES_WAVE1.md](docs/PHANES_WAVE1.md).
+Detalhes e o que ainda não foi verificado: [docs/historico/PHANES_WAVE1.md](docs/historico/PHANES_WAVE1.md).
 
 ---
 
@@ -208,7 +208,7 @@ Detalhes e o que ainda não foi verificado: [docs/PHANES_WAVE1.md](docs/PHANES_W
 - **Ciclo de vida seguro**: renomear (`updateProject` / `PATCH /api/projects/:id`), **duplicar** (`duplicateProject` — clona projeto, `timeline.json`, composições e `analysis/media-index.json` + mídias para um `projectId` novo e independente, iniciando desafixado) e **excluir com backup** (`deleteProject` salva `deleted-project-*.json` em `backups/`, recuperável via `restoreDeletedProjectBackup`).
 
 ### Projetos Portáteis (`.zip`)
-O `ProjectPackageService` (`src/core/project-package-service.js`) permite estimar, exportar, inspecionar e importar projetos portáteis:
+O `ProjectPackageService` (`src/core/project/project-package-service.js`) permite estimar, exportar, inspecionar e importar projetos portáteis:
 - **Modo Completo (`full`)**: inclui `manifest.json`, `project.json`, `timeline/timeline.json`, `analysis/` (incluindo `media-index.json`), `compositions/`, `fonts/` e todas as mídias físicas de `raw/`, com checksum **SHA-256** para cada arquivo declarado.
 - **Modo Leve (`lightweight`)**: empacota apenas projeto, timeline, análises, composições e manifesto com referências e hashes **SHA-256** das mídias (sem copiar os arquivos brutos de vídeo/áudio), permitindo transporte rápido e reconexão no destino.
 - **Sanitização e importação segura**:
@@ -260,29 +260,30 @@ Toda limpeza passa por prévia obrigatória (`previewStorageCleanup` / `dryRun: 
 
 Um cliente MCP externo pode levar gravações brutas até um vídeo exportado: analisar, planejar, montar a timeline, revisar (com teto de ciclos imposto pelo servidor via `REVIEW_CYCLE_LIMIT_REACHED`) e exportar. Na inicialização do servidor, jobs de render órfãos de execuções anteriores são marcados automaticamente como `interrupted` para retomada limpa. O Phanes fornece dados, ferramentas e execução; as decisões editoriais ficam no cliente. Não há modelo de IA interno nem execução de CLIs de agentes.
 
-O fluxo, as tools, o prompt de referência, o que está pronto e as limitações estão em [docs/AGENT_VIDEO_PRODUCTION.md](docs/AGENT_VIDEO_PRODUCTION.md).
+O fluxo, as tools, o prompt de referência, o que está pronto e as limitações estão em [docs/guias/AGENT_VIDEO_PRODUCTION.md](docs/guias/AGENT_VIDEO_PRODUCTION.md).
 
 ```powershell
-# Verificação de sintaxe dos módulos principais, UI, servidor, MCP e portabilidade
+# Sintaxe de todo o JavaScript do projeto + verificadores rápidos (só a sintaxe: npm run check -- --syntax-only)
 npm run check
 
 # Verificação isolada do Gerenciador de Projetos, Portabilidade (.zip), Snapshots, Relink, Armazenamento e MCP/REST
-node scripts/verify-project-manager-portability.js
+node scripts/verify/verify-project-manager-portability.js
 
 # Aceite técnico ponta a ponta do pipeline autônomo de produção
 npm run acceptance -- --media <pasta-com-gravações>
 ```
 
-O comando `npm run acceptance` roda o aceite (`scripts/agent-production-acceptance.js`, 41 verificações) com um cliente MCP real (`@modelcontextprotocol/sdk` via `stdio` + sincronização HTTP) em armazenamento isolado, validando todo o pipeline técnico de ponta a ponta (incluindo `REVISION_CONFLICT`, `REVIEW_CYCLE_LIMIT_REACHED` e inspeção do MP4 exportado) com mídias de teste e regras determinísticas; o script `scripts/verify-project-manager-portability.js` executa 9 baterias isoladas em `os.tmpdir()` cobrindo ciclo de vida de projetos, pacotes `.zip`, snapshots/corrupção, relink SHA-256 vs ambiguidades, armazenamento em 8 categorias, testes negativos de segurança ZIP, as 11 ferramentas MCP e rotas REST; a qualidade criativa com gravações reais e um agente de IA real é avaliada separadamente.
+O comando `npm run acceptance` roda o aceite (`scripts/verify/agent-production-acceptance.js`, 41 verificações) com um cliente MCP real (`@modelcontextprotocol/sdk` via `stdio` + sincronização HTTP) em armazenamento isolado, validando todo o pipeline técnico de ponta a ponta (incluindo `REVISION_CONFLICT`, `REVIEW_CYCLE_LIMIT_REACHED` e inspeção do MP4 exportado) com mídias de teste e regras determinísticas; o script `scripts/verify/verify-project-manager-portability.js` executa 9 baterias isoladas em `os.tmpdir()` cobrindo ciclo de vida de projetos, pacotes `.zip`, snapshots/corrupção, relink SHA-256 vs ambiguidades, armazenamento em 8 categorias, testes negativos de segurança ZIP, as 11 ferramentas MCP e rotas REST; a qualidade criativa com gravações reais e um agente de IA real é avaliada separadamente.
 
 ---
 
 ## Documentação Complementar
 
-- [Build, Runtime Autocontido e Instalador Desktop](docs/DESKTOP_INSTALL_AND_BUILD.md)
-- [Produção de vídeo por agente MCP](docs/AGENT_VIDEO_PRODUCTION.md)
-- [Acabamento: áudio, edição pelo texto, miniaturas, cortes verticais e exportação](docs/CREATIVE_STUDIO_FINISHING.md)
-- [Onda 1: keyframes, cor, estabilização, fala, gancho, A/B e receitas](docs/PHANES_WAVE1.md)
-- [Editor de Vídeo — recursos, arquitetura e limitações](EDITOR_DE_VIDEO.md)
-- [Instruções de Uso e Conexão de Clientes MCP](file:///e:/Vscode/Creative-Studio/INSTRUCOES.md)
-- [Arquitetura Detalhada e Contratos MCP](file:///e:/Vscode/Creative-Studio/ARQUITETURA_E_PROXIMOS_PASSOS.md)
+- [Build, Runtime Autocontido e Instalador Desktop](docs/guias/DESKTOP_INSTALL_AND_BUILD.md)
+- [Produção de vídeo por agente MCP](docs/guias/AGENT_VIDEO_PRODUCTION.md)
+- [Acabamento: áudio, edição pelo texto, miniaturas, cortes verticais e exportação](docs/historico/CREATIVE_STUDIO_FINISHING.md)
+- [Onda 1: keyframes, cor, estabilização, fala, gancho, A/B e receitas](docs/historico/PHANES_WAVE1.md)
+- [Editor de Vídeo — recursos, arquitetura e limitações](docs/guias/EDITOR_DE_VIDEO.md)
+- [Instruções de Uso e Conexão de Clientes MCP](docs/guias/INSTRUCOES.md)
+- [Arquitetura Detalhada e Contratos MCP](docs/sistemas/ARQUITETURA_E_PROXIMOS_PASSOS.md)
+- [Índice de toda a documentação](docs/README.md) · [o que há em scripts/](scripts/README.md)

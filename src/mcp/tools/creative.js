@@ -1,11 +1,11 @@
 'use strict';
 const fs = require('node:fs');
-const { creativeEngine: engine, fail } = require('../../core/creative-engine');
-const { creativeAssets: assets } = require('../../core/creative-assets');
-const { editorialLearning: prefs } = require('../../core/editorial-learning');
-const { referenceDirection: refs } = require('../../core/reference-direction');
-const { creativeReview: reviews } = require('../../core/creative-review');
-const { mediaIntelligenceService: mi } = require('../../core/media-intelligence-service');
+const { creativeEngine: engine, fail } = require('../../core/creative/creative-engine');
+const { creativeAssets: assets } = require('../../core/creative/creative-assets');
+const { editorialLearning: prefs } = require('../../core/direction/editorial-learning');
+const { referenceDirection: refs } = require('../../core/direction/reference-direction');
+const { creativeReview: reviews } = require('../../core/creative/creative-review');
+const { mediaIntelligenceService: mi } = require('../../core/vision/media-intelligence-service');
 const { CREATIVE_TOOL_DEFINITIONS } = require('../schemas/creative');
 const toolNames = new Set(CREATIVE_TOOL_DEFINITIONS.map(t => t.name));
 const image = (buffer, mimeType) => ({ data: buffer.toString('base64'), mimeType });
@@ -34,7 +34,7 @@ async function executeCreativeTool(name, args, context) {
   const render = () => authorizeToolCall('render_preview', context.scopes);
   if (name === 'creative_catalog') {
     if (action === 'resources') {
-      const rc = require('../../core/resource-catalog'), res = rc.searchResources(args);
+      const rc = require('../../core/creative/resource-catalog'), res = rc.searchResources(args);
       // biblioteca visual: o agente escolhe OLHANDO — devolve as folhas de pré-visualização dos pacotes encontrados (até 3)
       if (String(args.kind || '').split(',').includes('visual-asset') && args.sheets !== false) {
         const packs = [...new Set(res.items.filter(i => i.kind === 'visual-asset').map(i => i.source))].slice(0, 3), sheets = [];
@@ -43,10 +43,10 @@ async function executeCreativeTool(name, args, context) {
       }
       return res;
     }
-    if (action === 'techniques') return require('../../core/technique-catalog').techniques(args);
-    if (action === 'qualifications') return require('../../core/professional-components').qualifications(pid);
-    if (action === 'qualify') { edit(); return require('../../core/professional-components').qualify(pid, { ...args, reviewer: args.reviewer || context.clientName }); }
-    return action === 'capabilities' ? engine.capabilities() : action === 'workflows' ? { ...engine.workflows(args.workflowId), executable: require('../../core/skill-execution').skillExecution.contracts, executionTool: 'creative_workflow' } : engine.search(args);
+    if (action === 'techniques') return require('../../core/creative/technique-catalog').techniques(args);
+    if (action === 'qualifications') return require('../../core/creative/professional-components').qualifications(pid);
+    if (action === 'qualify') { edit(); return require('../../core/creative/professional-components').qualify(pid, { ...args, reviewer: args.reviewer || context.clientName }); }
+    return action === 'capabilities' ? engine.capabilities() : action === 'workflows' ? { ...engine.workflows(args.workflowId), executable: require('../../core/production/skill-execution').skillExecution.contracts, executionTool: 'creative_workflow' } : engine.search(args);
   }
   if (name === 'creative_composition') {
     if (action === 'list') return { compositions: await Promise.all(engine.list(pid).map(async c => { const job = engine.lastJob(pid, c.id); const assetsChanged = engine.assetsChanged(pid, c); return { ...c, ...(c.context?.sync ? { syncState: await engine.syncState(pid, c) } : {}), ...(job ? { lastJob: job } : {}), ...(assetsChanged.length ? { assetsChanged } : {}) }; })) };
@@ -96,8 +96,8 @@ async function executeCreativeTool(name, args, context) {
     // banco online: mesma busca do painel Mídia (licenças filtradas, ids importáveis); local continua no registro
     if (action === 'search' && (args.provider === 'pexels' || args.provider === 'openverse')) {
       if (args.allowOnline !== true) return assets.search(pid, args); // devolve o erro ONLINE_NOT_AUTHORIZED
-      const tl = require('../../core/timeline-engine').timelineEngine.getTimeline(pid);
-      return require('../../core/stock-media').stockMedia.search({ provider: args.provider, kind: args.kind === 'image' || args.kind === 'audio' ? args.kind : 'video', query: args.query, page: 1 + Math.floor((Number(args.offset) || 0) / 20), aspect: tl.settings.width / tl.settings.height });
+      const tl = require('../../core/timeline/timeline-engine').timelineEngine.getTimeline(pid);
+      return require('../../core/media/stock-media').stockMedia.search({ provider: args.provider, kind: args.kind === 'image' || args.kind === 'audio' ? args.kind : 'video', query: args.query, page: 1 + Math.floor((Number(args.offset) || 0) / 20), aspect: tl.settings.width / tl.settings.height });
     }
     if (action === 'search') return assets.search(pid, args);
     if (action === 'history') return assets.load(pid);
@@ -106,20 +106,20 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'register') return assets.register(pid, args);
     if (action === 'select') return assets.decision(pid, args);
     if (action === 'generation-request') return assets.generation(pid, args);
-    if (action === 'import') return require('../../core/stock-media').stockMedia.importItem(pid, args.stockId);
+    if (action === 'import') return require('../../core/media/stock-media').stockMedia.importItem(pid, args.stockId);
   }
   if (name === 'creative_preferences') { if (action === 'get') return { ...prefs.get(pid), applicable: prefs.applicable(pid, { profileId: args.profileId, materialType: args.materialType }) }; edit(); return prefs.apply(pid, args); }
   if (name === 'creative_interchange') { const otio = require('../../integrations/otio-adapter'); if (action === 'status') return otio.status(); edit(); return otio.exportTimeline(pid); }
   if (name === 'creative_reference') {
     if (action === 'list') return refs.list(pid);
-    if (action === 'profiles') { const direction = require('../../core/motion-direction'); const list = direction.listProfiles(pid); return args.profileId ? { profile: list.find(p => p.id === args.profileId) || fail('PROFILE_NOT_FOUND', 'Unknown direction profile') } : { profiles: list.map(p => ({ id: p.id, name: p.name, source: p.source, rhythm: p.rhythm })), usage: 'Read one profile with profileId, plan with its decisionRules, then set creative_plan direction.referenceProfile so validation audits the compiled shots against it. For 3D, compositions can import { createStage, ... } from "creative/stage".' }; }
+    if (action === 'profiles') { const direction = require('../../core/direction/motion-direction'); const list = direction.listProfiles(pid); return args.profileId ? { profile: list.find(p => p.id === args.profileId) || fail('PROFILE_NOT_FOUND', 'Unknown direction profile') } : { profiles: list.map(p => ({ id: p.id, name: p.name, source: p.source, rhythm: p.rhythm })), usage: 'Read one profile with profileId, plan with its decisionRules, then set creative_plan direction.referenceProfile so validation audits the compiled shots against it. For 3D, compositions can import { createStage, ... } from "creative/stage".' }; }
     if (action === 'measure') return refs.measure(pid, args);
     if (action === 'blueprints') return refs.blueprints(pid);
     if (action === 'blueprint-get') return { blueprint: refs.blueprintGet(pid, args.blueprintId) };
     if (action === 'compare') { render(); return refs.compareResult(pid, args); }
     if (['blueprint-measure', 'blueprint-save', 'blueprint-update', 'blueprint-delete', 'adapt', 'detach'].includes(action)) {
       edit();
-      const actor = require('../../core/agent-context').current() || require('../../core/agent-context').describe(context);
+      const actor = require('../../core/agent/agent-context').current() || require('../../core/agent/agent-context').describe(context);
       if (action === 'blueprint-measure') { const r = await refs.blueprintMeasure(pid, args); return { ...r, _images: r.measure.sheet ? [await preview(r.measure.sheet, 1600)] : [] }; }
       if (action === 'blueprint-save') return refs.blueprintSave(pid, args, actor);
       if (action === 'blueprint-update') return refs.blueprintUpdate(pid, args, actor);
@@ -137,7 +137,7 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'inspect') { const result = await reviews.inspect(pid, args); return { ...result, frames: result.frames.map(({ time }) => ({ time })), _images: result.frames.map(f => image(f.buffer, 'image/jpeg')) }; }
     if (action === 'render') { render(); return reviews.render(pid, args); }
     if (action === 'framing' || action === 'regions') {
-      const vf = require('../../core/visual-framing').visualFraming;
+      const vf = require('../../core/vision/visual-framing').visualFraming;
       if (action === 'regions') { const r = await vf.regions(pid, args); return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] }; }
       if (args.framingId) { const r = vf.get(pid, args.framingId); return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] }; }
       if (!args.observationId && !args.file) render();
@@ -146,7 +146,7 @@ async function executeCreativeTool(name, args, context) {
       return { ...r, _images: r.sheet ? [await preview(r.sheet, 1600)] : [] };
     }
     if (['observe', 'observation', 'observations', 'compare', 'packet'].includes(action)) {
-      const pr = require('../../core/perceptual-review').perceptualReview;
+      const pr = require('../../core/review/perceptual-review').perceptualReview;
       if (action === 'packet') {
         if (!args.observationId) render();
         const pk = await pr.packet(pid, args);

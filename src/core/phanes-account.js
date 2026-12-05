@@ -3,8 +3,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { atomicWriteFileSync, getAppDataDir } = require('./storage');
-const { dpapi } = require('./publishing-vault');
+const { atomicWriteFileSync } = require('./lib/atomic-fs');
+const { getAppDataDir } = require('./lib/desktop-settings');
+const { dpapi } = require('./publishing/publishing-vault');
 
 const CLIENT_ID = 'phanes-desktop';
 const TOKEN = /^[A-Za-z0-9_-]{20,128}$/;

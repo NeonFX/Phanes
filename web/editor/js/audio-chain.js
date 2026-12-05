@@ -1,6 +1,6 @@
 // Cadeias de áudio do preview em WebAudio, montadas a partir dos MESMOS estágios que a exportação
 // traduz para FFmpeg (compositor.voiceChain / compositor.masterLimiter). Sem DOM nem estado global:
-// o player usa para monitorar e scripts/verify-preview-parity.js usa num OfflineAudioContext para
+// o player usa para monitorar e scripts/verify/verify-preview-parity.js usa num OfflineAudioContext para
 // medir a diferença real entre preview e exportação.
 
 export const dbToGain = db => Math.pow(10, db / 20);
