@@ -121,7 +121,7 @@ function carryOff(tracks, prev) {
 
 function plan(pid, clip) {
   const { mediaService } = require('./media-service');
-  const C = require('./compositor');
+  const C = require('../engine/compositor');
   if (!clip) fail('CLIP_NOT_FOUND', 'Clipe não encontrado.', 404);
   if (!clip.mediaName || clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i.test(clip.mediaName)) fail('FACES_NOT_VISUAL', 'Só vídeo ou imagem têm rostos para desfocar.');
   if (clip.compositionId || clip.sceneMedia || clip.subject) fail('FACES_NOT_VISUAL', 'Este clipe é uma composição; desfoque os rostos no vídeo de origem.');

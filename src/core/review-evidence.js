@@ -9,7 +9,7 @@
  * estilo. A decisão editorial continua com o agente.
  */
 
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
 const { speechEditingService: speech, fold } = require('./speech-editing');

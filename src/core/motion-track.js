@@ -199,7 +199,7 @@ const motionTrack = {
   /** Projeta o caminho no quadro de saída pelo clipe hospedeiro e grava keyframes x/y no clipe alvo. */
   applyToClip(pid, tr, opts, { client, expectedRevision } = {}) {
     const { timelineEngine } = require('./timeline-engine');
-    const comp = require('./compositor');
+    const comp = require('../engine/compositor');
     const tl = timelineEngine.getTimeline(pid);
     const clip = tl.clips.find(c => c.id === opts.clipId); if (!clip) fail('CLIP_NOT_FOUND', `Clipe ${opts.clipId} não existe`);
     const hosts = tl.clips.filter(c => c.mediaName === tr.mediaName && c.id !== clip.id && (!opts.hostClipId || c.id === opts.hostClipId));
@@ -262,7 +262,7 @@ const motionTrack = {
    */
   async pin(pid, { clipId, hostClipId, rect, time, followScale = true, label } = {}, { client = 'editor' } = {}) {
     const { timelineEngine } = require('./timeline-engine');
-    const comp = require('./compositor');
+    const comp = require('../engine/compositor');
     const tl = timelineEngine.getTimeline(pid);
     const clip = tl.clips.find(c => c.id === clipId); if (!clip) fail('CLIP_NOT_FOUND', `Clipe ${clipId} não existe`, 404);
     const t = Number.isFinite(+time) ? +time : clip.start;

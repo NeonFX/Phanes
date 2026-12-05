@@ -17,7 +17,7 @@
  */
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const cp = require('./color-pipeline');
+const cp = require('../engine/color-pipeline');
 
 const FIT_KEYS = ['exposure', 'contrast', 'temperature', 'tint', 'saturation', 'highlights', 'shadows', 'whites', 'blacks'];
 const FRAMES = 6;
@@ -57,7 +57,7 @@ function sampleFrames(file, times, W, H) {
 
 /** Instantes da fonte espalhados pelo trecho que o clipe realmente mostra. */
 function clipTimes(clip, info) {
-  const compositor = require('./compositor');
+  const compositor = require('../engine/compositor');
   if (info?.isImage || clip.type === 'image') return [0];
   if (clip.freeze) return [compositor.sourceTime(clip, 0)];
   const dur = Math.max(0.04, Number(clip.duration) || 0);

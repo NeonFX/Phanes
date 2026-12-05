@@ -23,8 +23,8 @@ const { spawn } = require('node:child_process');
 const { storage, atomicWriteJsonSync } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
-const compositor = require('./compositor');
-const timebase = require('./timebase');
+const compositor = require('../engine/compositor');
+const timebase = require('../engine/timebase');
 const vision = require('./vision-models');
 const { getToolCapabilities, killProcessTree } = require('../integrations/tool-locator');
 

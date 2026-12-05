@@ -33,7 +33,7 @@ function isImage(clip, info) { return clip.mediaKind === 'image' || IMAGE_RE.tes
 /** Confere se o clipe pode perder o fundo; devolve a janela da origem que será processada. */
 function plan(pid, clip) {
   const { mediaService } = require('./index');
-  const C = require('./compositor');
+  const C = require('../engine/compositor');
   if (!clip?.mediaName) fail('CLIP_NOT_FOUND', 'Clipe não encontrado.', 404);
   if (clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i.test(clip.mediaName)) fail('CUTOUT_NOT_VISUAL', 'Só vídeo ou imagem têm fundo para remover.');
   if (clip.subject || clip.compositionId || clip.sceneMedia) fail('CUTOUT_NOT_VISUAL', 'Este clipe já é um recorte ou uma composição.');

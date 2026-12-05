@@ -3,7 +3,7 @@
  *
  * Um clipe { type: 'motion', graph } na timeline canônica contém uma cena hierárquica de nós (grupos, formas,
  * caminhos vetoriais, texto, imagens, vídeos, partículas, raios de luz) com transformações 2D/3D, pivôs,
- * máscaras, mattes, efeitos, keyframes com as curvas de src/core/motion.js, comportamentos combináveis
+ * máscaras, mattes, efeitos, keyframes com as curvas de src/engine/motion.js, comportamentos combináveis
  * (entrada, saída, ênfase, laço, oscilação, órbita, trajetória, seguir), câmera 2.5D e luzes.
  *
  * Este módulo é a ÚNICA definição do modelo: normalização, avaliação em t, geometria, layout de texto,

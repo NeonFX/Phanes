@@ -1,5 +1,5 @@
 'use strict';
-const timebase = require('./timebase');
+const timebase = require('../engine/timebase');
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');

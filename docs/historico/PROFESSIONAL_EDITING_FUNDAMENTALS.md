@@ -64,7 +64,7 @@ Evidências: `native-report.json`, `native-export.png`, `native-reopened.png`, `
 
 | Área | Arquivos principais |
 |---|---|
-| Tempo e mídia | `src/core/timebase.js`, `timeline-engine.js`, `media-service.js`, `render-service.js`, `creative-engine.js` |
+| Tempo e mídia | `src/engine/timebase.js`, `timeline-engine.js`, `media-service.js`, `render-service.js`, `creative-engine.js` |
 | Edição e preview | `src/core/timeline-ops-ext.js`, `timeline-links.js`, `compositor.js`, `web/editor/js/player.js`, `inspector.js` |
 | Mix e export | `src/core/frame-exporter.js`, `creative-plan-service.js`, `qa-service.js`, `web/editor/js/exporter.js` |
 | Portabilidade | `src/core/project-package-service.js`, `portable-evidence.js` |

@@ -25,7 +25,7 @@ process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const am = require(path.join(ROOT, 'src/core/audio-match'));
-const compositor = require(path.join(ROOT, 'src/core/compositor'));
+const compositor = require(path.join(ROOT, 'src/engine/compositor'));
 const fe = require(path.join(ROOT, 'src/core/frame-exporter'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 

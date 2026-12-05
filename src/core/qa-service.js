@@ -14,7 +14,7 @@ const path = require('node:path');
 const { storage, safeId } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const { runExecutable } = require('../integrations/tool-locator');
 
 const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
@@ -260,7 +260,7 @@ class QAService {
       for (const k of (c.transform?.keyframes || [])) if (k && Number.isFinite(k.time)) add(c.start + k.time);
       // cena motion: os beats internos (revelações, contador) são eventos visuais, como no sound design
       if (c.type === 'motion' && c.graph) {
-        try { for (const cue of require('./motion-graph').soundCues(c.graph, c.duration)) add(c.start + cue.t); } catch { /* grafo inválido: só início/fim */ }
+        try { for (const cue of require('../engine/motion-graph').soundCues(c.graph, c.duration)) add(c.start + cue.t); } catch { /* grafo inválido: só início/fim */ }
       }
     }
     const times = [...events].sort((a, b) => a - b);

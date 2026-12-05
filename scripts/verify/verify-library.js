@@ -24,8 +24,8 @@ process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const fe = require(path.join(ROOT, 'src/core/frame-exporter'));
-const C = require(path.join(ROOT, 'src/core/compositor'));
-const G = require(path.join(ROOT, 'src/core/graphics'));
+const C = require(path.join(ROOT, 'src/engine/compositor'));
+const G = require(path.join(ROOT, 'src/engine/graphics'));
 const { createCanvas } = require('@napi-rs/canvas');
 
 let passed = 0;
@@ -154,7 +154,7 @@ const near = (px, c, tol = 40) => Math.abs(px[0] - c[0]) < tol && Math.abs(px[1]
   });
 
   await check('efeitos de estilo: cada um muda o quadro, repete igual e some com intensidade zero', () => {
-    const FX = require(path.join(ROOT, 'src/core/optical-fx'));
+    const FX = require(path.join(ROOT, 'src/engine/optical-fx'));
     assert.deepEqual(C.EFFECT_TYPES, FX.ALL_EFFECT_TYPES, 'compositor e optical-fx listam os mesmos efeitos');
     assert.ok(FX.STYLE_EFFECT_TYPES.length >= 13);
     const w = 160, h = 90, base = new Uint8ClampedArray(w * h * 4);

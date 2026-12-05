@@ -382,7 +382,7 @@ function setBrand(engine, timeline, op) {
   let n = 0;
   if (brand && op.restyle !== false) {
     const H = timeline.settings.height, W = timeline.settings.width;
-    const PRESETS = require('./compositor').TEXT_PRESETS;
+    const PRESETS = require('../engine/compositor').TEXT_PRESETS;
     const k = Math.min(W, H) / 1080;
     for (const c of timeline.clips) {
       if (c.type !== 'text' && c.type !== 'caption') continue;
@@ -400,7 +400,7 @@ function setBrand(engine, timeline, op) {
       const { kinetic, ...plain } = s;
       c.style = { ...c.style, ...plain, ...(kinetic ? { kinetic: { ...(c.style?.kinetic || {}), ...kinetic } } : {}) };
       if (c.type === 'caption') {
-        const base = require('./compositor').TEXT_PRESETS[key]?.pos?.y ?? 0.36;
+        const base = require('../engine/compositor').TEXT_PRESETS[key]?.pos?.y ?? 0.36;
         c.transform = { ...c.transform, y: Math.round((brand.captionY != null ? brand.captionY : base) * H) };
       }
       n++;

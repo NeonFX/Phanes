@@ -25,7 +25,7 @@ Não é um catálogo novo — projeta os registros canônicos existentes num con
 | kind | registro canônico | itens (este build) |
 |---|---|---|
 | `sound` | `core/sound-library` (sintetizados + `assets/sound-packs/catalog.json`) | 362 (341 CC0 Kenney + 21 sintetizados) |
-| `graphic` | `core/graphics` (`COMPONENTS`, compositor nativo) | 14 |
+| `graphic` | `engine/graphics` (`COMPONENTS`, compositor nativo) | 14 |
 | `creative-component` | `assets/creative-catalog` + `core/professional-components` | 864 |
 | `composition` | composições do projeto (agente ou usuário) | por projeto |
 | `font` | `core/fonts` | 6 |

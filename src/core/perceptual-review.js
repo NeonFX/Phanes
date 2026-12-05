@@ -119,7 +119,7 @@ function speechChecks(pid, start, end) {
   const words = require('./review-evidence').reviewEvidence.editedWords(tl).filter(w => w.end > start && w.start < end);
   // Palavras cruzando a borda de entrada/saída de um clipe com fala. As palavras editadas usam o ponto
   // médio, então a palavra cortada some delas: consulta a transcrição da origem com folga nas bordas.
-  const mi = require('./media-intelligence-service').mediaIntelligenceService, compositor = require('./compositor');
+  const mi = require('./media-intelligence-service').mediaIntelligenceService, compositor = require('../engine/compositor');
   const tracks = new Map(tl.tracks.map(t => [t.id, t])), clipped = [];
   for (const c of tl.clips) {
     const tr = tracks.get(c.trackId);

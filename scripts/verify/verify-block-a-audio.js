@@ -32,7 +32,7 @@ const { storage, timelineEngine, mediaService } = require('../../src/core');
 const { computeFileSha256 } = require('../../src/core/media-service');
 const { exportTimelineToFile } = require('../../src/core/frame-exporter');
 const vp = require('../../src/core/voice-processing');
-const C = require('../../src/core/compositor');
+const C = require('../../src/engine/compositor');
 const { createHttpServer } = require('../../server');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 

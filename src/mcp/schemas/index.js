@@ -692,7 +692,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         projectId: { type: 'string' },
         clipId: { type: 'string' },
-        transitionType: { type: 'string', enum: require('../../core/compositor').TRANSITION_TYPES },
+        transitionType: { type: 'string', enum: require('../../engine/compositor').TRANSITION_TYPES },
         duration: { type: 'number' },
         side: { type: 'string', enum: ['in', 'out'] },
         expectedRevision: { type: 'string' }

@@ -6,7 +6,7 @@ Em todas as partes, o preview e a exportação usam o mesmo código ou o mesmo a
 
 ## 1. Keyframes profissionais
 
-- **Curvas** (`src/core/motion.js`, compartilhado entre navegador e Node): `linear`, `hold`, `ease`; famílias `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic`, `bounce` em `-in`, `-out` e `-in-out`; `back-out(1.7)` com intensidade; `spring(0.3)` (mola amortecida); `cubic-bezier(x1,y1,x2,y2)` com y fora de 0–1 para antecipação e overshoot; `steps(n)`.
+- **Curvas** (`src/engine/motion.js`, compartilhado entre navegador e Node): `linear`, `hold`, `ease`; famílias `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic`, `bounce` em `-in`, `-out` e `-in-out`; `back-out(1.7)` com intensidade; `spring(0.3)` (mola amortecida); `cubic-bezier(x1,y1,x2,y2)` com y fora de 0–1 para antecipação e overshoot; `steps(n)`.
 - **Motion blur** por obturador (graus e amostras), aplicado só onde a camada se move.
 - **Caminho suave**: com keyframes de x e y nos mesmos instantes, a posição segue uma spline pelos pontos (`motionPath mode=smooth`, tensão); `orient` gira a camada na direção do movimento.
 - **Editor**: inspetor → Keyframes abre o editor de curva (curva desenhada, alças Bézier arrastáveis, atalhos, direção, grade de famílias com mini-curvas, parâmetros de back/spring/steps). Inspetor → Movimento liga o blur e o caminho, e avisa quando x e y não compartilham os instantes.
@@ -14,7 +14,7 @@ Em todas as partes, o preview e a exportação usam o mesmo código ou o mesmo a
 
 ## 2. Cor: LUT `.cube` e igualar cor
 
-- `color_grade` (`src/core/color-grade.js`, `src/core/color-lut.js`): `luts`, `import`, `apply` (intensidade 0–1), `remove`, `measure`, `match`, `delete`.
+- `color_grade` (`src/core/color-grade.js`, `src/engine/color-lut.js`): `luts`, `import`, `apply` (intensidade 0–1), `remove`, `measure`, `match`, `delete`.
 - **Looks iniciais originais** (`src/core/starter-looks.js`): seis LUTs geradas por fórmula entram uma vez na biblioteca do workspace — Quente suave, Teal e laranja, Filme desbotado, PB contraste, Noite fria, Vivo limpo (prefixo "Phanes - "). Quem apaga um look não o vê voltar, e um arquivo do usuário com o mesmo nome não é tocado.
 - **Igualar cor** mede os quadros do plano e da referência (luminância, cor no Lab, neutros) e grava uma LUT que leva um ao outro, com a distância de look antes e depois.
 - **Preview** em WebGL2 com textura 3D (`web/editor/js/lut-gl.js`), igual ao `lut3d` trilinear da exportação; sem WebGL2, a mesma tabela em CPU.

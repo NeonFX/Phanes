@@ -23,7 +23,7 @@ function measurer() {
       measureCtx = lib.createCanvas(8, 8).getContext('2d');
     } catch { measureCtx = false; }
   }
-  return measureCtx ? P => require('../../core/motion-graph').layoutText(measureCtx, P) : undefined;
+  return measureCtx ? P => require('../../engine/motion-graph').layoutText(measureCtx, P) : undefined;
 }
 
 /** Nó com composition=<id>: usa o vídeo renderizado da composição autoral (Three.js/GLB/shader) como mídia. */
@@ -57,7 +57,7 @@ const spread = (d, n) => Array.from({ length: n }, (_, i) => r1(Math.min(d - 0.0
  * visíveis fora do quadro. Geometria real (texto medido com as fontes do export, câmera e hierarquia aplicadas).
  */
 function inspectClip(clip, tl, times) {
-  const G = require('../../core/motion-graph');
+  const G = require('../../engine/motion-graph');
   const W = Number(tl.settings?.width) || 1920, H = Number(tl.settings?.height) || 1080;
   const k = Math.min(W, H) / 1080;
   const safe = { x0: W * 0.05, y0: H * 0.05, x1: W * 0.95, y1: H * 0.95 };
@@ -115,8 +115,8 @@ async function executeMotionTool(name, args, context = {}) {
   const { authorizeToolCall } = require('../security');
   const action = args.action, pid = args.projectId;
   if (!MOTION_TOOL_DEFINITIONS[0].inputSchema.properties.action.enum.includes(action)) fail('INVALID_ACTION', `Ação desconhecida em ${name}`);
-  const G = require('../../core/motion-graph');
-  const C = require('../../core/motion-components');
+  const G = require('../../engine/motion-graph');
+  const C = require('../../engine/motion-components');
   if (action === 'capabilities') return { ...G.capabilities(), components: C.catalog().map(c => c.id), clip: 'type=motion, graph em px do projeto; tempos locais da cena (s).' };
   if (action === 'components') return { components: C.catalog().map(c => ({ ...c, params: C.build(c.id, {}, { W: 1920, H: 1080 }).schema })) };
   if (!pid) fail('PROJECT_REQUIRED', 'Abra um projeto primeiro.', `${name} action=${action} exige projectId`);

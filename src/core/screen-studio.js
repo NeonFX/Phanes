@@ -8,7 +8,7 @@ const { getAppDataDir, runExecutable } = require('../integrations/tool-locator')
 const { storage, atomicWriteJsonSync } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 
 const captureIdPattern = /^[a-f0-9]{32}$/;
 const imports = new Set();

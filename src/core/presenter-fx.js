@@ -17,7 +17,7 @@
 const crypto = require('node:crypto');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const { presenterDepthService: depth } = require('./presenter-depth-service');
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));

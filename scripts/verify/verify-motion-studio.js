@@ -26,9 +26,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(TMP, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(TMP, 'no-legacy');
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 
-const G = require('../../src/core/motion-graph');
-const MC = require('../../src/core/motion-components');
-const C = require('../../src/core/compositor');
+const G = require('../../src/engine/motion-graph');
+const MC = require('../../src/engine/motion-components');
+const C = require('../../src/engine/compositor');
 const lib = require('@napi-rs/canvas');
 require('../../src/core/fonts').registerBundledFonts(lib);
 
@@ -39,7 +39,7 @@ async function check(name, fn) {
   catch (e) { results.push({ name, ok: false, error: e.message }); console.log(`FAIL ${name} — ${e.stack || e.message}`); }
 }
 const W = 1920, H = 1080;
-const measure = require('../../src/core/motion-render').measurer(lib.createCanvas(8, 8).getContext('2d'));
+const measure = require('../../src/engine/motion-render').measurer(lib.createCanvas(8, 8).getContext('2d'));
 const opts = () => ({ measure });
 const digest = v => require('node:crypto').createHash('sha1').update(JSON.stringify(v)).digest('hex').slice(0, 12);
 

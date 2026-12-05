@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { storage } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 
 const r2 = v => Math.round(v * 100) / 100;
 const r3 = v => Math.round(v * 1000) / 1000;

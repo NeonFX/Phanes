@@ -8,7 +8,7 @@
  * engolida ou a mais ("tipo", "né"). Nada aqui depende de modelo: a entrada são palavras com início/fim.
  */
 const { fold, token } = require('./speech-editing');
-const markup = require('./script-markup');
+const markup = require('../engine/script-markup');
 
 const r3 = v => Math.round((Number(v) || 0) * 1000) / 1000;
 /** Palavras que a fala ganha de graça sem deixar de ser a mesma frase. */

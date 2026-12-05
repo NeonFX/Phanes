@@ -800,7 +800,7 @@ function loadWriterModule() {
 }
 const HEADING = /^\s*(#{1,3})\s+(.+?)\s*$/;
 const countWords = value => (String(value || '').trim().match(/\S+/g) || []).length;
-/** Regras da marcação (src/core/script-markup.js, carregado como /core/script-markup.js): as mesmas do núcleo. */
+/** Regras da marcação (src/engine/script-markup.js, carregado como /engine/script-markup.js): as mesmas do núcleo. */
 const MK = () => window.CSScriptMarkup || null;
 /** O que é dito em voz alta (igual ao núcleo): sem títulos "# Seção", marcações "[entre colchetes]", links e formatação. */
 const spokenText = body => MK()?.spokenText(body) ?? String(body || '').split('\n').filter(line => !HEADING.test(line)).join('\n').replace(/\[[^\]\n]*\]/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();

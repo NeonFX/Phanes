@@ -296,7 +296,7 @@ function collectEvents(timeline, opts = {}) {
     // cena motion: as entradas e contadores declarados no grafo (o mesmo tempo que a imagem usa)
     if (c.type === 'motion' && c.graph) {
       let cues = [];
-      try { cues = require('./motion-graph').soundCues(c.graph, c.duration); } catch {}
+      try { cues = require('../engine/motion-graph').soundCues(c.graph, c.duration); } catch {}
       for (const q of cues) push({ t: r3(c.start + q.t), kind: q.kind, strength: q.kind === 'counter-end' ? 0.55 : q.kind === 'title-reveal' ? 0.5 : 0.4, clipId: c.id, label: c.label, source: 'graphic' });
     }
     // cenas narrativas declaram os próprios momentos (entrada, estados-chave, conclusão): o som segue a história da cena

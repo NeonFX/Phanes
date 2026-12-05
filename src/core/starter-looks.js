@@ -8,7 +8,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const LUT = require('./color-lut');
+const LUT = require('../engine/color-lut');
 
 const SIZE = 25;
 const MARKER = '.starters-v1';

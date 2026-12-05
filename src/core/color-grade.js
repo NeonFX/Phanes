@@ -16,8 +16,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { storage, STORAGE_ROOT, atomicWriteFileSync } = require('./storage');
-const LUT = require('./color-lut');
-const compositor = require('./compositor');
+const LUT = require('../engine/color-lut');
+const compositor = require('../engine/compositor');
 
 const NAME_RE = /^[\w .()+-]{1,80}\.cube$/i;
 const IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;

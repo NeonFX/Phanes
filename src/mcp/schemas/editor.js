@@ -6,7 +6,7 @@
 const P = { type: 'string', description: 'ID do projeto' };
 const REV = { type: 'string', description: 'Revisão base esperada (controle de concorrência otimista)' };
 const CLIP = { type: 'string', description: 'ID do clipe na timeline' };
-// curva do trecho que COMEÇA neste keyframe (src/core/motion.js); o mesmo vocabulário vale em applyKeyframes (e) e nas rampas
+// curva do trecho que COMEÇA neste keyframe (src/engine/motion.js); o mesmo vocabulário vale em applyKeyframes (e) e nas rampas
 const EASING = { type: 'string', description: 'Curva até o próximo keyframe: linear | hold | ease | <sine|quad|cubic|quart|quint|expo|circ|back|elastic|bounce>-<in|out|in-out> | back-out(1.7) overshoot | spring(0.3) mola (quique 0–0.8) | cubic-bezier(x1,y1,x2,y2) alças livres (y fora de 0–1 = antecipação/overshoot) | steps(n). Aliases: ease-in, ease-out, overshoot, anticipate, snap, smooth, spring.' };
 const def = (name, description, properties, required = []) => ({
   name,
@@ -14,9 +14,9 @@ const def = (name, description, properties, required = []) => ({
   inputSchema: { type: 'object', required: ['projectId', ...required], properties: { projectId: P, ...properties } }
 });
 
-const TRANSITIONS = require('../../core/compositor').TRANSITION_TYPES;
+const TRANSITIONS = require('../../engine/compositor').TRANSITION_TYPES;
 // presets de texto (títulos) + a legenda padrão; os estilos só de legenda ficam em captions
-const TEXT_PRESET_IDS = Object.entries(require('../../core/compositor').TEXT_PRESETS).filter(([, p]) => !p.caption).map(([k]) => k);
+const TEXT_PRESET_IDS = Object.entries(require('../../engine/compositor').TEXT_PRESETS).filter(([, p]) => !p.caption).map(([k]) => k);
 const KF_PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', 'mask.x', 'mask.y', 'mask.w', 'mask.h', 'mask.feather'];
 
 const EDITOR_TOOL_DEFINITIONS = [
@@ -114,7 +114,7 @@ const EDITOR_TOOL_DEFINITIONS = [
   def('timeline_set_chroma_key', 'Chroma key: color (#rrggbb), tolerance, softness e spill (0-100). chromaKey=null remove.', {
     clipId: CLIP, chromaKey: { type: ['object', 'null'] }, expectedRevision: REV
   }, ['clipId']),
-  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: ' + require('../../core/optical-fx').ALL_EFFECT_TYPES.join('|') + ', amount 0-100, enabled, params, preset}].', {
+  def('timeline_set_compositing', 'Composição por camada: modo de mesclagem (normal, multiply, screen, overlay…), opacidade e cadeia de efeitos [{type: ' + require('../../engine/optical-fx').ALL_EFFECT_TYPES.join('|') + ', amount 0-100, enabled, params, preset}].', {
     clipId: CLIP, blendMode: { type: 'string' }, opacity: { type: 'number' }, effects: { type: 'array', items: { type: 'object' } }, expectedRevision: REV
   }, ['clipId']),
   def('timeline_group_clips', 'Agrupa clipes (movem e são selecionados juntos) ou desagrupa com ungroup=true.', {

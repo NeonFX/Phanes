@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Movimento profissional (src/core/motion.js + compositor): curvas (bezier, spring, overshoot, famílias),
+ * Movimento profissional (src/engine/motion.js + compositor): curvas (bezier, spring, overshoot, famílias),
  * trajetória curva com orientação, desfoque de movimento por obturador e o volume com as mesmas curvas no FFmpeg.
  * Confere que: as curvas fecham exatas nas pontas e 'ease' continua idêntica à antiga; o modelo grava a curva
  * canônica (inválida → linear; overshoot em rampa → ease); a trajetória passa pelos keyframes e curva entre eles; o
@@ -22,8 +22,8 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
-const comp = require(path.join(ROOT, 'src/core/compositor'));
-const M = require(path.join(ROOT, 'src/core/motion'));
+const comp = require(path.join(ROOT, 'src/engine/compositor'));
+const M = require(path.join(ROOT, 'src/engine/motion'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 const C = require('@napi-rs/canvas');
 

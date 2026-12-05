@@ -7,7 +7,7 @@ const { storage, timelineEngine, mediaService, renderService, mediaIntelligenceS
 const { speechEditingService: speech, fold } = require('../../core/speech-editing');
 const styleProfiles = require('../../core/style-profiles');
 const soundLibrary = require('../../core/sound-library');
-const graphicsLib = require('../../core/graphics');
+const graphicsLib = require('../../engine/graphics');
 const { reviewEvidence } = require('../../core/review-evidence');
 const { getToolCapabilities } = require('../../integrations/tool-locator');
 const { DIRECTOR_TOOL_SCOPES } = require('../schemas/director');

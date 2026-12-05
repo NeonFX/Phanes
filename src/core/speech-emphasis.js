@@ -221,7 +221,7 @@ async function emphasis(pid, { from = 0, to = Infinity, limit = 40, minScore = 0
     return Math.abs(s[lo] - srcStart) <= 0.06 ? lo : -1;
   };
   const clips = new Map((tl.clips || []).map(c => [c.id, c]));
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   const sents = require('./retention').retention.sentencesOf(words);
   const sentOf = t => sents.find(s => t >= s.start - 0.01 && t <= s.end + 0.01) || null;
   const scored = [];

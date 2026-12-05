@@ -1,10 +1,10 @@
 'use strict';
-const timebase = require('./timebase');
+const timebase = require('../engine/timebase');
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { storage, uid, safeId, atomicWriteJsonSync, atomicWriteFileSync, sweepStaleTempFiles } = require('./storage');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const ext = require('./timeline-ops-ext');
 const { bindCaptions, syncLinks } = require('./timeline-links');
 

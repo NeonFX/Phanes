@@ -4,7 +4,7 @@ const path = require('node:path');
 const { storage, atomicWriteFileSync } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
-const C = require('./compositor');
+const C = require('../engine/compositor');
 const foldWord = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/^[^\p{L}\p{N}$%]+|[^\p{L}\p{N}$%]+$/gu, '');
 
 /**

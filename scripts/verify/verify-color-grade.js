@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Cor por LUT e igualar cor (src/core/color-lut.js, src/core/color-grade.js, MCP color_grade).
+ * Cor por LUT e igualar cor (src/engine/color-lut.js, src/core/color-grade.js, MCP color_grade).
  * Confere que: o .cube lê e grava (3D, 1D, domínio próprio) e recusa arquivo quebrado; a biblioteca e o projeto
  * guardam a LUT (nome igual com conteúdo diferente ganha sufixo); a exportação (lut3d trilinear no decodificador do
  * FFmpeg) sai igual à tabela trilinear (a mesma do preview), em vídeo e em imagem, com intensidade; igualar cor
@@ -21,8 +21,8 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
-const comp = require(path.join(ROOT, 'src/core/compositor'));
-const L = require(path.join(ROOT, 'src/core/color-lut'));
+const comp = require(path.join(ROOT, 'src/engine/compositor'));
+const L = require(path.join(ROOT, 'src/engine/color-lut'));
 const cg = require(path.join(ROOT, 'src/core/color-grade'));
 const { executeMcpTool } = require(path.join(ROOT, 'src/mcp/tools'));
 const { projectPackageService: packages } = require(path.join(ROOT, 'src/core/project-package-service'));

@@ -21,8 +21,8 @@ process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const fe = require(path.join(ROOT, 'src/core/frame-exporter'));
-const M = require(path.join(ROOT, 'src/core/motion'));
-const C = require(path.join(ROOT, 'src/core/compositor'));
+const M = require(path.join(ROOT, 'src/engine/motion'));
+const C = require(path.join(ROOT, 'src/engine/compositor'));
 const { createCanvas } = require('@napi-rs/canvas');
 
 let passed = 0;

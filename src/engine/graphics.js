@@ -1348,7 +1348,7 @@
     }
   };
   if (typeof module === 'object' && module.exports && typeof require === 'function') {
-    try { const loadSync = require('./audio-spectrum').loadSync; spectra.loader = key => loadSync(key); } catch { /* sem disco: sem análise */ }
+    try { const loadSync = require('../core/audio-spectrum').loadSync; spectra.loader = key => loadSync(key); } catch { /* sem disco: sem análise */ }
   }
 
   /** Mistura os espectros do que toca agora (o maior valor por banda, já com o ganho de cada clipe). */

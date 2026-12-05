@@ -8,15 +8,15 @@
  * para a interface web (REST) e para as ferramentas MCP.
  */
 const { uid, safeId } = require('./lib/ids');
-const compositor = require('./compositor');
-const colorPipeline = require('./color-pipeline');
-const opticalFx = require('./optical-fx');
-const graphicsLib = require('./graphics');
+const compositor = require('../engine/compositor');
+const colorPipeline = require('../engine/color-pipeline');
+const opticalFx = require('../engine/optical-fx');
+const graphicsLib = require('../engine/graphics');
 const direction = require('./motion-direction');
-const directorCamera = require('./director-camera');
-const motionLib = require('./motion');
-const motionGraph = require('./motion-graph');
-const motionComponents = require('./motion-components');
+const directorCamera = require('../engine/director-camera');
+const motionLib = require('../engine/motion');
+const motionGraph = require('../engine/motion-graph');
+const motionComponents = require('../engine/motion-components');
 
 const { TRANSITION_TYPES, ANIMATION_TYPES, LOOP_ANIMATION_TYPES, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, OVERLAP_TRANSITIONS } = compositor;
 
@@ -453,7 +453,7 @@ function applyClipPatch(clip, p = {}) {
   if (p.depth !== undefined) { if (p.depth === null) delete clip.depth; else clip.depth = clamp(fin(p.depth), -10, 10); mark('depth'); }
   if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
   if (p.backdrop !== undefined) { const bd = normBackdrop(p.backdrop); if (bd) clip.backdrop = bd; else delete clip.backdrop; mark('backdrop'); }
-  // desfoque de movimento por obturador e trajetória curva (src/core/motion.js); null/false remove
+  // desfoque de movimento por obturador e trajetória curva (src/engine/motion.js); null/false remove
   if (p.motionBlur !== undefined) { const mb = motionLib.normalizeBlur(p.motionBlur); if (mb) clip.motionBlur = mb; else delete clip.motionBlur; mark('motionBlur'); }
   if (p.motionPath !== undefined) { const mp = motionLib.normalizePath(p.motionPath); if (mp) clip.motionPath = mp; else delete clip.motionPath; mark('motionPath'); }
   if (p.subject !== undefined) {

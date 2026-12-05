@@ -242,7 +242,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 
 /** clipes do trecho (vídeo principal e voz), como estão no longo, recortados ao intervalo */
 function clipsIn(tl, start, end) {
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   const tracks = new Map((tl.tracks || []).map(t => [t.id, t]));
   return (tl.clips || []).filter(c => {
     if (!c.mediaName || c.disabled || c.subject || c.compositionId || /^(matte|creative)_/i.test(c.mediaName)) return false;
@@ -257,7 +257,7 @@ function clipsIn(tl, start, end) {
 async function createOne(pid, seg, opts, who) {
   const { timelineEngine } = require('./timeline-engine');
   const { mediaService } = require('./media-service');
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   const sp = require('./style-profiles');
   const src = storage.getProject(pid);
   const tl = opts.sourceTimeline || timelineEngine.getTimeline(pid);
@@ -464,7 +464,7 @@ function list(pid) {
 async function poster(pid, t) {
   const { timelineEngine } = require('./timeline-engine');
   const { mediaService } = require('./media-service');
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   const { spawnSync } = require('node:child_process');
   const tl = timelineEngine.getTimeline(pid);
   t = clamp(+t || 0, 0, Math.max(0, tl.duration - 0.05));

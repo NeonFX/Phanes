@@ -8,7 +8,7 @@
 const { spawn } = require('node:child_process');
 const { timelineEngine } = require('./timeline-engine');
 const { mediaService } = require('./media-service');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const { getToolCapabilities } = require('../integrations/tool-locator');
 
 const TRACK_FPS = 15;

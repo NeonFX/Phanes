@@ -45,7 +45,7 @@ if (!process.env.CREATIVE_STUDIO_WHISPER_MODELS_DIR) {
   if (fs.existsSync(installed)) process.env.CREATIVE_STUDIO_WHISPER_MODELS_DIR = installed;
 }
 const { storage, timelineEngine: te, mediaService: media, captionService } = require(path.join(ROOT, 'src/core'));
-const compositor = require(path.join(ROOT, 'src/core/compositor'));
+const compositor = require(path.join(ROOT, 'src/engine/compositor'));
 const { getToolCapabilities } = require(path.join(ROOT, 'src/integrations/tool-locator'));
 const ffmpeg = getToolCapabilities().ffmpeg.path;
 

@@ -19,8 +19,8 @@ const { mediaService } = require('./media-service');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
 const { speechEditingService: speech, fold } = require('./speech-editing');
 const { USER_TRANSPORTS, isAgent: isAgentCtx } = require('./agent-context');
-const compositor = require('./compositor');
-const timebase = require('./timebase');
+const compositor = require('../engine/compositor');
+const timebase = require('../engine/timebase');
 
 const r3 = v => Math.round((Number(v) || 0) * 1000) / 1000;
 const tokenOf = s => fold(s).replace(/^[^a-z0-9$%]+|[^a-z0-9$%]+$/g, '');

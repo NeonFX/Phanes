@@ -12,7 +12,7 @@
  * mídia de origem para o tempo da timeline pelos clipes que tocam aquele trecho.
  */
 const { timelineEngine } = require('./timeline-engine');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const { speechEditingService: speech } = require('./speech-editing');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
 const { reviewEvidence } = require('./review-evidence');

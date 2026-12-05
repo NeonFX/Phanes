@@ -23,7 +23,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
-const comp = require(path.join(ROOT, 'src/core/compositor'));
+const comp = require(path.join(ROOT, 'src/engine/compositor'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
 const C = require('@napi-rs/canvas');
 

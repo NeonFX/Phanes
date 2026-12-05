@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { storage, safeId, cleanFileName, atomicWriteFileSync, atomicWriteJsonSync } = require('./storage');
-const colorPipeline = require('./color-pipeline');
+const colorPipeline = require('../engine/color-pipeline');
 
 const MAX_PARSED_CACHE = 32;
 

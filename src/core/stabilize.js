@@ -212,7 +212,7 @@ function mediaInfo(projectId, mediaName) {
 
 /** Trecho da mídia que o clipe usa, com folga e arredondado em passos de 2 s. */
 function sourceRange(clip, mediaDuration = 0) {
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   let lo = Infinity, hi = -Infinity;
   const d = Math.max(0, Number(clip.duration) || 0);
   for (let i = 0; i <= 64; i++) { const s = comp.sourceTime(clip, d * i / 64); if (Number.isFinite(s)) { lo = Math.min(lo, s); hi = Math.max(hi, s); } }
@@ -367,7 +367,7 @@ async function prepareTimeline(projectId, timeline, { signal = null, onProgress 
 async function analyzeClip(projectId, clip, { signal = null } = {}) {
   if (!clip?.mediaName || IMAGE_RE.test(clip.mediaName) || clip.type === 'audio') throw Object.assign(new Error(`O clipe ${clip?.id} não tem vídeo para medir.`), { code: 'INVALID_ARGUMENTS', status: 400 });
   const { file } = mediaInfo(projectId, clip.mediaName);
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   const a = comp.sourceTime(clip, 0), b = comp.sourceTime(clip, Math.max(0, clip.duration));
   const start = Math.max(0, Math.min(a, b)), duration = Math.max(0.2, Math.min(600, Math.abs(b - a) || clip.duration));
   const m = await measureShake(file, { start, duration, signal });

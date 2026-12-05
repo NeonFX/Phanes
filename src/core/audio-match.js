@@ -56,7 +56,7 @@ function normalize(m) {
 
 /** Filtros FFmpeg do EQ de timbre (mesmos estágios do preview). */
 function filters(m) {
-  return require('./compositor').matchChain(m).map(s => `equalizer=f=${s.freq}:t=q:w=${s.q.toFixed(2)}:g=${s.gainDb}`);
+  return require('../engine/compositor').matchChain(m).map(s => `equalizer=f=${s.freq}:t=q:w=${s.q.toFixed(2)}:g=${s.gainDb}`);
 }
 
 /* ---------- medição ---------- */

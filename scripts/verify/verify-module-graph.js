@@ -14,7 +14,9 @@
  *   3. src/core/lib não depende do resto do projeto: só node:*, outros arquivos de lib e tool-locator (que, por sua
  *      vez, só usa módulos do Node).
  *   4. Só server.js e src/server importam src/server: o servidor HTTP fica na ponta, nada do core ou do MCP depende dele.
- *   5. Catraca: o maior ciclo do grafo completo (topo + preguiçoso) não cresce. Quando diminuir, baixe MAX_LAZY_CYCLE.
+ *   5. src/engine também roda no navegador (por <script>, sem require): de topo, só importa outro arquivo de src/engine.
+ *      Precisa de algo do Node ou do core? require preguiçoso dentro de try, como graphics -> audio-spectrum.
+ *   6. Catraca: o maior ciclo do grafo completo (topo + preguiçoso) não cresce. Quando diminuir, baixe MAX_LAZY_CYCLE.
  *
  * node scripts/verify/verify-module-graph.js [--measure]   (--measure imprime as contagens e o tamanho de cada ciclo)
  */
@@ -198,6 +200,10 @@ check('src/core não importa src/mcp nem server.js (só o diagnóstico do MCP em
   .filter(e => e.to && e.from.startsWith('src/core/') && (e.to.startsWith('src/mcp/') || e.to === 'server.js'))
   .filter(e => !(CORE_TO_MCP_ALLOWED.get(e.from) || new Set()).has(e.to))
   .map(e => `${e.from}:${e.line} -> ${e.to} (use src/core/tool-dispatch.js)`));
+
+check('src/engine, de topo, só importa src/engine (também roda no navegador)', () => edgesAt
+  .filter(e => e.from.startsWith('src/engine/') && !e.lazy && (e.external || !e.to.startsWith('src/engine/')))
+  .map(e => `${e.from}:${e.line} -> ${e.to || e.external}`));
 
 check('só server.js e src/server importam src/server (o servidor HTTP fica na ponta)', () => edgesAt
   .filter(e => e.to && (e.to.startsWith('src/server/') || e.to === 'server.js') && !(e.from === 'server.js' || e.from.startsWith('src/server/')))

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { storage, uid, atomicWriteJsonSync } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
-const { FIELDS } = require('./director-camera');
+const { FIELDS } = require('../engine/director-camera');
 
 const location = pid => path.join(storage.projectPaths(pid).analysis, 'direction', 'camera-presets.json');
 

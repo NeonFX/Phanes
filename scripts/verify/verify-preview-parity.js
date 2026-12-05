@@ -28,7 +28,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 const ffmpeg = getToolCapabilities().ffmpeg.path;
 const vp = require('../../src/core/voice-processing');
-const C = require('../../src/core/compositor');
+const C = require('../../src/engine/compositor');
 
 function run(args) {
   const r = spawnSync(ffmpeg, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });

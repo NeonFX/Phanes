@@ -125,7 +125,7 @@ async function cleanImage(projectId, clipId, opts = {}, { client = 'editor', onP
   const { timelineEngine, mediaService, clip, raw } = context(projectId, clipId);
   assertVideo(clip, 'Limpeza de imagem');
   if (clip.smoothFrom) throw fail('DERIVE_ORDER', 'Desligue o movimento suave deste clipe antes de mexer na limpeza de imagem (a limpeza vem primeiro).');
-  const C = require('./compositor');
+  const C = require('../engine/compositor');
   const spec = cleanSpec(opts);
   const cur = clip.cleanedFrom || null;
   if (!spec && !cur) return { cleaned: false, changed: false, mediaName: clip.mediaName };

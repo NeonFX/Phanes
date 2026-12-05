@@ -19,7 +19,7 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
-const C = require('../../src/core/compositor');
+const C = require('../../src/engine/compositor');
 const { exportTimelineToFile: render } = require('../../src/core/frame-exporter');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 

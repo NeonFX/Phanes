@@ -11,7 +11,7 @@ const { renderService } = require('./render-service');
 const { sceneSemantics } = require('./scene-semantics');
 const { editorialPreferences } = require('./editorial-preferences');
 const { sentencesOf, createOne, clipsIn, register: registerCut, list: listCuts } = require('./vertical-cuts');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 
 const BEGIN_DEPENDENT = /^(?:e|mas|então|isso|esse|essa|porque|portanto|também|aí|ou seja|por isso|além disso|nesse caso|dessa forma|como eu (?:disse|falei)|and|but|so|this|that|because|also|in other words|in that case|for that reason|as i said)\b/iu;
 const END_OPEN = /\?$|(?:no próximo|a seguir|next time|after the break|vou explicar)\b/iu;

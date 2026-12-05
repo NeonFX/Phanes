@@ -17,7 +17,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te } = require(path.join(ROOT, 'src/core'));
-const compositor = require(path.join(ROOT, 'src/core/compositor'));
+const compositor = require(path.join(ROOT, 'src/engine/compositor'));
 const { renderStill } = require(path.join(ROOT, 'src/core/frame-exporter'));
 
 let passed = 0;

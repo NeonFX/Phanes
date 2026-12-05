@@ -101,7 +101,7 @@ async function handle({ req, res, url, pathname }) {
     const ext = format === 'txt' ? '.txt' : '.md';
     const target = /\.(md|markdown|txt)$/i.test(dest) ? dest : `${dest}${ext}`;
     const doc = require('../../core/organizer').getScript(script);
-    const markup = require('../../core/script-markup');
+    const markup = require('../../engine/script-markup');
     const content = ext === '.txt' ? `${doc.title}\n\n${markup.plainText(doc.body)}` : (doc.body.endsWith('\n') ? doc.body : `${doc.body}\n`);
     await fs.promises.mkdir(path.dirname(target), { recursive: true });
     await fs.promises.writeFile(target, content, 'utf8');

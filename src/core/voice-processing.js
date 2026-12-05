@@ -173,7 +173,7 @@ function normalize(v) {
 /** Filtros FFmpeg da cadeia (mesma ordem documentada acima). */
 function filters(v) {
   // estágios vêm do compositor compartilhado: o preview (WebAudio) monta a mesma cadeia
-  return require('./compositor').voiceChain(v).map(s => {
+  return require('../engine/compositor').voiceChain(v).map(s => {
     switch (s.type) {
       case 'highpass': return `highpass=f=${s.freq}:p=${s.poles}`;
       case 'denoise': return denoiseFilter(s);

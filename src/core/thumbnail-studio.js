@@ -83,7 +83,7 @@ function pausesOf(pid, tl) {
 
 function sampleTimes(clips, n, pauses) {
   const total = clips.reduce((a, c) => a + c.duration, 0);
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
   const out = [];
   for (const c of clips) {
     const k = Math.max(1, Math.round(n * c.duration / total));
@@ -485,7 +485,7 @@ async function propose(pid, args = {}, who = {}) {
   await require('./media-service').mediaService.ensureGeometry(pid);
   const { tl, clips } = mainClips(pid);
   if (!clips.length) fail('NO_VIDEO', 'A timeline não tem gravação de vídeo para tirar quadros.');
-  const comp = require('./compositor');
+  const comp = require('../engine/compositor');
 
   // quadros: os pedidos pelo agente (tempo da timeline) ou os melhores medidos
   let picks = [];
@@ -552,7 +552,7 @@ async function adjust(pid, args = {}) {
   await require('./media-service').mediaService.ensureGeometry(pid);
   const { clips } = mainClips(pid);
   if (!clips.length) fail('NO_VIDEO', 'A timeline não tem gravação de vídeo para tirar quadros.');
-  const comp = require('./compositor'), old = hit.c;
+  const comp = require('../engine/compositor'), old = hit.c;
   const first = Math.min(...clips.map(c => c.start)), last = Math.max(...clips.map(c => c.start + c.duration));
   // step: o quadro vizinho, a um passo que cobre a gravação em ~16 saltos (no mínimo meio segundo)
   const hop = Math.max(0.5, (last - first) / 16);

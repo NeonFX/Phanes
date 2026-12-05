@@ -416,7 +416,7 @@ ok('kit 4: néon, traço à mão, ramos, roda, painel em perspectiva e foco — 
 });
 
 ok('apresentador: efeito keyword sem recorte, fundo de destaque (backdrop) e modo cinético heat', () => {
-  const compositor = req('src/core/compositor.js');
+  const compositor = req('src/engine/compositor.js');
   assert.ok(compositor.KINETIC_MODES.includes('heat'));
   const { PRESENTER_EFFECTS } = req('src/core/presenter-fx.js');
   assert.equal(PRESENTER_EFFECTS.keyword.depth, false, 'keyword não pede segmentação');

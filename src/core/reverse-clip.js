@@ -109,7 +109,7 @@ async function renderReversed(projectId, mediaName, inPoint, span, { onProgress 
  */
 async function toggleReverse(projectId, clipId, options = {}) {
   const { timelineEngine } = require('./index');
-  const C = require('./compositor');
+  const C = require('../engine/compositor');
   const tl = timelineEngine.getTimeline(projectId);
   const clip = (tl.clips || []).find(c => c.id === clipId);
   if (!clip) throw new Error(`Clipe não encontrado: ${clipId}`);

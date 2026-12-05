@@ -394,7 +394,7 @@ const VERSION_GAP_MS = 10 * 60 * 1000;
 
 const validScriptId = id => typeof id === 'string' && /^[\w-]{3,64}$/.test(id);
 const scriptFile = id => path.join(SCRIPTS_DIR, `${id}.json`);
-const markup = require('./script-markup');
+const markup = require('../engine/script-markup');
 const HEADING = markup.HEADING;
 /** Tipos de texto: roteiro (fala, tempo, teleprompter, vídeo) ou nota (texto livre: ideias, briefings, legendas). */
 const KINDS = ['script', 'note'];

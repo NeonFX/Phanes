@@ -15,9 +15,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(QA_ROOT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(QA_ROOT, 'legacy');
 
 const { storage, mediaService, timelineEngine } = require('../../src/core');
-const colorPipeline = require('../../src/core/color-pipeline');
-const opticalFx = require('../../src/core/optical-fx');
-const compositor = require('../../src/core/compositor');
+const colorPipeline = require('../../src/engine/color-pipeline');
+const opticalFx = require('../../src/engine/optical-fx');
+const compositor = require('../../src/engine/compositor');
 const frameExporter = require('../../src/core/frame-exporter');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
@@ -385,11 +385,11 @@ async function run() {
   try {
     const page = await browser.newPage();
     await page.setContent('<!doctype html><html><body><canvas id="c"></canvas></body></html>');
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/timebase.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/graphics.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/color-pipeline.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/optical-fx.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/compositor.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/timebase.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/graphics.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/color-pipeline.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/optical-fx.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/compositor.js'), 'utf8') });
     const rawB64 = stillRaw.buffer.toString('base64');
     const arr = await page.evaluate(async (rawImgB64, tlJson, tSec, w, h) => {
       const img = new Image();

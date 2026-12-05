@@ -594,7 +594,7 @@ async function handle({ req, res, url, pathname }) {
       const input = await readJsonBody(req);
       const clip = timelineEngine.getTimeline(projectId).clips.find(c => c.id === input.clipId);
       if (!clip?.mediaName || clip.type === 'audio' || clip.subject || clip.freeze) return sendError(res, 400, 'Selecione um clipe de vídeo para rastrear.');
-      const C = require('../../core/compositor');
+      const C = require('../../engine/compositor');
       const at = C.sourceTime(clip, C.clamp((Number(input.time) || 0) - clip.start, 0, Math.max(0, clip.duration - 0.04)));
       const result = await require('../../core/motion-track').motionTrack.track(projectId, {
         mediaName: clip.mediaName, rect: input.rect, at, from: Math.max(C.sourceTime(clip, 0), at - 15),

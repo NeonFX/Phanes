@@ -1,8 +1,14 @@
 'use strict';
-// Arquivos da interface: o editor e os módulos de src/core que também rodam no navegador.
+// Arquivos da interface: o editor e os módulos de src/engine, que também rodam no navegador.
 const path = require('node:path');
 const { ROOT, EDITOR_DIR } = require('../config');
 const { sendError, streamFileWithRange, NEXT } = require('../respond');
+
+// Os módulos de src/engine que o editor carrega por <script> (a mesma lista do web/editor/index.html).
+const ENGINE_SCRIPTS = new Set([
+  'graphics.js', 'timebase.js', 'color-pipeline.js', 'optical-fx.js', 'director-camera.js', 'motion.js', 'color-lut.js',
+  'motion-graph.js', 'motion-components.js', 'motion-render.js', 'compositor.js', 'script-markup.js'
+]);
 
 async function handle({ req, res, url, pathname }) {
   // Arquivos estáticos da interface Web
@@ -19,27 +25,9 @@ async function handle({ req, res, url, pathname }) {
     if (!/^[\w./-]+$/.test(rel) || rel.includes('..')) return sendError(res, 400, 'Caminho inválido');
     return await streamFileWithRange(req, res, path.join(EDITOR_DIR, rel), rel);
   }
-  if (pathname === '/core/timebase.js') {
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'timebase.js'), 'timebase.js');
-  }
-  if (pathname === '/core/color-pipeline.js') {
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'color-pipeline.js'), 'color-pipeline.js');
-  }
-  if (pathname === '/core/optical-fx.js') {
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'optical-fx.js'), 'optical-fx.js');
-  }
-  if (pathname === '/core/director-camera.js') {
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'director-camera.js'), 'director-camera.js');
-  }
-  if (pathname === '/core/compositor.js') {
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'compositor.js'), 'compositor.js');
-  }
-  if (pathname === '/core/motion.js' || pathname === '/core/color-lut.js' || pathname === '/core/motion-graph.js' || pathname === '/core/motion-render.js' || pathname === '/core/motion-components.js' || pathname === '/core/script-markup.js') {
-    const base = path.basename(pathname);
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', base), base);
-  }
-  if (pathname === '/core/graphics.js') {
-    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'core', 'graphics.js'), 'graphics.js');
+  const engineScript = /^\/engine\/([a-z-]+\.js)$/.exec(pathname);
+  if (engineScript && ENGINE_SCRIPTS.has(engineScript[1])) {
+    return await streamFileWithRange(req, res, path.join(ROOT, 'src', 'engine', engineScript[1]), engineScript[1]);
   }
   if (pathname.startsWith('/core/fonts/')) {
     const rel = pathname.slice('/core/fonts/'.length);

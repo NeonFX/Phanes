@@ -1,5 +1,5 @@
 'use strict';
-const C = require('./compositor');
+const C = require('../engine/compositor');
 const copy = o => JSON.parse(JSON.stringify(o));
 const same = (a, b) => Math.abs(a - b) < 1e-7;
 

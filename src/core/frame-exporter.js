@@ -1,5 +1,5 @@
 'use strict';
-const timebase = require('./timebase');
+const timebase = require('../engine/timebase');
 // RGBA do quadro composto → 4:2:0 BT.709 de vídeo; o caminho direto (planDirect) aplica o mesmo filtro e as mesmas marcas
 const BT709_VF = 'scale=in_range=full:out_color_matrix=bt709:out_range=tv,format=yuv420p';
 const BT709_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
@@ -21,7 +21,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 const { lutService } = require('./lut-service');
 const { mediaService } = require('./media-service');
 const { getToolCapabilities, killProcessTree } = require('../integrations/tool-locator');
@@ -416,7 +416,7 @@ class FrameSource {
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity, n = 0;
     const scales = new Map();
     // com desfoque de movimento, as amostras do obturador aberto também precisam caber na janela
-    const mb = clip.motionBlur ? require('./motion').normalizeBlur(clip.motionBlur) : null;
+    const mb = clip.motionBlur ? require('../engine/motion').normalizeBlur(clip.motionBlur) : null;
     const half = mb ? mb.shutter / 720 / fps : 0;
     const offsets = half ? [0, -half, half] : [0];
     for (let i = i0; i <= i1; i++) {
@@ -551,7 +551,7 @@ class FrameSource {
 
 /** Imagem parada com a LUT (uma vez por imagem e LUT): a mesma tabela trilinear da exportação de vídeo. */
 function lutImage(projectId, img, ref) {
-  const L = require('./color-lut');
+  const L = require('../engine/color-lut');
   const { createCanvas } = loadCanvas();
   const cv = createCanvas(img.width, img.height), cx = cv.getContext('2d');
   cx.drawImage(img, 0, 0);
@@ -601,7 +601,7 @@ function atempoChain(speed, preservePitch = true, sampleRate = 48000) {
  * (compositor.prop). Orçamento de 400 trechos para a expressão não crescer demais.
  */
 function volumeExpr(list, scale) {
-  const motion = require('./motion');
+  const motion = require('../engine/motion');
   const f = v => (v * scale).toFixed(4);
   const pts = [];
   let budget = 400;

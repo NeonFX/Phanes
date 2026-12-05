@@ -206,7 +206,7 @@
   /** Estilos que servem para legenda: os três clássicos e os só de legenda. */
   const CAPTION_PRESETS = ['caption', 'highlight', 'minimal', ...Object.keys(TEXT_PRESETS).filter(k => TEXT_PRESETS[k].caption)];
 
-  // Componentes gráficos nativos (src/core/graphics.js): require no Node, global CSGraphics no navegador.
+  // Componentes gráficos nativos (src/engine/graphics.js): require no Node, global CSGraphics no navegador.
   let graphicsLib = null;
   function graphics() {
     if (graphicsLib) return graphicsLib;
@@ -218,7 +218,7 @@
     return graphicsLib;
   }
 
-  // Cenas editáveis (clipes "motion": src/core/motion-graph.js + motion-render.js). Mesmo carregamento dos gráficos.
+  // Cenas editáveis (clipes "motion": src/engine/motion-graph.js + motion-render.js). Mesmo carregamento dos gráficos.
   let motionGraphLib = null, motionRenderLib = null;
   function motionGraph() {
     if (motionGraphLib) return motionGraphLib;
@@ -306,7 +306,7 @@
     return null;
   }
 
-  // Curvas de movimento (src/core/motion.js): require no Node, global CSMotion no navegador. Sem o módulo, ficam as
+  // Curvas de movimento (src/engine/motion.js): require no Node, global CSMotion no navegador. Sem o módulo, ficam as
   // três curvas antigas (linear, ease, hold), para nenhuma página que carregue só o compositor quebrar.
   let motionLib = null;
   const LEGACY_MOTION = {

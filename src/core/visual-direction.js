@@ -15,9 +15,9 @@ const { creativePlanService } = require('./creative-plan-service');
 const { reviewEvidence } = require('./review-evidence');
 const { motionTrack } = require('./motion-track');
 const { lutService } = require('./lut-service');
-const { computeScopes } = require('./color-pipeline');
+const { computeScopes } = require('../engine/color-pipeline');
 const { renderStill } = require('./frame-exporter');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 
 const EDIT_TYPES = new Set(['setColor', 'setEffects', 'setCamera', 'addAdjustmentLayer', 'setAdjustment']);
 const fail = (code, message, statusCode = 400) => { throw Object.assign(new Error(message), { code, statusCode }); };

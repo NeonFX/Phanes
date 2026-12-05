@@ -1,10 +1,10 @@
 'use strict';
 
 const { timelineEngine } = require('../../core');
-const colorPipeline = require('../../core/color-pipeline');
-const opticalFx = require('../../core/optical-fx');
+const colorPipeline = require('../../engine/color-pipeline');
+const opticalFx = require('../../engine/optical-fx');
 const frameExporter = require('../../core/frame-exporter');
-const directorCamera = require('../../core/director-camera');
+const directorCamera = require('../../engine/director-camera');
 const { lutService } = require('../../core/lut-service');
 const { authorizeToolCall } = require('../security');
 

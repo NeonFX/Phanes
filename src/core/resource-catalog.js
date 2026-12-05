@@ -64,7 +64,7 @@ function localSounds(health) {
 }
 
 function graphics(health) {
-  const lib = require('./graphics');
+  const lib = require('../engine/graphics');
   const list = Object.values(lib.COMPONENTS);
   health.graphic = { count: list.length, errors: [] };
   return list.map(c => entry({

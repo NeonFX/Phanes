@@ -25,7 +25,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 const ROOT = path.resolve(__dirname, '../..');
 const { storage, timelineEngine: te, mediaService: media } = require(path.join(ROOT, 'src/core'));
 const fx = require(path.join(ROOT, 'src/core/frame-exporter'));
-const comp = require(path.join(ROOT, 'src/core/compositor'));
+const comp = require(path.join(ROOT, 'src/engine/compositor'));
 const vc = require(path.join(ROOT, 'src/core/vertical-cuts'));
 const depth = require(path.join(ROOT, 'src/core/presenter-depth-service'));
 const ffmpeg = require(path.join(ROOT, 'src/integrations/tool-locator')).getToolCapabilities().ffmpeg.path;
@@ -326,7 +326,7 @@ const ffprobeDims = file => {
           if (u === '/page') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end('<!doctype html><meta charset="utf-8"><body><script src="/compositor.js"></script>'); }
           // o mesmo arquivo que o editor toca: o proxy quando existe, senão o original
           const m = /^\/m\/([^/]+)$/.exec(u);
-          const file = u === '/compositor.js' ? path.join(ROOT, 'src/core/compositor.js') : m ? media.resolvePreviewFile(pid, m[1]) : null;
+          const file = u === '/compositor.js' ? path.join(ROOT, 'src/engine/compositor.js') : m ? media.resolvePreviewFile(pid, m[1]) : null;
           if (!file) { res.writeHead(404); return res.end(); }
           const size = fs.statSync(file).size, type = types[path.extname(file)] || 'application/octet-stream';
           const r = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');

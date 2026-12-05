@@ -18,7 +18,7 @@ process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
 const seg = require(path.join(ROOT, 'src/core/caption-segmenter'));
 const { storage, timelineEngine: te, captionService } = require(path.join(ROOT, 'src/core'));
-const compositor = require(path.join(ROOT, 'src/core/compositor'));
+const compositor = require(path.join(ROOT, 'src/engine/compositor'));
 
 let passed = 0;
 const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`); };

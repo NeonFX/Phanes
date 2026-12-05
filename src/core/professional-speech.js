@@ -6,7 +6,7 @@ const { atomicWriteJsonSync } = require('./lib/atomic-fs');
 const { projectDir, fail, sha } = require('./creative-engine');
 const { speechEditingService } = require('./speech-editing');
 const { mediaIntelligenceService: mi } = require('./media-intelligence-service');
-const timebase = require('./timebase');
+const timebase = require('../engine/timebase');
 const vendor = path.join(__dirname, '../vendor/professional/herk-cut-silences.mjs');
 function merge(ranges) {
   const out = [];

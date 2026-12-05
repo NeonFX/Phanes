@@ -81,7 +81,7 @@ ARE NOT LIABLE FOR CLAIMS OR DAMAGES ARISING FROM ITS USE.
 
 Fonte: repositório "motion3js" (playbook de motion graphics). O repositório não declara licença, então **nenhum código ou arquivo foi copiado**.
 
-Só ideias gerais foram adotadas, reescritas do zero em `src/core/graphics.js`:
+Só ideias gerais foram adotadas, reescritas do zero em `src/engine/graphics.js`:
 
 - cada quadro é função pura do tempo e dos parâmetros;
 - aleatoriedade apenas com semente fixa;

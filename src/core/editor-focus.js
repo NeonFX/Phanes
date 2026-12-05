@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { storage, getDesktopDirectories } = require('./storage');
 const { timelineEngine } = require('./timeline-engine');
-const compositor = require('./compositor');
+const compositor = require('../engine/compositor');
 
 const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
 const r1 = v => Math.round((Number(v) || 0) * 10) / 10;

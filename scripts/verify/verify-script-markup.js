@@ -16,7 +16,7 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 const ROOT = path.resolve(__dirname, '../..');
-const markup = require(path.join(ROOT, 'src/core/script-markup'));
+const markup = require(path.join(ROOT, 'src/engine/script-markup'));
 const organizer = require(path.join(ROOT, 'src/core/organizer'));
 const takes = require(path.join(ROOT, 'src/core/script-takes'));
 

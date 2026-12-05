@@ -242,7 +242,7 @@ class VisualFraming {
   /** Para cada instante da timeline: rostos da mídia de origem do vídeo visível, projetados no quadro (normalizados). */
   async mappedFaces(pid, times, input = {}) {
     const { timelineEngine } = require('./timeline-engine');
-    const compositor = require('./compositor');
+    const compositor = require('../engine/compositor');
     const tl = timelineEngine.getTimeline(pid), W = tl.settings.width, H = tl.settings.height;
     const per = times.map(() => []), want = new Map();
     const layersAt = times.map(T => compositor.collectLayers(tl, T).filter(l => !l.tail));

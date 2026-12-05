@@ -1,5 +1,5 @@
 'use strict';
-const timebase = require('./timebase');
+const timebase = require('../engine/timebase');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -130,7 +130,7 @@ class CreativeEngine {
       security: { chromiumSandbox: true, opaqueOrigin: true, network: 'declared local assets, embedded visual library and pinned runtime modules only (loopback, per-render token); no external network', nativeIPC: false, memoryMiB: 1536, cpuPercent: 50, processes: 20, deadlineSeconds: 600, supportedPlatforms: ['win32'], missingIsolation: 'execution blocked' },
       contract: {
         version: 'creative-composition/1', render: '__creativeRender(t,params), WAAPI, paused __timelines; hf-seek waitUntil supported',
-        libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), 'utf8') + fs.readFileSync(path.join(__dirname, 'director-camera.js'), 'utf8')).slice(0, 12)}`, 'creative/kit': `creative-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, 'creative/media-frames': `media-frames/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/media-frames.js')) + fs.readFileSync(path.join(__dirname, 'media-frame-source.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
+        libraries: { gsap: require('gsap/package.json').version, three: readJson(path.join(path.dirname(require.resolve('three')), '../package.json'), {}).version, 'creative/stage': `stage-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/stage-kit.js'), 'utf8') + fs.readFileSync(path.join(__dirname, '..', 'engine', 'director-camera.js'), 'utf8')).slice(0, 12)}`, 'creative/kit': `creative-kit/2+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/creative-kit.js'))).slice(0, 12)}`, 'creative/media-frames': `media-frames/1+${sha(fs.readFileSync(path.join(__dirname, '../assets/creative-runtime/media-frames.js')) + fs.readFileSync(path.join(__dirname, 'media-frame-source.js'))).slice(0, 12)}`, professional: adapters.runtimeFingerprint() },
         shaders: shader.contract, shaderRuntimeHash: sha(fs.readFileSync(shaderRuntimePath)),
         adapters: Object.values(adapters.ADAPTERS), embeddedAudio: 'Use canonical audio tracks', maxDurationSeconds: 120, maxFps: 240,
         context: 'window.__creativeContext = { timelineStart, timeOffset, duration, fps, words:[{text,start,end}] (tempo local), envelope:{fps,data(base64 u8)}, markers:[{label,time}], tracks:{id:{mediaName,samples:[[t,x,y,w,h,conf]]}} (sync.tracks) } — preenchido por sync na criação/atualização',

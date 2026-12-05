@@ -75,13 +75,13 @@ function getStudioCapabilities(forceRefresh = false) {
     director: {
       workflow: ['A análise (media_analyze_project → media_get_overview)', 'B montagem (creative_plan_apply passes=["assembly"])', 'C visual (passes=["visual"])', 'D áudio (passes=["audio"])', 'E revisão (review_get_evidence + render_frame/render_preview) → correções → render_export'],
       styleProfiles: require('../core/style-profiles').listProfiles(null).map(p => p.id),
-      graphicsComponents: Object.keys(require('../core/graphics').COMPONENTS),
+      graphicsComponents: Object.keys(require('../engine/graphics').COMPONENTS),
       soundLibrary: { count: require('../core/sound-library').SOUND_CATALOG.length, source: 'gerado localmente (sem licença de terceiros)' },
-      kineticCaptionModes: require('../core/compositor').KINETIC_MODES.filter(m => m !== 'none'),
+      kineticCaptionModes: require('../engine/compositor').KINETIC_MODES.filter(m => m !== 'none'),
       cameraMoves: ['push-in', 'pull-out', 'punch-in', 'focus', 'pan-left', 'pan-right', 'ken-burns', 'drift'],
-      transitions: require('../core/compositor').TRANSITION_TYPES,
-      animations: { inOut: require('../core/compositor').ANIMATION_TYPES, loop: require('../core/compositor').LOOP_ANIMATION_TYPES },
-      effects: require('../core/optical-fx').ALL_EFFECT_TYPES,
+      transitions: require('../engine/compositor').TRANSITION_TYPES,
+      animations: { inOut: require('../engine/compositor').ANIMATION_TYPES, loop: require('../engine/compositor').LOOP_ANIMATION_TYPES },
+      effects: require('../engine/optical-fx').ALL_EFFECT_TYPES,
       speechEditing: 'hesitações, gaguejos, correções ("quer dizer"), retomadas — heurísticas locais para PT e EN (speech_find_edit_candidates)',
       internalModel: false
     },

@@ -54,7 +54,7 @@ function normPoints(points) {
 /** Confere se o clipe pode ter máscara de objeto e devolve a janela da origem a analisar. */
 function plan(pid, clip) {
   const { mediaService } = require('./media-service');
-  const C = require('./compositor');
+  const C = require('../engine/compositor');
   if (!clip) fail('CLIP_NOT_FOUND', 'Clipe não encontrado.', 404);
   if (!clip.mediaName || clip.type === 'audio' || clip.type === 'text' || clip.type === 'caption' || /\.(wav|mp3|m4a|aac|flac|ogg|opus)$/i.test(clip.mediaName)) fail('OBJECT_NOT_VISUAL', 'Só vídeo ou imagem têm objetos para mascarar.');
   if (clip.compound || clip.compositionId || clip.sceneMedia || clip.subject) fail('OBJECT_NOT_VISUAL', 'Este clipe é uma composição; use a máscara no vídeo de origem.');
@@ -97,7 +97,7 @@ function tempDir(pid, tag) {
 /** Instante da origem para o instante `time` do clipe (segundos a partir do começo do clipe). */
 function sourceAt(clip, p, time) {
   if (p.kind !== 'video') return p.srcStart;
-  const C = require('./compositor');
+  const C = require('../engine/compositor');
   const lt = Math.max(0, Math.min(Number(clip.duration) - 1e-3, Number.isFinite(Number(time)) ? Number(time) : Number(clip.duration) / 2));
   return r3(Math.max(p.srcStart, Math.min(p.srcEnd, C.sourceTime(clip, lt))));
 }

@@ -6,7 +6,7 @@ process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');process.env.CREAT
 const backend=process.env.CREATIVE_STUDIO_TEST_BACKEND || path.resolve(__dirname,'../..');
 const {storage,timelineEngine:te,mediaIntelligenceService:mi,captionService,projectPackageService:packages}=require(path.join(backend,'src/core'));
 const {correctWithCaptions}=require(path.join(backend,'src/core/transcript-correction-service'));
-const C=require(path.join(backend,'src/core/compositor'));
+const C=require(path.join(backend,'src/engine/compositor'));
 const checks=[];const pass=name=>{checks.push(name);console.log('PASS',name);};
 async function main(){
   const pid=packages.importProjectPackage(path.join(OUT,'portable-full.zip'),{conflictPolicy:'new_project'}).project.id;

@@ -15,9 +15,9 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(QA_ROOT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(QA_ROOT, 'legacy');
 
 const { storage, mediaService, timelineEngine, projectPackageService } = require('../../src/core');
-const colorPipeline = require('../../src/core/color-pipeline');
+const colorPipeline = require('../../src/engine/color-pipeline');
 const { lutService } = require('../../src/core/lut-service');
-const compositor = require('../../src/core/compositor');
+const compositor = require('../../src/engine/compositor');
 const frameExporter = require('../../src/core/frame-exporter');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
@@ -274,7 +274,7 @@ async function run() {
   const gradeDelta = computeImageMetrics(stillRawRgba, stillGradedRgba, W, H);
   assert(gradeDelta.meanAbsRgb > 4, `Expected visible color grade change, got meanAbsRgb=${gradeDelta.meanAbsRgb}`);
 
-  // 3b. Browser canvas render using actual /core/color-pipeline.js + /core/compositor.js in headless Edge/Chrome
+  // 3b. Browser canvas render using actual src/engine/color-pipeline.js + src/engine/compositor.js in headless Edge/Chrome
   const browserPath = findBrowser();
   assert(browserPath, 'Edge or Chrome executable required for browser parity verification');
   const puppeteer = require('puppeteer-core');
@@ -283,10 +283,10 @@ async function run() {
   try {
     const page = await browser.newPage();
     await page.setContent('<!doctype html><html><body><canvas id="c"></canvas></body></html>');
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/timebase.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/graphics.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/color-pipeline.js'), 'utf8') });
-    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/core/compositor.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/timebase.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/graphics.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/color-pipeline.js'), 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, 'src/engine/compositor.js'), 'utf8') });
     const rawB64 = stillRaw.buffer.toString('base64');
     const arr = await page.evaluate(async (rawImgB64, tlJson, cubeText, lutIdStr, tSec, w, h) => {
       const img = new Image();

@@ -287,7 +287,7 @@ async function videoProject(title, seconds = 12) {
       { type: 'setTransform', clipId: 't', transform: { x: -300, y: -240 } }
     ], { client: 'verify' });
     const { motionTrack } = require('../../src/core/motion-track');
-    const C = require('../../src/core/compositor');
+    const C = require('../../src/engine/compositor');
     const r = await motionTrack.pin(p.id, { clipId: 't', rect: [182.5 / 640, 142.5 / 360, 75 / 640, 75 / 360], time: 1, followScale: true });
     assert.ok(r.covers > 0.9 && r.followScale, JSON.stringify(r));
     let clip = te.getTimeline(p.id).clips.find(c => c.id === 't');
