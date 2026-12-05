@@ -390,7 +390,8 @@ function runTask3StaticAndPickerChecks(backendRootDir, tempDir = os.tmpdir()) {
   const { pathToFileURL } = require('node:url');
   const readRel = rel => fs.readFileSync(path.join(backendRootDir, rel), 'utf8');
 
-  const serverSrc = readRel('server.js');
+  // o diálogo nativo (pickPathNativeDialog) mora no shell do desktop do servidor
+  const serverSrc = readRel('src/server/desktop-shell.js');
   const hasUseDescForTitle = /\$dlg\.UseDescriptionForTitle|\.UseDescriptionForTitle\s*=/i.test(serverSrc);
   const hasCleanPsFlags =
     serverSrc.includes("'-NoLogo'") &&
@@ -398,7 +399,7 @@ function runTask3StaticAndPickerChecks(backendRootDir, tempDir = os.tmpdir()) {
     serverSrc.includes("'-OutputFormat'") &&
     serverSrc.includes("ProgressPreference = 'SilentlyContinue'");
   record(
-    'Static: server.js omits UseDescriptionForTitle & configures clean PS Text output',
+    'Static: src/server/desktop-shell.js omits UseDescriptionForTitle & configures clean PS Text output',
     !hasUseDescForTitle && hasCleanPsFlags,
     `UseDescriptionForTitle=${hasUseDescForTitle}, cleanPsFlags=${hasCleanPsFlags}`
   );

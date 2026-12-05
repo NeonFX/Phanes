@@ -6,10 +6,11 @@ Editor de vídeo desktop (Tauri + WebView2) com backend Node e servidor MCP. O a
 
 | Caminho | O que é |
 |---|---|
-| `server.js` | Servidor HTTP: API REST, editor estático, `/mcp` (Streamable HTTP). As rotas ficam em `createHttpServer`. Tauri e `stage-runtime` apontam para este arquivo na raiz. |
+| `server.js` | Partida do servidor (listen, endpoint de runtime, encerramento). Fica na raiz porque o Tauri, o `stage-runtime` e os verificadores apontam para ele. |
+| `src/server/` | O servidor HTTP: `http.js` monta (cabeçalhos, `/mcp`, Host/Origin, erros) e chama `routes/` em ordem; cada rota devolve `NEXT` quando o pedido não é dela. Auxiliares: `respond.js` (JSON, erros, arquivos com Range), `jobs.js` (jobs ativos e canal de eventos), `desktop-shell.js` (Windows: abrir, copiar, diálogo nativo), `mcp-info.js`, `config.js`. |
 | `src/core/` | Todo o backend, em uma pasta só. Centro: `storage.js` (estado dos projetos), `timeline-engine.js` + `timeline-ops-ext.js` (operações da timeline), `media-service.js`, `compositor.js`. |
 | `src/core/lib/` | Utilitários sem estado: `ids`, `atomic-fs` (escrita atômica), `storage-paths` (onde fica o workspace), `desktop-settings`. Não dependem do resto do projeto; `storage.js` reexporta tudo por compatibilidade. |
-| `src/core/` (no navegador) | 12 arquivos também rodam no editor por `<script>` (lista em `web/editor/index.html`, rotas `/core/*` em `server.js`): graphics, timebase, color-pipeline, optical-fx, director-camera, motion, color-lut, motion-graph, motion-components, motion-render, compositor, script-markup. Neles, nada de módulo Node no topo do arquivo. |
+| `src/core/` (no navegador) | 12 arquivos também rodam no editor por `<script>` (lista em `web/editor/index.html`, rotas `/core/*` em `src/server/routes/static.js`): graphics, timebase, color-pipeline, optical-fx, director-camera, motion, color-lut, motion-graph, motion-components, motion-render, compositor, script-markup. Neles, nada de módulo Node no topo do arquivo. |
 | `src/mcp/` | `tools/` e `schemas/` por área; `surface.js` é a superfície pública (ferramenta nova entra lá); `guide.js` e `prompts/` são o texto que o agente lê; `recipes.js` grava e repete chamadas de ferramentas. |
 | `src/integrations/` | Localizador de ferramentas externas (FFmpeg, Python…), adaptador de publicação, ponte OTIO. |
 | `src/tts/`, `src/addons/` | Workers Python dos motores de voz e dos add-ons opcionais. `transcribe_json.py` (raiz) é o worker do Whisper. |
@@ -39,4 +40,5 @@ npm run desktop:build              # runtime + binários Tauri; --installer gera
 - Verificador novo vai em `scripts/verify/`; se for rápido e não depender de nada externo, entra em `STEPS` de `scripts/check.js`. A sintaxe de arquivos novos já é checada sem editar nada.
 - A marca é Phanes, mas identificadores internos continuam `CreativeStudio`/`creative-studio` de propósito: pasta de dados do app, variáveis `CREATIVE_STUDIO_*`, chave de desinstalação, `creative-studio-mcp.exe`. Não renomear.
 - `src/core` tem muitos `require` dentro de funções para evitar import circular. Utilitário sem estado vai em `src/core/lib`, e quem só precisa dele importa de lá, não de `storage.js`.
+- Rota nova vai no arquivo de `src/server/routes/` da área e devolve `NEXT` quando o pedido não é dela; a ordem das rotas fica em `src/server/http.js`.
 - O core não importa `src/mcp`: para chamar uma ferramenta, use `src/core/tool-dispatch.js` (o MCP se registra ao carregar). `verify-module-graph` barra isso, ciclo entre requires de topo, `lib/` dependendo do projeto e o ciclo de requires preguiçosos crescer.

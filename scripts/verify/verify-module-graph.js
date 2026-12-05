@@ -13,7 +13,8 @@
  *      em dependency-check-worker.js, uma thread sem o MCP carregado, onde o registro de tool-dispatch estaria vazio.
  *   3. src/core/lib não depende do resto do projeto: só node:*, outros arquivos de lib e tool-locator (que, por sua
  *      vez, só usa módulos do Node).
- *   4. Catraca: o maior ciclo do grafo completo (topo + preguiçoso) não cresce. Quando diminuir, baixe MAX_LAZY_CYCLE.
+ *   4. Só server.js e src/server importam src/server: o servidor HTTP fica na ponta, nada do core ou do MCP depende dele.
+ *   5. Catraca: o maior ciclo do grafo completo (topo + preguiçoso) não cresce. Quando diminuir, baixe MAX_LAZY_CYCLE.
  *
  * node scripts/verify/verify-module-graph.js [--measure]   (--measure imprime as contagens e o tamanho de cada ciclo)
  */
@@ -197,6 +198,10 @@ check('src/core não importa src/mcp nem server.js (só o diagnóstico do MCP em
   .filter(e => e.to && e.from.startsWith('src/core/') && (e.to.startsWith('src/mcp/') || e.to === 'server.js'))
   .filter(e => !(CORE_TO_MCP_ALLOWED.get(e.from) || new Set()).has(e.to))
   .map(e => `${e.from}:${e.line} -> ${e.to} (use src/core/tool-dispatch.js)`));
+
+check('só server.js e src/server importam src/server (o servidor HTTP fica na ponta)', () => edgesAt
+  .filter(e => e.to && (e.to.startsWith('src/server/') || e.to === 'server.js') && !(e.from === 'server.js' || e.from.startsWith('src/server/')))
+  .map(e => `${e.from}:${e.line} -> ${e.to}`));
 
 check('src/core/lib só usa node:*, a própria lib e tool-locator', () => edgesAt
   .filter(e => e.from.startsWith(LIB_DIR))
