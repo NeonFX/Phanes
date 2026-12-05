@@ -455,13 +455,21 @@ impl Drop for BackendSupervisor {
 }
 
 fn can_connect(port: u16) -> bool {
+    can_connect_within(port, Duration::from_millis(120))
+}
+
+/// No Windows, conectar a uma porta local fechada não falha na hora: a conexão espera o limite inteiro. Para ver se uma
+/// porta está livre na abertura, um limite curto basta (uma porta com alguém escutando aceita em menos de 1 ms).
+const LOOPBACK_PROBE: Duration = Duration::from_millis(50);
+
+fn can_connect_within(port: u16, timeout: Duration) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+    TcpStream::connect_timeout(&addr, timeout).is_ok()
 }
 
 fn find_free_port() -> Option<u16> {
     for port in PORT_MIN..=PORT_MAX {
-        if can_connect(port) {
+        if can_connect_within(port, LOOPBACK_PROBE) {
             continue;
         }
         if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
@@ -507,8 +515,20 @@ fn http_request(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
+    http_request_ex(port, method, path, body, timeout, timeout)
+}
+
+/// Como `http_request`, com um limite próprio para a conexão (ver `LOOPBACK_PROBE`).
+fn http_request_ex(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    connect_timeout: Duration,
+    timeout: Duration,
+) -> Result<(u16, String), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout)
         .map_err(|e| format!("Falha ao conectar em 127.0.0.1:{port}: {e}"))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
@@ -579,8 +599,19 @@ fn http_request(
 }
 
 fn check_healthy_status(port: u16) -> Option<Value> {
+    check_healthy_status_with(port, Duration::from_millis(750))
+}
+
+/// Para a abertura: o endpoint da execução anterior (quase sempre de um processo que já saiu) e a espera pelo Node
+/// recém-criado. Uma falha aqui só faz tentar de novo ou subir um backend próprio; com o limite longo, cada porta
+/// fechada custava 750 ms. Para o backend já em execução, `check_healthy_status` (uma falha lá o derruba).
+fn check_healthy_status_fast(port: u16) -> Option<Value> {
+    check_healthy_status_with(port, LOOPBACK_PROBE)
+}
+
+fn check_healthy_status_with(port: u16, connect_timeout: Duration) -> Option<Value> {
     let (status, body) =
-        http_request(port, "GET", "/api/health", None, Duration::from_millis(750)).ok()?;
+        http_request_ex(port, "GET", "/api/health", None, connect_timeout, Duration::from_millis(750)).ok()?;
     if status != 200 {
         return None;
     }
@@ -610,7 +641,7 @@ pub fn start_backend(
 }
 
 fn port_is_free(port: u16) -> bool {
-    !can_connect(port) && TcpListener::bind(("127.0.0.1", port)).is_ok()
+    !can_connect_within(port, LOOPBACK_PROBE) && TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 fn start_backend_with_job(
@@ -627,7 +658,7 @@ fn start_backend_with_job(
     if allow_reuse {
         if let Some(ep) = paths.read_runtime_endpoint() {
             if (PORT_MIN..=PORT_MAX).contains(&ep.port) {
-                if let Some(status_json) = check_healthy_status(ep.port) {
+                if let Some(status_json) = check_healthy_status_fast(ep.port) {
                     let live_storage = status_json
                         .get("storage")
                         .and_then(|v| v.as_str())
@@ -782,7 +813,7 @@ fn start_backend_with_job(
             return Err(msg);
         }
 
-        if check_healthy_status(port).is_some() {
+        if check_healthy_status_fast(port).is_some() {
             break;
         }
 
@@ -797,7 +828,8 @@ fn start_backend_with_job(
             return Err(msg);
         }
 
-        thread::sleep(Duration::from_millis(100));
+        // cada volta custa só uma conexão recusada na hora; esperar menos mostra a página assim que o Node responde
+        thread::sleep(Duration::from_millis(40));
     }
 
     let url = format!("http://127.0.0.1:{port}");

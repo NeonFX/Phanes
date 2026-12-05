@@ -272,7 +272,8 @@ class StorageManager {
     return removed;
   }
 
-  projectPaths(projectId) {
+  /** Pastas do projeto. Por padrão cria as que faltam; `{ ensure: false }` só calcula os caminhos (leitura em lote). */
+  projectPaths(projectId, { ensure = true } = {}) {
     const id = safeId(projectId);
     if (!id) throw new Error(`ID de projeto inválido: ${projectId}`);
     const base = path.join(this.getProjectsDir(), id);
@@ -301,6 +302,7 @@ class StorageManager {
       paths.revisions = path.join(paths.timeline, 'revisions');
       paths.snapshots = path.join(paths.timeline, 'snapshots');
     }
+    if (!ensure) return paths;
     // roda várias vezes por edição da timeline: as pastas conferidas há menos de 250 ms não são conferidas de novo
     const now = Date.now();
     if (this._pathsEnsured?.base === base && this._pathsEnsured.sequence === paths.sequence && now - this._pathsEnsured.at < 250 && now >= this._pathsEnsured.at) return paths;

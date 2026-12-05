@@ -1,8 +1,6 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
-const { createMcpServerInstance } = require('./server');
 const {
   registerMcpSession,
   touchMcpSession,
@@ -12,6 +10,19 @@ const {
 } = require('./security');
 
 const httpTransports = new Map();
+
+// O SDK do MCP (com zod e ajv) é ~240 dos ~340 arquivos que o servidor leria ao abrir. Ele só carrega quando um agente
+// se conecta pela primeira vez, para não atrasar a abertura do programa (com o disco frio, ~2 s a menos).
+let sdk = null;
+function mcpSdk() {
+  if (!sdk) {
+    sdk = {
+      StreamableHTTPServerTransport: require('@modelcontextprotocol/sdk/server/streamableHttp.js').StreamableHTTPServerTransport,
+      createMcpServerInstance: require('./server').createMcpServerInstance
+    };
+  }
+  return sdk;
+}
 
 async function parseJsonBodyIfNeeded(req) {
   if (req.body !== undefined) return req.body;
@@ -73,6 +84,7 @@ async function handleMcpHttpRequest(req, res) {
   }
 
   // Create a new StreamableHTTPServerTransport session
+  const { StreamableHTTPServerTransport, createMcpServerInstance } = mcpSdk();
   const newSessionId = crypto.randomUUID();
   const sessionMeta = registerMcpSession({
     sessionId: newSessionId,

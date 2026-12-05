@@ -17,7 +17,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, RunEvent, State, Url, WebviewWindow, WindowEvent};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND};
@@ -45,7 +45,7 @@ pub struct StartupStatus {
 pub struct AppState {
     pub paths: AppPaths,
     pub deps: Mutex<DepsPreflight>,
-    pub backend: BackendSupervisor,
+    pub backend: Arc<BackendSupervisor>,
     pub startup: Mutex<StartupStatus>,
     pub last_normal_bounds: Mutex<WindowBounds>,
     pub closing_confirmed: AtomicBool,
@@ -1016,7 +1016,18 @@ pub fn run() {
     let initial_deps = run_preflight(&paths);
     let initial_bounds = paths.load_window_bounds();
     let logs_dir_str = paths.logs_dir.to_string_lossy().into_owned();
-    let supervisor = BackendSupervisor::new(paths.clone());
+    let supervisor = Arc::new(BackendSupervisor::new(paths.clone()));
+
+    // O Node começa a subir já aqui, em paralelo com a janela e o WebView2 (que levam ~1 s para ficar prontos). O worker
+    // do setup chama ensure_running de novo: espera esta partida terminar e encontra o backend pronto (se ela falhar,
+    // tenta outra vez, como em "Tentar novamente").
+    {
+        let early = Arc::clone(&supervisor);
+        let early_deps = initial_deps.clone();
+        std::thread::spawn(move || {
+            let _ = early.ensure_running(&early_deps, true);
+        });
+    }
 
     let app_state = AppState {
         startup: Mutex::new(StartupStatus {
