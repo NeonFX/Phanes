@@ -127,6 +127,12 @@ async function secondOpen() {
       console.log(`\nverify-startup: ${passed} verificações ok`);
       fs.rmSync(OUT, { recursive: true, force: true });
     }
-    process.exit(0);
+    end(0);
   })
-  .catch(err => { console.error(`\nFALHOU: ${err.stack || err.message}`); process.exit(1); });
+  .catch(err => { console.error(`\nFALHOU: ${err.stack || err.message}`); end(1); });
+
+// Sai deixando o laço esvaziar, sem process.exit: depois de fetch, o process.exit no Windows às vezes derruba o Node
+// com "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), async.c" (tarefas de fundo do V8 postando para um
+// processo já desmontando; ~1 em 4 aberturas com a CPU ocupada). A saída natural espera essas tarefas. A trava
+// (sem segurar o processo) só age se algo deixar o laço vivo.
+function end(code) { process.exitCode = code; setTimeout(() => process.exit(code), 5000).unref(); }

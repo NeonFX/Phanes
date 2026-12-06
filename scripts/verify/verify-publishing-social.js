@@ -377,5 +377,9 @@ async function browserConsent(authUrl) {
   }
   console.log(`verify-publishing-social: ${passed} verificações ok`);
   fs.rmSync(tmp, { recursive: true, force: true });
-  process.exit(0);
-})().catch(err => { console.error('verify-publishing-social FALHOU:', err); process.exit(1); });
+  end(0);
+})().catch(err => { console.error('verify-publishing-social FALHOU:', err); end(1); });
+
+// Sai deixando o laço esvaziar: depois de fetch, process.exit no Windows às vezes derruba o Node (libuv async.c,
+// UV_HANDLE_CLOSING; ver verify-startup). A trava só age se algo deixar o laço vivo.
+function end(code) { process.exitCode = code; setTimeout(() => process.exit(code), 5000).unref(); }
