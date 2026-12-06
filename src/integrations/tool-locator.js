@@ -3,7 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
+// folha de src/core/lib (só usa o Node): a regra de verify-module-graph permite
+const { spawnOffThread } = require('../core/lib/off-thread-spawn');
 
 let cachedCapabilities = null;
 let capabilityDiscoveryPromise = null;
@@ -969,7 +971,13 @@ function discoverToolchain(forceRefresh = false) {
 }
 
 function killProcessTree(proc) {
-  if (!proc || !proc.pid) return;
+  if (!proc) return;
+  // processo de spawnOffThread que ainda não avisou que nasceu: o pid chega com o evento 'spawn'
+  // (se a criação falhar, vem 'error' e não há o que encerrar)
+  if (!proc.pid) {
+    if (typeof proc.once === 'function' && proc.exitCode == null && proc.signalCode == null && !proc.closed) proc.once('spawn', () => killProcessTree(proc));
+    return;
+  }
   try {
     if (process.platform === 'win32') {
       const r = spawnSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 });
@@ -1042,16 +1050,18 @@ function runExecutable(executable, args = [], opts = {}) {
       return reject(new Error('Operação cancelada antes de iniciar'));
     }
 
-    const proc = spawn(execFile, finalArgs, {
+    // O processo nasce numa worker (off-thread-spawn): no Windows, criar o ffprobe/ffmpeg.exe prende a thread que chama
+    // por ~0,8–1 s, e o servidor parava esse tempo a cada mídia importada. Entrada fechada e sem shell, como antes;
+    // o pid chega com o evento 'spawn' (proc.pid fica indefinido até lá).
+    const proc = spawnOffThread(execFile, finalArgs, {
       cwd,
       env: { ...process.env, ...(opts.env || {}) },
-      windowsHide: opts.windowsHide !== undefined ? opts.windowsHide : true,
-      shell: false,
-      stdio: ['ignore', 'pipe', 'pipe']
+      windowsHide: opts.windowsHide !== undefined ? opts.windowsHide : true
     });
     // trabalho de fundo (proxies): prioridade abaixo do normal, para o editor e o preview ganharem a disputa pela CPU
-    if (opts.background && proc.pid) {
-      try { require('node:os').setPriority(proc.pid, require('node:os').constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* o processo já saiu */ }
+    if (opts.background) {
+      const lower = () => { try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* o processo já saiu */ } };
+      if (proc.pid) lower(); else proc.once('spawn', lower);
     }
 
     if (typeof opts.onSpawn === 'function') {

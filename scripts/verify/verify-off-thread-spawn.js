@@ -9,8 +9,12 @@
  *   - abortar pelo signal emite AbortError (como o spawn do Node) e mata o filho;
  *   - comando inexistente emite error (ENOENT) e close;
  *   - o ambiente vai o da hora do spawn, não o de quando a worker nasceu;
+ *   - killProcessTree (tool-locator) encerra um processo daqui pedido antes de o pid chegar;
+ *   - runExecutable (tool-locator), por onde passam o ffprobe da importação de mídia e a maioria dos FFmpeg do
+ *     servidor, cria o processo por spawnOffThread (lido no código: rodá-lo exigiria a descoberta das ferramentas);
  *   - ociosa, a worker não segura o processo aberto (o script termina sozinho).
  */
+const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
@@ -90,6 +94,29 @@ const expected = mb => { const h = crypto.createHash('sha256'), b = Buffer.alloc
     child.stdout.on('data', d => { out += d; });
     await once(child, 'close');
     assert.equal(out, `valor-${process.pid}`);
+  });
+
+  const TOOL_LOCATOR = path.resolve(__dirname, '../../src/integrations/tool-locator.js');
+  await check('killProcessTree antes de o pid chegar: espera o spawn e encerra', async () => {
+    const { killProcessTree } = require(TOOL_LOCATOR);
+    const child = spawnOffThread(NODE, ['-e', 'setTimeout(() => {}, 30000)']);
+    assert.equal(child.pid, undefined, 'o pid só chega com o evento spawn');
+    const t = Date.now();
+    killProcessTree(child);
+    const [code, signal] = await once(child, 'close');
+    assert.ok(Date.now() - t < 10000, 'filho encerrado logo');
+    assert.ok(Number.isInteger(child.pid), 'chegou a nascer');
+    assert.notEqual(code === 0 && signal === null, true, 'não saiu como se tivesse terminado bem');
+  });
+
+  await check('runExecutable cria o processo fora da thread principal', async () => {
+    const src = fs.readFileSync(TOOL_LOCATOR, 'utf8');
+    const start = src.indexOf('function runExecutable(');
+    assert.ok(start >= 0, 'runExecutable existe');
+    const end = src.indexOf('\nfunction ', start + 1);
+    const body = src.slice(start, end > start ? end : undefined).replace(/\/\/.*$/gm, '');
+    assert.match(body, /\bspawnOffThread\(/, 'usa spawnOffThread');
+    assert.doesNotMatch(body, /(^|[^\w.])spawn\(|\bexecFile\(|\bexec\(/, 'não cria o processo na thread que chama (spawn/execFile/exec)');
   });
 
   console.log(`\nverify-off-thread-spawn: ${passed} verificações ok`);

@@ -5,7 +5,7 @@ O backend do Phanes: o que o servidor HTTP (`src/server`) e o MCP (`src/mcp`) ch
 | Pasta | O que tem |
 |---|---|
 | (raiz) | O centro: `storage.js` (estado dos projetos), `index.js` (o que o resto importa), `tool-dispatch.js` (chamar ferramenta do MCP sem importar o MCP), `dependency-manager.js` e o worker dele, `addons.js` (recursos opcionais), `gpu-lease.js`, `fonts.js`, `phanes-account.js`. |
-| `lib/` | Utilitários sem estado. Só usam módulos do Node, a própria `lib` e `tool-locator`. |
+| `lib/` | Utilitários sem estado. Só usam módulos do Node, a própria `lib` e `tool-locator` (que só usa o Node e arquivos de `lib` que só usam o Node, como `off-thread-spawn`). |
 | `timeline/` | O modelo da timeline e as operações dele, sequências, clipes compostos, multicam, presets de clipe e de câmera. |
 | `media/` | Biblioteca de mídia, banco de mídia, Lottie, tratamentos que viram mídia nova (ao contrário, limpeza, câmera lenta, estabilização), gravador de tela. |
 | `audio/` | Níveis, limpeza, timbre, mixagem, batidas, ajuste de música, separação de voz e música, sons e biblioteca sonora. |
