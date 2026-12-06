@@ -162,10 +162,10 @@ function fillLut(projectId, raw, previous) {
 
 const STYLE_NUMERIC = {
   fontSize: [8, 400], letterSpacing: [-10, 80], lineHeight: [0.8, 3], bgOpacity: [0, 1], bgPadding: [0, 120], bgRadius: [0, 200],
-  strokeWidth: [0, 40], bgBorderWidth: [0, 20], bgBorderOpacity: [0, 1], shadowBlur: [0, 120], shadowX: [-100, 100], shadowY: [-100, 100], shadowOpacity: [0, 1], maxWidth: [0.1, 1], secondaryScale: [0.2, 2]
+  weight: [100, 900], strokeWidth: [0, 40], bgBorderWidth: [0, 20], bgBorderOpacity: [0, 1], shadowBlur: [0, 120], shadowX: [-100, 100], shadowY: [-100, 100], shadowOpacity: [0, 1], maxWidth: [0.1, 1], secondaryScale: [0.2, 2]
 };
 const STYLE_COLORS = ['color', 'bgColor', 'strokeColor', 'shadowColor', 'accentColor', 'secondaryColor', 'bgBorderColor'];
-const STYLE_BOOLS = ['bold', 'italic', 'uppercase', 'accentBar'];
+const STYLE_BOOLS = ['bold', 'italic', 'uppercase', 'accentBar', 'shadowStroke'];
 
 function normStyle(input = {}, prev = {}) {
   const out = { ...prev };
@@ -193,7 +193,7 @@ function normKinetic(input, prev = {}) {
   if (input === null || input === false) return undefined;
   const src = { ...(prev || {}), ...(typeof input === 'string' ? { mode: input } : input || {}) };
   const out = { mode: compositor.KINETIC_MODES.includes(src.mode) ? src.mode : 'none' };
-  for (const k of ['activeColor', 'emphasisColor']) { const c = color(src[k], null); if (c) out[k] = c; }
+  for (const k of ['activeColor', 'emphasisColor', 'activeBg']) { const c = color(src[k], null); if (c) out[k] = c; }
   if (Number.isFinite(+src.activeScale)) out.activeScale = clamp(+src.activeScale, 0, 0.5);
   if (Number.isFinite(+src.inactiveOpacity)) out.inactiveOpacity = clamp(+src.inactiveOpacity, 0, 1);
   if (Number.isFinite(+src.emphasisScale)) out.emphasisScale = clamp(+src.emphasisScale, 0.6, 1.6);
@@ -367,6 +367,30 @@ function normBackdrop(v) {
   return out;
 }
 
+/**
+ * Faixa desfocada (compositor.applyRegionBlur): legenda que já vem gravada na imagem (burned-captions.js mede).
+ * regions: [{ x, y, w, h }] em fração da mídia; vale só para mediaName. null/false remove.
+ */
+function normRegionBlur(v, prev = null) {
+  if (!v || typeof v !== 'object') return null;
+  const src = { ...(prev || {}), ...v };
+  const r4 = x => Math.round(x * 10000) / 10000;
+  const regions = (Array.isArray(src.regions) ? src.regions : []).slice(0, 8).map(r => {
+    if (!r || ![r.x, r.y, r.w, r.h].every(n => Number.isFinite(+n))) return null;
+    const x = clamp(+r.x, 0, 1), y = clamp(+r.y, 0, 1);
+    const w = clamp(+r.w, 0, 1 - x), h = clamp(+r.h, 0, 1 - y);
+    return w >= 0.01 && h >= 0.005 ? { x: r4(x), y: r4(y), w: r4(w), h: r4(h) } : null;
+  }).filter(Boolean);
+  if (!regions.length) return null;
+  return {
+    enabled: src.enabled !== false,
+    amount: Math.round(clamp(fin(src.amount, 70), 0, 100)),
+    mediaName: src.mediaName ? String(src.mediaName).replace(/[\\/]/g, '').slice(0, 200) : null,
+    label: String(src.label || 'Legenda da gravação').slice(0, 60),
+    regions
+  };
+}
+
 /** Fundo desfocado atrás da mídia que não cobre o formato. true usa o padrão; null/false remove. */
 function normFill(v) {
   if (v === true) v = {};
@@ -461,6 +485,14 @@ function applyClipPatch(clip, p = {}) {
   if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
   if (p.backdrop !== undefined) { const bd = normBackdrop(p.backdrop); if (bd) clip.backdrop = bd; else delete clip.backdrop; mark('backdrop'); }
   if (p.fill !== undefined) { const f = normFill(p.fill); if (f) clip.fill = f; else delete clip.fill; mark('fill'); }
+  // câmera em torno do centro da tela (aproximações em clipe reenquadrado mantêm o rosto onde está)
+  if (p.cameraAnchor !== undefined) { if (p.cameraAnchor === 'view') clip.cameraAnchor = 'view'; else delete clip.cameraAnchor; mark('cameraAnchor'); }
+  if (p.regionBlur !== undefined) {
+    // ajuste parcial (enabled, amount) mantém as regiões medidas; objeto com regions substitui
+    const rb = p.regionBlur && typeof p.regionBlur === 'object' && !Array.isArray(p.regionBlur.regions) && clip.regionBlur ? normRegionBlur(p.regionBlur, clip.regionBlur) : normRegionBlur(p.regionBlur);
+    if (rb && clip.mediaName && clip.type !== 'audio') clip.regionBlur = { ...rb, mediaName: rb.mediaName || clip.mediaName }; else delete clip.regionBlur;
+    mark('regionBlur');
+  }
   // desfoque de movimento por obturador e trajetória curva (src/engine/motion.js); null/false remove
   if (p.motionBlur !== undefined) { const mb = motionLib.normalizeBlur(p.motionBlur); if (mb) clip.motionBlur = mb; else delete clip.motionBlur; mark('motionBlur'); }
   if (p.motionPath !== undefined) { const mp = motionLib.normalizePath(p.motionPath); if (mp) clip.motionPath = mp; else delete clip.motionPath; mark('motionPath'); }
@@ -1024,6 +1056,7 @@ function executeExtendedOperation(engine, timeline, op) {
       // análises feitas na imagem da outra câmera não valem para esta
       delete piece.faceBlur;
       delete piece.objectMask;
+      delete piece.regionBlur;
       if (piece.video?.stabilize) { piece.video = { ...piece.video }; delete piece.video.stabilize; }
       const linked = piece.linkedAudioId ? timeline.clips.find(c => c.id === piece.linkedAudioId) : null;
       if (mc.audio === 'follow') {

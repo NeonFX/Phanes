@@ -201,6 +201,25 @@
       style: { fontFamily: 'Impact', fontSize: 72, bold: false, uppercase: true, letterSpacing: 1, color: '#ffe14d', align: 'center', strokeColor: '#000000', strokeWidth: 9, shadowColor: '#000000', shadowBlur: 0, shadowOpacity: 0.8, shadowY: 5, maxWidth: 0.8, lineHeight: 1.04 },
       pos: { x: 0, y: 0.22 },
       animation: { in: { type: 'scale', duration: 0.18 }, out: { type: 'none', duration: 0 } }
+    },
+    // Legendas de corte (TikTok, Reels, Shorts): 1 a 3 palavras grandes, peso 900, contorno e sombra dura
+    'cap-viral': {
+      label: 'Viral', caption: true, text: 'Palavra por palavra',
+      style: { fontFamily: 'Inter', weight: 900, bold: true, fontSize: 88, uppercase: true, letterSpacing: -1, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 9, shadowColor: '#000000', shadowBlur: 0, shadowOpacity: 0.85, shadowY: 7, shadowStroke: true, maxWidth: 0.86, lineHeight: 1.02, kinetic: { mode: 'pop', activeColor: '#ffe600', emphasisColor: '#3dff7a', emphasisScale: 1.12 } },
+      pos: { x: 0, y: 0.16 },
+      animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
+    },
+    'cap-boxed': {
+      label: 'Destaque', caption: true, text: 'A palavra ganha caixa',
+      style: { fontFamily: 'Inter', weight: 900, bold: true, fontSize: 80, uppercase: true, letterSpacing: -0.5, color: '#ffffff', align: 'center', strokeColor: '#000000', strokeWidth: 8, shadowColor: '#000000', shadowBlur: 0, shadowOpacity: 0.8, shadowY: 6, shadowStroke: true, maxWidth: 0.86, lineHeight: 1.12, kinetic: { mode: 'box', activeColor: '#ffffff', activeBg: '#ff2e63', activeScale: 0.06, emphasisColor: '#ffe600' } },
+      pos: { x: 0, y: 0.16 },
+      animation: { in: { type: 'none', duration: 0 }, out: { type: 'none', duration: 0 } }
+    },
+    'cap-clean': {
+      label: 'Limpo', caption: true, text: 'Frase inteira, calma',
+      style: { fontFamily: 'Inter', weight: 800, bold: true, fontSize: 60, color: '#ffffff', align: 'center', strokeWidth: 0, shadowColor: '#000000', shadowBlur: 18, shadowOpacity: 0.9, shadowY: 3, maxWidth: 0.82, lineHeight: 1.14, kinetic: { mode: 'karaoke', activeColor: '#ffffff', inactiveOpacity: 0.5, emphasisColor: '#ffd84d' } },
+      pos: { x: 0, y: 0.2 },
+      animation: { in: { type: 'fade', duration: 0.1 }, out: { type: 'none', duration: 0 } }
     }
   };
   /** Estilos que servem para legenda: os três clássicos e os só de legenda. */
@@ -261,7 +280,7 @@
     return opticalLib;
   }
 
-  const KINETIC_MODES = ['none', 'highlight', 'reveal', 'pop', 'karaoke', 'heat'];
+  const KINETIC_MODES = ['none', 'highlight', 'reveal', 'pop', 'karaoke', 'heat', 'box'];
 
   const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
@@ -489,7 +508,8 @@
       const s = spans.get(c.cut) || { start: Infinity, end: -Infinity, mStart: Infinity, mEnd: -Infinity, clips: 0 };
       const a = num(c.start), b = a + num(c.duration);
       s.start = Math.min(s.start, a); s.end = Math.max(s.end, b);
-      if (c.mediaName && (c.type === 'media' || c.type === 'audio')) { s.mStart = Math.min(s.mStart, a); s.mEnd = Math.max(s.mEnd, b); }
+      // som de design (efeito, trilha: clip.sfx) anda com o corte mas não marca os limites dele
+      if (c.mediaName && (c.type === 'media' || (c.type === 'audio' && !c.sfx))) { s.mStart = Math.min(s.mStart, a); s.mEnd = Math.max(s.mEnd, b); }
       s.clips++;
       spans.set(c.cut, s);
     }
@@ -912,6 +932,9 @@
       st.dy = prop(c, 'camera.panY', lt);
       st.sm = prop(c, 'camera.zoom', lt);
       st.rotation += prop(c, 'camera.roll', lt);
+      // cameraAnchor 'view': a câmera aproxima em torno do centro da tela, não do centro do clipe. No recorte 9:16
+      // o clipe fica deslocado para o rosto ficar no meio; sem isso cada aproximação empurraria o rosto para o lado.
+      if (c.cameraAnchor === 'view' && st.sm !== 1) { st.dx += st.x * (st.sm - 1); st.dy += st.y * (st.sm - 1); }
     }
     const an = c.animation || {};
     // animação contínua: vale o clipe inteiro, com fase contada do início do clipe
@@ -993,7 +1016,9 @@
   }
 
   function fontString(style, size) {
-    const weight = style.bold ? '700' : '400';
+    // weight (100–900) quando o estilo pede um peso exato (Inter 800/900 das legendas de corte); senão bold = 700
+    const wt = Number(style.weight);
+    const weight = Number.isFinite(wt) && wt > 0 ? String(clamp(Math.round(wt / 100) * 100, 100, 900)) : style.bold ? '700' : '400';
     return `${style.italic ? 'italic ' : ''}${weight} ${Math.max(4, size)}px "${style.fontFamily || 'Segoe UI'}", "Segoe UI", Arial, sans-serif`;
   }
 
@@ -1327,20 +1352,40 @@
           scale = on ? 0.72 + 0.28 * back : 0.72;
           if (isActive && !w.emph) fill = active;
         }
+        else if (mode === 'box') {
+          // a palavra dita ganha uma caixa colorida atrás (entra com um pulo curto); as outras ficam à mostra
+          if (isActive) { const q = clamp((lt - (w.t - lead)) / 0.12); scale = 1 + num(kin.activeScale, 0.06) * (0.6 + 0.4 * (1 + 2.2 * Math.pow(q - 1, 3) + 1.2 * Math.pow(q - 1, 2))); fill = kin.activeColor || '#ffffff'; }
+        }
         if (alpha > 0.001) {
           ctx.save();
           ctx.globalAlpha *= alpha;
           ctx.font = w.font;
           ctx.translate(x + w.width / 2, cy + dy);
           if (scale !== 1) ctx.scale(scale, scale);
-          const sw = num(style.strokeWidth);
-          if (sw > 0) { ctx.strokeStyle = style.strokeColor || '#000000'; ctx.lineWidth = sw * 2; ctx.strokeText(w.text, -w.width / 2, 0); }
+          const boxed = mode === 'box' && isActive;
+          if (boxed) {
+            const px = L.size * 0.1, py = L.size * 0.06;
+            ctx.save();
+            ctx.fillStyle = kin.activeBg || '#ff2e63';
+            roundRect(ctx, -w.width / 2 - px, -L.size * 0.5 - py, w.width + px * 2, L.size + py * 2, L.size * 0.18);
+            ctx.fill();
+            ctx.restore();
+          }
+          const sw = boxed ? 0 : num(style.strokeWidth);
           const shBlur = num(style.shadowBlur);
-          if (style.shadowColor && (shBlur > 0 || num(style.shadowY))) {
+          const shadow = style.shadowColor && (shBlur > 0 || num(style.shadowY));
+          const setShadow = () => {
             ctx.shadowColor = hexToRgba(style.shadowColor, num(style.shadowOpacity, 0.6));
             ctx.shadowBlur = shBlur * (L.shadowScale || 1);
             ctx.shadowOffsetY = num(style.shadowY) * (L.shadowScale || 1);
+          };
+          // shadowStroke: a sombra sai do contorno (sombra dura de legenda de corte), não só do miolo
+          if (sw > 0) {
+            if (shadow && style.shadowStroke && !boxed) setShadow();
+            ctx.strokeStyle = style.strokeColor || '#000000'; ctx.lineWidth = sw * 2; ctx.strokeText(w.text, -w.width / 2, 0);
+            if (style.shadowStroke) { ctx.shadowColor = 'rgba(0,0,0,0)'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0; }
           }
+          if (shadow && !boxed && !(sw > 0 && style.shadowStroke)) setShadow();
           ctx.fillStyle = fill;
           ctx.fillText(w.text, -w.width / 2, 0);
           ctx.restore();
@@ -2219,6 +2264,88 @@
     }
   }
 
+  /* ---------- Faixa desfocada (clip.regionBlur): legenda que já vem gravada na imagem ---------- */
+
+  /** Retângulos { x, y, w, h } em fração da mídia; só valem para a mídia em que foram medidos. */
+  function blurRegionsOf(clip) {
+    const rb = clip && clip.regionBlur;
+    if (!rb || rb.enabled === false || !Array.isArray(rb.regions) || !rb.regions.length) return null;
+    if (rb.mediaName && clip.mediaName && rb.mediaName !== clip.mediaName) return null;
+    return rb.regions;
+  }
+
+  /**
+   * Desfoca cada retângulo na camada isolada, junto com os rostos (depois da mídia, antes da cor). O raio acompanha a
+   * altura da faixa na tela: nenhuma letra fica legível, em qualquer resolução. A fonte do desfoque estende as bordas da
+   * imagem (como se a imagem continuasse), senão o desfoque fica transparente perto da beira do quadro e o texto vaza.
+   * As bordas somem num degradê por fora da faixa, só nos lados que não encostam na beira da mídia.
+   */
+  function applyRegionBlur(tc, env, clip, regions, bw, bh, setLayerTransform, toScreen, k) {
+    const amount = clamp(num(clip.regionBlur.amount, 70), 0, 100) / 100;
+    const W = env.width, H = env.height;
+    const box = ps => ({ x0: Math.min(...ps.map(p => p.x)), y0: Math.min(...ps.map(p => p.y)), x1: Math.max(...ps.map(p => p.x)), y1: Math.max(...ps.map(p => p.y)) });
+    const corners = (x, y, w, h) => [toScreen(x, y), toScreen(x + w, y), toScreen(x, y + h), toScreen(x + w, y + h)];
+    // onde há imagem de verdade: a mídia na tela, dentro do quadro (pixels inteiros, sem a beira serrilhada)
+    const mb = box(corners(-bw / 2, -bh / 2, bw, bh));
+    const C = { x0: Math.max(0, Math.ceil(mb.x0)), y0: Math.max(0, Math.ceil(mb.y0)), x1: Math.min(W, Math.floor(mb.x1)), y1: Math.min(H, Math.floor(mb.y1)) };
+    if (C.x1 - C.x0 < 2 || C.y1 - C.y0 < 2) return;
+    const tmp = env.scratch ? env.scratch('regionTmp') : env.createCanvas(W, H);
+    const mc = tmp.getContext('2d');
+    for (const r of regions) {
+      const rx = num(r.x), ry = num(r.y), rw = num(r.w), rh = num(r.h);
+      const lx = (rx - 0.5) * bw, ly = (ry - 0.5) * bh, lw = Math.max(1e-3, rw * bw), lh = Math.max(1e-3, rh * bh);
+      // degradê por fora da faixa, nos lados que não encostam na beira da mídia
+      const f = Math.min(0.3 * lh, 0.06 * bh);
+      const ex0 = rx <= 0.01 ? lx : Math.max(-bw / 2, lx - f), ex1 = rx + rw >= 0.99 ? lx + lw : Math.min(bw / 2, lx + lw + f);
+      const ey0 = ry <= 0.01 ? ly : Math.max(-bh / 2, ly - f), ey1 = ry + rh >= 0.99 ? ly + lh : Math.min(bh / 2, ly + lh + f);
+      const rad = Math.max(1.5, lh * k * (0.1 + 0.3 * amount));
+      const m = Math.ceil(rad * 2.5);
+      const R = box(corners(ex0, ey0, ex1 - ex0, ey1 - ey0));
+      const x0 = Math.max(C.x0, Math.floor(R.x0)), y0 = Math.max(C.y0, Math.floor(R.y0)), x1 = Math.min(C.x1, Math.ceil(R.x1)), y1 = Math.min(C.y1, Math.ceil(R.y1));
+      if (x1 - x0 < 1 || y1 - y0 < 1) continue;
+      // fonte com margem m: pixels reais onde há imagem; fora dela, a última linha/coluna esticada
+      const px0 = x0 - m, py0 = y0 - m, PW = x1 - x0 + 2 * m, PH = y1 - y0 + 2 * m;
+      const sx0 = Math.max(C.x0, px0), sy0 = Math.max(C.y0, py0), sx1 = Math.min(C.x1, px0 + PW), sy1 = Math.min(C.y1, py0 + PH);
+      const pad = scratchCanvas(env, 'regionPad', PW, PH), pc = pad.getContext('2d');
+      resetCtx(pc);
+      pc.clearRect(0, 0, PW, PH);
+      const ix = sx0 - px0, iy = sy0 - py0, iw = sx1 - sx0, ih = sy1 - sy0;
+      pc.drawImage(tc.canvas, sx0, sy0, iw, ih, ix, iy, iw, ih);
+      if (ix > 0) pc.drawImage(pad, ix, iy, 1, ih, 0, iy, ix, ih);
+      if (ix + iw < PW) pc.drawImage(pad, ix + iw - 1, iy, 1, ih, ix + iw, iy, PW - ix - iw, ih);
+      if (iy > 0) pc.drawImage(pad, 0, iy, PW, 1, 0, 0, PW, iy);
+      if (iy + ih < PH) pc.drawImage(pad, 0, iy + ih - 1, PW, 1, 0, iy + ih, PW, PH - iy - ih);
+      resetCtx(mc);
+      mc.clearRect(x0, y0, x1 - x0, y1 - y0);
+      mc.save();
+      setLayerTransform(mc);
+      mc.beginPath();
+      mc.rect(ex0, ey0, ex1 - ex0, ey1 - ey0);
+      mc.clip();
+      mc.setTransform(1, 0, 0, 1, 0, 0);
+      mc.filter = `blur(${rad.toFixed(2)}px)`;
+      mc.drawImage(pad, px0, py0);
+      mc.filter = 'none';
+      setLayerTransform(mc);
+      mc.globalCompositeOperation = 'destination-in';
+      const ramp = (g, a, b, lo, hi) => {
+        const span = b - a, s0 = (lo - a) / span, s1 = (hi - a) / span;
+        g.addColorStop(0, s0 > 0.001 ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)'); g.addColorStop(clamp(s0, 0, 1), 'rgba(0,0,0,1)');
+        g.addColorStop(clamp(s1, 0, 1), 'rgba(0,0,0,1)'); g.addColorStop(1, s1 < 0.999 ? 'rgba(0,0,0,0)' : 'rgba(0,0,0,1)');
+        return g;
+      };
+      mc.fillStyle = ramp(mc.createLinearGradient(0, ey0, 0, ey1), ey0, ey1, ly, ly + lh);
+      mc.fillRect(ex0, ey0, ex1 - ex0, ey1 - ey0);
+      mc.fillStyle = ramp(mc.createLinearGradient(ex0, 0, ex1, 0), ex0, ex1, lx, lx + lw);
+      mc.fillRect(ex0, ey0, ex1 - ex0, ey1 - ey0);
+      mc.restore();
+      tc.save();
+      resetCtx(tc);
+      tc.drawImage(tmp, x0, y0, x1 - x0, y1 - y0, x0, y0, x1 - x0, y1 - y0);
+      tc.restore();
+    }
+  }
+
   function paintLayer(ctx, env, vp, L, st, lt) {
     const { timeline, layer, clip, isText, isGraphic, frame, textLayout, bw, bh } = L;
     const { W, H, S, ox, oy } = vp;
@@ -2236,10 +2363,11 @@
     const vig = env.bypassAllVisual ? 0 : vignetteAmount(evaluatedEffects);
     // privacidade vale também no rascunho (bypassAllVisual): rosto desfocado nunca aparece nítido
     const faces = !isText && !isGraphic && frame ? faceBoxesAt(clip, sourceTime(clip, lt)) : null;
+    const regions = !isText && !isGraphic && frame ? blurRegionsOf(clip) : null;
     // máscara de objeto: o matte (branco com alfa) vem como um pseudo-clipe; sem quadro pronto vale como máscara vazia
     const om = !isText && !isGraphic && frame && env.createCanvas ? objectMatteAt(clip, lt) : null;
     const omFrame = om && env.getFrame ? env.getFrame(om.clip, sourceTime(om.clip, lt), { ...layer, clip: om.clip }) : null;
-    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces || om) && env.createCanvas;
+    const iso = Boolean(mask || hasColorGrade || hasOptical || temp || vig || faces || regions || om) && env.createCanvas;
     const blend = clip.blendMode && clip.blendMode !== 'normal' ? clip.blendMode : 'source-over';
 
     let tc = ctx;
@@ -2348,6 +2476,7 @@
       const th = (st.rotation * Math.PI) / 180, cs = Math.cos(th), sn = Math.sin(th);
       const toScreen = (x, y) => ({ x: ox + S * (cx + sc * (x * cs - y * sn)), y: oy + S * (cy + sc * (x * sn + y * cs)) });
       if (faces) applyFaceBlur(tc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
+      if (regions) applyRegionBlur(tc, env, clip, regions, bw, bh, setLayerTransform, toScreen, S * sc);
       if (hasColorGrade) {
         applyColorPass(tc, clip, effectiveColor, env, vp);
       }
@@ -2414,6 +2543,7 @@
           paintMedia(bc);
           bc.restore();
           if (faces) applyFaceBlur(bc, env, clip, faces, bw, bh, setLayerTransform, toScreen, S * sc);
+          if (regions) applyRegionBlur(bc, env, clip, regions, bw, bh, setLayerTransform, toScreen, S * sc);
           bc.setTransform(1, 0, 0, 1, 0, 0);
           bc.globalAlpha = 1;
           bc.globalCompositeOperation = 'source-over';
@@ -2612,6 +2742,6 @@
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, cutRanges, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
-    voiceChain, matchChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
+    voiceChain, matchChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, blurRegionsOf, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
   };
 });

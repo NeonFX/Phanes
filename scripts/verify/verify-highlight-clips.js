@@ -15,6 +15,9 @@
  * com a sequência fechada, duração de cada arquivo, .txt de publicação ao lado, um aviso pelo lote na tela inicial.
  * Fundo desfocado (clip.fill): a tarja do vídeo contido vira o próprio quadro desfocado; corte em quadro inteiro
  * leva o fundo e a legenda na faixa de baixo.
+ * Visual (look): viral é o padrão no 9:16 (legenda grossa com a palavra falada, aproximações no ritmo da fala, trilha e
+ * efeitos presos a cada corte, abaixando sob a voz); clean no quadro inteiro (sóbrio, sem efeitos); plain não mexe; nome
+ * desconhecido é recusado.
  * Shorts pela interface (botão Shorts, card "Shorts de um vídeo"): suggest devolve trechos que passam no check e
  * marca o que já virou corte; a pessoa monta sem a leitura (o agente não), no fim da mesma sequência de cortes, com
  * um cartão por corte e datas no Quadro; a prévia 9:16 sai da gravação, não da sequência aberta.
@@ -48,6 +51,8 @@ const call = (args, ctx = agent) => executeMcpTool('highlight_clips', args, ctx)
 const ff = args => { const r = spawnSync(ffmpeg, ['-v', 'error', '-y', ...args], { windowsHide: true, encoding: 'utf8' }); if (r.status) throw new Error(r.stderr); };
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
 const apply = (pid, ops) => te.applyOperations(pid, ops, { client: 'teste', expectedRevision: te.getTimeline(pid).revision });
+// trechos da gravação (os cortes também levam trilha e efeitos, que têm mídia própria)
+const isSrc = c => c.mediaName === 'live.mp4' && c.type !== 'audio';
 const rangeOf = (pid, id) => comp.cutRanges(te.getTimeline(pid)).find(c => c.id === id);
 
 // ---------- fala sintética de uma "live" ----------
@@ -252,6 +257,7 @@ const S = text => SENT.find(s => s.text === text);
     await check('build: legenda pede decisão; escopo; sequência 9:16 no mesmo projeto com os cortes em fila, pausas encurtadas, legendas, limpeza, câmera no rosto; principal intacta', async () => {
       const clips = [good, pauses, { ...dangling, accept: { 'dangling-start': 'O "isso" retoma a dica anterior, que o título já diz.' }, headline: 'O pior erro de uma live' }];
       await assert.rejects(call({ action: 'build', projectId: pid, clips }), err => err.code === 'CAPTIONS_NEED_DECISION');
+      await assert.rejects(call({ action: 'build', projectId: pid, clips, captions: false, look: 'neon' }), err => err.code === 'INVALID_ARGUMENTS' && /viral/.test(err.message), 'visual desconhecido');
       await assert.rejects(call({ action: 'build', projectId: pid, clips, captions: false }, { ...agent, scopes: ['read'] }), /Permissão|escopo|scope/i);
       built = await call({ action: 'build', projectId: pid, clips, captions: true, captionReason: 'Cortes verticais são vistos sem som no feed.', wait: 110 });
       assert.equal(built.status, 'done', JSON.stringify(built).slice(0, 400));
@@ -264,12 +270,12 @@ const S = text => SENT.find(s => s.text === text);
       near(cuts[0].start, 0, 0.001, 'primeiro no começo');
       for (let i = 1; i < cuts.length; i++) near(cuts[i].start, cuts[i - 1].end, 0.01, 'um seguido do outro');
       // gancho primeiro: o primeiro clipe do corte 1 começa na frase do gancho
-      const first = tl.clips.filter(c => c.cut === cuts[0].id && c.mediaName).sort((a, b) => a.start - b.start)[0];
+      const first = tl.clips.filter(c => c.cut === cuts[0].id && isSrc(c)).sort((a, b) => a.start - b.start)[0];
       near(first.inPoint, S(MARK.hook).start - 0.12, 0.05, 'gancho antes do contexto');
       // pausa de 1,6 s dentro do corte 2 encurtada (tight)
       const raw = S(MARK.pauseC).end - S(MARK.pauseA).start;
       assert.ok(cuts[1].duration < raw - 1.0, `pausa encurtada: ${cuts[1].duration} < ${raw}`);
-      assert.ok(tl.clips.filter(c => c.cut === cuts[1].id && c.mediaName).length >= 2, 'trecho dividido na pausa');
+      assert.ok(tl.clips.filter(c => c.cut === cuts[1].id && isSrc(c)).length >= 2, 'trecho dividido na pausa');
       // legendas dentro do corte, palavras da fala
       for (const c of cuts) {
         const caps2 = tl.clips.filter(x => x.type === 'caption' && x.cut === c.id);
@@ -284,15 +290,32 @@ const S = text => SENT.find(s => s.text === text);
       assert.equal(cuts[0].publish.title, good.publish.title); assert.equal(cuts[0].source.mediaName, 'live.mp4');
       assert.equal(cuts[0].source.ranges.length, 2); assert.ok(cuts[2].review.some(x => /aceito/.test(x.message)), 'justificativa registrada');
       // limpeza de voz da gravação vai junto
-      assert.ok(tl.clips.filter(c => c.mediaName).every(c => c.audio.cleanup?.denoise === 0.4), 'limpeza da voz');
+      assert.ok(tl.clips.filter(isSrc).every(c => c.audio.cleanup?.denoise === 0.4), 'limpeza da voz');
       // câmera: uma leitura do detector para todos os trechos, keyframes de posição puxando para o rosto (à direita → x negativo)
       assert.equal(calls.length, 1, `uma leitura do detector (${calls.length})`);
       assert.ok(built.result.reframe.applied >= 3, JSON.stringify(built.result.reframe));
-      const vids = tl.clips.filter(c => c.mediaName);
+      const vids = tl.clips.filter(isSrc);
       assert.ok(vids.every(c => c.keyframes?.x?.length && c.keyframes.x.every(kf => kf.v < 0)), 'enquadramento segue o rosto (também no pedaço sem rosto detectado)');
       assert.ok(built.result.reframe.unified >= 1 && !built.result.reframe.layouts.contain, `um enquadramento por corte: ${JSON.stringify(built.result.reframe)}`);
       assert.ok(vids.every(c => !c.fill), 'recorte no rosto cobre o 9:16: sem fundo desfocado');
       assert.equal(tl.settings.audioNormalize, true);
+      // visual de corte (padrão "viral" no 9:16): legenda forte, aproximações no ritmo da fala, trilha e efeitos presos a cada corte
+      const lk = built.result.look;
+      assert.equal(lk?.look, 'viral', JSON.stringify(lk));
+      const capStyle = x => [x.style.kinetic?.mode, x.style.weight, Boolean(x.style.uppercase)].join('/');
+      assert.ok(tl.clips.filter(x => x.type === 'caption').every(x => capStyle(x) === 'pop/900/true' && x.style.strokeWidth >= 6), `legenda do visual viral: ${[...new Set(tl.clips.filter(x => x.type === 'caption').map(capStyle))]}`);
+      assert.ok(vids.every(c => c.cameraAnchor === 'view' && c.keyframes?.['camera.zoom']?.length >= 2), `todo trecho tem movimento: ${JSON.stringify(vids.map(c => [c.cameraAnchor, c.keyframes?.['camera.zoom']?.length]))}`);
+      const zs = vids.flatMap(c => c.keyframes['camera.zoom'].map(k => k.v));
+      assert.ok(Math.max(...zs) > 1.05 && Math.min(...zs) >= 1 && Math.max(...zs) <= 1.26, `aproximação de verdade, sem passar do limite: ${Math.min(...zs)}..${Math.max(...zs)}`);
+      for (const c of cuts) {
+        const music = tl.clips.filter(x => x.cut === c.id && x.sfx?.music);
+        assert.equal(music.length, 1, `uma trilha no corte ${c.index}`);
+        near(music[0].start, c.start, 0.01, 'trilha começa com o corte'); near(music[0].start + music[0].duration, c.end, 0.02, 'e termina com ele');
+        assert.ok(music[0].audio.volume > 0 && music[0].audio.volume < 0.6 && music[0].audio.fadeOut > 0, `trilha baixa e com saída: ${JSON.stringify(music[0].audio)}`);
+        for (const x of tl.clips.filter(x => x.cut === c.id && x.sfx && !x.sfx.music)) assert.ok(x.start >= c.start - 0.001 && x.start + x.duration <= c.end + 0.001, `efeito dentro do corte ${c.index}`);
+      }
+      assert.ok(lk.sfx >= 1 && tl.clips.filter(x => x.sfx && !x.sfx.music).every(x => x.cut), `efeitos marcados no corte: ${JSON.stringify(lk)}`);
+      assert.ok(tl.settings.audioDucking?.enabled, 'trilha abaixa sob a voz');
       // principal intacta
       assert.equal(seqs.read(pid, 'main').revision, mainRev);
       assert.equal(seqs.read(pid, 'main').clips.length, 1);
@@ -405,29 +428,38 @@ const S = text => SENT.find(s => s.text === text);
       const orig = reframe.analyze;
       reframe.analyze = (p, a, o) => orig(p, { ...a, layout: 'contain' }, o);
       try {
-        const b = await call({ action: 'build', projectId: pid, clips: [{ ...pauses, accept: { overlap: 'Teste do enquadramento, não vai ao ar.' } }], captions: true, captionReason: 'Sem som no feed.', wait: 110 });
+        const b = await call({ action: 'build', projectId: pid, clips: [{ ...pauses, accept: { overlap: 'Teste do enquadramento, não vai ao ar.' } }], captions: true, captionReason: 'Sem som no feed.', look: 'clean', wait: 110 });
         assert.equal(b.status, 'done', JSON.stringify(b).slice(0, 400));
         assert.ok(b.result.reframe.fills >= 2 && b.result.reframe.captionsMoved >= 2, JSON.stringify(b.result.reframe));
         const tl = seqs.read(pid, b.result.sequence);
-        const vids = tl.clips.filter(c => c.mediaName), caps2 = tl.clips.filter(c => c.type === 'caption');
+        const vids = tl.clips.filter(isSrc), caps2 = tl.clips.filter(c => c.type === 'caption');
         assert.ok(vids.every(c => c.fill?.blur > 0), 'cada pedaço com fundo desfocado');
+        // visual "limpo": legenda sóbria, só um avanço lento da câmera, trilha calma, sem efeitos
+        assert.ok(caps2.every(c => c.style.kinetic?.mode === 'karaoke' && c.style.weight === 800 && !c.style.uppercase), `legenda do visual limpo: ${JSON.stringify(caps2[0].style)}`);
+        const zs = vids.flatMap(c => c.keyframes?.['camera.zoom'] || []).map(k => k.v);
+        assert.ok(zs.length && Math.max(...zs) <= 1.051 && vids.every(c => c.keyframes['camera.zoom'].length === 2), `avanço lento: ${zs}`);
+        const cutId = b.result.cuts[0].cutId || b.result.cuts[0].id;
+        assert.equal(tl.clips.filter(c => c.cut === cutId && c.sfx?.music && c.sfx.soundId === 'bed-calm').length, 1, 'trilha calma');
+        assert.ok(!tl.clips.some(c => c.cut === cutId && c.sfx && !c.sfx.music), 'sem efeitos no limpo');
         // 640×360 contido em 1080×1920: a imagem termina em y 1264; a legenda centra em ~1461 (y +501), abaixo de 78% da altura
         assert.ok(caps2.length >= 2 && caps2.every(c => c.transform.y > 1264 + 60 - 960 && c.transform.y + 960 <= 1920 * 0.78 + 1), `legenda na faixa de baixo: ${caps2.map(c => c.transform.y)}`);
       } finally { reframe.analyze = orig; }
     });
 
+    let shortsProject = null;
     await check('Shorts pela interface: suggest passa no check e marca o já cortado; a pessoa monta sem ler (o agente não), no fim da mesma sequência, com cartões e datas no Quadro', async () => {
       const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
       // trechos sugeridos no projeto já lido: todos passam no check do agente, sem erro
       const sg0 = await call({ action: 'suggest', projectId: pid, length: 'mid' }, { ...agent, scopes: ['read'] });
       assert.ok(sg0.candidates.length >= 2, `sugestões: ${JSON.stringify(sg0).slice(0, 300)}`);
+      assert.deepEqual(sg0.burnedCaptions, { detected: false }, 'gravação sem legenda na imagem');
       const asClip = c => ({ title: c.title, hook: c.hook, payoff: c.payoff, reason: c.reason, segments: c.segments });
       const ck = await call({ action: 'check', projectId: pid, clips: sg0.candidates.map(asClip) }, { ...agent, scopes: ['read'] });
       assert.ok(ck.clips.every(c => !c.issues.some(x => x.level === 'error')), JSON.stringify(ck.clips.map(c => c.issues)));
       assert.ok(sg0.candidates.every(c => c.duration > 5 && c.duration <= 62 && c.segments.length >= 1 && c.start < c.end), 'duração já com as pausas encurtadas');
       // projeto novo, "Shorts de um vídeo": transcrito, nada lido
       const sp = storage.createProject({ title: 'Shorts de sábado', format: '16:9', resolution: '1080p', fps: 30 }).id;
-      SPOKEN.add(sp);
+      SPOKEN.add(sp); shortsProject = sp;
       await media.importLocalMedia(sp, path.join(OUT, 'live.mp4'), { targetName: 'live.mp4' });
       const sg = await call({ action: 'suggest', projectId: sp, length: 'mid' }, web);
       assert.equal(sg.mediaName, 'live.mp4'); assert.equal(sg.sequence, null, 'ainda sem sequência de cortes'); assert.equal(sg.lastDue, null);
@@ -458,8 +490,12 @@ const S = text => SENT.find(s => s.text === text);
       assert.ok(!by(c3.id)?.alreadyCut, 'o resto continua livre');
       assert.deepEqual(sg2.sequence, { id: seqId, name: sg2.sequence.name, cuts: 2 }); assert.equal(sg2.lastDue, '2031-03-12');
       const end = cuts[cuts.length - 1].end;
-      const b2 = await call({ action: 'build', projectId: sp, clips: [asClip(c3)], captions: false, appendTo: sg2.sequence.id, wait: 110 }, web);
+      const b2 = await call({ action: 'build', projectId: sp, clips: [asClip(c3)], captions: false, appendTo: sg2.sequence.id, look: 'plain', wait: 110 }, web);
       assert.equal(b2.status, 'done', JSON.stringify(b2).slice(0, 500));
+      // "sem estilo": nem movimento, nem trilha, nem efeito no corte novo (o agente dirige)
+      const t3 = seqs.read(sp, seqId), id3 = comp.cutRanges(t3)[2].id;
+      assert.ok(t3.clips.filter(c => c.cut === id3).every(c => !c.sfx && !c.keyframes?.['camera.zoom'] && !c.cameraAnchor), 'sem estilo não mexe');
+      assert.ok(t3.clips.some(c => c.cut !== id3 && c.sfx?.music), 'os cortes anteriores mantêm a trilha');
       assert.equal(b2.result.sequence, seqId); assert.equal(b2.result.cards, undefined, 'sem board, sem cartão');
       cuts = comp.cutRanges(seqs.read(sp, seqId));
       assert.equal(cuts.length, 3); near(cuts[2].start, end, 0.01, 'no fim da sequência');
@@ -468,6 +504,62 @@ const S = text => SENT.find(s => s.text === text);
       const poster = await require(path.join(ROOT, 'src/core/production/vertical-cuts')).poster(sp, c3.start + 1, 'live.mp4');
       const wh = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', poster], { encoding: 'utf8' }).stdout.trim();
       assert.equal(wh, '216,384');
+    });
+
+    await check('legenda já na imagem: suggest e map avisam; no 9:16 a montagem cobre a faixa e põe a nossa; keep mantém a do vídeo sem a nossa; update troca a faixa e a nossa legenda', async () => {
+      // camada de legenda (10 frases que trocam a cada 3 s) em loop por cima da mesma gravação
+      const font = fs.existsSync('C:/Windows/Fonts/arial.ttf') ? { cwd: 'C:/Windows/Fonts', file: 'arial.ttf' } : { cwd: path.join(ROOT, 'src/assets/fonts'), file: 'Inter-700.woff2' };
+      const lines = ['Hoje a gente fala de som na live', 'e de por que ninguém fica até o fim', 'o primeiro minuto decide quase tudo', 'comece pelo assunto mais forte', 'deixe o microfone perto da boca',
+        'olhe o chat logo no começo', 'responda quem chegou agora', 'não fique dez minutos sozinho', 'e feche com uma pergunta', 'que puxa a próxima live'];
+      const draw = lines.map((s, i) => `drawtext=fontfile=${font.file}:text='${s}':fontsize=19:fontcolor=white:borderw=2:bordercolor=black:x=(w-tw)/2:y=h*0.85:enable='between(t,${i * 3},${i * 3 + 3})'`).join(',');
+      const layer = path.join(OUT, 'legenda.mov'), burned = path.join(OUT, 'live-legendada.mp4');
+      const r1 = spawnSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black@0.0:s=640x360:r=10:d=30,format=rgba', '-vf', draw, '-c:v', 'qtrle', layer], { cwd: font.cwd, encoding: 'utf8' });
+      assert.equal(r1.status, 0, r1.stderr);
+      ff(['-i', path.join(OUT, 'live.mp4'), '-stream_loop', '-1', '-i', layer, '-filter_complex', '[0:v][1:v]overlay=0:0:shortest=1[v]', '-map', '[v]', '-map', '0:a',
+        '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'copy', burned]);
+      const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
+      const bp = storage.createProject({ title: 'Live legendada', format: '16:9', resolution: '1080p', fps: 30 }).id;
+      SPOKEN.add(bp);
+      await media.importLocalMedia(bp, burned, { targetName: 'live.mp4' });
+      const sg = await call({ action: 'suggest', projectId: bp, length: 'mid' }, web);
+      assert.equal(sg.burnedCaptions.detected, true, JSON.stringify(sg.burnedCaptions));
+      assert.equal(sg.burnedCaptions.chopped, true); assert.equal(sg.burnedCaptions.mode, 'cover');
+      const mp = await call({ action: 'map', projectId: bp }, { ...agent, scopes: ['read'] });
+      assert.ok(mp.burnedCaptions?.detected && /cover/.test(mp.burnedCaptions.note), JSON.stringify(mp.burnedCaptions));
+      const asClip = c => ({ title: c.title, hook: c.hook, payoff: c.payoff, reason: c.reason, segments: c.segments });
+      const [c1, c2] = sg.candidates;
+      // padrão no 9:16: cobre a da gravação e põe a nossa
+      const b = await call({ action: 'build', projectId: bp, clips: [asClip(c1)], captions: true, wait: 110 }, web);
+      assert.equal(b.status, 'done', JSON.stringify(b).slice(0, 500));
+      assert.deepEqual(b.burnedCaptions, { detected: true, chopped: true, mode: 'cover', captions: true });
+      let tl = seqs.read(bp, b.result.sequence);
+      const cutA = b.result.cuts[0].cutId;
+      const vids = id => tl.clips.filter(c => c.cut === id && c.mediaName === 'live.mp4' && c.type !== 'audio');
+      assert.ok(vids(cutA).length && vids(cutA).every(c => c.regionBlur?.enabled && c.regionBlur.mediaName === 'live.mp4' && c.regionBlur.regions[0].y > 0.7), JSON.stringify(vids(cutA).map(c => c.regionBlur)));
+      assert.ok(tl.clips.some(c => c.cut === cutA && c.type === 'caption'), 'a nossa legenda por cima');
+      // keep: a do vídeo fica, sem a nossa (sem pedir captions)
+      const b2 = await call({ action: 'build', projectId: bp, clips: [asClip(c2)], burnedCaptions: 'keep', appendTo: b.result.sequence, wait: 110 }, web);
+      assert.equal(b2.status, 'done', JSON.stringify(b2).slice(0, 500));
+      assert.equal(b2.burnedCaptions.mode, 'keep'); assert.equal(b2.burnedCaptions.captions, false);
+      tl = seqs.read(bp, b.result.sequence);
+      const cutB = b2.result.cuts[0].cutId;
+      assert.ok(vids(cutB).length && vids(cutB).every(c => !c.regionBlur), 'sem faixa');
+      assert.ok(!tl.clips.some(c => c.cut === cutB && c.type === 'caption'), 'sem a nossa legenda');
+      // update troca num corte já montado
+      await call({ action: 'update', projectId: bp, cutId: cutB, burnedCaptions: 'cover' }, web);
+      tl = seqs.read(bp, b.result.sequence);
+      assert.ok(vids(cutB).every(c => c.regionBlur?.enabled), 'coberto depois');
+      const capsB = tl.clips.filter(c => c.cut === cutB && c.type === 'caption');
+      assert.ok(capsB.length >= 3, 'cobrir depois põe a nossa legenda no corte');
+      const rgB = comp.cutRanges(tl).find(c => c.id === cutB);
+      assert.ok(capsB.every(c => c.start >= rgB.start - 0.01 && c.start + c.duration <= rgB.end + 0.3), 'a nossa legenda dentro do corte');
+      await call({ action: 'update', projectId: bp, cutId: cutA, burnedCaptions: 'keep' }, web);
+      tl = seqs.read(bp, b.result.sequence);
+      assert.ok(vids(cutA).every(c => !c.regionBlur), 'descoberto depois');
+      assert.ok(!tl.clips.some(c => c.cut === cutA && c.type === 'caption'), 'manter tira a nossa: não ficam duas');
+      // gravação sem legenda: cover pedido não cobre nada e avisa
+      const plainCut = comp.cutRanges(seqs.read(shortsProject, seqs.list(shortsProject).active))[0].id;
+      await assert.rejects(call({ action: 'update', projectId: shortsProject, cutId: plainCut, burnedCaptions: 'cover' }, web), err => err.code === 'NO_BURNED_CAPTIONS');
     });
 
     depth.presenterDepthService.runWorker = realRun; depth.presenterDepthService.availability = realAvail;

@@ -70,6 +70,35 @@ function scanFrames(file, { fps = 4, width = 96, height = 54, start = 0, duratio
   });
 }
 
+const PIX_BYTES = { gray: 1, rgb24: 3, rgba: 4 };
+
+/**
+ * Quadros soltos, um por instante, numa leitura só do FFmpeg (uma busca por entrada), reduzidos a width×height.
+ * `pix`: gray, rgb24 ou rgba. Os quadros de 1 só chegam todos no instante 0, e o vsync padrão descartaria metade
+ * deles: passthrough mantém um por instante. Devolve os que vieram (instante além do fim não vira quadro).
+ */
+function grabFrames(file, times, { width, height, pix = 'gray' } = {}) {
+  const bytes = PIX_BYTES[pix];
+  if (!bytes) throw new Error(`Formato de pixel inválido: ${pix}`);
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
+  times.forEach(t => args.push('-ss', Math.max(0, t).toFixed(3), '-i', file));
+  const chains = times.map((_, i) => `[${i}:v:0]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${width}:${height}:flags=area,setsar=1,format=${pix}[v${i}]`);
+  const graph = `${chains.join(';')};${times.map((_, i) => `[v${i}]`).join('')}concat=n=${times.length}:v=1:a=0[out]`;
+  args.push('-filter_complex', graph, '-map', '[out]', '-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', pix, 'pipe:1');
+  return new Promise((resolve, reject) => {
+    const p = spawn(ffmpegPath(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = []; let err = '';
+    p.stdout.on('data', c => out.push(c));
+    p.stderr.on('data', c => { err = (err + c).slice(-1500); });
+    p.on('error', reject);
+    p.on('close', code => {
+      const buf = Buffer.concat(out), size = width * height * bytes, n = Math.min(times.length, Math.floor(buf.length / size));
+      if (!n) return reject(Object.assign(new Error(`Não consegui ler quadros do vídeo${code ? `: ${err.trim().split('\n').pop()}` : ''}`), { code: 'VIDEO_DECODE_FAILED' }));
+      resolve(Array.from({ length: n }, (_, i) => buf.subarray(i * size, (i + 1) * size)));
+    });
+  });
+}
+
 /** FFT radix‑2 em lugar (re, im: Float64Array de tamanho potência de 2). */
 function fft(re, im) {
   const n = re.length;
@@ -95,4 +124,4 @@ function fft(re, im) {
 
 const median = a => { if (!a.length) return 0; const s = Array.from(a).sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-module.exports = { decodePcm, scanFrames, fft, median, ffmpegPath };
+module.exports = { decodePcm, scanFrames, grabFrames, fft, median, ffmpegPath };

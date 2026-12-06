@@ -16,7 +16,6 @@
  * - A avaliação usa a mesma função por pixel do preview e da exportação (color-pipeline).
  */
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const cp = require('../../engine/color-pipeline');
 
 const FIT_KEYS = ['exposure', 'contrast', 'temperature', 'tint', 'saturation', 'highlights', 'shadows', 'whites', 'blacks'];
@@ -33,26 +32,10 @@ const r2 = v => Math.round(v * 100) / 100;
 
 /* ---------- quadros ---------- */
 
-/** Um FFmpeg só: uma busca por instante, cada uma vira 1 quadro RGBA pequeno, concatenados. */
-function sampleFrames(file, times, W, H) {
-  const ffmpeg = require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path;
-  const args = ['-hide_banner', '-loglevel', 'error'];
-  times.forEach(t => args.push('-ss', Math.max(0, t).toFixed(3), '-i', file));
-  const chains = times.map((_, i) => `[${i}:v:0]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${W}:${H}:flags=area,setsar=1,format=rgba[v${i}]`);
-  const graph = `${chains.join(';')};${times.map((_, i) => `[v${i}]`).join('')}concat=n=${times.length}:v=1:a=0[out]`;
-  args.push('-filter_complex', graph, '-map', '[out]', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1');
-  return new Promise((resolve, reject) => {
-    const p = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const out = []; let err = '';
-    p.stdout.on('data', c => out.push(c));
-    p.stderr.on('data', c => { err = (err + c).slice(-1500); });
-    p.on('error', reject);
-    p.on('close', code => {
-      const buf = Buffer.concat(out), size = W * H * 4, n = Math.floor(buf.length / size);
-      if (!n) return reject(Object.assign(new Error(`Não consegui ler quadros da mídia${code ? `: ${err.trim().split('\n').pop()}` : ''}.`), { code: 'COLOR_MATCH_DECODE' }));
-      resolve(Array.from({ length: n }, (_, i) => buf.subarray(i * size, (i + 1) * size)));
-    });
-  });
+/** Um FFmpeg só: uma busca por instante, cada uma vira 1 quadro RGBA pequeno (antes vinham só metade deles). */
+async function sampleFrames(file, times, W, H) {
+  try { return await require('../lib/signal-scan').grabFrames(file, times, { width: W, height: H, pix: 'rgba' }); }
+  catch (e) { throw Object.assign(new Error(`Não consegui ler quadros da mídia: ${e.message}.`), { code: 'COLOR_MATCH_DECODE' }); }
 }
 
 /** Instantes da fonte espalhados pelo trecho que o clipe realmente mostra. */

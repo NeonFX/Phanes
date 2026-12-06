@@ -72,7 +72,10 @@ const STEPS = [
   ['node', 'scripts/verify/verify-transcript-edit.js'],
   ['node', 'scripts/verify/verify-thumbnail-studio.js'],
   ['node', 'scripts/verify/verify-vertical-cuts.js'],
+  // FFmpeg criado numa worker: no Windows o spawn trava a thread que chama (~850 ms), o servidor parava a cada trecho
+  ['node', 'scripts/verify/verify-off-thread-spawn.js'],
   ['node', 'scripts/verify/verify-highlight-clips.js'],
+  ['node', 'scripts/verify/verify-burned-captions.js'],
   ['node', 'scripts/verify/verify-parallel-export.js'],
   ['node', 'scripts/verify/verify-export-direct.js'],
   ['node', 'scripts/verify/verify-export-region.js'],
