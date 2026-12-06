@@ -75,7 +75,7 @@ const PLAN_ACTIONS = {
 };
 const PLAN_TOOLS = new Set(['creative_production', 'media_analyze_project', 'media_transcribe', 'media_analyze', 'media_detect_scenes', 'media_detect_silences', 'media_tag_segments', 'media_correct_transcript', 'creative_plan_create', 'creative_plan_update', 'creative_plan_validate', 'audio_analyze', 'audio_detect_beats', 'media_get_storyboard', 'speakers']);
 const PREVIEW = { render_preview: true, render_frame: true, creative_direction: ['take-save', 'loop-start', 'loop-step'], creative_review: ['observe', 'compare', 'framing', 'regions', 'packet'], creative_composition: ['look', 'sheet'], visual_pipeline: ['reframe-preview', 'direction-audition'] };
-const EXPORT = { render_export: true, publish_prepare_package: true, vertical_cuts: ['shorts-export'], creative_interchange: ['export'], publishing: ['prepare', 'schedule'] };
+const EXPORT = { render_export: true, publish_prepare_package: true, vertical_cuts: ['shorts-export'], highlight_clips: ['export'], creative_interchange: ['export'], publishing: ['prepare', 'schedule'] };
 // mudam a imagem/som de forma autoral (além do corte): exigem "direct-review"
 const VISUAL = {
   creative_composition: ['render', 'attach', 'refresh', 'resync', 'revert', 'review'], creative_world: ['revert'],

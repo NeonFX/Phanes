@@ -14,12 +14,12 @@ const SERVER_INSTRUCTIONS = `Phanes: centro criativo de vídeo. Você é o edito
 
 Como as ferramentas se organizam
 - Áreas com action: studio, project, media, timeline, captions, audio, graphics, render, qa, plan. As outras são especialistas (edit_brief, speech_edit, creative_composition, motion_scene, sound_design, voice_narration…).
-- Manual sob demanda: studio action=guide. Temas: producao, generos, retencao, visual, movimento, motion, fala, som, entrega, autonomia, organizacao, publicacao, receitas. topic=<ferramenta> ou <ferramenta>.<ação> traz todos os parâmetros. Leia o tema antes de uma etapa nova.
+- Manual sob demanda: studio action=guide. Temas: producao, generos, retencao, visual, movimento, motion, fala, som, entrega, cortes, autonomia, organizacao, publicacao, receitas. topic=<ferramenta> ou <ferramenta>.<ação> traz todos os parâmetros. Leia o tema antes de uma etapa nova.
 - Toda mutação da timeline é uma transação com revisão: passe expectedRevision; em conflito, leia de novo. O usuário desfaz pelo editor.
 
 Ordem de trabalho
 1. Pedido e material: edit_brief suggest → set (gênero e nível); editorial_preferences get; media action=overview → action=analyze.
-2. Estrutura: gravação falada → speech_edit (pausas, retomadas) e editorial_director ou plan; música conduz → montage build; duas ou mais pessoas → speakers detect → frame; roteiro sem gravação → retention blueprint → script-check → voice_narration → creative_direction.
+2. Estrutura: vídeo longo para cortes (live, podcast) → highlight_clips (tema cortes); gravação falada → speech_edit (pausas, retomadas) e editorial_director ou plan; música conduz → montage build; duas ou mais pessoas → speakers detect → frame; roteiro sem gravação → retention blueprint → script-check → voice_narration → creative_direction.
 3. Visual: cena autoral com creative_composition ou motion_scene; olhe os quadros (action=look) a cada edição, render final só depois.
 4. Som: voz gravada passa por audio_treatment; depois sound_design apply → audio action=balance → sound_design audit = ready.
 5. Verificação e entrega: retention audit, qa action=project, render action=export, qa action=export.
@@ -294,9 +294,48 @@ audio action=balance nivela cada trecho de voz e põe trilha e efeitos sob ela. 
 
 ## Peças derivadas
 - Miniatura: thumbnail_studio frames (olhe a folha: expressão e olhar não são medidos) → propose com 2–3 candidatas escolhidas por você (tempo, texto de 2–5 palavras, layouts distintos). O usuário escolhe ao publicar; para pré-preencher, publishing thumbnailPath.
-- Shorts: vertical_cuts shorts-analyze → leia os ganchos e os motivos (a análise não entende o assunto) → shorts-create com os candidatos escolhidos (titles, board/schedule para datas no Calendário) → shorts-export. É o mesmo caminho do botão Shorts do editor: Auto-Reframe, volume normalizado e registro de "já feito". shorts-propose aceita trechos seus com justificativa. propose/create continuam disponíveis (reenquadramento antigo pelo rosto). Nada é publicado.
+- Cortes de vídeo longo (live, podcast, aula) no mesmo projeto, cada um exportado como arquivo: highlight_clips (tema cortes).
+- Shorts (botão Shorts do editor e card "Shorts de um vídeo") são os mesmos cortes: a pessoa escolhe na lista de highlight_clips suggest e eles entram na sequência de cortes do projeto.
 - Outros editores: project action=interchange-export (OpenTimelineIO). O pacote completo e editável é project action=export.
 - Sobreposição para outro editor: render format=alpha (ProRes 4444 com fundo transparente) ou pngalpha (quadro sem fundo).`
+  },
+  {
+    id: 'cortes',
+    title: 'Cortes de vídeo longo',
+    body: `# Cortes de vídeo longo (highlight_clips)
+
+Uma live, podcast ou aula vira vários vídeos curtos no mesmo projeto: uma sequência com os cortes um seguido do outro, que o usuário edita como qualquer timeline, e um arquivo por corte na exportação.
+
+## Processo
+1. prepare, se a gravação ainda não tem fala transcrita (acompanhe até terminar).
+2. read page=1 até a última. A cada página, mande o resumo da anterior (summary: assuntos, viradas, o que foi forte) e os moments que podem virar corte (start, end, idea). Não pule páginas: o corte bom muitas vezes depende de algo dito muito antes (a pergunta que a resposta responde, a piada que volta). build recusa sem a leitura completa.
+3. map: os resumos e momentos juntos. Escolha com o todo na frente; poucos cortes fortes valem mais que muitos medianos (numa live de 2 h, de 5 a 12).
+4. check → corrija → build → olhe os quadros → export.
+
+suggest dá trechos candidatos sem ler (frases completas, ideia desenvolvida, pausas curtas). É o que a pessoa vê no botão Shorts; para você, no máximo um ponto de partida: a busca não entende o assunto e não substitui a leitura.
+
+## O que vira corte
+- Arco próprio: pergunta → resposta, tese → prova, história → virada, problema → solução, provocação → reação.
+- Emoção que se entende sem contexto: risada, indignação, surpresa (▲ marca fala bem mais alta que o normal).
+- Opinião forte, número concreto, revelação, conselho aplicável, frase citável.
+- Fora: saudação, espera, problema técnico, leitura do chat sem resposta, trecho que só faz sentido vendo a tela sem explicação.
+
+## Cada corte
+- Gancho nos primeiros 2 s: a frase mais forte do momento, não o começo cronológico. segments aceita a frase forte primeiro e depois o contexto até o desfecho (sem repetir a mesma frase em seguida).
+- Digressão no meio sai com dois ou mais segments, cada emenda em frase inteira.
+- Termina no desfecho (resposta, punchline, reação), nunca no "e aí…" ou na promessa do que vem depois.
+- Duração: TikTok e Reels 20–60 s no centro (até 90 s se o arco pede); Shorts até 60 s; YouTube 16:9 de 1 a 10 min.
+- title vira o nome do arquivo: específico, cumpre o que promete. headline (texto no topo) só quando o assunto não fica claro pela fala dos primeiros segundos.
+- publish: título, descrição de 1–2 frases e 3–6 hashtags do assunto, não genéricas.
+- Avisos de check são decisões: corrija ou justifique em accept com o motivo real.
+
+## Depois de montar
+- render action=frame no começo e no meio de cada corte: rosto no quadro, legenda sem cobrir o rosto, duas pessoas bem resolvidas.
+- Gravação que já tem legenda na imagem: captions false nesse corte, senão aparecem duas.
+- Tela, slide ou quadro sem rosto fica inteiro no 9:16 sobre o próprio vídeo desfocado (setClip fill; fill null volta às tarjas).
+- A sequência é uma timeline comum: speech_edit (fillers, remove-pauses), sound_design e retention audit funcionam nela. Cada corte é uma faixa nomeada; aparar ou apagar dentro dele move os limites.
+- board=true no build põe um cartão por corte no Quadro; schedule { start, everyDays } distribui as datas no Calendário.
+- export enfileira um arquivo por corte (um de cada vez) com um .txt de publicação ao lado; export-status acompanha. Nada é publicado.`
   },
   {
     id: 'autonomia',

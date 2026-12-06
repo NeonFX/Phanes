@@ -193,6 +193,18 @@ async function analyze(pid, args) {
   return storePlan(pid, timeline, sequence, args, found);
 }
 
+/**
+ * Só os trechos candidatos de um vídeo do projeto, sem gravar plano: a lista de sugestões de highlight_clips
+ * (botão Shorts, card "Shorts de um vídeo"). Mesma régua de analyze: começo e fim em frase, ideia desenvolvida.
+ */
+async function suggest(pid, args = {}) {
+  if (!args.mediaName) fail('SHORTS_MEDIA', 'Escolha um arquivo de vídeo do projeto.');
+  const timeline = await sourceTimeline(pid, timelineEngine.getTimeline(pid), args.mediaName);
+  const words = intelligence.wordsInRange(pid, args.mediaName, 0, timeline.duration).map(w => ({ ...w, text: w.word }));
+  if (words.length < 20) fail('SHORTS_TRANSCRIPT', 'Há pouca fala transcrita.');
+  return candidates(words, timeline, signalContext(pid, timeline), args);
+}
+
 function storePlan(pid, timeline, sequence, args, found) {
   const media = [...new Set(clipsIn(timeline, 0, timeline.duration).map(c => c.mediaName))];
   const plan = { id: uid('shorts'), sequence, revision: timeline.revision, mediaName: args.mediaName || null, sourceDuration: timeline.duration,
@@ -353,4 +365,4 @@ function batch(pid, args, who) {
   return present(pid, plan);
 }
 
-module.exports = { analyze, propose, decide, derive, batch, list };
+module.exports = { analyze, propose, decide, derive, batch, list, suggest };

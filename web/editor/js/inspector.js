@@ -178,6 +178,8 @@ function transformSection(clip, kind) {
     isMedia ? plain(clip, 'Borda px', 'video', 'borderWidth', {min:0,max:40,step:1,reset:0}) : null,
     isMedia ? plain(clip, 'Sombra px', 'video', 'shadow', {min:0,max:100,step:1,reset:0}) : null,
     isMedia ? row2('Ajuste', seg([['contain', 'Conter'], ['cover', 'Preencher'], ['fill', 'Esticar']], clip.transform?.fit || 'contain', v => setClip(clip, { transform: { fit: v } }, 'Ajuste de quadro'))) : null,
+    isMedia ? h('div', { class: 'row' }, toggleEl('Fundo desfocado', Boolean(clip.fill), v => setClip(clip, { fill: v ? true : null }, v ? 'Fundo desfocado' : 'Sem fundo desfocado'),
+      { title: 'Onde a imagem não cobre o formato, o próprio vídeo desfocado no lugar das tarjas' })) : null,
     h('div', { class: 'row' },
       h('button', { class: 'btn sm', onclick: () => commit([{ type: 'clearKeyframes', clipId: clip.id, properties: ['x', 'y', 'scale', 'rotation'] }, { type: 'setClip', clipId: clip.id, transform: { x: 0, y: 0, scale: 1, rotation: 0 } }], 'Redefinir transformação'), html: `${icon('reset', 13)} Redefinir` }),
       Object.keys(clip.keyframes || {}).length ? h('button', { class: 'btn sm', onclick: () => commit({ type: 'clearKeyframes', clipId: clip.id }, 'Remover keyframes') }, 'Remover keyframes') : null)

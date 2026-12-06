@@ -1,5 +1,5 @@
 'use strict';
-// Acabamento: tratamento do áudio gravado, edição pela transcrição, miniaturas e cortes verticais.
+// Acabamento: tratamento do áudio gravado, edição pela transcrição, miniaturas, cortes de vídeo longo e cortes verticais.
 // A interface usa as mesmas ferramentas (POST /api/finishing), então o que o agente faz aparece igual na tela.
 const S = { type: 'string' }, B = { type: 'boolean' }, N = { type: 'number' };
 
@@ -94,6 +94,72 @@ const FINISHING_TOOL_DEFINITIONS = [{
       limit: { type: 'integer', minimum: 1, maximum: 8, description: 'list: quantos conjuntos (padrão 4)' },
       candidateId: { ...S, description: 'adjust/keep/remove' },
       evidence: { ...B, description: 'frames/propose: devolver imagens (padrão true)' }
+    }
+  }
+}, {
+  name: 'highlight_clips',
+  description:
+    'Cortes de um vídeo longo (live baixada, podcast, aula) no mesmo projeto: uma sequência com os cortes um seguido do outro, editável, e cada corte exportado como arquivo próprio. ' +
+    'Você decide o que vira corte, lendo o vídeo inteiro: read devolve a transcrição em páginas (frases com tempo, pausas, troca de falante, ▲ fala alta); a cada página lida mande o resumo da anterior (summary) e os momentos que podem virar corte (moments: start, end, idea). build só monta com todas as páginas lidas e resumidas. map mostra os resumos e momentos juntos. ' +
+    'Um corte bom fecha sozinho: começa numa frase que prende sem depender do que veio antes, desenvolve uma ideia e termina no desfecho (resposta, punchline, conclusão), não na promessa. segments aceita vários trechos em ordem de exibição (gancho antes do contexto, tirar a digressão do meio). ' +
+    'check confere sem montar: ajusta os limites às palavras e acusa erro (começa ou termina no meio da frase, sem fala, curto demais) e aviso (abre com "isso", "aí", "mas"; termina em pergunta; gancho lento; repete outro corte; duração fora da plataforma). Aviso blocking se corrige ou se justifica em accept { código: motivo }. ' +
+    'build cria a sequência no formato (9:16 padrão), encurta as pausas (tighten), põe legendas palavra a palavra (decisão editorial: captions=true e captionReason quando editorial_preferences pede), título no topo opcional (headline) e reenquadra pelo rosto quando o formato muda; cada corte vira uma faixa nomeada na timeline, que segue as edições do usuário. Leva de segundos a alguns minutos: status acompanha. ' +
+    'board põe um cartão por corte no Quadro (schedule: datas no Calendário). suggest lista trechos candidatos por uma busca de frases completas, que não entende o assunto: ponto de partida, não substitui a leitura. ' +
+    'Depois olhe os quadros (render action=frame) e ajuste com as ferramentas de sempre na sequência aberta. export enfileira um arquivo por corte (um de cada vez), com um .txt de título, descrição e hashtags (publish) ao lado; export-status acompanha; export-cancel para. list mostra as sequências com cortes; update muda os dados de um corte. prepare transcreve a gravação se faltar. Nada é publicado.',
+  inputSchema: {
+    type: 'object', required: ['action', 'projectId'], additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['prepare', 'read', 'map', 'suggest', 'check', 'build', 'status', 'list', 'update', 'export', 'export-status', 'export-cancel'] },
+      projectId: S,
+      mediaName: { ...S, description: 'o vídeo longo (padrão: o vídeo mais longo do projeto com fala transcrita)' },
+      page: { type: 'integer', minimum: 1, description: 'read: página da transcrição (1, 2, …)' },
+      summary: { ...S, maxLength: 1500, description: 'read: resumo da página lida antes (ou de summaryPage): assuntos, viradas, momentos fortes' },
+      summaryPage: { type: 'integer', minimum: 1 },
+      moments: { type: 'array', maxItems: 12, description: 'read: trechos da página resumida que podem virar corte', items: { type: 'object', required: ['start', 'end', 'idea'], properties: { start: { type: ['number', 'string'] }, end: { type: ['number', 'string'] }, idea: { ...S, maxLength: 300 } } } },
+      clips: {
+        type: 'array', maxItems: 30, description: 'check/build: os cortes, na ordem em que entram na timeline',
+        items: {
+          type: 'object', required: ['title', 'reason', 'segments'], additionalProperties: false,
+          properties: {
+            title: { ...S, maxLength: 120, description: 'nome do corte e do arquivo' },
+            hook: { ...S, maxLength: 400, description: 'o que faz parar de rolar nos primeiros segundos' },
+            reason: { ...S, maxLength: 1200, description: 'por que funciona sozinho: o que prende e qual o desfecho' },
+            payoff: { ...S, maxLength: 400 },
+            segments: { type: 'array', minItems: 1, maxItems: 12, description: 'trechos da gravação em ordem de exibição; segundos ou "mm:ss.s"', items: { type: 'object', required: ['start', 'end'], properties: { start: { type: ['number', 'string'] }, end: { type: ['number', 'string'] } } } },
+            headline: { ...S, maxLength: 90, description: 'título curto no topo do vídeo durante o corte (opcional)' },
+            captions: { ...B, description: 'false tira as legendas só deste corte' },
+            publish: { type: 'object', additionalProperties: false, properties: { title: { ...S, maxLength: 150 }, description: { ...S, maxLength: 2200 }, hashtags: { type: 'array', maxItems: 30, items: S } } },
+            accept: { type: 'object', description: 'justificativa por código de aviso: { "dangling-start": "o isso é o jogo que está na tela" }', additionalProperties: { type: 'string', maxLength: 300 } }
+          }
+        }
+      },
+      format: { type: 'string', enum: ['9:16', '16:9', '1:1'], description: 'check/build: formato dos cortes (padrão 9:16)' },
+      platform: { type: 'string', enum: ['tiktok', 'shorts', 'reels', 'youtube'], description: 'régua de duração (padrão tiktok; youtube para 16:9)' },
+      tighten: { type: ['string', 'boolean'], enum: ['off', 'light', 'tight', false], description: 'pausas dentro dos trechos: tight (padrão no vertical), light (padrão em 16:9), off' },
+      captions: { ...B, description: 'build: legendas palavra a palavra (padrão sim quando as preferências permitem)' },
+      captionReason: S,
+      reframe: { ...B, description: 'build: false mantém o quadro centralizado' },
+      resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
+      sequenceName: { ...S, maxLength: 60 },
+      length: { type: 'string', enum: ['short', 'mid', 'long'], description: 'suggest: duração dos trechos (15–32 s, 20–60 s, 45–90 s; padrão mid)' },
+      count: { type: 'integer', minimum: 1, maximum: 12, description: 'suggest: quantos trechos (padrão 6)' },
+      board: { ...B, description: 'build: um cartão no Quadro por corte' },
+      schedule: { type: 'object', additionalProperties: false, description: 'build com board: datas no Calendário a partir de start, a cada everyDays', properties: { start: { ...S, description: 'AAAA-MM-DD' }, everyDays: { type: 'integer', minimum: 1, maximum: 30 } } },
+      appendTo: { ...S, description: 'build: id de uma sequência de cortes para acrescentar no fim' },
+      wait: { type: 'number', minimum: 0, maximum: 110, description: 'build: segundos esperando a montagem terminar (padrão 50)' },
+      sequence: { ...S, description: 'list/export/update: a sequência dos cortes (padrão: a última montada)' },
+      cutId: S, cutIds: { type: 'array', maxItems: 60, items: S, description: 'export: só estes cortes (padrão todos)' },
+      title: { ...S, maxLength: 120 }, hook: { ...S, maxLength: 400 }, reason: { ...S, maxLength: 1200 }, notes: { ...S, maxLength: 1200 }, color: S,
+      publish: { type: 'object', properties: { title: S, description: S, hashtags: { type: 'array', items: S } } },
+      expectedRevision: S,
+      outputDir: { ...S, description: 'export: pasta (caminho absoluto); padrão: pasta de exportação / "<projeto> - Cortes"' },
+      subfolder: { ...B, description: 'export: com outputDir, grava numa subpasta "<projeto> - <sequência>" dentro dela' },
+      overwrite: B, quality: { type: 'string', enum: ['draft', 'standard', 'high', 'max'] }, encoder: { type: 'string', enum: ['auto', 'h264_nvenc', 'libx264'] },
+      fileFormat: { type: 'string', enum: ['mp4', 'hevc', 'prores', 'gif'], description: 'export: arquivo de cada corte (padrão mp4 H.264)' },
+      render: { type: 'object', description: 'export: mais opções de render (fps, includeAudio, audioNormalize, clippingProtection, audioBitrate, audioSampleRate, videoBitrate)', additionalProperties: false,
+        properties: { aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] }, fps: { type: 'number', minimum: 1, maximum: 120 }, includeAudio: B, audioNormalize: B, clippingProtection: B, audioBitrate: S, audioSampleRate: { type: 'integer', enum: [44100, 48000] }, videoBitrate: S } },
+      batch: { ...S, description: 'export-status/export-cancel: o lote (padrão o último)' },
+      language: S, whisperModel: S, force: B
     }
   }
 }, {

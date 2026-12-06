@@ -69,6 +69,22 @@ function summaryOf(projectId, id) {
   }
 }
 
+/**
+ * A timeline de uma sequência sem torná-la ativa (para exportar os cortes de uma sequência que não está aberta).
+ * Lida do arquivo, com a duração recalculada como na leitura normal.
+ */
+function read(projectId, id) {
+  const { timelineEngine } = require('./timeline-engine');
+  const index = readIndex(projectId);
+  const target = id === MAIN ? MAIN : safeId(id);
+  if (!index.list.some(s => s.id === target)) throw Object.assign(new Error(`Sequência não encontrada: ${id}`), { code: 'SEQUENCE_NOT_FOUND', statusCode: 404 });
+  if (target === index.active) return timelineEngine.getTimeline(projectId);
+  const tl = JSON.parse(fs.readFileSync(path.join(dirOf(projectId, target), 'timeline.json'), 'utf8'));
+  if (!Array.isArray(tl.markers)) tl.markers = [];
+  timelineEngine.recomputeDuration(tl);
+  return tl;
+}
+
 function list(projectId) {
   const index = readIndex(projectId);
   return { active: index.active, sequences: index.list.map(s => ({ ...s, active: s.id === index.active, ...summaryOf(projectId, s.id) })) };
@@ -132,6 +148,7 @@ function create(projectId, opts = {}) {
     seed = { ...seed, clips: [], markers: [], duration: 0, tracks: (seed.tracks || []).map(t => ({ ...t, locked: false, muted: false, hidden: false })) };
     delete seed.captionStash;
     delete seed.chapters;
+    delete seed.cuts;
   }
   const sourceName = index.list.find(s => s.id === (sourceId || previous))?.name || MAIN_NAME;
 
@@ -230,4 +247,4 @@ function reorder(projectId, ids = []) {
   return list(projectId);
 }
 
-module.exports = { MAIN, list, activeId, activate, create, rename, remove, reorder, detachCompound };
+module.exports = { MAIN, list, read, activeId, activate, create, rename, remove, reorder, detachCompound };

@@ -19,7 +19,7 @@ const GROUPS = [
   { id: 'blend', label: 'Mesclagem', icon: 'layers', on: true, visual: true, has: s => s.blendMode && s.blendMode !== 'normal' },
   { id: 'adjust', label: 'Camada de ajuste', icon: 'layers', on: true, visual: true, has: s => s.adjustment },
   { id: 'audio', label: 'Áudio', icon: 'vol', on: true, audio: true, has: s => s.audio && (Math.abs((s.audio.volume ?? 1) - 1) > 1e-3 || s.audio.fadeIn || s.audio.fadeOut || s.audio.pan || s.audio.voice || s.audio.cleanup || s.audio.muted) },
-  { id: 'frame', label: 'Posição e tamanho', icon: 'target', on: false, visual: true, has: s => s.transform && (Math.abs((s.transform.scale ?? 1) - 1) > 1e-3 || s.transform.x || s.transform.y || s.transform.rotation || (s.transform.opacity ?? 1) < 1 || (s.transform.fit && s.transform.fit !== 'contain')) },
+  { id: 'frame', label: 'Posição e tamanho', icon: 'target', on: false, visual: true, has: s => s.transform && (Math.abs((s.transform.scale ?? 1) - 1) > 1e-3 || s.transform.x || s.transform.y || s.transform.rotation || (s.transform.opacity ?? 1) < 1 || (s.transform.fit && s.transform.fit !== 'contain')) || s.fill },
   { id: 'crop', label: 'Recorte', icon: 'fit', on: false, visual: true, has: s => s.transform && CROP.some(k => s.transform[k]) },
   { id: 'speed', label: 'Velocidade', icon: 'clock', on: false, any: true, has: s => Math.abs((s.speed || 1) - 1) > 1e-3 || s.speedRamp },
   { id: 'kf', label: 'Keyframes', icon: 'keyframe', on: false, any: true, has: s => s.keyframes && Object.values(s.keyframes).some(l => l?.length) }
@@ -67,6 +67,7 @@ export function pasteOps(src, targets, choice) {
           if (isCrop ? pick('crop') : pick('frame')) t[k] = v;
         }
         props.transform = t;
+        if (pick('frame')) props.fill = src.fill ? clone(src.fill) : null;
       }
     }
     if (isText && pick('text')) props.style = clone(src.style);

@@ -72,6 +72,7 @@ const STEPS = [
   ['node', 'scripts/verify/verify-transcript-edit.js'],
   ['node', 'scripts/verify/verify-thumbnail-studio.js'],
   ['node', 'scripts/verify/verify-vertical-cuts.js'],
+  ['node', 'scripts/verify/verify-highlight-clips.js'],
   ['node', 'scripts/verify/verify-parallel-export.js'],
   ['node', 'scripts/verify/verify-export-direct.js'],
   ['node', 'scripts/verify/verify-export-region.js'],

@@ -838,7 +838,7 @@ class TimelineEngine {
         if (op.stemOf?.mediaName) clip.stemOf = { mediaName: String(op.stemOf.mediaName).replace(/[\\/]/g, '').slice(0, 200), part: op.stemOf.part === 'music' ? 'music' : 'voice' };
         const extra = {};
         if (info?.syntheticVoice && !op.syntheticVoice) extra.syntheticVoice = info.syntheticVoice;
-        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop', 'motionBlur', 'motionPath']) if (op[k] !== undefined) extra[k] = op[k];
+        for (const k of ['video', 'color', 'animation', 'blendMode', 'effects', 'mask', 'chromaKey', 'depth', 'subject', 'fx', 'sfx', 'scene', 'syntheticVoice', 'disabled', 'freeze', 'backdrop', 'fill', 'motionBlur', 'motionPath']) if (op[k] !== undefined) extra[k] = op[k];
         if (op.transform && (op.transform.tiltX || op.transform.tiltY)) extra.transform = { tiltX: op.transform.tiltX, tiltY: op.transform.tiltY };
         if (Object.keys(extra).length) ext.applyClipPatch(clip, extra);
         if (clip.mediaKind && clip.mediaKind !== 'image') {
@@ -1144,6 +1144,8 @@ class TimelineEngine {
     // áudio separado (J/L-cut) acompanha o clipe de vídeo: se o vídeo foi removido, o áudio vinculado também sai
     const ids = new Set(working.clips.map(c => c.id));
     working.clips = working.clips.filter(c => !c.linkedTo || ids.has(c.linkedTo));
+    // cortes (vários vídeos numa timeline): corte sem clipe sai da lista
+    if (working.cuts || working.clips.some(c => c.cut)) require('./timeline-cuts').prune(working, compositor);
     if (protectionBaseline) require('./range-protection').enforce(protectionBaseline, working, actor);
     // logo da marca: do início ao fim do conteúdo (depois da verificação de proteções: não é edição do agente)
     if (working.brand?.logo || working.clips.some(c => c.brandLogo)) require('../project/brand-kits').brandKits.followLogo(this, working);

@@ -439,7 +439,7 @@ function projectsPage({ openEditor }) {
         oncontextmenu: e => { e.preventDefault(); openMenu(e.clientX, e.clientY, templateMenu(t, load)); } },
         h('span', { class: 'start-stage' }, aspectShape(t.format, 30), h('span', { class: 'start-tag' }, 'Seu modelo')),
         h('b', {}, t.name), h('span', {}, [t.has?.intro && 'vinheta', t.has?.outro && 'encerramento', t.has?.music && 'trilha'].filter(Boolean).join(' · ') || t.format))),
-      h('button', { type: 'button', class: 'start-card', title: 'Escolha um vídeo longo: o Phanes acha os trechos que fecham sozinhos e cria shorts 9:16 com legenda', onclick: () => shortsIn.click() },
+      h('button', { type: 'button', class: 'start-card', title: 'Escolha um vídeo longo: o Phanes acha os trechos que fecham sozinhos e monta cortes 9:16 com legenda no mesmo projeto, cada um exportado como arquivo', onclick: () => shortsIn.click() },
         h('span', { class: 'start-stage' }, iconEl('vertical', 22), h('span', { class: 'start-tag' }, '9:16')), h('b', {}, 'Shorts de um vídeo'), h('span', {}, 'cortes 9:16 com legenda')));
   }
 
@@ -542,7 +542,7 @@ const ASKS = [
   ['Isso que marquei', 'Melhore o trecho que eu marquei no Phanes e me diga o que mudou.'],
   ['Primeiro corte', 'No projeto aberto no Phanes, faça o primeiro corte (retomadas e pausas) e me diga o que tirou.'],
   ['Revisar como editor', 'Revise o vídeo aberto no Phanes como um editor: rode o check-up, corrija o que for objetivo e me liste o resto.'],
-  ['Shorts do vídeo', 'Do vídeo aberto no Phanes, proponha 3 shorts verticais com legenda e crie os que fizerem sentido.'],
+  ['Cortes do vídeo', 'Do vídeo longo aberto no Phanes, leia a transcrição inteira e monte cortes verticais com legenda que fechem sozinhos, prontos para exportar.'],
   ['Som profissional', 'No vídeo aberto no Phanes, trate a voz, coloque trilha e efeitos nos momentos certos e deixe a voz sempre na frente.'],
   ['Preparar publicação', 'Prepare a publicação do vídeo exportado no Phanes (título, descrição e capítulos) para eu aprovar.']
 ];
