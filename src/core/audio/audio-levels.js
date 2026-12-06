@@ -15,6 +15,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { STORAGE_ROOT } = require('../lib/storage-paths');
 const { atomicWriteJsonSync } = require('../lib/atomic-fs');
+const { spawnOffThread } = require('../lib/off-thread-spawn');
 
 const SR = 48000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -171,7 +172,8 @@ module.exports = { SR, decode, analyzeBuffer, measureFile, flush, kWeight, ROLE_
 function decodeAsync(file, { maxSeconds = 90 } = {}) {
   const ff = ffmpegPath(); if (!ff) return Promise.resolve(null);
   return new Promise(resolve => {
-    const p = require('node:child_process').spawn(ff, ['-hide_banner', '-loglevel', 'error', '-t', String(maxSeconds), '-i', file, '-ac', '2', '-ar', String(SR), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
+    // criado fora da thread principal: no Windows o CreateProcess do ffmpeg.exe prende quem chama ~1 s
+    const p = spawnOffThread(ff, ['-hide_banner', '-loglevel', 'error', '-t', String(maxSeconds), '-i', file, '-ac', '2', '-ar', String(SR), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
     const chunks = []; let size = 0;
     p.stdout.on('data', d => { chunks.push(d); size += d.length; if (size > 400 * 1024 * 1024) p.kill(); });
     p.on('error', () => resolve(null));
@@ -212,5 +214,39 @@ async function measureWithSlices(file, { maxSeconds = 90 } = {}) {
   return out;
 }
 
+/**
+ * analyzeBuffer numa worker thread quando o sinal é longo: 4 min de voz custam ~0,8 s de CPU (filtro K, janelas).
+ * O sinal vai copiado (não transferido) para dar para medir aqui mesmo se a worker falhar.
+ */
+function analyzeOffThread(buf) {
+  if (buf.n < SR * 30) return Promise.resolve(analyzeBuffer(buf));
+  return new Promise(resolve => {
+    let w;
+    const code = `const { parentPort, workerData } = require('node:worker_threads'); parentPort.postMessage(require(${JSON.stringify(__filename)}).analyzeBuffer(workerData));`;
+    try { w = new (require('node:worker_threads').Worker)(code, { eval: true, workerData: buf }); } catch { return resolve(analyzeBuffer(buf)); }
+    let done = false;
+    const end = v => { if (!done) { done = true; resolve(v); } };
+    w.once('message', end);
+    w.once('error', () => end(analyzeBuffer(buf)));
+    w.once('exit', () => end(analyzeBuffer(buf)));
+  });
+}
+
+/**
+ * measureFile sem travar o processo (mesma chave de cache): aquece a medição antes de um laço síncrono que vai
+ * pedi-la (sound design, balanceamento). A primeira medição de cada arquivo custa um FFmpeg inteiro.
+ */
+async function measureFileAsync(file) {
+  let st; try { st = fs.statSync(file); } catch { return null; }
+  const key = `${path.resolve(file).toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}|0|`;
+  const c = loadCache();
+  if (c.items[key]) return c.items[key];
+  const buf = await decodeAsync(file, { maxSeconds: 240 }); if (!buf || !buf.n) return null;
+  const a = await analyzeOffThread(buf);
+  c.items[key] = a; dirty++; saveCache();
+  return a;
+}
+
 module.exports.decodeAsync = decodeAsync;
 module.exports.measureWithSlices = measureWithSlices;
+module.exports.measureFileAsync = measureFileAsync;

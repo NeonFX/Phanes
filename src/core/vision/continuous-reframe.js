@@ -2,8 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { spawnOffThread } = require('../lib/off-thread-spawn');
 const { storage, uid, atomicWriteJsonSync } = require('../storage');
 const { timelineEngine, resolveDimensions } = require('../timeline/timeline-engine');
 const { mediaService } = require('../media/media-service');
@@ -28,15 +28,20 @@ async function visualSamples(file, size, start, end, fps, needsText) {
   const width = Math.max(20, Math.round(size.width * factor / 2) * 2);
   const height = Math.max(20, Math.round(size.height * factor / 2) * 2);
   const { ffmpeg } = getToolCapabilities();
-  const child = spawn(ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-ss', String(start), '-i', file,
+  // fora da thread principal: no Windows criar o processo do FFmpeg trava a thread que chama por ~850 ms, e a
+  // montagem de cortes chama isto uma vez por trecho (44 trechos = ~40 s de servidor parado)
+  const child = spawnOffThread(ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-ss', String(start), '-i', file,
     '-t', String(Math.max(1 / fps, end - start)), '-an', '-vf', `fps=${fps}:start_time=0,scale=${width}:${height}:flags=area,format=rgb24`,
-    '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(90000) });
+    '-f', 'rawvideo', 'pipe:1'], { signal: AbortSignal.timeout(90000) });
   const done = once(child, 'close');
   done.catch(() => {});
   let stderr = '', offset = 0, previous;
   child.stderr.on('data', bytes => { stderr = (stderr + bytes).slice(-600); });
   const buffer = Buffer.alloc(width * height * 3);
   const result = [];
+  // vários quadros podem chegar num pedaço só e a análise de texto custa alguns ms por quadro: cede a vez a cada
+  // ~20 ms para o servidor responder no meio, sem mudar a ordem nem o cálculo
+  let slice = performance.now();
   // Decode sequentially and keep just two small frames for change detection.
   for await (const chunk of child.stdout) {
     for (let p = 0; p < chunk.length;) {
@@ -59,6 +64,7 @@ async function visualSamples(file, size, start, end, fps, needsText) {
       const analysis = needsText ? analyzeRGB(buffer, width, height) : null;
       result.push({ t: start + result.length / fps, cut, focus, text: analysis?.text.slice(0, 10).map(rectOf).filter(Boolean) || [] });
       previous ||= Buffer.alloc(buffer.length); buffer.copy(previous); offset = 0;
+      if (performance.now() - slice > 20) { await new Promise(resolve => setImmediate(resolve)); slice = performance.now(); }
     }
   }
   const [code] = await done;

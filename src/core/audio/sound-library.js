@@ -18,6 +18,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { STORAGE_ROOT } = require('../lib/storage-paths');
 const { safeId } = require('../lib/ids');
+const { spawnOffThread } = require('../lib/off-thread-spawn');
 
 const SR = 48000;
 const TAU = Math.PI * 2;
@@ -579,47 +580,66 @@ function ffmpegPath() {
   try { return require('../../integrations/tool-locator').getToolCapabilities().ffmpeg?.path || null; } catch { return null; }
 }
 
+const coded = (code, message) => Object.assign(new Error(message), { code });
+
+/** Onde o som fica no cache da biblioteca (existindo ou não). Trilhas longas vão para AAC. */
+function target(s, duration) {
+  if (s.packFile) { const wav = path.join(LIB_DIR, `${s.id}.wav`); return { wav, file: wav, long: false, duration: s.duration }; }
+  const dur = s.variableDuration ? clamp(Math.round(Number(duration) || s.duration), 5, 1200) : s.duration;
+  const stem = s.variableDuration ? `${s.id}-${dur}s` : s.id;
+  const wav = path.join(LIB_DIR, `${stem}.wav`), m4a = path.join(LIB_DIR, `${stem}.m4a`);
+  const long = Boolean(s.variableDuration && dur > 20);
+  return { wav, m4a, long, file: long ? m4a : wav, duration: dur };
+}
+
+/** Argumentos da conversão de uma gravação do pacote para WAV 48 kHz estéreo (mesmo formato dos sintetizados). */
+const packConvertArgs = (s, out) => ['-hide_banner', '-loglevel', 'error', '-y', '-i', s.packFile, '-ar', String(SR), '-ac', '2', '-c:a', 'pcm_s16le', out];
+// temporário único: prévia e inserção simultâneas do mesmo som não disputam o mesmo arquivo
+const packTmp = wav => `${wav}.${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.tmp.wav`;
+function packConverted(s, wav, tmp, ok) {
+  if (!ok || !fs.existsSync(tmp)) { try { fs.rmSync(tmp, { force: true }); } catch {} throw coded('SOUND_CONVERT_FAILED', `Falha ao converter ${s.id}`); }
+  try { fs.renameSync(tmp, wav); } catch (e) { fs.rmSync(tmp, { force: true }); if (!fs.existsSync(wav)) throw e; }
+}
+
 /**
  * Garante o arquivo do som no cache da biblioteca e devolve seu caminho real.
  * Trilhas e ambientes aceitam duração; trilhas longas são gravadas em AAC.
+ * opts.measure=false não mede a loudness (materializeAsync mede depois, sem travar).
  */
 function materialize(soundId, opts = {}) {
   const s = BY_ID.get(soundId);
-  if (!s) {
-    const err = new Error(`Som inexistente na biblioteca: "${soundId}". Use sound_library_list.`);
-    err.code = 'SOUND_NOT_FOUND';
-    throw err;
-  }
+  if (!s) throw coded('SOUND_NOT_FOUND', `Som inexistente na biblioteca: "${soundId}". Use sound_library_list.`);
+  const loud = f => opts.measure === false ? undefined : measure(f);
   fs.mkdirSync(LIB_DIR, { recursive: true });
-  if (s.packFile) { // gravação CC0: converte uma vez para WAV 48 kHz estéreo (mesmo formato dos sons sintetizados)
-    const wav = path.join(LIB_DIR, `${s.id}.wav`);
-    if (fs.existsSync(wav)) return { file: wav, fileName: path.basename(wav), duration: s.duration, cached: true, loudness: measure(wav), license: s.license };
+  const { wav, m4a, long, duration: dur } = target(s, opts.duration);
+  if (s.packFile) { // gravação CC0: converte uma vez
+    if (fs.existsSync(wav)) return { file: wav, fileName: path.basename(wav), duration: s.duration, cached: true, loudness: loud(wav), license: s.license };
     const ff = ffmpegPath();
-    if (!ff) { const err = new Error('FFmpeg indisponível para converter o som do pacote'); err.code = 'FFMPEG_UNAVAILABLE'; throw err; }
-    // temporário único: prévia e inserção simultâneas do mesmo som não disputam o mesmo arquivo
-    const tmp = `${wav}.${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.tmp.wav`;
-    const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', s.packFile, '-ar', String(SR), '-ac', '2', '-c:a', 'pcm_s16le', tmp], { windowsHide: true });
-    if (r.status !== 0 || !fs.existsSync(tmp)) { try { fs.rmSync(tmp, { force: true }); } catch {} const err = new Error(`Falha ao converter ${s.id}`); err.code = 'SOUND_CONVERT_FAILED'; throw err; }
-    try { fs.renameSync(tmp, wav); } catch (e) { fs.rmSync(tmp, { force: true }); if (!fs.existsSync(wav)) throw e; }
-    return { file: wav, fileName: path.basename(wav), duration: s.duration, cached: false, loudness: measure(wav), license: s.license };
+    if (!ff) throw coded('FFMPEG_UNAVAILABLE', 'FFmpeg indisponível para converter o som do pacote');
+    const tmp = packTmp(wav);
+    packConverted(s, wav, tmp, spawnSync(ff, packConvertArgs(s, tmp), { windowsHide: true }).status === 0);
+    return { file: wav, fileName: path.basename(wav), duration: s.duration, cached: false, loudness: loud(wav), license: s.license };
   }
-  const dur = s.variableDuration ? clamp(Math.round(Number(opts.duration) || s.duration), 5, 1200) : s.duration;
-  const stem = s.variableDuration ? `${s.id}-${dur}s` : s.id;
-  const wav = path.join(LIB_DIR, `${stem}.wav`);
-  const m4a = path.join(LIB_DIR, `${stem}.m4a`);
-  const long = s.variableDuration && dur > 20;
-  if (long && fs.existsSync(m4a)) return { file: m4a, fileName: path.basename(m4a), duration: dur, cached: true, loudness: measure(m4a) };
-  if (!long && fs.existsSync(wav)) return { file: wav, fileName: path.basename(wav), duration: dur, cached: true, loudness: measure(wav) };
+  if (long && fs.existsSync(m4a)) return { file: m4a, fileName: path.basename(m4a), duration: dur, cached: true, loudness: loud(m4a) };
+  if (!long && fs.existsSync(wav)) return { file: wav, fileName: path.basename(wav), duration: dur, cached: true, loudness: loud(wav) };
   const started = Date.now();
   writeWav(wav, s.build(dur));
   if (long) {
     const ff = ffmpegPath();
     if (ff) {
       const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', wav, '-c:a', 'aac', '-b:a', '192k', m4a], { windowsHide: true });
-      if (r.status === 0 && fs.existsSync(m4a)) { try { fs.unlinkSync(wav); } catch {} return { file: m4a, fileName: path.basename(m4a), duration: dur, cached: false, synthSeconds: (Date.now() - started) / 1000, loudness: measure(m4a) }; }
+      if (r.status === 0 && fs.existsSync(m4a)) { try { fs.unlinkSync(wav); } catch {} return { file: m4a, fileName: path.basename(m4a), duration: dur, cached: false, synthSeconds: (Date.now() - started) / 1000, loudness: loud(m4a) }; }
     }
   }
-  return { file: wav, fileName: path.basename(wav), duration: dur, cached: false, synthSeconds: (Date.now() - started) / 1000, loudness: measure(wav) };
+  return { file: wav, fileName: path.basename(wav), duration: dur, cached: false, synthSeconds: (Date.now() - started) / 1000, loudness: loud(wav) };
+}
+
+const loudnessArgs = file => ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'];
+function parseLoudness(txt) {
+  const sum = txt.slice(txt.lastIndexOf('Summary:'));
+  const I = /I:\s*(-?[0-9.]+)\s*LUFS/.exec(sum);
+  const P = /Peak:\s*(-?[0-9.]+)\s*dBFS/.exec(sum);
+  return { integratedLufs: I && +I[1] > -69 ? +I[1] : null, truePeakDbfs: P ? +P[1] : null };
 }
 
 /** Loudness integrada (LUFS) e pico do arquivo gerado, medidos uma vez e guardados ao lado do arquivo. */
@@ -628,12 +648,37 @@ function measure(file) {
   try { return JSON.parse(fs.readFileSync(meta, 'utf8')); } catch {}
   const ff = ffmpegPath();
   if (!ff) return null;
-  const r = spawnSync(ff, ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128=peak=true', '-f', 'null', '-'], { windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
-  const txt = String(r.stderr || '');
-  const sum = txt.slice(txt.lastIndexOf('Summary:'));
-  const I = /I:\s*(-?[0-9.]+)\s*LUFS/.exec(sum);
-  const P = /Peak:\s*(-?[0-9.]+)\s*dBFS/.exec(sum);
-  const out = { integratedLufs: I && +I[1] > -69 ? +I[1] : null, truePeakDbfs: P ? +P[1] : null };
+  const r = spawnSync(ff, loudnessArgs(file), { windowsHide: true, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  const out = parseLoudness(String(r.stderr || ''));
+  try { fs.writeFileSync(meta, JSON.stringify(out)); } catch {}
+  return out;
+}
+
+/**
+ * Roda o FFmpeg sem travar o processo: assíncrono e criado fora da thread principal (no Windows o CreateProcess do
+ * ffmpeg.exe prende quem chama ~1 s). Devolve { code, stdout: Buffer, stderr: string }.
+ */
+function ffmpegAsync(args, { stdout = false } = {}) {
+  const ff = ffmpegPath();
+  if (!ff) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const p = spawnOffThread(ff, args, { windowsHide: true });
+    const out = []; let err = '';
+    if (stdout) p.stdout.on('data', d => out.push(d)); else p.stdout.resume();
+    p.stderr.setEncoding('utf8');
+    p.stderr.on('data', d => { if (err.length < 32 * 1024 * 1024) err += d; });
+    p.on('error', () => resolve({ code: -1, stdout: Buffer.alloc(0), stderr: err }));
+    p.on('close', code => resolve({ code, stdout: Buffer.concat(out), stderr: err }));
+  });
+}
+
+/** measure sem travar (FFmpeg assíncrono), com o mesmo cache ao lado do arquivo. */
+async function measureAsync(file) {
+  const meta = `${file}.json`;
+  try { return JSON.parse(fs.readFileSync(meta, 'utf8')); } catch {}
+  const r = await ffmpegAsync(loudnessArgs(file));
+  if (!r) return null;
+  const out = parseLoudness(r.stderr);
   try { fs.writeFileSync(meta, JSON.stringify(out)); } catch {}
   return out;
 }
@@ -645,22 +690,28 @@ const PEAK_FILE = () => path.join(LIB_DIR, 'peak-times.json');
 let peakDisk = null, peakDirty = false;
 const peakKey = s => s.packFile ? (() => { try { const st = fs.statSync(s.packFile); return `${st.size}:${Math.round(st.mtimeMs)}`; } catch { return null; } })() : 'gen';
 function savePeaks() { if (!peakDirty) return; peakDirty = false; try { fs.mkdirSync(LIB_DIR, { recursive: true }); const tmp = `${PEAK_FILE()}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify(peakDisk)); fs.renameSync(tmp, PEAK_FILE()); } catch {} }
-function peakTime(soundId) {
+/** Pico já conhecido (memória ou disco), sem decodificar nada: número, null (som sem pico) ou undefined (falta medir). */
+function knownPeakTime(soundId) {
   const s = BY_ID.get(soundId);
   if (!s || s.variableDuration) return null;
   if (PEAK_CACHE.has(soundId)) return PEAK_CACHE.get(soundId);
   if (!peakDisk) { try { peakDisk = JSON.parse(fs.readFileSync(PEAK_FILE(), 'utf8')); } catch { peakDisk = {}; } }
   const key = peakKey(s), hit = peakDisk[soundId];
   if (hit && key && hit.k === key && Number.isFinite(hit.t)) { PEAK_CACHE.set(soundId, hit.t); return hit.t; }
-  let buf;
-  if (s.packFile) { // decodifica a gravação (PCM float) para achar o pico real
-    const ff = ffmpegPath(); if (!ff) return null;
-    const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-i', s.packFile, '-ar', String(SR), '-ac', '2', '-f', 'f32le', '-'], { windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
-    if (r.status !== 0 || !r.stdout?.length) return null;
-    const f = new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 4));
-    buf = { n: f.length >> 1, L: new Float32Array(f.length >> 1), R: new Float32Array(f.length >> 1) };
-    for (let i = 0; i < buf.n; i++) { buf.L[i] = f[2 * i]; buf.R[i] = f[2 * i + 1]; }
-  } else buf = s.build(s.duration);
+  return undefined;
+}
+// decodificação da gravação (PCM float estéreo 48 kHz) para achar o pico real
+const peakDecodeArgs = s => ['-hide_banner', '-loglevel', 'error', '-i', s.packFile, '-ar', String(SR), '-ac', '2', '-f', 'f32le', '-'];
+function stereoOf(bytes) {
+  // Float32Array pede deslocamento múltiplo de 4 (buffers pequenos podem vir do pool do Node)
+  const al = bytes.byteOffset % 4 === 0;
+  const f = new Float32Array(al ? bytes.buffer : new Uint8Array(bytes).buffer, al ? bytes.byteOffset : 0, Math.floor(bytes.length / 4));
+  const buf = { n: f.length >> 1, L: new Float32Array(f.length >> 1), R: new Float32Array(f.length >> 1) };
+  for (let i = 0; i < buf.n; i++) { buf.L[i] = f[2 * i]; buf.R[i] = f[2 * i + 1]; }
+  return buf;
+}
+/** Instante do pico (janelas de 10 ms) de um sinal; guarda em memória e no disco. */
+function storePeak(s, buf) {
   const win = Math.max(1, Math.round(SR * 0.01));
   let best = 0, at = 0;
   for (let i = 0; i + win <= buf.n; i += win) {
@@ -669,9 +720,54 @@ function peakTime(soundId) {
     if (e > best) { best = e; at = i; }
   }
   const t = Math.round(((at + win / 2) / SR) * 1000) / 1000;
-  PEAK_CACHE.set(soundId, t);
-  if (key) { peakDisk[soundId] = { k: key, t }; if (!peakDirty) { peakDirty = true; setImmediate(savePeaks); } }
+  PEAK_CACHE.set(s.id, t);
+  const key = peakKey(s);
+  if (key) { peakDisk[s.id] = { k: key, t }; if (!peakDirty) { peakDirty = true; setImmediate(savePeaks); } }
   return t;
+}
+function peakTime(soundId) {
+  const known = knownPeakTime(soundId);
+  if (known !== undefined) return known;
+  const s = BY_ID.get(soundId);
+  if (s.packFile) {
+    const ff = ffmpegPath(); if (!ff) return null;
+    const r = spawnSync(ff, peakDecodeArgs(s), { windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
+    if (r.status !== 0 || !r.stdout?.length) return null;
+    return storePeak(s, stereoOf(r.stdout));
+  }
+  return storePeak(s, s.build(s.duration));
+}
+
+/**
+ * peakTime sem travar o processo: a gravação do pacote é decodificada por um FFmpeg assíncrono (a síncrona custava
+ * ~1 s por som, e o catálogo inteiro na primeira vez travava o servidor por minutos). Pedidos simultâneos do mesmo
+ * som esperam a mesma decodificação.
+ */
+const PEAK_PENDING = new Map();
+function peakTimeAsync(soundId) {
+  const known = knownPeakTime(soundId);
+  if (known !== undefined) return Promise.resolve(known);
+  if (PEAK_PENDING.has(soundId)) return PEAK_PENDING.get(soundId);
+  const s = BY_ID.get(soundId);
+  const p = (async () => {
+    if (!s.packFile) { await new Promise(r => setImmediate(r)); return storePeak(s, s.build(s.duration)); }
+    const r = await ffmpegAsync(peakDecodeArgs(s), { stdout: true });
+    if (!r || r.code !== 0 || !r.stdout.length) return null;
+    return storePeak(s, stereoOf(r.stdout));
+  })().finally(() => PEAK_PENDING.delete(soundId));
+  PEAK_PENDING.set(soundId, p);
+  return p;
+}
+
+/** Executa fn(item) para cada item, no máximo n de cada vez. */
+async function eachLimited(items, n, fn) {
+  const queue = items.slice();
+  await Promise.all(Array.from({ length: Math.min(n, queue.length) }, async () => { while (queue.length) await fn(queue.shift()); }));
+}
+
+/** Aquece o pico de vários sons (FFmpeg assíncrono, alguns por vez); depois knownPeakTime responde de imediato. */
+function peakTimesAsync(ids, { concurrency = 6 } = {}) {
+  return eachLimited([...new Set(ids)].filter(id => knownPeakTime(id) === undefined), concurrency, id => peakTimeAsync(id).catch(() => null));
 }
 
 /** Nome da mídia no projeto para um som da biblioteca (estável: reaproveita a importação). */
@@ -681,4 +777,54 @@ function projectMediaName(soundId, duration) {
   return `lib-${safeId(stem)}${s?.variableDuration && (Number(duration) || s.duration) > 20 ? '.m4a' : '.wav'}`;
 }
 
-module.exports = { PACK_STATUS, SOUND_CATALOG: CATALOG, listSounds: list, materializeSound: materialize, measureSound: measure, projectMediaName, peakTime, LIB_DIR, publicEntry, getSound: id => BY_ID.get(id) };
+const matError = (id, e) => ({ id, error: String(e?.message || e).slice(0, 160), code: e?.code || 'SOUND_MATERIALIZE_FAILED' });
+
+/** Síntese (sem medir) numa worker thread: trilhas de dezenas de segundos levam segundos de CPU. Sem worker, gera aqui. */
+function synthInWorker(list) {
+  const inline = () => list.map(({ id, duration }) => { try { const m = materialize(id, { duration, measure: false }); return { id, duration: m.duration, file: m.file }; } catch (e) { return matError(id, e); } });
+  return new Promise(resolve => {
+    let w;
+    try { w = new (require('node:worker_threads').Worker)(path.join(__dirname, 'sound-warm-worker.js'), { workerData: { sounds: list } }); } catch { return resolve(inline()); }
+    let done = false;
+    const end = v => { if (!done) { done = true; resolve(v); } };
+    w.once('message', end);
+    // só gera aqui se a worker caiu antes de responder
+    w.once('error', () => { if (!done) end(inline()); });
+    w.once('exit', () => { if (!done) end(inline()); });
+  });
+}
+
+async function convertPackAsync(s, wav) {
+  const tmp = packTmp(wav);
+  const r = await ffmpegAsync(packConvertArgs(s, tmp));
+  if (!r) throw coded('FFMPEG_UNAVAILABLE', 'FFmpeg indisponível para converter o som do pacote');
+  packConverted(s, wav, tmp, r.code === 0);
+}
+
+/**
+ * materialize de vários sons sem travar o processo: gravações do pacote são convertidas e todos os sons medidos por
+ * FFmpeg assíncrono (alguns por vez); sons sintetizados que ainda não existem são gerados numa worker thread.
+ * sounds: [{ id, duration? }]. Responde na mesma ordem: [{ id, duration, file, loudness } | { id, error, code }].
+ */
+async function materializeAsync(sounds, { concurrency = 4 } = {}) {
+  const list = (sounds || []).filter(s => s && BY_ID.has(s.id));
+  const out = new Array(list.length), packs = [], synth = [];
+  try { fs.mkdirSync(LIB_DIR, { recursive: true }); } catch {}
+  list.forEach(({ id, duration }, i) => {
+    const s = BY_ID.get(id), t = target(s, duration);
+    if (fs.existsSync(t.file)) out[i] = { id, duration: t.duration, file: t.file };
+    else (s.packFile ? packs : synth).push(i);
+  });
+  await Promise.all([
+    eachLimited(packs, concurrency, async i => {
+      const s = BY_ID.get(list[i].id), { wav } = target(s);
+      try { await convertPackAsync(s, wav); out[i] = { id: s.id, duration: s.duration, file: wav }; } catch (e) { out[i] = matError(s.id, e); }
+    }),
+    synth.length ? synthInWorker(synth.map(i => list[i])).then(r => r.forEach((m, k) => { out[synth[k]] = m; })) : null
+  ]);
+  // loudness ao lado do arquivo (o mesmo cache de measure)
+  await eachLimited(out.filter(m => m?.file), concurrency, async m => { m.loudness = (await measureAsync(m.file)) || null; });
+  return out;
+}
+
+module.exports = { PACK_STATUS, SOUND_CATALOG: CATALOG, listSounds: list, materializeSound: materialize, materializeAsync, measureSound: measure, measureSoundAsync: measureAsync, projectMediaName, peakTime, peakTimeAsync, peakTimesAsync, knownPeakTime, LIB_DIR, publicEntry, getSound: id => BY_ID.get(id) };

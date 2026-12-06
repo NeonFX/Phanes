@@ -26,6 +26,7 @@ const { timelineEngine } = require('../timeline/timeline-engine');
 const { mediaService } = require('../media/media-service');
 const soundLibrary = require('./sound-library');
 const { getToolCapabilities } = require('../../integrations/tool-locator');
+const { spawnOffThread } = require('../lib/off-thread-spawn');
 const levels = require('./audio-levels');
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -112,13 +113,29 @@ function librariesFile() { return path.join(getDesktopConfigDir(), 'sound-librar
 function readLibraries() { try { return JSON.parse(fs.readFileSync(librariesFile(), 'utf8')); } catch { return []; } }
 function writeLibraries(list) { fs.mkdirSync(path.dirname(librariesFile()), { recursive: true }); atomicWriteJsonSync(librariesFile(), list); }
 
+const analyzeArgs = file => ['-hide_banner', '-loglevel', 'error', '-t', '12', '-i', file, '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'];
 /** Mede duração e instante de maior energia de um arquivo (PCM mono 8 kHz, janelas de 10 ms). */
 function analyzeFile(file) {
   const ff = getToolCapabilities().ffmpeg?.path;
   if (!ff) return null;
-  const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-t', '12', '-i', file, '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1'], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(ff, analyzeArgs(file), { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0 || !r.stdout?.length) return null;
-  const pcm = r.stdout, n = pcm.length >> 1, win = 80;
+  return analyzePcm(r.stdout);
+}
+/** analyzeFile sem travar o processo (FFmpeg assíncrono, criado fora da thread principal). */
+function analyzeFileAsync(file) {
+  const ff = getToolCapabilities().ffmpeg?.path;
+  if (!ff) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const p = spawnOffThread(ff, analyzeArgs(file), { windowsHide: true });
+    const chunks = [];
+    p.stdout.on('data', d => chunks.push(d)); p.stderr.resume();
+    p.on('error', () => resolve(null));
+    p.on('close', code => { const pcm = Buffer.concat(chunks); resolve(code === 0 && pcm.length ? analyzePcm(pcm) : null); });
+  });
+}
+function analyzePcm(pcm) {
+  const n = pcm.length >> 1, win = 80;
   let best = 0, at = 0, peak = 0, sum = 0;
   for (let i = 0; i + win <= n; i += win) {
     let e = 0;
@@ -220,20 +237,47 @@ async function indexLibraryAsync(libOrId, onProgress) {
   return items;
 }
 
-function builtinCatalog() {
-  return soundLibrary.SOUND_CATALOG.filter(s => !s.variableDuration && s.category !== 'music').map(s => ({
-    id: `builtin:${s.id}`, source: 'builtin', soundId: s.id, name: s.id, category: s.category === 'ui' ? 'ui' : s.category,
-    durationMs: Math.round(s.duration * 1000), hitMs: Math.round((soundLibrary.peakTime(s.id) || 0) * 1000), intensity: clamp(s.intensity / 4, 0, 1),
-    styles: [], context: s.use, loudDb: null, rights: { license: 'Original (sintetizado localmente)', redistribution: true }
-  }));
+/** Executa fn(item, i) para cada item, no máximo n de cada vez; devolve os resultados na ordem. */
+async function mapLimited(items, n, fn) {
+  const out = new Array(items.length); let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); } }));
+  return out;
+}
+
+/** only: ids aceitos (filtra antes de medir o pico: o pico de cada gravação do pacote custa um FFmpeg na primeira vez). */
+const builtinSounds = only => soundLibrary.SOUND_CATALOG.filter(s => !s.variableDuration && s.category !== 'music' && (!only || only.has(s.id)));
+/**
+ * Itens embutidos com o pico já conhecido (peakTimesAsync mede antes). lazy: o pico ainda não medido fica undefined
+ * (quem escolhe pede só o dos candidatos, com peakTimeAsync); sem lazy, o pico que não pôde ser medido vale 0.
+ */
+function builtinCatalog(only = null, { lazy = false } = {}) {
+  return builtinSounds(only).map(s => {
+    const peak = soundLibrary.knownPeakTime(s.id);
+    return {
+      id: `builtin:${s.id}`, source: 'builtin', soundId: s.id, name: s.id, category: s.category === 'ui' ? 'ui' : s.category,
+      durationMs: Math.round(s.duration * 1000), hitMs: lazy && peak === undefined ? undefined : Math.round((peak || 0) * 1000), intensity: clamp(s.intensity / 4, 0, 1),
+      styles: [], context: s.use, loudDb: null, rights: { license: 'Original (sintetizado localmente)', redistribution: true }
+    };
+  });
 }
 
 function projectCatalog(pid, media) {
-  return media.filter(m => m.audio && !m.video && !m.isImage && Number(m.duration) > 0 && Number(m.duration) <= 6 && !/^lib-|^sfxlib_/.test(m.name)).map(m => {
+  const list = media.filter(m => m.audio && !m.video && !m.isImage && Number(m.duration) > 0 && Number(m.duration) <= 6 && !/^lib-|^sfxlib_/.test(m.name));
+  return mapLimited(list, 4, async m => {
     const file = mediaService.resolveMediaFile(pid, m.name);
-    const a = analyzeFile(file) || {};
+    const a = (await analyzeFileAsync(file)) || {};
     return { id: `project:${m.name}`, source: 'project', mediaName: m.name, name: m.name, category: categoryOf(m.name) || 'other', durationMs: Math.round(m.duration * 1000), hitMs: a.hitMs ?? 0, intensity: 0.5, styles: [], context: 'Importado pelo usuário', loudDb: a.rmsDb ?? null, rights: { license: 'Fornecido pelo usuário', redistribution: null } };
   });
+}
+
+/** Mede (FFmpeg assíncrono) as vozes que audio-balance.voiceReference lê de forma síncrona. */
+async function warmVoices(pid, timeline, balance) {
+  const files = new Set();
+  for (const c of timeline.clips) {
+    if (balance.classify(pid, timeline, c) !== 'voice' || c.audio?.muted) continue;
+    try { files.add(mediaService.resolveMediaFile(pid, c.mediaName)); } catch {}
+  }
+  await mapLimited([...files], 3, f => levels.measureFileAsync(f));
 }
 
 /* ------------------------------------------------------------------ eventos */
@@ -352,12 +396,22 @@ class SoundDesignService {
   localSounds() { const out = []; for (const l of readLibraries()) if (fs.existsSync(l.dir)) out.push(...indexLibrary(l)); return out; }
   removeLibrary(id) { const list = readLibraries(); writeLibraries(list.filter(l => l.id !== id)); return { ok: true, removed: list.length - readLibraries().length }; }
 
-  async catalog(pid, { sources } = {}) {
+  /**
+   * Sons disponíveis para o sound design. Nada aqui trava o processo: picos e medições usam FFmpeg assíncrono.
+   * peakCategories: só os sons embutidos dessas categorias têm o pico medido antes de devolver; os demais ainda não
+   * medidos vêm com hitMs undefined (quem escolhe pede com peakTimeAsync). Sem ela, mede todos (~300 FFmpeg na
+   * primeira vez, depois fica em cache).
+   */
+  async catalog(pid, { sources, only, peakCategories = null } = {}) {
     const want = new Set(sources || ['builtin', 'project', 'local']);
-    const items = [];
-    if (want.has('builtin')) items.push(...builtinCatalog());
+    const builtin = want.has('builtin') ? builtinSounds(only) : [];
+    const [, project] = await Promise.all([
+      soundLibrary.peakTimesAsync(builtin.filter(s => !peakCategories || peakCategories.has(s.category)).map(s => s.id)),
+      want.has('project') && pid ? mediaService.listMedia(pid).then(media => projectCatalog(pid, media)) : []
+    ]);
+    const items = want.has('builtin') ? builtinCatalog(only, { lazy: Boolean(peakCategories) }) : [];
     if (want.has('local')) for (const l of readLibraries()) if (fs.existsSync(l.dir)) items.push(...indexLibrary(l));
-    if (want.has('project') && pid) items.push(...projectCatalog(pid, await mediaService.listMedia(pid)));
+    items.push(...project);
     return items.filter(i => i.category !== 'ambience');
   }
 
@@ -409,14 +463,21 @@ class SoundDesignService {
     const explicitRate = Number(opts.maxPerMinute) > 0 ? clamp(Number(opts.maxPerMinute), 0.5, 90) : null;
     const baseRate = explicitRate ?? P.perMinute, insertRate = explicitRate ?? P.insertPerMinute;
     const minSpacing = clamp(Number(opts.minSpacing) || P.minSpacing, 0.1, 3);
-    const catalog = await this.catalog(pid, { sources: opts.sources });
     const resolver = this.resolver(pid);
-    const events = Array.isArray(opts.events) && opts.events.length ? opts.events.map(e => ({ ...e, t: Number(e.t), strength: Number(e.strength ?? 0.5), source: 'explicit' })) : collectEvents(timeline, { compositionEvents: resolver, supplement: P.supplement });
+    const events = Array.isArray(opts.events) && opts.events.length ? opts.events.map(e => ({ ...e, t: Number(e.t), strength: Number(e.strength ?? 0.5), source: 'explicit', ...(e.insert === false ? { base: true } : {}) })) : collectEvents(timeline, { compositionEvents: resolver, supplement: P.supplement });
+    // todos os eventos com os sons já escolhidos: o catálogo embutido se limita a eles
+    const only = events.length && events.every(e => Array.isArray(e.sounds) && e.sounds.length) ? new Set(events.flatMap(e => e.sounds)) : null;
+    const risersOn = opts.risers ?? P.risers;
+    // só os sons das categorias que algum evento pode pedir têm o pico medido agora, vários FFmpeg ao mesmo tempo
+    // (FFmpeg um depois do outro paga a criação do processo, ~1 s no Windows, a cada vez); a voz é medida junto
+    const peakCategories = new Set([...events.flatMap(e => EVENT_MAP[e.kind]?.cats || []), ...(risersOn ? EVENT_MAP.build.cats : [])]);
+    const balance = require('./audio-balance');
+    const [catalog] = await Promise.all([this.catalog(pid, { sources: opts.sources, only, peakCategories }), warmVoices(pid, timeline, balance)]);
     const windows = insertWindows(timeline);
     const inInsert = t => windows.some(([a, b]) => t >= a - 0.05 && t <= b + 0.05);
-    for (const e of events) e.insert = INSERT_SOURCES.has(e.source) || inInsert(e.t);
+    // evento explícito com insert:false conta no orçamento do apresentador (num vídeo sem inserts o de inserts é zero)
+    for (const e of events) e.insert = e.base ? inInsert(e.t) : INSERT_SOURCES.has(e.source) || inInsert(e.t);
     // gramática de "momento": riser terminando no beat forte (sem outros beats fortes no caminho)
-    const risersOn = opts.risers ?? P.risers;
     if (risersOn) {
       const gap = mode === 'ad' || mode === 'short' ? 4 : 7;
       let last = -Infinity;
@@ -438,7 +499,6 @@ class SoundDesignService {
     const kept = replace ? manual : sfxClips;
     const hitOf = c => c.start - (c.inPoint || 0) + (c.sfx?.hitOffset ?? 0);
     // voz EFETIVA (loudness medida × ganhos atuais): os efeitos ficam relativos ao que se ouve
-    const balance = require('./audio-balance');
     const vref = balance.voiceReference(pid, timeline);
     const voiceLufs = vref?.lufs ?? -18;
     const usage = new Map();
@@ -453,6 +513,8 @@ class SoundDesignService {
     const count = { insert: 0, base: 0 };
     for (const c of kept) count[inInsert(hitOf(c)) ? 'insert' : 'base']++;
     const hits = kept.map(c => ({ t: hitOf(c), build: c.sfx?.event === 'build' }));
+    // impacto do som não pode cair depois do fim do evento (sons longos no começo do vídeo)
+    const fits = (s, t) => Number.isFinite(s.hitMs) && Number.isFinite(s.durationMs) && !(t - s.hitMs / 1000 < -0.05 && s.hitMs > 400);
     let lastFile = null;
     for (const { e, prio } of scored) {
       const map = EVENT_MAP[e.kind];
@@ -477,37 +539,60 @@ class SoundDesignService {
       for (const [ci, cat] of map.cats.entries()) {
         for (const s of catalog) {
           if (s.category !== cat) continue;
+          // evento explícito pode trazer os sons aceitos (ids da biblioteca embutida)
+          if (Array.isArray(e.sounds) && e.sounds.length && !e.sounds.includes(s.soundId)) continue;
           if (style && s.styles.length && !s.styles.includes(style)) continue;
-          if (!Number.isFinite(s.hitMs) || !Number.isFinite(s.durationMs)) continue;
-          if (e.t - s.hitMs / 1000 < -0.05 && s.hitMs > 400) continue;
+          // pico ainda não medido (hitMs undefined) fica para depois da ordenação: só se mede o de quem pode ganhar
+          if (s.hitMs !== undefined && !fits(s, e.t)) continue;
           const intensityFit = 1 - Math.abs(s.intensity - clamp(e.strength, 0.2, 1));
           const variety = 1 / (1 + (usage.get(s.mediaName || s.id) || 0) * 0.8) - (s.id === lastFile ? 1 : 0);
           const sourceBonus = s.source === 'local' ? 0.15 : s.source === 'project' ? 0.2 : 0;
           cand.push({ s, score: (map.cats.length - ci) * 0.6 + intensityFit + variety + sourceBonus });
         }
       }
-      if (!cand.length) { skipped.push({ t: e.t, kind: e.kind, clipId: e.clipId, reason: 'NO_SUITABLE_SOUND', wanted: map.cats }); continue; }
       cand.sort((a, b) => b.score - a.score || a.s.id.localeCompare(b.s.id));
-      const s = cand[0].s;
+      // o primeiro que cabe na ordem é o mesmo que sairia de filtrar antes de ordenar
+      let s = null;
+      for (const c of cand) {
+        if (c.s.hitMs === undefined) c.s.hitMs = Math.round(((await soundLibrary.peakTimeAsync(c.s.soundId)) || 0) * 1000);
+        if (fits(c.s, e.t)) { s = c.s; break; }
+      }
+      if (!s) { skipped.push({ t: e.t, kind: e.kind, clipId: e.clipId, reason: 'NO_SUITABLE_SOUND', wanted: map.cats }); continue; }
       const hitOffset = s.hitMs / 1000;
       let start = e.t - hitOffset, inPoint = 0;
       if (start < 0) { inPoint = -start; start = 0; }
       const len = Math.max(0.05, s.durationMs / 1000 - inPoint);
       if (placed.filter(p => p.start < start + len && start < p.start + p.duration).length + kept.filter(c => c.start < start + len && start < c.start + c.duration).length >= 2) { why('OVERLAP_LIMIT'); continue; }
-      // nível: alvo do papel do efeito relativo à voz (loudness momentânea medida, BS.1770);
-      // eventos fracos ficam até 4 dB abaixo e efeitos sobre palavras 3 dB abaixo
-      const analysis = s.analysis || (s.source === 'builtin' ? levels.measureFile(soundLibrary.materializeSound(s.soundId, {}).file) : s.source === 'project' ? levels.measureFile(mediaService.resolveMediaFile(pid, s.mediaName)) : null);
-      const role = s.role || levels.roleOf({ category: s.category, name: s.name, analysis });
+      // eventos fracos ficam até 4 dB abaixo; o nível (que não muda as próximas escolhas) é calculado depois do laço
       const levelDb = -(1 - clamp(e.strength, 0, 1)) * 4 + (Number(opts.volumeDb) || 0);
-      const gain = levels.effectGain({ analysis, role, voiceLufs, levelDb, inSpeech });
-      const volume = gain ? gain.volume : 0.2;
-      placed.push({ t: e.t, hitAt: e.t, kind: e.kind, group: e.group, eventClipId: e.clipId, soundId: s.id, source: s.source, category: s.category, role, levelDb: Math.round(levelDb * 10) / 10, start: r3(start), inPoint: r3(inPoint), duration: r3(len), hitOffset: r3(hitOffset), volume, inSpeech, insert: e.insert, strength: e.strength, origin: e.origin, rights: s.rights, _s: s });
+      placed.push({ t: e.t, hitAt: e.t, kind: e.kind, group: e.group, eventClipId: e.clipId, soundId: s.id, source: s.source, category: s.category, role: null, levelDb: Math.round(levelDb * 10) / 10, start: r3(start), inPoint: r3(inPoint), duration: r3(len), hitOffset: r3(hitOffset), volume: null, inSpeech, insert: e.insert, strength: e.strength, origin: e.origin, rights: s.rights, _s: s, _levelDb: levelDb });
       hits.push({ t: e.t, build: isBuild });
       count[pool]++;
       usage.set(s.mediaName || s.id, (usage.get(s.mediaName || s.id) || 0) + 1);
       lastFile = s.id;
     }
     placed.sort((a, b) => a.start - b.start);
+
+    // nível: alvo do papel do efeito relativo à voz (loudness momentânea medida, BS.1770); efeitos sobre palavras
+    // 3 dB abaixo. Os sons escolhidos são gerados/convertidos e medidos sem travar (worker + FFmpeg assíncrono).
+    const builtinIds = [...new Set(placed.filter(p => p._s.source === 'builtin' && !p._s.analysis).map(p => p._s.soundId))];
+    const made = new Map((await soundLibrary.materializeAsync(builtinIds.map(id => ({ id })))).map(m => [m.id, m]));
+    const fileFor = s => {
+      if (s.source === 'project') return mediaService.resolveMediaFile(pid, s.mediaName);
+      const m = made.get(s.soundId);
+      if (!m?.file) fail(m?.code || 'SOUND_MATERIALIZE_FAILED', m?.error || `Som ${s.soundId} indisponível`);
+      return m.file;
+    };
+    const toMeasure = [...new Set(placed.filter(p => !p._s.analysis && (p._s.source === 'builtin' || p._s.source === 'project')).map(p => fileFor(p._s)))];
+    const measured = new Map(await mapLimited(toMeasure, 4, async f => [f, await levels.measureFileAsync(f)]));
+    for (const p of placed) {
+      const s = p._s;
+      if (s.source === 'builtin') p._file = fileFor(s);
+      const analysis = s.analysis || (s.source === 'builtin' || s.source === 'project' ? measured.get(fileFor(s)) : null);
+      p.role = s.role || levels.roleOf({ category: s.category, name: s.name, analysis });
+      const gain = levels.effectGain({ analysis, role: p.role, voiceLufs, levelDb: p._levelDb, inSpeech: p.inSpeech });
+      p.volume = gain ? gain.volume : 0.2;
+    }
 
     // trilha: cama automática quando o projeto não tem música do usuário; drop-outs antes dos beats mais fortes
     const musicClips = timeline.clips.filter(c => !c.disabled && balance.classify(pid, timeline, c) === 'music');
@@ -527,7 +612,9 @@ class SoundDesignService {
         const under = Number(opts.musicUnderDb) || P.musicUnder;
         music = { status: 'planned', soundId: wantMusic, mood: snd.mood, bpm: snd.bpm, mediaName: soundLibrary.projectMediaName(wantMusic, dur), start: 0, duration: r3(total), underVoiceDb: vref ? under : null, duck: Boolean(vref), fadeIn: mode === 'ad' || mode === 'short' ? 0.15 : 0.8, fadeOut: 1.2, dropouts: [] };
         if (!opts.dryRun) {
-          const mat = soundLibrary.materializeSound(wantMusic, { duration: dur });
+          // síntese da cama (dezenas de segundos de áudio) numa worker thread, loudness por FFmpeg assíncrono
+          const [mat] = await soundLibrary.materializeAsync([{ id: wantMusic, duration: dur }]);
+          if (!mat?.file) fail(mat?.code || 'SOUND_MATERIALIZE_FAILED', mat?.error || `Trilha ${wantMusic} indisponível`);
           const ml = mat.loudness?.integratedLufs;
           music.volume = vref ? levels.musicGain({ analysis: { integratedLufs: ml }, voiceLufs, under, duckDb: 10 }) ?? 0.25 : Number.isFinite(ml) ? r3(clamp(Math.pow(10, (-20 - ml) / 20), 0.05, 2)) : 0.5;
           music.sourceLufs = ml ?? null; music._file = mat.file;
@@ -551,8 +638,9 @@ class SoundDesignService {
       eventSources: events.reduce((m, e) => { const k = e.origin ? `${e.source}:${e.origin}` : e.source; m[k] = (m[k] || 0) + 1; return m; }, {})
     };
     const unavailable = skipped.filter(x => x.reason === 'NO_SUITABLE_SOUND');
-    const pub = p => { const { _s, ...rest } = p; return rest; };
-    const pubMusic = m => m && Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith('_')));
+    // campos internos (_s, _file, _levelDb) não saem na resposta
+    const pub = o => o && Object.fromEntries(Object.entries(o).filter(([k]) => !k.startsWith('_')));
+    const pubMusic = pub;
     if (opts.dryRun) return { ok: true, dryRun: true, summary, placements: placed.map(pub), music: pubMusic(music), skipped, unavailable: unavailable.length ? unavailable : undefined };
 
     // materializa e aplica numa transação
@@ -568,9 +656,8 @@ class SoundDesignService {
       const s = p._s;
       let mediaName;
       if (s.source === 'builtin') {
-        const mat = soundLibrary.materializeSound(s.soundId, {});
         mediaName = soundLibrary.projectMediaName(s.soundId);
-        if (!media.some(m => m.name === mediaName)) { await mediaService.importLocalMedia(pid, mat.file, { targetName: mediaName }); media.push({ name: mediaName }); }
+        if (!media.some(m => m.name === mediaName)) { await mediaService.importLocalMedia(pid, p._file, { targetName: mediaName }); media.push({ name: mediaName }); }
       } else if (s.source === 'local') {
         mediaName = `sfxlib_${s.library}_${path.basename(s.file).replace(/[^\w.-]+/g, '_')}`.slice(0, 120);
         if (!media.some(m => m.name === mediaName)) { await mediaService.importLocalMedia(pid, s.file, { targetName: mediaName }); media.push({ name: mediaName }); }
