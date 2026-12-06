@@ -11,8 +11,9 @@
  *   2. src/core não importa src/mcp nem server.js. Quem no core precisa chamar ferramenta usa src/core/tool-dispatch.js.
  *      Exceção: o diagnóstico "Servidor MCP" de dependency-manager conta as ferramentas da superfície. Ele também roda
  *      em dependency-check-worker.js, uma thread sem o MCP carregado, onde o registro de tool-dispatch estaria vazio.
- *   3. src/core/lib não depende do resto do projeto: só node:*, outros arquivos de lib e tool-locator (que, por sua
- *      vez, só usa módulos do Node).
+ *   3. src/core/lib não depende do resto do projeto: só node:*, outros arquivos de lib e tool-locator. O tool-locator,
+ *      por sua vez, só usa módulos do Node e "folhas" de lib (arquivo de lib que só usa módulos do Node, como
+ *      off-thread-spawn): assim ele continua sem trazer o projeto nem voltar para quem o importa.
  *   4. Só server.js e src/server importam src/server: o servidor HTTP fica na ponta, nada do core ou do MCP depende dele.
  *   5. src/engine também roda no navegador (por <script>, sem require): de topo, só importa outro arquivo de src/engine.
  *      Precisa de algo do Node ou do core? require preguiçoso dentro de try, como graphics -> audio-spectrum.
@@ -221,9 +222,11 @@ check('src/core/lib só usa node:*, a própria lib e tool-locator', () => edgesA
   .filter(e => (e.external ? !BUILTINS.has(e.external) : !(e.to.startsWith(LIB_DIR) || LIB_MAY_USE.has(e.to))))
   .map(e => `${e.from}:${e.line} -> ${e.to || e.external}`));
 
-check('tool-locator só usa módulos do Node', () => edgesAt
-  .filter(e => LIB_MAY_USE.has(e.from) && (e.to || !BUILTINS.has(e.external)))
-  .map(e => `${e.from}:${e.line} -> ${e.to || e.external}`));
+// folha de lib: todo require dela (de topo ou preguiçoso) é módulo do Node
+const libLeaf = f => f.startsWith(LIB_DIR) && edgesAt.every(e => e.from !== f || (e.external && BUILTINS.has(e.external)));
+check('tool-locator só usa módulos do Node e folhas de src/core/lib (lib que só usa o Node)', () => edgesAt
+  .filter(e => LIB_MAY_USE.has(e.from) && !(e.external ? BUILTINS.has(e.external) : libLeaf(e.to)))
+  .map(e => `${e.from}:${e.line} -> ${e.to || e.external}${e.to?.startsWith(LIB_DIR) ? ' (esse arquivo de lib usa mais que o Node)' : ''}`));
 
 check(`o maior ciclo contando requires preguiçosos não cresce (${largest} de ${files.length} arquivos, teto ${MAX_LAZY_CYCLE})`, () => {
   if (largest <= MAX_LAZY_CYCLE) return [];

@@ -1,5 +1,7 @@
 @font-face { font-family: 'Inter'; src: url('/core/fonts/Inter-400.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'Inter'; src: url('/core/fonts/Inter-700.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('/core/fonts/Inter-800.woff2') format('woff2'); font-weight: 800; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('/core/fonts/Inter-900.woff2') format('woff2'); font-weight: 900; font-style: normal; font-display: swap; }
 @font-face { font-family: 'EB Garamond'; src: url('/core/fonts/EBGaramond-400.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
 @font-face { font-family: 'EB Garamond'; src: url('/core/fonts/EBGaramond-700.woff2') format('woff2'); font-weight: 700; font-style: normal; font-display: swap; }
 @font-face { font-family: 'JetBrains Mono'; src: url('/core/fonts/JetBrainsMono-400.woff2') format('woff2'); font-weight: 400; font-style: normal; font-display: swap; }
@@ -2522,7 +2524,19 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .vc-pos > i { position: absolute; top: 0; bottom: 0; border-radius: 2px; background: var(--cs-text-3); }
 .vc-row.on .vc-pos > i { background: var(--cs-accent); }
 .vc-warn { display: inline-flex; color: var(--cs-warn); cursor: help; }
-.vc-top .vc-source { width: auto; max-width: 260px; height: 28px; overflow: hidden; text-overflow: ellipsis; }
+.vc-burned { display: inline-flex; align-items: center; gap: 6px; color: var(--cs-text-2); }
+.vc-burned .seg-btn { padding: 0 10px; }
+.vc-top { flex-wrap: wrap; row-gap: 8px; }
+.vc-top > .seg { flex: none; }
+.seg.vc-looks { flex: none; grid-auto-columns: auto; }
+.vc-looks .seg-btn { padding: 0 11px; }
+.vc-look b { font-family: 'Inter', var(--cs-font, sans-serif); line-height: 1; }
+.vc-look.is-viral b { font-weight: 900; text-transform: uppercase; letter-spacing: -.01em; color: #ffe600; text-shadow: 0 1px 0 #000, 0 0 2px rgba(0, 0, 0, .9); }
+.vc-look.is-boxed b { font-weight: 900; color: #fff; background: #ff2e63; padding: 3px 6px; border-radius: 4px; }
+.vc-look.is-clean b { font-weight: 600; color: var(--cs-text); }
+.vc-look:not(.on) b { opacity: .62; }
+.vc-look:not(.on):hover:not(:disabled) b { opacity: .9; }
+.vc-top .vc-source { width: auto; max-width: 190px; height: 28px; overflow: hidden; text-overflow: ellipsis; }
 .vc-due { display: inline-flex; align-items: center; gap: 4px; color: var(--cs-text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .vc-text { margin: 0; font-size: var(--cs-fs-sm); line-height: 1.45; color: var(--cs-text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .vc-state { width: 30px; display: grid; place-items: center; color: var(--cs-text-3); }

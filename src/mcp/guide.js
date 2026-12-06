@@ -329,9 +329,15 @@ suggest dá trechos candidatos sem ler (frases completas, ideia desenvolvida, pa
 - publish: título, descrição de 1–2 frases e 3–6 hashtags do assunto, não genéricas.
 - Avisos de check são decisões: corrija ou justifique em accept com o motivo real.
 
+## Visual (look no build)
+- viral (padrão no 9:16 e 1:1): legenda grossa em caixa alta, poucas palavras por vez, a palavra falada em destaque e a de mais peso em outra cor; o quadro alterna de aproximação a cada frase e dá um avanço rápido nas ênfases medidas da fala; trilha baixa que abaixa sob a voz e um impacto discreto em cada ênfase.
+- boxed: o mesmo com a palavra falada numa caixa colorida. clean (padrão em 16:9): legenda sóbria, avanço lento, trilha calma, sem efeitos. plain: só cortes, legenda e enquadramento, para você dirigir o visual.
+- Escolha pelo tom: humor, polêmica, dica rápida → viral ou boxed; conversa séria, aula, entrevista → clean. O kit de marca do projeto manda na legenda quando existe.
+- Trilha e efeitos ficam presos ao corte (cada arquivo sai com os seus); sound_design, camera e speech_edit ajustam depois.
+
 ## Depois de montar
 - render action=frame no começo e no meio de cada corte: rosto no quadro, legenda sem cobrir o rosto, duas pessoas bem resolvidas.
-- Gravação que já tem legenda na imagem: captions false nesse corte, senão aparecem duas.
+- Gravação que já tem legenda na imagem (prepare, map e build avisam em burnedCaptions): em 9:16 ela fica cortada nas laterais, então o padrão é cover (faixa desfocada + a nossa legenda); quando ela cabe inteira, keep (sem a nossa). Confira no quadro; update burnedCaptions troca num corte já montado.
 - Tela, slide ou quadro sem rosto fica inteiro no 9:16 sobre o próprio vídeo desfocado (setClip fill; fill null volta às tarjas).
 - A sequência é uma timeline comum: speech_edit (fillers, remove-pauses), sound_design e retention audit funcionam nela. Cada corte é uma faixa nomeada; aparar ou apagar dentro dele move os limites.
 - board=true no build põe um cartão por corte no Quadro; schedule { start, everyDays } distribui as datas no Calendário.

@@ -70,6 +70,8 @@ function patchMeta(cut, op) {
     if (v) cut[k] = v; else delete cut[k];
   }
   if (op.headline !== undefined) { const v = str(op.headline, 120); if (v && op.headline !== null) cut.headline = v; else delete cut.headline; }
+  // estilo com que o corte foi montado (highlight_clips look): legenda, movimento e som
+  if (op.look !== undefined) { const v = str(op.look, 20); if (v && op.look !== null) cut.look = v; else delete cut.look; }
 }
 
 function cutsOf(timeline) {

@@ -12,7 +12,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const LENGTHS = [['short', 'Curtos'], ['mid', 'Médios'], ['long', 'Longos']];
 const CADENCE = [[1, 'Todo dia'], [2, 'Dia sim, dia não'], [3, 'A cada 3 dias'], [7, 'Toda semana'], [0, 'Sem data']];
-const HELP = 'Trechos que começam e terminam em frases completas. Os escolhidos viram cortes 9:16 neste projeto, um seguido do outro na sequência de cortes, com a câmera acompanhando quem fala, pausas encurtadas e legendas. Ajuste na timeline e exporte cada corte como um arquivo. Nada é publicado.';
+const HELP = 'Trechos que começam e terminam em frases completas. Os escolhidos viram cortes 9:16 neste projeto, um seguido do outro na sequência de cortes, com a câmera acompanhando quem fala, pausas encurtadas, legendas e o estilo escolhido (legenda, aproximações nas ênfases da fala, trilha). Ajuste na timeline e exporte cada corte como um arquivo. Nada é publicado.';
+// estilo dos cortes: o próprio rótulo é desenhado na legenda de cada um; movimento e som ficam no title
+const LOOKS = [
+  ['viral', 'Viral', 'Legenda grossa, a palavra falada em destaque; aproximações nas ênfases da fala; trilha e efeitos'],
+  ['boxed', 'Destaque', 'A palavra falada ganha uma caixa colorida; aproximações nas ênfases da fala; trilha e efeitos'],
+  ['clean', 'Limpo', 'Legenda sóbria, avanço lento da câmera, trilha calma, sem efeitos']
+];
 const ACTIVE = new Set(['queued', 'running']);
 
 const clock = s => { s = Math.max(0, Math.round(s)); const hh = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = String(s % 60).padStart(2, '0'); return hh ? `${hh}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`; };
@@ -31,10 +37,14 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {}) {
   if (!projectId) return;
   let len = LENGTHS.some(l => l[0] === lsGet('cs.vcuts.len', 'mid')) ? lsGet('cs.vcuts.len', 'mid') : 'mid';
+  // sem escolha guardada vale o padrão do formato (viral no vertical, limpo no 16:9)
+  let look = LOOKS.some(l => l[0] === lsGet('cs.vcuts.look', '')) ? lsGet('cs.vcuts.look', '') : null;
+  const lookNow = () => look || (data?.format === '16:9' ? 'clean' : 'viral');
   let media = null; // o vídeo longo escolhido (padrão: o mais longo com fala)
   let data = null, error = null, loading = false, closed = false, transcribing = null;
   // pick → build (montando) → built; exportar acontece em built
   let phase = 'pick', job = null, built = null, polling = false, startTouched = false;
+  let burned = null; // legenda que já vem no vídeo: 'cover' | 'keep' (padrão do servidor, por vídeo)
   const sel = new Set(), titles = new Map(), madeBy = new Map(); // candidato → { cutId, due }
   const batches = new Map(); // lote de exportação → estado
   const plan = { start: tomorrow(), every: Number(lsGet('cs.vcuts.every', '1')), captions: lsGet('cs.vcuts.captions', '1') !== '0', board: lsGet('cs.vcuts.board', '1') !== '0' };
@@ -57,6 +67,11 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   // no editor, já na sequência dos cortes: não precisa de "Abrir"
   const inCuts = () => built && state.projectId === projectId && state.sequences?.active === built.sequence;
 
+  const lookPick = () => h('div', { class: 'seg vc-looks', role: 'group', 'aria-label': 'Estilo' }, LOOKS.map(([id, label, tip]) => {
+    const on = lookNow() === id;
+    return h('button', { type: 'button', class: `seg-btn vc-look is-${id}${on ? ' on' : ''}`, 'aria-pressed': String(on), 'aria-label': label, title: tip, disabled: locked(),
+      onclick: () => { if (locked()) return; look = id; lsSet('cs.vcuts.look', id); paint(); } }, h('b', {}, label));
+  }));
   const segBtn = ([id, label]) => h('button', { type: 'button', class: `seg-btn${len === id ? ' on' : ''}`, 'aria-pressed': String(len === id), disabled: locked(),
     onclick: () => { if (len === id || locked()) return; len = id; lsSet('cs.vcuts.len', id); load(); } }, label);
 
@@ -102,6 +117,7 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     const sources = data?.sources || [];
     const top = h('div', { class: 'vc-top' },
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Duração' }, LENGTHS.map(segBtn)),
+      data && !error ? lookPick() : null,
       sources.length > 1 && phase === 'pick' ? h('select', { class: 'field vc-source', 'aria-label': 'Vídeo', disabled: loading,
         onchange: e => { media = e.target.value; load(); } }, sources.map(s => h('option', { value: s.mediaName, selected: s.mediaName === data.mediaName }, `${s.displayName} · ${clock(s.duration)}`))) : null,
       h('span', { class: 'sp' }),
@@ -118,12 +134,18 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
         h('select', { class: 'field', 'aria-label': 'Frequência', disabled: !plan.board, onchange: e => { plan.every = Number(e.target.value); lsSet('cs.vcuts.every', String(plan.every)); paint(); } },
           CADENCE.map(([v, l]) => h('option', { value: v, selected: plan.every === v }, l)))),
       h('span', { class: 'sp' }),
-      toggle('captions', 'Legendas'), toggle('board', 'Data no Calendário')) : null;
+      data.burnedCaptions?.detected ? burnedPick() : toggle('captions', 'Legendas'), toggle('board', 'Data no Calendário')) : null;
     put(body, top, rows, options);
     paintFooter();
   }
   const toggle = (key, label) => h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: plan[key], disabled: locked(),
     onchange: e => { plan[key] = e.target.checked; lsSet(`cs.vcuts.${key}`, e.target.checked ? '1' : '0'); paint(); } }), h('span', {}, label));
+  // o vídeo já tem legenda na imagem: nova (cobre a dele e põe a nossa) ou a do vídeo (sem a nossa); nunca as duas
+  const BURNED = [['cover', 'Nova', 'Desfoca a legenda do vídeo e põe a nossa por cima'], ['keep', 'A do vídeo', 'Mantém a legenda que já está no vídeo, sem a nossa']];
+  const burnedPick = () => h('div', { class: 'vc-burned', title: data.burnedCaptions.chopped ? 'O vídeo já tem legenda, e o formato vertical corta as laterais dela' : 'O vídeo já tem legenda na imagem' },
+    iconEl('captions', 14),
+    h('div', { class: 'seg', role: 'group', 'aria-label': 'Legenda' }, BURNED.map(([id, label, tip]) => h('button', { type: 'button', class: `seg-btn${burned === id ? ' on' : ''}`, 'aria-pressed': String(burned === id), title: tip, disabled: locked(),
+      onclick: () => { burned = id; paint(); } }, label))));
 
   function paintFooter() {
     if (closed) return;
@@ -168,6 +190,7 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     try {
       const p = await call('suggest', { projectId, length: len, count: 6, ...(media ? { mediaName: media } : {}) });
       if (closed) return;
+      if (p.mediaName !== data?.mediaName) burned = p.burnedCaptions?.detected ? p.burnedCaptions.mode : null;
       data = p; media = p.mediaName;
       // a série continua depois do último corte já agendado (não empilha no mesmo dia)
       if (!startTouched) plan.start = p.lastDue && addDays(p.lastDue, 1) > tomorrow() ? addDays(p.lastDue, 1) : tomorrow();
@@ -214,7 +237,8 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     paint();
     const clips = list.map(c => ({ title: (titles.get(c.id) ?? c.title).trim() || c.title, ...(c.hook ? { hook: c.hook } : {}), ...(c.payoff ? { payoff: c.payoff } : {}), ...(c.reason ? { reason: c.reason } : {}), segments: c.segments }));
     try {
-      job = await call('build', { projectId, mediaName: data.mediaName, format: data.format, clips, captions: plan.captions, board: plan.board,
+      const caps = burned ? { burnedCaptions: burned, captions: burned === 'cover' } : { captions: plan.captions };
+      job = await call('build', { projectId, mediaName: data.mediaName, format: data.format, clips, ...caps, look: lookNow(), board: plan.board,
         ...(plan.board && plan.every ? { schedule: { start: plan.start, everyDays: plan.every } } : {}), ...(data.sequence ? { appendTo: data.sequence.id } : {}), wait: 2 });
       // fechar o diálogo não para a montagem: continua acompanhando e avisa no fim
       while (job.status === 'running') { await sleep(1000); job = await call('status', { projectId }); paint(); }

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Estilos de legenda: os 10 estilos entram pelo gerador (addCaptions stylePreset) e pelo "aplicar a todas"
+ * Estilos de legenda: os 13 estilos (3 deles dos visuais de corte: cap-viral, cap-boxed, cap-clean) entram pelo gerador (addCaptions stylePreset) e pelo "aplicar a todas"
  * (styleAllCaptions preset), que troca o visual inteiro sem herdar caixa/contorno do anterior. Cada estilo
- * renderiza no exportador com palavra ativa; com QA_SHEET=<pasta> grava um PNG por estilo para conferir a olho.
+ * renderiza no exportador com palavra ativa; no cap-boxed a palavra falada ganha a caixa colorida (modo "box"); com
+ * QA_SHEET=<pasta> grava um PNG por estilo para conferir a olho.
  */
 const fs = require('node:fs');
 const os = require('node:os');
@@ -31,9 +32,10 @@ const words = [{ w: 'Isso', t: 0, d: 0.4 }, { w: 'muda', t: 0.4, d: 0.4 }, { w: 
     const caps = () => te.getTimeline(pid).clips.filter(c => c.type === 'caption');
     ops([{ type: 'addText', clipId: 'bg', text: ' ', start: 0, duration: 4, trackId: 'tx1', style: { bgColor: '#2b3a55', bgOpacity: 0 } }]);
 
-    await check('10 estilos de legenda, 7 novos só de legenda', () => {
-      assert.equal(compositor.CAPTION_PRESETS.length, 10);
-      assert.equal(compositor.CAPTION_PRESETS.filter(k => compositor.TEXT_PRESETS[k].caption).length, 7);
+    await check('13 estilos de legenda, 10 só de legenda', () => {
+      assert.equal(compositor.CAPTION_PRESETS.length, 13);
+      assert.equal(compositor.CAPTION_PRESETS.filter(k => compositor.TEXT_PRESETS[k].caption).length, 10);
+      for (const k of ['cap-viral', 'cap-boxed', 'cap-clean']) assert.ok(compositor.CAPTION_PRESETS.includes(k), k);
     });
 
     await check('gerador com cap-pop: palavra a palavra, caixa alta, escala do projeto', () => {
@@ -71,6 +73,22 @@ const words = [{ w: 'Isso', t: 0, d: 0.4 }, { w: 'muda', t: 0.4, d: 0.4 }, { w: 
         assert.ok(lit > 300, `${key}: quase nada desenhado (${lit} px)`);
         if (sheet) fs.writeFileSync(path.join(sheet, `${key}.png`), r.buffer);
       }
+    });
+
+    await check('cap-boxed: a palavra falada leva a caixa rosa, que anda com a fala', async () => {
+      ops([{ type: 'styleAllCaptions', preset: 'cap-boxed' }]);
+      assert.equal(caps()[0].style.kinetic.mode, 'box');
+      // centro x da área rosa (#ff2e63) no quadro: anda para a direita de "muda" (0,55 s) para "hoje" (1,6 s)
+      const pink = async t => {
+        const r = await renderStill(pid, te.getTimeline(pid), t, { format: 'png', width: 640 });
+        const d = r.canvas.getContext('2d').getImageData(0, 0, r.width, r.height).data;
+        let n = 0, sx = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 90 && d[i + 2] > 60 && d[i + 2] < 140) { n++; sx += (i / 4) % r.width; }
+        return { n, x: n ? sx / n : null };
+      };
+      const a = await pink(0.55), b = await pink(1.6);
+      assert.ok(a.n > 400 && b.n > 400, `caixa na palavra ativa: ${a.n}, ${b.n} px`);
+      assert.ok(b.x > a.x + 40, `a caixa segue a fala: x ${a.x} → ${b.x}`);
     });
 
     console.log(`\nverify-caption-styles: ${passed} checks ok`);

@@ -378,7 +378,7 @@ function importSrt() {
 const CAP_LANGS = [['auto', 'Detectar sozinho'], ['pt', 'Português'], ['en', 'Inglês'], ['es', 'Espanhol']];
 const CAP_MODELS = [['small', 'Equilibrado'], ['tiny', 'Mais rápido'], ['base', 'Rápido'], ['medium', 'Mais preciso'], ['large-v3-turbo', 'Máxima precisão']];
 const CAP_NAMES = { caption: 'Padrão', highlight: 'Destacada', minimal: 'Minimalista' };
-const KINETIC_LABEL = { karaoke: 'acende ao falar', pop: 'salta ao falar', highlight: 'destaca ao falar', reveal: 'entra ao falar', heat: 'brilha ao falar' };
+const KINETIC_LABEL = { karaoke: 'acende ao falar', pop: 'salta ao falar', highlight: 'destaca ao falar', reveal: 'entra ao falar', heat: 'brilha ao falar', box: 'ganha caixa ao falar' };
 
 /** Prévia de um estilo de legenda: a segunda palavra mostra a cor da palavra falada nos estilos cinéticos. */
 function capPreview(p) {
@@ -387,11 +387,11 @@ function capPreview(p) {
   const words = ['Sua', 'legenda']; // curta de propósito: cabe no cartão e mostra a palavra falada
   const stroke = s.strokeWidth ? `0 0 ${Math.min(3, s.strokeWidth / 2.5)}px ${s.strokeColor || '#000'}, 0 0 1px ${s.strokeColor || '#000'}` : s.shadowOpacity ? '0 1px 4px rgba(0,0,0,.8)' : 'none';
   return h('span', { class: 'cap-sample', style: {
-    fontFamily: `"${s.fontFamily || 'Segoe UI'}", "Segoe UI", sans-serif`, fontWeight: s.bold ? 800 : 400, fontStyle: s.italic ? 'italic' : 'normal',
+    fontFamily: `"${s.fontFamily || 'Segoe UI'}", "Segoe UI", sans-serif`, fontWeight: s.weight || (s.bold ? 800 : 400), fontStyle: s.italic ? 'italic' : 'normal',
     textTransform: s.uppercase ? 'uppercase' : 'none', color: s.color || '#fff', textShadow: stroke, textAlign: s.align === 'left' ? 'left' : 'center',
     background: s.bgOpacity > 0 ? s.bgColor || '#000' : 'transparent', padding: s.bgOpacity > 0 ? '3px 7px' : 0, borderRadius: s.bgOpacity > 0 ? `${Math.min(6, (s.bgRadius || 0) / 2)}px` : 0,
     borderLeft: s.accentBar ? `3px solid ${s.accentColor || '#ffcc00'}` : 'none'
-  } }, words.map((w, i) => h('span', { style: kin && i === 1 ? { color: kin.activeColor || '#E8B04B' } : kin?.mode === 'karaoke' && i > 1 ? { opacity: kin.inactiveOpacity ?? 0.55 } : {} }, (i ? ' ' : '') + w)));
+  } }, words.map((w, i) => h('span', { style: kin?.mode === 'box' && i === 1 ? { color: kin.activeColor || '#fff', background: kin.activeBg || '#ff2e63', padding: '0 4px', borderRadius: '4px', textShadow: 'none', marginLeft: '4px' } : kin && i === 1 ? { color: kin.activeColor || '#E8B04B' } : kin?.mode === 'karaoke' && i > 1 ? { opacity: kin.inactiveOpacity ?? 0.55 } : {} }, (i && kin?.mode !== 'box' ? ' ' : '') + w)));
 }
 
 /** Grade de estilos: sem legendas escolhe o estilo do gerador; com legendas, um clique troca o de todas. */
