@@ -473,6 +473,32 @@
     const contentEnd = end(clips.filter(c => c.extendsProduction !== false && !c.audio?.fitToVideo && (c.type === 'audio' ? !tracks.get(c.trackId)?.muted : !tracks.get(c.trackId)?.hidden)));
     return { visualEnd, contentEnd, duration: num(timeline.settings?.finalDuration) > 0 ? num(timeline.settings.finalDuration) : contentEnd };
   }
+  /**
+   * Cortes: vários vídeos curtos numa timeline, exportados um a um. O trecho de cada corte não é guardado: vem
+   * dos clipes marcados com clip.cut (do primeiro começo ao último fim), então aparar, dividir ou apagar dentro
+   * dele move os limites junto. timeline.cuts guarda só o nome e os dados editoriais. Ordem = ordem na timeline.
+   * Quem define o trecho é a mídia do corte (vídeo e som); texto, legenda e gráfico só contam num corte sem mídia
+   * (um título que dura o corte inteiro não segura o limite quando o vídeo é aparado).
+   */
+  function cutRanges(timeline) {
+    const meta = new Map();
+    for (const c of Array.isArray(timeline?.cuts) ? timeline.cuts : []) if (c && c.id && !meta.has(c.id)) meta.set(c.id, c);
+    const spans = new Map();
+    for (const c of timeline?.clips || []) {
+      if (!c.cut || !meta.has(c.cut)) continue;
+      const s = spans.get(c.cut) || { start: Infinity, end: -Infinity, mStart: Infinity, mEnd: -Infinity, clips: 0 };
+      const a = num(c.start), b = a + num(c.duration);
+      s.start = Math.min(s.start, a); s.end = Math.max(s.end, b);
+      if (c.mediaName && (c.type === 'media' || c.type === 'audio')) { s.mStart = Math.min(s.mStart, a); s.mEnd = Math.max(s.mEnd, b); }
+      s.clips++;
+      spans.set(c.cut, s);
+    }
+    for (const s of spans.values()) if (s.mEnd > s.mStart) { s.start = s.mStart; s.end = s.mEnd; }
+    const r = v => Math.round(v * 1000) / 1000;
+    return [...spans].map(([id, s]) => ({ ...meta.get(id), id, start: r(s.start), end: r(s.end), duration: r(s.end - s.start), clipCount: s.clips, media: s.mEnd > s.mStart }))
+      .sort((a, b) => a.start - b.start || a.end - b.end)
+      .map((c, i) => ({ ...c, index: i + 1 }));
+  }
   function audioBus(track, duck) {
     if (!track) return 'other';
     if (duck?.musicTrackId === track.id) return 'music';
@@ -1747,6 +1773,55 @@
     ctx.restore();
   }
 
+  /**
+   * Fundo desfocado (clip.fill { blur, dim }): o próprio quadro do clipe, cobrindo a tela, desfocado e escurecido,
+   * atrás da mídia que não cobre o formato (vídeo 16:9 contido em 9:16). Substitui as tarjas pretas.
+   * O desfoque roda num canvas pequeno (1/12 da tela) e sobe esticado: barato no preview e na exportação.
+   */
+  function drawFill(ctx, env, vp, fill, frame, alpha) {
+    const img = frame && frame.image;
+    if (!img || !env.createCanvas || alpha <= 0.003) return;
+    const { W, H, S, ox, oy } = vp;
+    // no navegador a imagem pode ser um <video> (width/height = 0; o tamanho vem em frame.width/height);
+    // com region (exportação) a imagem já é só a janela recortada, medida pela própria imagem
+    const fw = frame.width || img.videoWidth || img.width, fh = frame.height || img.videoHeight || img.height;
+    if (!(fw > 0 && fh > 0)) return;
+    const k = Math.max(W / fw, H / fh), CW = fw * k, CH = fh * k;
+    const rg = frame.region || { x: 0, y: 0, w: 1, h: 1 };
+    const iw = frame.region ? img.width : fw, ih = frame.region ? img.height : fh;
+    const blur = clamp(num(fill.blur, 0.6)), dim = clamp(num(fill.dim, 0.35));
+    const u = Math.max(8, Math.round((W * S) / 12)) / W; // unidade da timeline → pixel do canvas pequeno
+    const r = 0.6 + blur * 3.4, pad = Math.ceil(r * 2.5);
+    const sw = Math.round(W * u) + 2 * pad, sh = Math.round(H * u) + 2 * pad;
+    const sc = scratchCanvas(env, 'fill', sw, sh), c2 = sc.getContext('2d');
+    resetCtx(c2);
+    c2.clearRect(0, 0, sw, sh);
+    c2.imageSmoothingEnabled = true;
+    c2.imageSmoothingQuality = 'medium';
+    // a folga (pad) também recebe imagem: o desfoque da borda não puxa transparente para dentro da tela
+    const g = Math.max((W * u + 2 * pad) / (CW * u), (H * u + 2 * pad) / (CH * u));
+    const bw = CW * u * g, bh = CH * u * g;
+    c2.filter = `blur(${r.toFixed(2)}px)`;
+    c2.drawImage(img, 0, 0, iw, ih, sw / 2 + (rg.x - 0.5) * bw, sh / 2 + (rg.y - 0.5) * bh, rg.w * bw, rg.h * bh);
+    c2.filter = 'none';
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+    ctx.beginPath(); ctx.rect(ox, oy, W * S, H * S); ctx.clip();
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = env.smoothing || 'high';
+    ctx.drawImage(sc, pad, pad, sw - 2 * pad, sh - 2 * pad, ox, oy, W * S, H * S);
+    if (dim > 0.003) { ctx.globalAlpha = alpha * dim; ctx.fillStyle = '#000000'; ctx.fillRect(ox, oy, W * S, H * S); }
+    ctx.restore();
+  }
+
+  /** A mídia (sem recorte nem giro) cobre o formato inteiro neste instante? Então o fundo desfocado não aparece. */
+  function coversFrame(clip, box, W, H) {
+    const tr = clip.transform || {};
+    if (Math.abs(box.rotation) > 0.01 || num(tr.cropLeft) || num(tr.cropRight) || num(tr.cropTop) || num(tr.cropBottom)) return false;
+    return box.w >= W - 1 && box.h >= H - 1 && Math.abs(box.cx - W / 2) <= (box.w - W) / 2 + 0.5 && Math.abs(box.cy - H / 2) <= (box.h - H) / 2 + 0.5;
+  }
+
   function drawAdjustmentLayer(ctx, timeline, layer, env, vp) {
     const clip = layer.clip;
     const lt = layer.localT;
@@ -1871,6 +1946,8 @@
     if (!isText && !isGraphic && clip.chromaKey && clip.chromaKey.enabled && env.createCanvas) {
       frame = applyChromaKey(env, frame, clip.chromaKey);
     }
+
+    if (clip.fill && !isText && !isGraphic && !coversFrame(clip, box, W, H)) drawFill(ctx, env, vp, clip.fill, frame, st.alpha);
 
     const L = { timeline, layer, clip, isText, isGraphic, frame, textLayout, bw, bh };
     const samples = motionSamples(ctx, timeline, layer, env, vp, st, L);
@@ -2534,7 +2611,7 @@
     VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, transitionOverlay, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATIONS, LOOP_ANIMATIONS, LOOP_ANIMATION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
-    productionDuration, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
+    productionDuration, cutRanges, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
     voiceChain, matchChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
   };
 });

@@ -152,6 +152,15 @@
         "server.js"
       ],
       "port": 4196
+    },
+    {
+      "name": "phanes-highlight-e2e",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/highlight-e2e/qa.env",
+        "server.js"
+      ],
+      "port": 4241
     }
   ]
 }

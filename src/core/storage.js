@@ -957,8 +957,11 @@ class StorageManager {
       this._startupJobsCleaned = true;
       const now = new Date().toISOString();
       let cleaned = 0;
+      // só o que ficou de um processo que acabou: o worker da exportação (frame-export-worker) e outros processos
+      // auxiliares carregam este arquivo com o mesmo workspace e não podem interromper a fila do servidor vivo
+      const ownerAlive = pid => { if (!pid || pid === process.pid) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
       for (const j of raw.jobs) {
-        if (j && ['running', 'queued'].includes(j.status)) {
+        if (j && ['running', 'queued'].includes(j.status) && !ownerAlive(j.pid)) {
           j.status = 'interrupted';
           j.step = 'Interrompido pelo reinício do servidor';
           j.updatedAt = now;

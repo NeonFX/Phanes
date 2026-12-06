@@ -275,7 +275,7 @@ const KEPT = {
   voice_library: 'Perfis de voz reutilizáveis: oficial, descrita ou clonada (clonagem exige authorized=true). list, save, delete, catalog, transcribe-reference, evaluate (só quem ouviu), favorite, settings.',
   voice_models: 'Motores de voz locais (Qwen3-TTS e Chatterbox pt-BR). status, list, plan; install e setup-runtime só com confirmação do usuário; verify, unload, remove, remove-runtime, cancel-install.',
   thumbnail_studio: 'Miniaturas com quadros do vídeo. frames devolve os melhores quadros medidos numa folha; propose compõe 2–3 candidatas com o seu texto (2–5 palavras) em layouts distintos; list, keep, remove. O usuário escolhe na publicação.',
-  vertical_cuts: 'Shorts 9:16 a partir do vídeo longo. Prefira shorts-analyze, -propose, -decide, -create (titles, board, schedule), -list, -export, -cancel: é o fluxo do botão Shorts do editor. propose/create são o caminho antigo. Leia os ganchos: a análise não entende o assunto. Nada é publicado.',
+  highlight_clips: 'Cortes de um vídeo longo (live, podcast, aula) no mesmo projeto, um seguido do outro numa sequência, cada um exportado como arquivo. read lê a transcrição inteira em páginas (resuma cada uma com summary e moments); map; suggest lista trechos candidatos (busca por frases completas, não entende o assunto: ponto de partida); check confere a coesão de cada corte (frase completa, gancho, desfecho, repetição, duração); build monta (9:16, legendas, pausas encurtadas, Auto-Reframe; board/schedule: cartões com data no Calendário); status; list; update; export (um arquivo por corte, com .txt de publicação), export-status, export-cancel; prepare transcreve. Tema cortes.',
   publishing: 'Publicação nas redes do usuário: você propõe, ele aprova na página Publicação (não há ação de aprovar). accounts, sources, prepare, update, schedule, check, cancel, list, status, playlists; variants e test-start, -result, -history fazem A/B de título e miniatura; performance e retention trazem os números reais do canal; package e package-status montam o pacote editorial do projeto sem enviar nada.',
   recipes: 'Receitas: passos que deram certo, para repetir em outro projeto. journal lista o que mudou o projeto; capture transforma passos em receita portátil; save, get, list, update, duplicate, delete; run aplica (dryRun primeiro); export, import. Só a pedido do usuário.',
   kanban_board: 'Quadro do usuário (tela Quadro). get; agenda mostra o que vence no período; add-card, update-card, move-card, archive-card, delete-card; colunas. Leia antes e mexa só a pedido.',
@@ -293,7 +293,7 @@ const ORDER = [
   'presenter_fx', 'presenter_depth', 'visual_pipeline', 'color_grade', 'stabilize',
   'audio', 'audio_treatment', 'sound_design', 'voice_narration', 'voice_library', 'voice_models',
   'render', 'qa', 'creative_review',
-  'thumbnail_studio', 'vertical_cuts', 'publishing', 'recipes', 'kanban_board', 'script_documents'
+  'thumbnail_studio', 'highlight_clips', 'publishing', 'recipes', 'kanban_board', 'script_documents'
 ];
 
 // Internas que não têm ação pública: o equivalente que as respostas passam a citar.
@@ -309,7 +309,9 @@ const RETIRED = {
   motion_update_composition: 'motion_scene action=edit',
   motion_render_composition: 'creative_composition action=render',
   motion_attach_to_timeline: 'creative_composition action=attach',
-  creative_workflow: 'creative_production'
+  creative_workflow: 'creative_production',
+  // Shorts como projetos separados: os Shorts viraram cortes no mesmo projeto (highlight_clips)
+  vertical_cuts: 'highlight_clips action=suggest'
 };
 
 // ---------------------------------------------------------------------------------------------

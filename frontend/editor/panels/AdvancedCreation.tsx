@@ -29,7 +29,7 @@ function advancedCall<T>(tool: string, projectId: string, args: Record<string, u
 
 // Ferramentas de uso raro: abrem pelo item "Ferramentas avançadas" do menu "Mais", sem ícone próprio na barra.
 // A gravação de tela saiu daqui: tem o próprio botão "Gravar" na barra (RecordButton). Shorts também: o único fluxo é o
-// botão "Shorts" da barra (web/editor/js/vertical-cuts.js), com o mesmo motor shorts-* do MCP.
+// botão "Shorts" da barra (web/editor/js/vertical-cuts.js), que cria cortes no projeto com o highlight_clips do MCP.
 export function AdvancedToolsDialog({ projectId, close }: { projectId: string; close: () => void }) {
   const [tab, setTab] = useState<'shader' | 'reframe'>('reframe');
   return <Modal open onOpenChange={o => { if (!o) close(); }} title="Ferramentas avançadas" width={800}>

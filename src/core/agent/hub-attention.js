@@ -63,8 +63,26 @@ function attention() {
   try {
     const { renderService } = require('../export/render-service');
     const lastByProject = new Set();
-    for (const j of renderService.listJobs()) {
+    const jobs = renderService.listJobs();
+    for (const j of jobs) {
       if (j.kind !== 'export' || !j.projectId || !byProject[j.projectId] || lastByProject.has(j.projectId)) continue;
+      // lote de cortes (highlight_clips): um aviso pelo lote inteiro, só quando o último corte termina
+      if (j.cut?.batch) {
+        const batch = jobs.filter(x => x.cut?.batch === j.cut.batch);
+        lastByProject.add(j.projectId);
+        if (batch.some(x => ['queued', 'running'].includes(x.status))) continue;
+        const ok = batch.filter(x => x.status === 'completed' && x.outputPath).sort((a, b) => (a.cut.index || 0) - (b.cut.index || 0));
+        const bad = batch.filter(x => ['failed', 'interrupted'].includes(x.status)).length;
+        const at = Math.max(...batch.map(x => ms(x.completedAt || x.updatedAt)));
+        if (now - at > RECENT_MS) continue;
+        const seen = ms(projects.find(p => p.id === j.projectId)?.lastOpenedAt);
+        const folder = ok.length ? path.basename(path.dirname(ok[0].outputPath)) : '';
+        if (ok.length) byProject[j.projectId].exported = { at: new Date(at).toISOString(), file: folder };
+        if (at <= seen) continue;
+        if (ok.length) add({ kind: 'export', projectId: j.projectId, at: new Date(at).toISOString(), title: ok.length === 1 ? 'Corte exportado' : `${ok.length} cortes exportados`, detail: `${folder}${bad ? ` · ${bad} ${bad === 1 ? 'falhou' : 'falharam'}` : ''}`, outputPath: ok[0].outputPath, action: 'reveal' });
+        else if (bad) add({ kind: 'export-failed', projectId: j.projectId, at: new Date(at).toISOString(), title: 'A exportação dos cortes falhou', detail: clean(batch.find(x => ['failed', 'interrupted'].includes(x.status))?.error || 'Interrompida').slice(0, 160), action: 'open' });
+        continue;
+      }
       const at = ms(j.completedAt || j.updatedAt);
       if (!['completed', 'failed'].includes(j.status) || now - at > RECENT_MS) continue;
       const seen = ms(projects.find(p => p.id === j.projectId)?.lastOpenedAt);

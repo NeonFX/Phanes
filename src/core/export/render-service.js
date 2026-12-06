@@ -311,7 +311,14 @@ class RenderService {
     const id = safeId(projectId);
     if (!id) throw Object.assign(new Error(`projectId inválido: ${projectId}`), { statusCode: 400 });
     const paths = storage.projectPaths(id);
-    const timeline = timelineEngine.getTimeline(id);
+    // sequence: exporta uma sequência que não está aberta (cortes de outra timeline do projeto). Quem pede já leu
+    // a timeline dela (sequences.read) e manda em sequenceTimeline: ler aqui puxaria sequences.js para o ciclo de requires.
+    const wantedSequence = options.sequence ? String(options.sequence) : null;
+    const otherSequence = wantedSequence && wantedSequence !== paths.sequence;
+    if (otherSequence && !Array.isArray(options.sequenceTimeline?.clips)) {
+      throw Object.assign(new Error(`A sequência ${wantedSequence} não está aberta: abra-a antes de exportar.`), { statusCode: 409, code: 'SEQUENCE_NOT_ACTIVE' });
+    }
+    const timeline = otherSequence ? options.sequenceTimeline : timelineEngine.getTimeline(id);
     if (!timeline.clips.length) {
       throw Object.assign(
         new Error('A timeline está vazia. Adicione clipes ou composições antes de renderizar.'),
@@ -426,6 +433,8 @@ class RenderService {
     const job = {
       id: jobId,
       projectId: id,
+      // dono desde a fila: outro processo no mesmo workspace (o worker da exportação) não trata como abandonado
+      pid: process.pid,
       kind: mode,
       engine,
       presetId,
@@ -453,8 +462,9 @@ class RenderService {
       targetOutputPath,
       tempOutputPath,
       outputOwnedByJob: false,
-      sequence: paths.sequence,
+      sequence: wantedSequence || paths.sequence,
       revision: timeline.revision,
+      ...(options.cut && options.cut.id ? { cut: { id: String(options.cut.id).slice(0, 80), title: String(options.cut.title || '').slice(0, 120), index: Number(options.cut.index) || null, batch: options.cut.batch ? String(options.cut.batch).slice(0, 80) : null } } : {}),
       status: 'queued',
       progress: 0,
       renderedFrames: 0,

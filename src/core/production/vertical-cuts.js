@@ -460,17 +460,26 @@ function list(pid) {
 /**
  * Prévia 9:16 de um instante da timeline longa (para a pessoa escolher vendo): um quadro do vídeo principal,
  * recortado em pé em volta da pele (sem o detector, que é lento para uma prévia). Fica em cache no projeto.
+ * Com mediaName, t é o tempo na própria gravação (a sequência aberta pode ser a dos cortes).
  */
-async function poster(pid, t) {
+async function poster(pid, t, mediaName = null) {
   const { timelineEngine } = require('../timeline/timeline-engine');
   const { mediaService } = require('../media/media-service');
   const comp = require('../../engine/compositor');
   const { spawnSync } = require('node:child_process');
-  const tl = timelineEngine.getTimeline(pid);
-  t = clamp(+t || 0, 0, Math.max(0, tl.duration - 0.05));
-  const clip = clipsIn(tl, t - 0.05, t + 0.05).filter(c => c.mediaKind === 'video').sort((a, b) => (b.trackId === 'v1') - (a.trackId === 'v1'))[0];
-  if (!clip) fail('NO_VIDEO', 'Sem vídeo neste ponto da timeline.', 404);
-  const srcT = r3(comp.sourceTime(clip, t - clip.start));
+  let clip, srcT;
+  if (mediaName) {
+    const m = mediaService.lookupMediaSync(pid, mediaName);
+    if (!m) fail('NO_VIDEO', 'Vídeo não encontrado no projeto.', 404);
+    clip = { mediaName };
+    srcT = r3(clamp(+t || 0, 0, Math.max(0, (Number(m.duration) || 0) - 0.05)));
+  } else {
+    const tl = timelineEngine.getTimeline(pid);
+    t = clamp(+t || 0, 0, Math.max(0, tl.duration - 0.05));
+    clip = clipsIn(tl, t - 0.05, t + 0.05).filter(c => c.mediaKind === 'video').sort((a, b) => (b.trackId === 'v1') - (a.trackId === 'v1'))[0];
+    if (!clip) fail('NO_VIDEO', 'Sem vídeo neste ponto da timeline.', 404);
+    srcT = r3(comp.sourceTime(clip, t - clip.start));
+  }
   const file = mediaService.resolveMediaFile(pid, clip.mediaName);
   const proxy = mediaService.proxyPath ? mediaService.proxyPath(pid, clip.mediaName) : null;
   const input = proxy && fs.existsSync(proxy) ? proxy : file;

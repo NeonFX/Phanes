@@ -54,6 +54,7 @@ declare module 'legacy:store' {
     adjustment?: { intensity?: number };
     subject?: { sourceClipId: string; segmentId?: string };
     blendMode?: string;
+    fill?: { blur: number; dim: number } | null;
     mask?: { type: string; x: number; y: number; w: number; h: number; feather?: number; rotation?: number; invert?: boolean; enabled?: boolean; points?: number[][] } | null;
     chromaKey?: { enabled: boolean; color: string; tolerance: number; softness: number; spill: number } | null;
     keyframes?: Record<string, Keyframe[]>;
@@ -75,6 +76,7 @@ declare module 'legacy:store' {
     history?: { undo?: unknown[]; redo?: unknown[] };
     brand?: { kitId?: string | null; name?: string; at?: string; logo?: unknown } | null;
     template?: { id: string; name: string; filled?: boolean } | null;
+    cuts?: { id: string; title?: string }[];
   }
   export interface Project { id: string; title: string; [k: string]: unknown }
 

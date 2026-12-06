@@ -130,7 +130,8 @@ function checkPlan(pid, plan, expectedRevision) {
   if (mediaService.fingerprintOf(pid, plan.mediaName) !== plan.fingerprint) fail('REFRAME_MEDIA_CHANGED', 'A fonte mudou. Gere o plano novamente.', 409);
 }
 
-async function analyze(pid, args, { evidenceProjectId = pid } = {}) {
+// faceCache: amostras de rosto já lidas para vários trechos da mesma mídia (cortes de uma live: um navegador só)
+async function analyze(pid, args, { evidenceProjectId = pid, faceCache = null } = {}) {
   const tl = timelineEngine.getTimeline(pid);
   const c = tl.clips.find(clip => clip.id === args.clipId);
   if (!c?.mediaName || c.mediaKind !== 'video' || c.type === 'audio' || c.freeze || c.subject) fail('REFRAME_CLIP', 'Selecione um clipe normal de vídeo.');
@@ -169,7 +170,7 @@ async function analyze(pid, args, { evidenceProjectId = pid } = {}) {
   const screen = ['screen', 'gameplay'].includes(mode);
   let faceNote = null;
   const measurement = await visualSamples(source, size, from, to, fps, screen || mode === 'auto');
-  const detected = screen || region || track ? null : await faceSamples(pid, source, size, [{ start: from, end: to }], fps)
+  const detected = screen || region || track ? null : faceCache ? faceCache : await faceSamples(pid, source, size, [{ start: from, end: to }], fps)
     .catch(e => { faceNote = e.message.slice(0, 300); return null; });
   const sourceTimes = measurement.map(m => m.t);
   let previousMeasurement = -1;

@@ -12,6 +12,7 @@ import { openMarkerEditorFor, openMarkerList } from './markers.js';
 import { openBeatMenu } from './beats.js';
 import { graphLane, GRAPH_H } from './kf-graph.js';
 import { sequenceStrip } from './sequences.js';
+import { drawCutBands, openCutEditorFor, openCutList, cutMenu, createCutItems, goToCut } from './cuts.js';
 
 const TL_HEAD_W_KEY = 'cs-editor-tl-head-w';
 const HEAD_W_DEFAULT = 164;
@@ -817,6 +818,9 @@ function render({ reuse = false } = {}) {
       h('i', { class: 'marker-stem', style: { background: color } }),
       room > 36 ? h('span', { class: 'marker-label', style: { maxWidth: `${Math.min(180, room)}px`, borderLeftColor: color } }, m.label) : null));
   });
+  // cortes: faixa colorida no alto da régua e linha onde cada um começa
+  const nCuts = drawCutBands(rulerEl, contentEl, px);
+  if (barEls.cuts) { barEls.cuts.hidden = !nCuts; barEls.cuts.textContent = nCuts ? `Cortes ${nCuts}` : 'Cortes'; }
   let empty = contentEl.querySelector('.tl-empty');
   if (!tl.clips.length) {
     if (!empty) contentEl.append(h('div', { class: 'tl-empty' }, 'Arraste vídeos, imagens, áudios ou textos da biblioteca para cá'));
@@ -1024,6 +1028,12 @@ function bindPointer() {
 
     if (target.closest('.ruler')) {
       const marker = target.closest('.marker');
+      const band = !marker && target.closest('.cut-band');
+      if (band) { // clique na faixa do corte: marca o trecho dele e leva a agulha ao começo
+        pause();
+        goToCut(band.dataset.cut);
+        return;
+      }
       if (marker) {
         const m = state.timeline.markers.find(x => x.id === marker.dataset.marker);
         drag = { type: 'marker', marker: m, el: marker, moved: false };
@@ -1468,6 +1478,8 @@ function bindPointer() {
     }
     const mk = ev.target.closest('.ruler .marker');
     if (mk) { openMarkerEditorFor(mk.dataset.marker); return; }
+    const band = ev.target.closest('.ruler .cut-band');
+    if (band) { openCutEditorFor(band.dataset.cut); return; }
     // duplo clique num composto: abre para editar por dentro
     const cmp = ev.target.closest('.clip.cmp');
     if (cmp && !ev.target.closest('.kfd, .env-pt')) { const c = clipById(cmp.dataset.id); if (c?.compound) { editCompound(c.id); return; } }
@@ -1533,6 +1545,8 @@ function bindPointer() {
         { label: 'Remover marcador', icon: 'trash', action: () => commit({ type: 'removeMarker', markerId: marker.dataset.marker }, 'Remover marcador') }
       ]);
     }
+    const band = ev.target.closest('.cut-band');
+    if (band) return cutMenu(ev, band.dataset.cut);
     const clipEl = ev.target.closest('.clip');
     if (clipEl && clipById(clipEl.dataset.id)) {
       if (!state.selection.has(clipEl.dataset.id)) select(clipEl.dataset.id);
@@ -1558,6 +1572,7 @@ function bindPointer() {
           : state.selection.size > 1 ? { label: 'Criar clipe composto', icon: 'layers', kbd: 'Ctrl+Alt+G', action: A.compoundSelected } : null,
         state.selection.size > 1 && !c.multicam ? { label: 'Criar multicam (sincroniza pelo som)', icon: 'film', action: A.multicamSelected } : null,
         ...multicamItems(c), '-',
+        ...createCutItems(),
         { label: 'Copiar para o agente', icon: 'agent', kbd: 'Ctrl+Shift+C', action: () => copyForAgent({ clipIds: [...state.selection] }) }
       ]);
     }
@@ -1572,7 +1587,8 @@ function bindPointer() {
       { label: 'Marcar entrada aqui', kbd: 'I', action: markIn },
       { label: 'Marcar saída aqui', kbd: 'O', action: markOut },
       r ? { label: 'Limpar trecho marcado', kbd: 'Ctrl+Shift+X', action: clearMarks } : null,
-      { label: inRange ? 'Copiar o trecho para o agente' : 'Copiar este ponto para o agente', icon: 'agent', kbd: inRange ? 'Ctrl+Shift+C' : null, action: () => copyForAgent(inRange ? { start: r.start, end: r.end } : { time: t }) }, '-',
+      { label: inRange ? 'Copiar o trecho para o agente' : 'Copiar este ponto para o agente', icon: 'agent', kbd: inRange ? 'Ctrl+Shift+C' : null, action: () => copyForAgent(inRange ? { start: r.start, end: r.end } : { time: t }) },
+      ...(inRange ? createCutItems(r) : []), '-',
       lane?.dataset.track ? { label: 'Fechar espaços desta faixa', action: () => commit({ type: 'packTrack', trackId: lane.dataset.track }, 'Fechar espaços') } : null
     ]);
   });
@@ -1773,6 +1789,7 @@ export function mountTimeline(root) {
   const tools = h('div', { class: 'tl-tools', role: 'group', 'aria-label': 'Ferramenta' },
     ...[['select', 'cursor', 'Seleção (V)'], ['roll', 'roll', 'Rolar corte (R): move o corte entre dois clipes colados'], ['slip', 'slip', 'Slip (Y): troca o trecho do vídeo sem mover o clipe'], ['slide', 'slide', 'Slide (U): move o clipe entre os vizinhos, que se ajustam']]
       .map(([id, ic, title]) => (barEls.tools[id] = ib(ic, title, () => A.setTool(id)))));
+  barEls.cuts = h('button', { class: 'ib-txt tl-cuts-btn', hidden: true, title: 'Cortes desta sequência: ir para, editar e exportar cada um como arquivo', onclick: e => openCutList(e.currentTarget) }, 'Cortes');
   barEls.beats = h('button', { class: 'ib-txt tl-beats-btn', title: 'Batidas da música: marcar, encaixar cortes e acertar a grade (Shift+B encaixa a seleção)', onclick: e => openBeatMenu(e.currentTarget) }, 'Batidas');
   barEls.marker = ib('marker', 'Adicionar marcador (M) · M de novo edita', A.addMarker);
   barEls.markerList = ib('checklist', 'Marcadores e capítulos', () => openMarkerList(barEls.markerList));
@@ -1784,7 +1801,7 @@ export function mountTimeline(root) {
     barEls.undo, barEls.redo, h('span', { class: 'sep' }), tools, h('span', { class: 'sep' }),
     barEls.split, barEls.del, barEls.ripple, barEls.dup, barEls.freeze, barEls.adj, h('span', { class: 'sep' }),
     barEls.kf, barEls.env, barEls.marker, barEls.markerList, barEls.magnet, barEls.snap, barEls.ret, h('span', { class: 'sep' }), barEls.agent,
-    h('span', { class: 'sp' }), barEls.beats, barEls.mixer, h('span', { class: 'sep' }),
+    h('span', { class: 'sp' }), barEls.cuts, barEls.beats, barEls.mixer, h('span', { class: 'sep' }),
     ib('zoomout', 'Reduzir zoom (-)', () => zoomBy(1 / 1.3)), barEls.zoom, ib('zoomin', 'Aumentar zoom (+)', () => zoomBy(1.3)), ib('fit', 'Ajustar à janela (Shift+Z)', zoomFit));
 
   let headW = loadHeadWidth();

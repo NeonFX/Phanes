@@ -66,7 +66,7 @@ export function barsOf(clip: Clip, W: number, H: number): 'tall' | 'wide' | null
   const mw = Number(src?.width) || 0, mh = Number(src?.height) || 0;
   const tall = mh > mw * 1.2 && W > H * 1.2, wide = mw > mh * 1.2 && H > W * 1.2;
   if (!mw || !(tall || wide)) return null;
-  if (String(clip.transform?.fit || 'contain') !== 'contain' || Math.abs(Number(clip.transform?.scale ?? 1) - 1) >= 0.01 || clip.keyframes?.scale?.length) return null;
+  if (clip.fill || String(clip.transform?.fit || 'contain') !== 'contain' || Math.abs(Number(clip.transform?.scale ?? 1) - 1) >= 0.01 || clip.keyframes?.scale?.length) return null;
   return tall ? 'tall' : 'wide';
 }
 
@@ -81,7 +81,7 @@ export function TransformSection({ clip, kind, locked }: { clip: Clip; kind: str
     <Section id="insp-transform" title="Transformação" badge={animated ? <Badge tone="accent" title="Possui keyframes">animado</Badge> : undefined}
       actions={<IconButton icon="reset" size="sm" label="Redefinir transformação" disabled={locked}
         onClick={() => commit([{ type: 'clearKeyframes', clipId: clip.id, properties: ['x', 'y', 'scale', 'rotation'] }, { type: 'setClip', clipId: clip.id, transform: { x: 0, y: 0, scale: 1, rotation: 0 } }], 'Redefinir transformação')} />}>
-      {bars && <Note tone="warn">{tall ? 'Vídeo em pé: sobram barras dos lados.' : 'Vídeo deitado: sobram barras em cima e embaixo.'} <button type="button" className="cs-link" disabled={locked} title="Amplia até cobrir o quadro; o que passar das bordas é cortado" onClick={() => void setClip(clip, { transform: { fit: 'cover' } }, 'Preencher o quadro')}>Preencher o quadro</button></Note>}
+      {bars && <Note tone="warn">{tall ? 'Vídeo em pé: sobram barras dos lados.' : 'Vídeo deitado: sobram barras em cima e embaixo.'} <button type="button" className="cs-link" disabled={locked} title="Amplia até cobrir o quadro; o que passar das bordas é cortado" onClick={() => void setClip(clip, { transform: { fit: 'cover' } }, 'Preencher o quadro')}>Preencher o quadro</button> · <button type="button" className="cs-link" disabled={locked} title="Mostra o vídeo inteiro e põe o próprio vídeo desfocado no lugar das barras" onClick={() => void setClip(clip, { fill: true }, 'Fundo desfocado')}>Fundo desfocado</button></Note>}
       {isMedia && <SelectRow label="Enquadrar" value="" options={LAYOUTS} onChange={v => { if (v) void commit({ type: 'applyLayout', clipId: clip.id, layout: v }, 'Enquadramento'); }} />}
       <div className="cs-group-label">Posição</div>
       <AnimRow clip={clip} prop="x" label="X" disabled={locked} spec={{ min: -W, max: W, step: 1, unit: 'px', reset: 0 }} />
@@ -94,6 +94,8 @@ export function TransformSection({ clip, kind, locked }: { clip: Clip; kind: str
       {isMedia && <>
         <div className="cs-group-label">Aparência</div>
         <Row label="Ajuste"><Seg label="Ajuste do quadro" value={String(clip.transform?.fit || 'contain')} options={[['contain', 'Conter'], ['cover', 'Preencher'], ['fill', 'Esticar']]} onPick={v => void setClip(clip, { transform: { fit: v } }, 'Ajuste de quadro')} /></Row>
+        <ToggleRow label="Fundo desfocado" hint="Onde a imagem não cobre o formato, o próprio vídeo desfocado no lugar das barras" checked={Boolean(clip.fill)} disabled={locked}
+          onChange={v => void setClip(clip, { fill: v ? true : null }, v ? 'Fundo desfocado' : 'Sem fundo desfocado')} />
         <PlainRow clip={clip} sec="video" k="radius" label="Cantos" disabled={locked} spec={{ min: 0, max: 200, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
         <PlainRow clip={clip} sec="video" k="borderWidth" label="Borda" disabled={locked} spec={{ min: 0, max: 40, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
         <PlainRow clip={clip} sec="video" k="shadow" label="Sombra" disabled={locked} spec={{ min: 0, max: 100, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />

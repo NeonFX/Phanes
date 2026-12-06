@@ -367,6 +367,13 @@ function normBackdrop(v) {
   return out;
 }
 
+/** Fundo desfocado atrás da mídia que não cobre o formato. true usa o padrão; null/false remove. */
+function normFill(v) {
+  if (v === true) v = {};
+  if (!v || typeof v !== 'object') return null;
+  return { blur: clamp(fin(v.blur, 0.6), 0, 1), dim: clamp(fin(v.dim, 0.35), 0, 1) };
+}
+
 function applyClipPatch(clip, p = {}) {
   const changed = [];
   const mark = k => changed.push(k);
@@ -453,6 +460,7 @@ function applyClipPatch(clip, p = {}) {
   if (p.depth !== undefined) { if (p.depth === null) delete clip.depth; else clip.depth = clamp(fin(p.depth), -10, 10); mark('depth'); }
   if (p.disabled !== undefined) { if (p.disabled) clip.disabled = true; else delete clip.disabled; mark('disabled'); }
   if (p.backdrop !== undefined) { const bd = normBackdrop(p.backdrop); if (bd) clip.backdrop = bd; else delete clip.backdrop; mark('backdrop'); }
+  if (p.fill !== undefined) { const f = normFill(p.fill); if (f) clip.fill = f; else delete clip.fill; mark('fill'); }
   // desfoque de movimento por obturador e trajetória curva (src/engine/motion.js); null/false remove
   if (p.motionBlur !== undefined) { const mb = motionLib.normalizeBlur(p.motionBlur); if (mb) clip.motionBlur = mb; else delete clip.motionBlur; mark('motionBlur'); }
   if (p.motionPath !== undefined) { const mp = motionLib.normalizePath(p.motionPath); if (mp) clip.motionPath = mp; else delete clip.motionPath; mark('motionPath'); }
@@ -1416,6 +1424,7 @@ function executeExtendedOperation(engine, timeline, op) {
       copy.duration = Math.max(0.1, round(src.duration));
       copy.inPoint = round(src.inPoint);
       copy.groupId = null;
+      delete copy.cut; // a colagem não mexe nos limites de um corte (o trecho dele inclui o que cair dentro)
       copy.mediaName = src.mediaName ? String(src.mediaName).replace(/[\\/]/g, '').slice(0, 200) : null;
       copy.transitionIn = normTransition();
       copy.transitionOut = normTransition(src.transitionOut?.auto ? {} : src.transitionOut);
@@ -2427,6 +2436,13 @@ function executeExtendedOperation(engine, timeline, op) {
       for (const c of timeline.clips) if (ids.includes(c.trackId) && c.start >= from - 0.0005) { c.start = round(c.start + delta); n++; }
       return `${n} clipe(s) deslocados em ${delta}s a partir de ${from}s`;
     }
+
+    case 'addCut':
+    case 'setCut':
+    case 'tagCut':
+    case 'removeCut':
+    case 'moveCut':
+      return require('./timeline-cuts').execute(engine, timeline, op, compositor);
 
     default:
       return undefined;

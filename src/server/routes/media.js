@@ -120,7 +120,7 @@ async function handle({ req, res, url, pathname }) {
     const { tool, ...args } = body;
     if (!require('../../mcp/schemas/finishing').FINISHING_TOOL_NAMES.includes(tool)) return sendJson(res, 400, { error: 'Ferramenta de acabamento inválida' });
     // imagens em base64 são para o agente; a interface busca os arquivos pela rota própria
-    const scopes = tool === 'vertical_cuts' ? ['read', 'edit', 'render'] : ['read', 'edit'];
+    const scopes = tool === 'vertical_cuts' || tool === 'highlight_clips' ? ['read', 'edit', 'render'] : ['read', 'edit'];
     const { _images, _audio, ...out } = (await require('../../mcp/tools').executeMcpTool(tool, args, { clientName: 'web-ui', transport: 'web', scopes })) || {};
     return sendJson(res, 200, out);
   }
@@ -151,7 +151,7 @@ async function handle({ req, res, url, pathname }) {
     const t = Number(url.searchParams.get('t'));
     if (!pid || !Number.isFinite(t) || t < 0) return sendError(res, 400, 'Parâmetros inválidos');
     let file;
-    try { file = await require('../../core/production/vertical-cuts').poster(pid, t); }
+    try { file = await require('../../core/production/vertical-cuts').poster(pid, t, url.searchParams.get('media') || null); }
     catch (err) { return sendError(res, err.status || 500, err.message || 'Falha na prévia'); }
     res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'private, max-age=3600' });
     return fs.createReadStream(file).pipe(res);

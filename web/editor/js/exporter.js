@@ -1,6 +1,6 @@
 // Exportação Desktop profissional: configuração completa, progresso por quadros/ETA e ações nativas de saída.
 import {
-  state, h, toast, api, apiUrl, flushDebounced, fmtDur, fmtBytes, cleanUiErrorMessage,
+  state, h, toast, api, apiUrl, flushDebounced, whenIdle, fmtDur, fmtBytes, cleanUiErrorMessage,
   desktopIcon, desktopOpenPath, desktopOpenFile, desktopPickPath, desktopCopyFile,
   refreshDesktopSettings, refreshDesktopStorage
 } from './store.js';
@@ -41,13 +41,24 @@ const VIDEO_MBPS_EST = {
 const EST_SPREAD = [0.55, 1.6];
 /** Taxa total (Mbps) da exportação mais recente deste projeto com as mesmas opções de formato, ou null. */
 export function measuredMbps(jobs, opts) {
-  for (const j of jobs || []) {
+  const sized = j => {
     const m = j.outputMeta || {};
     const bytes = Number(m.sizeBytes || j.outputBytes), dur = Number(m.duration);
-    if (!(bytes > 0) || !(dur >= 2)) continue;
-    if (j.format !== opts.format || j.quality !== opts.quality || j.resolution !== opts.resolution || j.aspectRatio !== opts.aspectRatio) continue;
-    if (Number(j.fps) !== Number(opts.fps) || j.videoBitrate || (j.includeAudio !== false) !== Boolean(opts.includeAudio)) continue;
-    return (bytes * 8) / dur / 1e6;
+    if (!(bytes > 0) || !(dur >= 2)) return null;
+    if (j.format !== opts.format || j.quality !== opts.quality || j.resolution !== opts.resolution || j.aspectRatio !== opts.aspectRatio) return null;
+    if (Number(j.fps) !== Number(opts.fps) || j.videoBitrate || (j.includeAudio !== false) !== Boolean(opts.includeAudio)) return null;
+    return { bytes, dur };
+  };
+  for (const j of jobs || []) {
+    const s = sized(j);
+    if (!s) continue;
+    // exportação por cortes: a taxa de um corte só (uma tela parada, um trecho agitado) não vale para os outros; mede o lote
+    if (j.cut?.batch) {
+      let bytes = 0, dur = 0;
+      for (const o of jobs) { const x = o.cut?.batch === j.cut.batch ? sized(o) : null; if (x) { bytes += x.bytes; dur += x.dur; } }
+      return (bytes * 8) / dur / 1e6;
+    }
+    return (s.bytes * 8) / s.dur / 1e6;
   }
   return null;
 }
@@ -147,7 +158,8 @@ function detectMatchingPreset(opts, projectAspect, projectFps) {
 function computeEstimate(tl, opts, jobs = null) {
   const totalDur = Math.max(0.05, Number(tl.duration) || 0);
   let dur = totalDur;
-  if (opts.rangeMode === 'custom') {
+  if (opts.batch === 'cuts') dur = Math.max(0.05, Number(opts.cutsDuration) || 0);
+  else if (opts.rangeMode === 'custom') {
     const start = Math.max(0, Math.min(totalDur, Number(opts.rangeStart) || 0));
     const end = Math.max(start + 0.05, Math.min(totalDur, Number(opts.rangeEnd) || totalDur));
     dur = Math.max(0.05, end - start);
@@ -207,10 +219,21 @@ async function openExportedVideo(jobItem) {
   }
 }
 
-/** `format` abre já no formato pedido (ex.: 'png' para a miniatura vinda do pacote de publicação). */
-export function openExport({ format } = {}) {
+// nome de pasta seguro no Windows (o mesmo critério de fileSafe em src/core/production/highlight-clips.js)
+const folderSafe = s => String(s || '').normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 90) || 'Corte';
+const BATCH_FORMATS = new Set(['mp4', 'hevc', 'prores', 'gif']);
+
+/**
+ * `format` abre já no formato pedido (ex.: 'png' para a miniatura vinda do pacote de publicação).
+ * `cuts`: a sequência tem cortes (CSCompositor.cutRanges) e cada um sai como arquivo próprio, um de cada vez;
+ * true = todos, lista de ids = só estes. Sem `cuts`, uma sequência com cortes abre também em "Cada corte".
+ */
+export function openExport({ format, cuts } = {}) {
   const tl = state.timeline;
   if (!tl?.clips?.length) return toast('A timeline está vazia — adicione clipes antes de exportar.');
+  const cutAll = window.CSCompositor.cutRanges(tl);
+  const cutPick = new Set(Array.isArray(cuts) ? cuts.filter(id => cutAll.some(c => c.id === id)) : cutAll.map(c => c.id));
+  const seqName = state.sequences?.sequences?.find(s => s.id === state.sequences?.active)?.name || 'Cortes';
 
   const projectStem = sanitizeFileStem(state.project?.title || state.project?.name || 'video');
   const projectAspect = DIMS[tl.settings?.aspectRatio] ? tl.settings.aspectRatio : '16:9';
@@ -238,8 +261,12 @@ export function openExport({ format } = {}) {
     rangeMode: 'full',
     rangeStart: 0,
     rangeEnd: Number(totalDur.toFixed(2)),
-    format: FORMATS[format] ? format : 'mp4'
+    format: FORMATS[format] ? format : 'mp4',
+    batch: cutAll.length && cutPick.size && !(format && !BATCH_FORMATS.has(format)) ? 'cuts' : 'one'
   };
+  const pickedCuts = () => cutAll.filter(c => cutPick.has(c.id));
+  const syncCutsDuration = () => { opts.cutsDuration = pickedCuts().reduce((s, c) => s + c.duration, 0); };
+  syncCutsDuration();
   opts.presetId = detectMatchingPreset(opts, projectAspect, projectFps);
   // última escolha de formato de vídeo e de áudio (voltar de "Áudio" para "Vídeo" lembra HEVC, por exemplo)
   const lastFormatOfKind = { video: 'mp4', audio: 'mp3', gif: 'gif', still: 'png' };
@@ -262,6 +289,8 @@ export function openExport({ format } = {}) {
   let targetTimer = null;
   let pollTimer = null;
   let job = null;
+  let batchRun = null; // exportação de cortes em andamento (highlight_clips export-status)
+  const busy = () => Boolean(job || batchRun);
   let pendingCopyOverwrite = null;
   let canceling = false;
   let closed = false;
@@ -434,14 +463,14 @@ export function openExport({ format } = {}) {
       api('/status').then(s => {
         if (closed) return;
         systemStatus = s;
-        if (!job) renderConfig();
+        if (!busy()) renderConfig();
       }).catch(() => {}),
       api(`/jobs?project=${encodeURIComponent(state.projectId)}`).then(list => {
         if (closed) return;
         recentJobs = (Array.isArray(list) ? list : [])
           .filter(j => j.status === 'completed' && (j.outputPath || j.outputName))
           .slice(0, 6);
-        if (recentWrapEl && !job) renderRecentSection(recentWrapEl);
+        if (recentWrapEl && !busy()) renderRecentSection(recentWrapEl);
         updateEstimateDom();
       }).catch(() => {})
     ];
@@ -452,7 +481,7 @@ export function openExport({ format } = {}) {
           const dir = state.desktop.settings?.exportsDir || state.desktop.storage?.paths?.exportsDir || '';
           if (dir && !opts.outputDir) {
             opts.outputDir = dir;
-            if (!job) renderConfig();
+            if (!busy()) renderConfig();
           }
         })
       );
@@ -567,8 +596,10 @@ export function openExport({ format } = {}) {
       }
     });
 
-    pathPreviewEl = h('div', { class: 'exp-target' });
-    overwriteBoxEl = h('div', { class: 'exp-overwrite-warn', hidden: true });
+    const batch = opts.batch === 'cuts';
+    // em "Cada corte" o nome de cada arquivo vem do corte: o destino é só a pasta
+    pathPreviewEl = batch ? null : h('div', { class: 'exp-target' });
+    overwriteBoxEl = batch ? null : h('div', { class: 'exp-overwrite-warn', hidden: true });
     estimateEl = h('div', { class: 'exp-estimate' });
     recentWrapEl = h('div', { class: 'exp-recent', hidden: true });
 
@@ -649,7 +680,19 @@ export function openExport({ format } = {}) {
       ))
     );
 
-    const destBlock = h('div', { class: 'exp-block' },
+    const picked = pickedCuts();
+    const batchDir = joinDirFile(opts.outputDir || 'Exportações', folderSafe(`${state.project?.title || 'Projeto'} - ${seqName}`));
+    const padN = n => String(n).padStart(Math.max(2, String(cutAll.length).length), '0');
+    const batchFirst = picked[0] ? `${padN(picked[0].index)} - ${folderSafe(picked[0].title)}.${fmtOf(opts.format).ext}` : '';
+    const destBlock = batch ? h('div', { class: 'exp-block' },
+      field('Salvar em', h('div', { class: 'exp-path-row' },
+        dirInput,
+        h('button', { type: 'button', class: 'btn', onclick: pickFolderDestination, html: `${desktopIcon('folder', 14)} Procurar…` }))),
+      h('div', { class: 'exp-target ok' },
+        h('i', { class: 'exp-dot' }),
+        h('span', { class: 'exp-target-path', title: `${batchDir}\nUm arquivo por corte, com um .txt do texto para postar ao lado` },
+          picked.length ? `${joinDirFile(batchDir, batchFirst)}${picked.length > 1 ? `  +${picked.length - 1}` : ''}` : batchDir))
+    ) : h('div', { class: 'exp-block' },
       field('Nome do arquivo', fileInput),
       field('Salvar em', h('div', { class: 'exp-path-row' },
         dirInput,
@@ -662,7 +705,23 @@ export function openExport({ format } = {}) {
 
     const kind = kindOf();
     const kindBar = h('div', { class: 'exp-block exp-kind' },
-      seg(kind, KINDS.map(([k, label]) => [k, label, FORMATS[lastFormatOfKind[k]]?.hint]), k => setFormat(lastFormatOfKind[k])));
+      seg(kind, KINDS.filter(([k]) => !batch || k === 'video' || k === 'gif').map(([k, label]) => [k, label, FORMATS[lastFormatOfKind[k]]?.hint]),
+        k => setFormat(batch && !BATCH_FORMATS.has(lastFormatOfKind[k]) ? (k === 'gif' ? 'gif' : 'mp4') : lastFormatOfKind[k])));
+    // sequência com cortes: um arquivo só ou um por corte (escolhendo quais)
+    const batchBlock = cutAll.length && (kind === 'video' || kind === 'gif') ? h('div', { class: 'exp-block exp-batch' },
+      seg(opts.batch, [
+        ['one', 'Um arquivo', 'A sequência inteira num vídeo só'],
+        ['cuts', `Cada corte · ${cutAll.length}`, 'Um arquivo por corte, exportados um de cada vez']
+      ], v => {
+        opts.batch = v;
+        if (v === 'cuts' && !BATCH_FORMATS.has(opts.format)) setFormat('mp4'); else renderConfig();
+      }),
+      batch ? h('div', { class: 'exp-cuts', role: 'group', 'aria-label': 'Cortes para exportar' }, cutAll.map(c => h('label', { class: 'exp-cut' },
+        h('input', { type: 'checkbox', checked: cutPick.has(c.id), onchange: e => { if (e.target.checked) cutPick.add(c.id); else cutPick.delete(c.id); syncCutsDuration(); renderConfig(); } }),
+        h('i', { class: 'exp-cut-dot', style: { background: c.color || '#e9b872' } }),
+        h('span', { class: 'exp-cut-n' }, padN(c.index)),
+        h('span', { class: 'exp-cut-name', title: c.title }, c.title),
+        h('span', { class: 'exp-cut-dur' }, fmtDur(c.duration))))) : null) : null;
 
     const aspectField = field('Proporção', seg(opts.aspectRatio, [
       ['16:9', '16:9', 'Horizontal'],
@@ -730,13 +789,13 @@ export function openExport({ format } = {}) {
                 ['mp4', 'H.264', FORMATS.mp4.hint],
                 ['hevc', 'HEVC', FORMATS.hevc.hint],
                 ['prores', 'ProRes', FORMATS.prores.hint],
-                ['alpha', 'Alfa', FORMATS.alpha.hint]
-              ], setFormat))
+                batch ? null : ['alpha', 'Alfa', FORMATS.alpha.hint]
+              ].filter(Boolean), setFormat))
             );
 
     const encoderSummary = opts.encoder === 'auto' ? 'Encoder automático' : (opts.encoder === 'h264_nvenc' ? 'GPU NVENC' : 'CPU x264');
     const audioSummary = opts.includeAudio ? `Áudio ${isPcmVideo(opts.format) ? 'PCM' : `${parseInt(opts.audioBitrate, 10) || 192} kbps`}` : 'Sem áudio';
-    const rangeSummary = opts.rangeMode === 'custom' ? 'Intervalo personalizado' : 'Projeto inteiro';
+    const rangeSummary = batch ? `${picked.length} ${picked.length === 1 ? 'arquivo' : 'arquivos'}` : opts.rangeMode === 'custom' ? 'Intervalo personalizado' : 'Projeto inteiro';
     const advSummary = kind === 'video' ? `${encoderSummary} · ${audioSummary} · ${rangeSummary}` : rangeSummary;
 
     const advanced = h('details', { class: 'exp-fold', open: advOpen, ontoggle: e => { advOpen = e.target.open; } },
@@ -778,7 +837,7 @@ export function openExport({ format } = {}) {
             sampleRateField(!opts.includeAudio)
           )
         ),
-        h('div', { class: 'exp-adv-group exp-adv-wide' },
+        batch ? null : h('div', { class: 'exp-adv-group exp-adv-wide' },
           h('div', { class: 'exp-label' }, 'Intervalo'),
           seg(opts.rangeMode, [
             ['full', `Projeto inteiro · ${fmtDur(totalDur)}`],
@@ -819,7 +878,7 @@ export function openExport({ format } = {}) {
 
     const scroller = body.parentElement;
     const keepScroll = scroller ? scroller.scrollTop : 0;
-    body.replaceChildren(...[kindBar, kind === 'video' ? presetsBar : null, destBlock, formatBlock, kind === 'still' ? null : advanced, recentWrapEl].filter(Boolean));
+    body.replaceChildren(...[kindBar, batchBlock, kind === 'video' ? presetsBar : null, destBlock, formatBlock, kind === 'still' || (batch && kind !== 'video') ? null : advanced, recentWrapEl].filter(Boolean));
     if (scroller) scroller.scrollTop = keepScroll;
 
     footer.replaceChildren(
@@ -829,18 +888,112 @@ export function openExport({ format } = {}) {
       h('button', {
         type: 'button',
         class: 'btn primary exp-cta',
+        disabled: batch && !picked.length,
         onclick: () => startExport(),
-        html: `${icon('export', 15)} Exportar ${KIND_NOUN[kind]}`
+        html: `${icon('export', 15)} Exportar ${batch ? `${picked.length} ${picked.length === 1 ? 'corte' : 'cortes'}` : KIND_NOUN[kind]}`
       })
     );
 
     updateEstimateDom();
     updateTargetDom();
     renderRecentSection(recentWrapEl);
-    scheduleTargetCheck();
+    if (!batch) scheduleTargetCheck();
+  }
+
+  /* ---------------------------------------------------------------- cada corte em um arquivo */
+
+  async function startCutsExport() {
+    const picked = pickedCuts();
+    if (!picked.length) return toast('Escolha pelo menos um corte.', true);
+    const customMbps = Number(opts.videoBitrateMbps);
+    try {
+      await whenIdle(); // o servidor mede os cortes na timeline salva: as edições pendentes entram antes
+      batchRun = await api('/finishing', { json: {
+        tool: 'highlight_clips', action: 'export', projectId: state.projectId,
+        sequence: state.sequences?.active || undefined,
+        cutIds: picked.length === cutAll.length ? undefined : picked.map(c => c.id),
+        outputDir: opts.outputDir || undefined, subfolder: Boolean(opts.outputDir),
+        resolution: opts.resolution, quality: opts.quality, encoder: opts.encoder, fileFormat: opts.format,
+        render: {
+          aspectRatio: opts.aspectRatio, fps: Number(opts.fps), includeAudio: Boolean(opts.includeAudio),
+          audioNormalize: Boolean(opts.audioNormalize), clippingProtection: Boolean(opts.clippingProtection),
+          audioBitrate: opts.audioBitrate, audioSampleRate: Number(opts.audioSampleRate),
+          videoBitrate: (opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0) ? `${customMbps}M` : undefined
+        }
+      } });
+      canceling = false;
+      renderBatch();
+      pollTimer = setTimeout(pollBatch, 600);
+    } catch (err) {
+      batchRun = null;
+      toast(cleanUiErrorMessage(err, 'Não foi possível começar a exportação dos cortes.'), true);
+    }
+  }
+
+  const CUT_STATUS = { queued: 'Na fila', completed: 'Pronto', failed: 'Falhou', cancelled: 'Cancelado' };
+
+  function renderBatch() {
+    if (closed || !batchRun) return;
+    const items = batchRun.items || [];
+    const running = batchRun.status === 'running';
+    const pct = items.length ? Math.round(items.reduce((s, i) => s + (i.status === 'completed' ? 100 : Number(i.progress) || 0), 0) / items.length) : 0;
+    const asJob = i => ({ id: i.jobId, outputPath: i.outputPath, projectId: state.projectId });
+    const title = running
+      ? (canceling ? 'Cancelando…' : `Exportando cortes · ${batchRun.done} de ${batchRun.total}`)
+      : batchRun.done === batchRun.total ? `${batchRun.total} ${batchRun.total === 1 ? 'corte exportado' : 'cortes exportados'}` : `${batchRun.done} de ${batchRun.total} cortes exportados`;
+    body.replaceChildren(
+      h('div', { class: 'exp-progress exp-batch-run' },
+        h('div', { class: 'exp-progress-head' },
+          h('div', { class: 'exp-progress-titles' },
+            h('strong', {}, title),
+            h('span', { class: 'exp-batch-dir', title: batchRun.dir }, batchRun.dir)),
+          h('div', { class: 'exp-progress-pct' }, String(pct), h('small', {}, '%'))),
+        h('div', { class: `progress exp-progress-bar${running && !pct ? ' is-wait' : ''}` }, h('i', { style: { width: `${pct}%` } })),
+        h('div', { class: 'exp-cut-jobs' }, items.map(i => h('div', { class: `exp-cut-job is-${i.status}` },
+          h('span', { class: 'exp-cut-n' }, String(i.index).padStart(2, '0')),
+          h('span', { class: 'exp-cut-name', title: i.error || i.outputPath || i.title }, i.title),
+          i.status === 'running'
+            ? h('span', { class: 'exp-cut-bar', title: i.step || '' }, h('i', { style: { width: `${Number(i.progress) || 0}%` } }))
+            : h('span', { class: 'exp-cut-st', html: i.status === 'completed' ? icon('check', 12) : '' }, CUT_STATUS[i.status] || ''),
+          i.status === 'completed' ? h('button', { type: 'button', class: 'ib', title: 'Abrir', onclick: () => openExportedVideo(asJob(i)), html: icon('play', 13) }) : null,
+          i.status === 'completed' ? h('button', { type: 'button', class: 'ib', title: 'Mostrar na pasta', onclick: () => revealExport(asJob(i)), html: desktopIcon('folder', 13) }) : null)))));
+    const openDir = () => desktopOpenPath({ targetPath: batchRun.dir, reveal: false }).catch(err => toast(cleanUiErrorMessage(err, 'Não foi possível abrir a pasta.'), true));
+    footer.replaceChildren(...(running ? [
+      h('span', { class: 'exp-footer-note' }, 'Continua se você fechar. Acompanhe em Atividade.'),
+      h('span', { class: 'exp-footer-sp' }),
+      h('button', { type: 'button', class: 'btn', onclick: modal.close }, 'Continuar editando'),
+      h('button', {
+        type: 'button', class: 'btn danger', disabled: canceling,
+        onclick: async () => {
+          canceling = true;
+          renderBatch();
+          try { batchRun = await api('/finishing', { json: { tool: 'highlight_clips', action: 'export-cancel', projectId: state.projectId, batch: batchRun.batch } }); renderBatch(); }
+          catch (err) { canceling = false; toast(cleanUiErrorMessage(err, 'Não foi possível cancelar.'), true); renderBatch(); }
+        }
+      }, canceling ? 'Cancelando…' : 'Cancelar exportação')
+    ] : [
+      h('button', { type: 'button', class: 'btn', onclick: openDir, html: `${desktopIcon('folder', 14)} Abrir pasta` }),
+      h('span', { class: 'exp-footer-sp' }),
+      h('button', { type: 'button', class: 'btn', onclick: () => { batchRun = null; canceling = false; renderConfig(); } }, 'Nova exportação'),
+      h('button', { type: 'button', class: 'btn primary', onclick: modal.close }, 'Concluir')
+    ]));
+  }
+
+  async function pollBatch() {
+    if (closed || !batchRun) return;
+    try {
+      const res = await api('/finishing', { json: { tool: 'highlight_clips', action: 'export-status', projectId: state.projectId, batch: batchRun.batch } });
+      if (closed || !batchRun) return;
+      batchRun = res;
+      renderBatch();
+      if (res.status === 'running') pollTimer = setTimeout(pollBatch, 700);
+    } catch {
+      pollTimer = setTimeout(pollBatch, 1500);
+    }
   }
 
   async function startExport(forceOverwrite = false) {
+    if (opts.batch === 'cuts') return startCutsExport();
     flushDebounced();
     const cleanName = outName();
     opts.fileName = cleanName;

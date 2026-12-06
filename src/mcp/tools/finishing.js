@@ -1,10 +1,11 @@
 'use strict';
 const { FINISHING_TOOL_NAMES } = require('../schemas/finishing');
 const names = new Set(FINISHING_TOOL_NAMES);
-const READ = { audio_treatment: ['analyze', 'voice', 'status'], transcript_edit: ['get'], thumbnail_studio: ['frames', 'list'], vertical_cuts: ['propose', 'list', 'shorts-analyze', 'shorts-list'], color_grade: ['luts', 'measure'], stabilize: ['analyze', 'status'], recipes: ['list', 'get', 'journal'] };
+const READ = { audio_treatment: ['analyze', 'voice', 'status'], transcript_edit: ['get'], thumbnail_studio: ['frames', 'list'], vertical_cuts: ['propose', 'list', 'shorts-analyze', 'shorts-list'], highlight_clips: ['read', 'map', 'suggest', 'check', 'status', 'list', 'export-status'], color_grade: ['luts', 'measure'], stabilize: ['analyze', 'status'], recipes: ['list', 'get', 'journal'] };
 function finishingActionScope(name, action) {
   if (!names.has(name)) return null;
   if (name === 'vertical_cuts' && ['shorts-export', 'shorts-cancel'].includes(action)) return 'render';
+  if (name === 'highlight_clips' && ['export', 'export-cancel'].includes(action)) return 'render';
   return (READ[name] || []).includes(action) ? 'read' : 'edit';
 }
 
@@ -42,6 +43,13 @@ async function executeFinishingTool(name, args = {}, ctx = {}) {
     if (args.action === 'remove') return ts.remove(pid, args);
   }
   if (name === 'stabilize') return stabilize(pid, args, who);
+  if (name === 'highlight_clips') {
+    // exportar e preparar (transcrição) usam a fila de renderização / análise local
+    if (args.action === 'export') require('../security').authorizeToolCall('render_export', ctx.scopes);
+    if (args.action === 'export-cancel') require('../security').authorizeToolCall('render_cancel', ctx.scopes);
+    if (args.action === 'prepare') require('../security').authorizeToolCall('render_preview', ctx.scopes);
+    return require('../../core/production/highlight-clips').run(pid, args, who);
+  }
   if (name === 'vertical_cuts') {
     const vc = require('../../core/production/vertical-cuts');
     if (args.action === 'propose') return vc.propose(pid, args);

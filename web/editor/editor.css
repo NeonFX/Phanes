@@ -1009,6 +1009,57 @@ textarea.bad { border-color: #f87171; }
 .dir-flags li.error { color: #ff8a80; } .dir-flags li.warning { color: #eeb879; }
 .dir-modal { max-width: 1100px; display: flex; flex-direction: column; gap: 6px; }
 /* trecho marcado (I/O ou texto selecionado na transcrição): o que "isso" quer dizer para o agente */
+/* cortes: faixa colorida no alto da régua (atrás dos marcadores) e linha tracejada onde cada um começa */
+.ruler .cut-band { position: absolute; top: 0; height: 15px; box-sizing: border-box; z-index: 1; display: flex; align-items: center; overflow: hidden; cursor: pointer; pointer-events: auto; background: color-mix(in srgb, var(--cut) 24%, transparent); border-left: 2px solid var(--cut); border-bottom: 1px solid color-mix(in srgb, var(--cut) 55%, transparent); border-radius: 0 3px 0 0; transition: background var(--cs-dur-fast, .12s) var(--cs-ease, ease); }
+.ruler .cut-band:hover { background: color-mix(in srgb, var(--cut) 38%, transparent); }
+.ruler .cut-band.warn::after { content: ''; position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.cut-band-label { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 0 12px 0 4px; font-size: 10.5px; line-height: 15px; color: var(--cs-text, #eee); white-space: nowrap; }
+.cut-band-label b { color: var(--cut); font-weight: 700; font-variant-numeric: tabular-nums; }
+.cut-band-label span { overflow: hidden; text-overflow: ellipsis; }
+.cut-edge { position: absolute; top: 40px; bottom: 0; z-index: 5; pointer-events: none; border-left: 1px dashed color-mix(in srgb, var(--cut) 55%, transparent); }
+.tl-bar .tl-cuts-btn { border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2)); }
+/* cortes: editor e lista (popover no mesmo kit dos marcadores) */
+.ct-pop { width: 292px; }
+.ct-pop, .ct-list-pop { max-height: calc(100vh - 12px); overflow-y: auto; }
+.ct-list-pop { width: 340px; }
+.ct-fold { border-radius: 8px; background: var(--cs-surface-2); }
+.ct-fold > summary { list-style: none; display: flex; align-items: center; gap: 6px; padding: 6px 8px; cursor: pointer; color: var(--cs-text-2); border-radius: 8px; }
+.ct-fold > summary::-webkit-details-marker { display: none; }
+.ct-fold > summary::before { content: '▸'; font-size: 10px; color: var(--cs-text-3); }
+.ct-fold[open] > summary::before { content: '▾'; }
+.ct-fold > summary:focus-visible { box-shadow: var(--cs-focus-ring); }
+.ct-fold-body { display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px; }
+.ct-filled { flex: none; width: 6px; height: 6px; border-radius: 50%; }
+.ct-copy { align-self: flex-end; }
+.ct-why { gap: 5px; }
+.ct-why-row { display: grid; grid-template-columns: 70px 1fr; gap: 6px; font-size: 11.5px; line-height: 1.4; }
+.ct-why-row > span { color: var(--cs-text-3); display: inline-flex; }
+.ct-why-row p { margin: 0; color: var(--cs-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ct-why-row.warn { grid-template-columns: 14px 1fr; }
+.ct-why-row.warn > span { color: var(--warn); padding-top: 2px; }
+.ct-warn { flex: none; display: inline-flex; color: var(--warn); }
+.ct-dur { flex: none; font: 11px var(--mono); color: var(--cs-text-3); }
+.ct-done { all: unset; flex: none; display: inline-flex; color: var(--ok); cursor: pointer; padding: 2px; border-radius: 4px; }
+.ct-done:hover { background: var(--cs-surface-3); }
+.ct-prog { flex: none; font: 10.5px var(--mono); color: var(--accent); }
+/* exportar: cada corte em um arquivo */
+.exp-cuts { display: flex; flex-direction: column; gap: 1px; max-height: 188px; overflow: auto; padding: 4px; border: 1px solid var(--cs-border); border-radius: 10px; }
+.exp-cut, .exp-cut-job { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 3px 6px; border-radius: 7px; }
+.exp-cut { cursor: pointer; }
+.exp-cut:hover { background: var(--cs-surface-2); }
+.exp-cut input { margin: 0; }
+.exp-cut-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.exp-cut-n { flex: none; font: 11px var(--mono); color: var(--cs-text-3); }
+.exp-cut-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cs-text); }
+.exp-cut-dur { flex: none; font: 11px var(--mono); color: var(--cs-text-3); }
+.exp-cut-jobs { display: flex; flex-direction: column; gap: 1px; max-height: 300px; overflow: auto; margin-top: 12px; }
+.exp-cut-job .ib { flex: none; }
+.exp-cut-bar { flex: 0 0 120px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--cs-surface-3); }
+.exp-cut-bar i { display: block; height: 100%; background: var(--accent); transition: width .3s ease; }
+.exp-cut-st { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--cs-text-3); }
+.exp-cut-job.is-completed .exp-cut-st { color: var(--ok); }
+.exp-cut-job.is-failed .exp-cut-st { color: var(--danger); }
+.exp-batch-dir { display: block; max-width: 440px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ruler .io-range { position: absolute; bottom: 0; height: 6px; background: color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 2px 2px 0 0; cursor: pointer; pointer-events: auto; z-index: 3; }
 .ruler .io-range::before, .ruler .io-range::after { content: ''; position: absolute; bottom: 0; width: 2px; height: 12px; background: var(--accent); }
 .ruler .io-range::before { left: 0; } .ruler .io-range::after { right: 0; }
@@ -2470,6 +2521,8 @@ body.kb-dragging, body.kb-dragging * { cursor: grabbing !important; user-select:
 .vc-pos { position: relative; flex: 0 1 140px; min-width: 40px; height: 4px; border-radius: 2px; background: var(--cs-surface-3); overflow: hidden; }
 .vc-pos > i { position: absolute; top: 0; bottom: 0; border-radius: 2px; background: var(--cs-text-3); }
 .vc-row.on .vc-pos > i { background: var(--cs-accent); }
+.vc-warn { display: inline-flex; color: var(--cs-warn); cursor: help; }
+.vc-top .vc-source { width: auto; max-width: 260px; height: 28px; overflow: hidden; text-overflow: ellipsis; }
 .vc-due { display: inline-flex; align-items: center; gap: 4px; color: var(--cs-text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .vc-text { margin: 0; font-size: var(--cs-fs-sm); line-height: 1.45; color: var(--cs-text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .vc-state { width: 30px; display: grid; place-items: center; color: var(--cs-text-3); }
