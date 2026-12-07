@@ -14,3 +14,5 @@
 Os scripts acham a raiz do repositório subindo da própria pasta (`path.resolve(__dirname, '..', '..')`). Rode a partir da raiz: `node scripts/verify/verify-timeline-trim.js`.
 
 Um verificador novo vai em `verify/`; se for rápido e não depender de nada externo, entra também na lista `STEPS` de `check.js`.
+
+Pasta temporária de verificador: `makeTempDir('cs-nome-')` de `verify/lib/temp-dir.js`, nunca `mkdtemp` direto em `os.tmpdir()`. Ela fica em `%TEMP%\phanes-verify\` e é apagada no fim do processo, mesmo quando o verificador falha; sobras de rodadas mortas à força são recolhidas depois de 3 h. `PHANES_VERIFY_KEEP_TMP=1` guarda as pastas para olhar.

@@ -10,13 +10,14 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const assert = require('node:assert');
 
 // O servidor falso também serve a validação da interface (require deste arquivo): o teste em si só roda quando ele é o ponto de entrada.
 const MAIN = require.main === module;
-const tmp = MAIN ? fs.mkdtempSync(path.join(os.tmpdir(), 'cs-publishing-')) : null;
+const tmp = MAIN ? makeTempDir('cs-publishing-') : null;
 if (MAIN) { process.env.CREATIVE_STUDIO_STORAGE = tmp; delete process.env.CREATIVE_STUDIO_APPDATA_DIR; }
 const ROOT = path.resolve(__dirname, '../..');
 let passed = 0;

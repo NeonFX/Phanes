@@ -11,11 +11,11 @@
  * Storage temporário; mídias simuladas (sem arquivos).
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-trim-'));
+const OUT = makeTempDir('cs-trim-');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');

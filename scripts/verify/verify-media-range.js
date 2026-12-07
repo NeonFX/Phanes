@@ -11,14 +11,14 @@
  *   - com 6 respostas de vídeo abertas e não lidas (as 6 conexões do navegador), um sétimo pedido ainda é atendido.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const http = require('node:http');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-faixa-'));
+const OUT = makeTempDir('cs-faixa-');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');

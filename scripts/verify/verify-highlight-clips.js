@@ -24,12 +24,12 @@
  * Vídeo e fala sintéticos.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-hclips-'));
+const OUT = makeTempDir('cs-hclips-');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
@@ -568,6 +568,7 @@ const S = text => SENT.find(s => s.text === text);
     console.error(err);
     process.exitCode = 1;
   } finally {
-    setTimeout(() => { try { fs.rmSync(OUT, { recursive: true, force: true }); } catch {} process.exit(process.exitCode || 0); }, 300);
+    // a pasta temporária sai no exit (lib/temp-dir), com novas tentativas e aviso se ficar presa
+    setTimeout(() => process.exit(process.exitCode || 0), 300);
   }
 })();

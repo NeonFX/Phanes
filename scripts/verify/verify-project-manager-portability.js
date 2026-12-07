@@ -14,11 +14,12 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-portability-qa-'));
+const tmpRoot = makeTempDir('cs-portability-qa-');
 const tmpStorage = path.join(tmpRoot, 'storage');
 const tmpAppData = path.join(tmpRoot, 'appdata');
 const tmpLegacy = path.join(tmpRoot, 'empty-legacy-workspace');

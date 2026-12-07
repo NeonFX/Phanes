@@ -2,11 +2,11 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 
 async function main() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'phanes-storage-test-'));
+  const root = makeTempDir('phanes-storage-test-');
   const appData = path.join(root, 'appdata');
   const workspace = path.join(appData, 'workspace');
   const projectsRoot = path.join(root, 'external-projects');

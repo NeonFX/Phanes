@@ -5,12 +5,12 @@
  * Roda num storage temporário (CREATIVE_STUDIO_STORAGE); nada do usuário é tocado.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert');
 const { spawnSync } = require('node:child_process');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-organizer-'));
+const tmp = makeTempDir('cs-organizer-');
 process.env.CREATIVE_STUDIO_STORAGE = tmp;
 const ROOT = path.resolve(__dirname, '../..');
 let passed = 0;
