@@ -410,6 +410,8 @@ class QAService {
 
     // 8. Mixagem voz primeiro: voz efetiva, efeitos e trilha relativos à voz (loudness medida, BS.1770)
     let mix = null;
+    // as medições de loudness que a checagem lê de forma síncrona são feitas antes, fora da thread principal
+    try { await require('../audio/audio-balance').warm(id, timeline); } catch {}
     try { mix = require('../audio/mix-check').timelineMix(id, timeline); issues.push(...mix.issues); } catch {}
     // 8b. Prontidão sonora por formato: SFX, trilha, inserts mudos e densidade (o export não deve sair mudo)
     try { issues.push(...require('../audio/sound-design-service').soundDesignService.audit(id).issues); } catch {}
@@ -584,7 +586,14 @@ class QAService {
 
     // o que realmente se ouve: picos do arquivo acima do nível típico da fala
     let exportMix = null;
-    if (probeInfo.audio && !analysisFailed) { try { exportMix = require('../audio/mix-check').exportSpikes(id, targetFile, { offset, tl: timeline }); if (exportMix) issues.push(...exportMix.issues); } catch {} }
+    if (probeInfo.audio && !analysisFailed) {
+      try {
+        // decodificado fora da thread principal (até 15 min de áudio): síncrono, travava o servidor por segundos
+        const buf = await require('../audio/audio-levels').decodeAsync(targetFile, { maxSeconds: 900 });
+        exportMix = buf ? require('../audio/mix-check').exportSpikes(id, targetFile, { offset, tl: timeline, buf }) : null;
+        if (exportMix) issues.push(...exportMix.issues);
+      } catch {}
+    }
 
     const timelineQa = await this.analyzeProject(id);
     const allIssues = [...issues, ...timelineQa.issues].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || (a.timeRange?.[0] ?? 0) - (b.timeRange?.[0] ?? 0));

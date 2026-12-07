@@ -3,13 +3,13 @@
 // intenções com obrigações verificáveis, sugestão de intenções sem tratamento, relatório de linguagem
 // visual (monotonia x repetição declarada), relatório de sincronia imagem/fala/som, âncoras de fala em
 // mundos com invalidação seletiva, ciclo de refinamento com orçamento e pedidos do usuário com
-// aceitar/rejeitar/revisar. Projeto descartável em .qa/autodirector; nenhum projeto real é tocado.
+// aceitar/rejeitar/revisar. Projeto descartável numa pasta temporária (--keep guarda em .qa/runs); nenhum projeto real é tocado.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-const OUT = path.join(root, '.qa/autodirector', `verify-${Date.now()}`);
+const OUT = require('./lib/qa').outDir('autonomous-director');
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');

@@ -463,6 +463,9 @@ class SoundDesignService {
     const explicitRate = Number(opts.maxPerMinute) > 0 ? clamp(Number(opts.maxPerMinute), 0.5, 90) : null;
     const baseRate = explicitRate ?? P.perMinute, insertRate = explicitRate ?? P.insertPerMinute;
     const minSpacing = clamp(Number(opts.minSpacing) || P.minSpacing, 0.1, 3);
+    // beats medidos nos renders das composições: FFmpeg fora da thread (o resolver síncrono acha o cache pronto)
+    const comps = [...new Set((timeline.clips || []).map(c => c.compositionId).filter(Boolean))];
+    for (let i = 0; i < comps.length; i += 2) await Promise.all(comps.slice(i, i + 2).map(id => require('../creative/composition-events').prefetch(pid, id).catch(() => null)));
     const resolver = this.resolver(pid);
     const events = Array.isArray(opts.events) && opts.events.length ? opts.events.map(e => ({ ...e, t: Number(e.t), strength: Number(e.strength ?? 0.5), source: 'explicit', ...(e.insert === false ? { base: true } : {}) })) : collectEvents(timeline, { compositionEvents: resolver, supplement: P.supplement });
     // todos os eventos com os sons já escolhidos: o catálogo embutido se limita a eles

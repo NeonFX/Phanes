@@ -5,8 +5,8 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
-const OUT = path.join(ROOT, '.qa', 'editing-fundamentals', new Date().toISOString().replace(/[:.]/g, '-'));
-fs.mkdirSync(OUT, { recursive: true });
+const qa = require('./lib/qa');
+const OUT = qa.outDir('editing-fundamentals');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
@@ -70,11 +70,10 @@ async function main() {
     assert.deepEqual(T.rate(29.97),{num:30000,den:1001});
     assert.deepEqual(T.rate(30000/1001),{num:30000,den:1001});
   });
-  const raw = path.join(ROOT,'.qa/capability-audit/media/tutorial-bruto.mp4');
-  if (!fs.existsSync(raw)) throw new Error('Supply the local audit speech fixture .qa/capability-audit/media/tutorial-bruto.mp4');
-  const prior = path.join(ROOT,'.qa/capability-audit/b/workspace/projects/proj-c73f44e9f23f/analysis');
-  const transcript = JSON.parse(fs.readFileSync(path.join(prior,'tutorial-bruto.mp4.whisper.small.pt.json')));
-  const record = JSON.parse(fs.readFileSync(path.join(prior,'intelligence/media-4e48801406.json')));
+  // fala real com retomadas; a transcrição e a análise já feitas vêm junto para não rodar o Whisper aqui
+  const raw = qa.fixture('speech/tutorial-bruto.mp4');
+  const transcript = JSON.parse(fs.readFileSync(qa.fixture('speech/tutorial-bruto.whisper.small.pt.json')));
+  const record = JSON.parse(fs.readFileSync(qa.fixture('speech/tutorial-bruto.intelligence.json')));
   const project = storage.createProject({title:'QA Editing A',fps:25,resolution:'720p'}), pid = project.id;
   const voice = await imported(pid,raw,'speech.mp4');
   await seedAnalysis(pid,voice.name,record,transcript);
@@ -147,5 +146,7 @@ async function main() {
   report.scenarios.C={status:'awaiting visual review',compositionId:comp.id,evidenceId:evidence.evidenceId};
   fs.writeFileSync(path.join(OUT,'report.json'),JSON.stringify(report,null,2));
   console.log('REPORT',path.join(OUT,'report.json'));
+  // a revisão do cenário C é feita por quem roda: a pasta precisa sobreviver ao fim deste processo
+  if (!qa.argValue('out') && !process.argv.includes('--keep')) console.log('Cenário C (revisão visual) não foi feito: a pasta é temporária. Para fazer, rode com --keep (ou --out <pasta>), olhe os quadros de REVIEW_IMAGES e rode verify-editing-portability.js <pasta> --evidence-id <id> --notes "<o que viu>".');
 }
 main().catch(error=>{report.error=error.stack;fs.writeFileSync(path.join(OUT,'report.json'),JSON.stringify(report,null,2));console.error(error);process.exitCode=1;});

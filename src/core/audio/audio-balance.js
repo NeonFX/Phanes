@@ -75,11 +75,65 @@ function voiceReference(pid, tl = timelineEngine.getTimeline(pid)) {
 function speechWords(tl) { try { return require('../review/review-evidence').reviewEvidence.editedWords(tl) || []; } catch { return []; } }
 
 /**
- * Planeja (dryRun) ou aplica o balanceamento.
- * opts: preset (shorts|youtube|podcast|cinematic), voiceLufs (sobrepõe), levelEachVoiceClip (padrão true),
- *       music (true), effects (true), master (true), expectedRevision, client, transport.
+ * Mede antes, fora da thread principal, tudo o que balance() e mix-check leem de forma síncrona. A primeira
+ * medição de cada arquivo custa um FFmpeg inteiro (até 4 min de áudio decodificados); feita no laço síncrono,
+ * travava o servidor e a interface enquanto durava.
  */
-function balance(pid, opts = {}) {
+async function warm(pid, tl = timelineEngine.getTimeline(pid), { only = null } = {}) {
+  const jobs = new Map();
+  const add = (f, o = {}) => jobs.set(`${f}|${o.start || 0}|${o.duration || ''}`, [f, o]);
+  for (const c of tl.clips) {
+    const kind = classify(pid, tl, c); if (!kind || (only && kind !== only)) continue;
+    const f = fileOf(pid, c); if (!f) continue;
+    const inP = Number(c.inPoint) || 0;
+    // efeito (e trilha, na checagem de mixagem) começando no meio do arquivo: mede só o trecho usado
+    if ((kind === 'sfx' || kind === 'music') && inP > 0.01) add(f, { start: inP, duration: Math.max(0.05, Number(c.duration) || 1) });
+    if (kind !== 'sfx' || inP <= 0.01) add(f);
+  }
+  const list = [...jobs.values()];
+  for (let i = 0; i < list.length; i += 3) await Promise.all(list.slice(i, i + 3).map(([f, o]) => levels.measureFileAsync(f, o).catch(() => null)));
+  if (list.length) levels.flush();
+}
+
+/** Análise do tratamento de voz num processo filho (dezenas de passadas do FFmpeg), uma por mídia. */
+async function analyzeVoices(pid, opts) {
+  const tl = timelineEngine.getTimeline(pid);
+  const out = new Map();
+  const overrides = opts.denoise !== undefined ? { denoise: opts.denoise } : {};
+  const todo = new Map();
+  for (const c of tl.clips) {
+    if (todo.has(c.mediaName) || classify(pid, tl, c) !== 'voice' || c.audio?.muted || c.audio?.levelLocked) continue;
+    if (c.audio?.voice?.enabled && opts.treatVoice !== 'replace') continue;
+    const file = fileOf(pid, c); if (file) todo.set(c.mediaName, file);
+  }
+  // duas mídias por vez: cada análise já divide as passadas em até 3 processos do FFmpeg
+  const list = [...todo];
+  for (let i = 0; i < list.length; i += 2) {
+    const got = await Promise.all(list.slice(i, i + 2).map(([, file]) =>
+      // pelo caminho do script, sem importar o módulo: a análise de voz só roda no filho
+      require('../lib/node-task').runNodeTask(path.join(__dirname, 'audio-worker.js'), { task: 'voice-analyze', files: [file], overrides }, { label: 'Análise de áudio', codePrefix: 'AUDIO' })
+        .catch(e => ({ error: String(e.message || e).slice(0, 160) }))));
+    list.slice(i, i + 2).forEach(([name], k) => out.set(name, got[k]));
+  }
+  return out;
+}
+
+/**
+ * Planeja (dryRun) ou aplica o balanceamento. Medições e análises primeiro (assíncronas); o cálculo e a edição
+ * depois, sobre a timeline relida (balanceNow, síncrono, para quem já aqueceu as medições).
+ * opts: preset (shorts|youtube|podcast|cinematic), voiceLufs (sobrepõe), levelEachVoiceClip (padrão true),
+ *       music (true), effects (true), master (true), treatVoice (true|'replace'), denoise, expectedRevision, client, transport.
+ */
+async function balance(pid, opts = {}) {
+  // expectedRevision vale para o começo: as medições levam segundos (minutos num projeto longo) e uma edição
+  // nesse meio-tempo não invalida o plano, que balanceNow calcula sobre a timeline relida e aplica sem pausa
+  timelineEngine.assertRevision(pid, opts.expectedRevision);
+  await warm(pid);
+  const voiceAnalyses = opts.treatVoice ? await analyzeVoices(pid, opts) : null;
+  return balanceNow(pid, { ...opts, expectedRevision: timelineEngine.getTimeline(pid).revision }, voiceAnalyses);
+}
+
+function balanceNow(pid, opts = {}, voiceAnalyses = null) {
   const tl = timelineEngine.getTimeline(pid);
   const preset = levels.PRESETS[opts.preset] ? opts.preset : 'shorts';
   const P = { ...levels.PRESETS[preset], ...(Number.isFinite(+opts.voiceLufs) ? { voiceLufs: clamp(+opts.voiceLufs, -30, -10) } : {}) };
@@ -109,7 +163,10 @@ function balance(pid, opts = {}) {
       if (!chains.has(c.mediaName)) {
         const file = fileOf(pid, c);
         let r = null;
-        try { if (file) r = vp.analyze([file], vpOverrides); } catch (e) { report.skipped.push({ clipId: c.id, reason: 'VOICE_ANALYSIS_FAILED', detail: String(e.message).slice(0, 160) }); }
+        const pre = voiceAnalyses?.get(c.mediaName);
+        if (pre?.error) report.skipped.push({ clipId: c.id, reason: 'VOICE_ANALYSIS_FAILED', detail: pre.error });
+        else if (pre) r = pre;
+        else { try { if (file) r = vp.analyze([file], vpOverrides); } catch (e) { report.skipped.push({ clipId: c.id, reason: 'VOICE_ANALYSIS_FAILED', detail: String(e.message).slice(0, 160) }); } }
         chains.set(c.mediaName, r);
         if (r) report.treatment.push({ mediaName: c.mediaName, before: r.before, after: r.after, chain: r.chain });
       }
@@ -206,4 +263,4 @@ function balance(pid, opts = {}) {
   return { ...out, revision: r.revision, voiceAfter: voiceReference(pid)?.lufs };
 }
 
-module.exports = { balance, voiceReference, classify, sfxRole };
+module.exports = { balance, balanceNow, warm, voiceReference, classify, sfxRole };

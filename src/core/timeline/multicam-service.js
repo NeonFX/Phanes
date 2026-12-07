@@ -11,7 +11,8 @@
  * A sincronia é pelo som: o envelope de ataques de cada mídia (200 medidas por segundo) é comparado por correlação
  * cruzada. Sem som em comum, vale a posição dos clipes na timeline (ou o começo das mídias).
  */
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 
 const RATE = 200;          // medidas do envelope por segundo (5 ms)
 const DECODE_RATE = 4000;  // Hz do áudio decodificado para o envelope

@@ -21,7 +21,7 @@ Editor de vídeo desktop (Tauri + WebView2) com backend Node e servidor MCP. O a
 | `scripts/` | `check.js`, `verify/`, `bench/`, `build/`, `vendor/`, `tools/`, `archive/`, `fixtures/` (ver `scripts/README.md`). |
 | `docs/` | `guias/`, `sistemas/`, `historico/` (ver `docs/README.md`). |
 
-Fora do git: `workspace/` (dados de desenvolvimento), `.qa/` (provas e QA), `dist/`, `build-runtime/`, `references/`, `reposreferences/`, `.agents/` (cópia das skills para outras ferramentas; a versionada é `.claude/skills`).
+Fora do git: `workspace/` (dados de desenvolvimento), `.qa/` (entradas de teste em `fixtures/`, modelos em `addons-cache/`, provas guardadas em `runs/`), `dist/`, `build-runtime/`, `references/`, `reposreferences/`, `.agents/` (cópia das skills para outras ferramentas; a versionada é `.claude/skills`).
 
 ## Comandos
 
@@ -38,6 +38,7 @@ npm run desktop:build              # runtime + binários Tauri; --installer gera
 
 - Mudou algo em `frontend/` (inclusive `vite.config.mts`)? Rode `npm run ui:build`: `verify-editor-modules` falha com o bundle desatualizado.
 - Verificador novo vai em `scripts/verify/`; se for rápido e não depender de nada externo, entra em `STEPS` de `scripts/check.js`. A sintaxe de arquivos novos já é checada sem editar nada. Pasta temporária só com `makeTempDir` de `scripts/verify/lib/temp-dir.js` (apaga no fim, mesmo com falha), nunca `mkdtemp` em `os.tmpdir()`.
+- Verificador não monta caminho em `.qa` (`verify-qa-layout` barra): entrada de teste vem de `fixture()` de `scripts/verify/lib/qa.js` e fica listada em `scripts/fixtures/qa-fixtures.json` (`npm run qa:fixtures` traz ou gera); saída vem de `outDir()`, temporária, a não ser com `--keep`/`--out`. Nenhum verificador lê a saída de outro: roda o outro dentro da própria pasta (`prepareWith`). `npm run qa:clean` lista o que pode sair da `.qa`; `-- --apply` apaga.
 - A marca é Phanes, mas identificadores internos continuam `CreativeStudio`/`creative-studio` de propósito: pasta de dados do app, variáveis `CREATIVE_STUDIO_*`, chave de desinstalação, `creative-studio-mcp.exe`. Não renomear.
 - Arquivo novo do core vai na pasta da área (`src/core/README.md`); a raiz de `src/core` é só o centro. Os arquivos mantiveram o nome ao entrar nas pastas, então buscar pelo nome acha.
 - `src/core` tem muitos `require` dentro de funções para evitar import circular. Utilitário sem estado vai em `src/core/lib`, e quem só precisa dele importa de lá, não de `storage.js`.

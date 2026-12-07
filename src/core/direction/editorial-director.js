@@ -23,7 +23,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFileSync } = require('node:child_process');
 const { storage, atomicWriteJsonSync } = require('../storage');
 const { timelineEngine } = require('../timeline/timeline-engine');
 const { mediaService } = require('../media/media-service');
@@ -492,15 +491,24 @@ function edit(pid, { sceneId, patch = {}, by = 'agent', reason } = {}) {
 }
 
 /* ------------------------------------------------------------------ construir, revisar e aplicar */
-function sceneFrames(pid, s, videoPath, report) {
+// FFmpeg do localizador (o instalado não está no PATH de quem compra) e fora da thread principal (~1 s por processo no Windows)
+async function ffmpegRun(args) {
+  const r = await require('../lib/off-thread-spawn').runTool(require('../../integrations/tool-locator').getToolCapabilities().ffmpeg?.path || 'ffmpeg', args);
+  if (r.status !== 0) throw Object.assign(new Error(`FFmpeg falhou: ${String(r.stderr).trim().slice(-300)}`), { code: 'FFMPEG_FAILED' });
+}
+async function sceneFrames(pid, s, videoPath, report) {
   fs.mkdirSync(files(pid).frames, { recursive: true });
   const first = report.firstRevealAt ?? 0.4, exit = report.exitAt;
   const times = [...new Set([0, .2, .6, Math.min(1.2, exit - .1), Math.min(exit - 0.1, first + 0.7), (first + exit) / 2, Math.max(0.2, exit - 0.15)].map(r3))];
-  return times.map((t, k) => {
-    const f = path.join(files(pid).frames, `${s.id}-${k}.jpg`);
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', videoPath, '-frames:v', '1', '-vf', 'format=yuv420p', '-q:v', '3', f], { windowsHide: true });
-    return { t, file: f };
-  });
+  const out = [];
+  for (let i = 0; i < times.length; i += 4) {
+    out.push(...await Promise.all(times.slice(i, i + 4).map(async (t, j) => {
+      const f = path.join(files(pid).frames, `${s.id}-${i + j}.jpg`);
+      await ffmpegRun(['-v', 'error', '-y', '-ss', String(t), '-i', videoPath, '-frames:v', '1', '-vf', 'format=yuv420p', '-q:v', '3', f]);
+      return { t, file: f };
+    })));
+  }
+  return out;
 }
 
 async function build(pid, { sceneIds, width } = {}) {
@@ -520,7 +528,7 @@ async function build(pid, { sceneIds, width } = {}) {
         const clipName = `evidence_${s.id}_${crypto.createHash('sha1').update(`${m.mediaName}@${m.start}@${s.duration}`).digest('hex').slice(0, 8)}.mp4`;
         if (!(await mediaService.listMedia(pid)).some(x => x.name === clipName)) {
           const tmp = path.join(files(pid).frames, clipName); fs.mkdirSync(files(pid).frames, { recursive: true });
-          execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(m.start || 0), '-i', mediaService.resolveMediaFile(pid, m.mediaName), '-t', String(s.duration + 0.5), '-an', '-c:v', 'libx264', '-crf', '16', '-preset', 'fast', '-g', '1', '-pix_fmt', 'yuv420p', tmp], { windowsHide: true });
+          await ffmpegRun(['-v', 'error', '-y', '-ss', String(m.start || 0), '-i', mediaService.resolveMediaFile(pid, m.mediaName), '-t', String(s.duration + 0.5), '-an', '-c:v', 'libx264', '-crf', '16', '-preset', 'fast', '-g', '1', '-pix_fmt', 'yuv420p', tmp]);
           await mediaService.importLocalMedia(pid, tmp, { targetName: clipName });
         }
         content.media = { ...m, mediaName: clipName, start: 0, assetId: 'shot', aspect: info.width && info.height ? info.width / info.height : 16 / 10 };
@@ -531,7 +539,7 @@ async function build(pid, { sceneIds, width } = {}) {
       if (existing) input.expectedHash = existing.sourceHash;
       const created = existing && existing.sourceHash && JSON.stringify(existing.parameters) === JSON.stringify(input.parameters) ? { composition: existing } : await creativeEngine.create(pid, input);
       const r = await creativeEngine.render(pid, input.compositionId, width ? { width } : {});
-      Object.assign(s, { status: 'rendered', compositionId: input.compositionId, sourceHash: created.composition.sourceHash, evidenceId: r.evidenceId, renderSeconds: r3((Date.now() - t0) / 1000), report, artHash: art.hash, frames: sceneFrames(pid, s, r.videoPath, report) });
+      Object.assign(s, { status: 'rendered', compositionId: input.compositionId, sourceHash: created.composition.sourceHash, evidenceId: r.evidenceId, renderSeconds: r3((Date.now() - t0) / 1000), report, artHash: art.hash, frames: await sceneFrames(pid, s, r.videoPath, report) });
       delete s.error;
     } catch (e) { s.status = 'failed'; s.error = `${e.code || 'ERR'}: ${e.message}`.slice(0, 400); }
     out.push({ id: s.id, kind: s.kind, status: s.status, error: s.error, frames: s.frames?.map(f => f.file), report: s.report && { minTextPx: s.report.minTextPx, maxVisible: s.report.maxVisible, occupancy: s.report.occupancy, overflow: s.report.textOverflow.length } });

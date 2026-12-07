@@ -19,7 +19,9 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+// FFmpeg fora da thread principal: a medição decodifica o trecho inteiro, e as ferramentas do agente rodam no
+// processo que serve a interface
+const { runTool } = require('../lib/off-thread-spawn');
 const { atomicWriteJsonSync } = require('../lib/atomic-fs');
 const { uid } = require('../lib/ids');
 const { projectDir, readJson, fail, stable } = require('../creative/creative-engine');
@@ -37,14 +39,14 @@ const str = (v, n) => v === undefined || v === null ? undefined : String(v).slic
 const clone = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
 function bpDir(pid, ...sub) { const d = path.join(projectDir(pid).analysis, 'reference-blueprints', ...sub); fs.mkdirSync(d, { recursive: true }); return d; }
 const ffmpeg = () => require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path;
-function ff(args, opts = {}) { const r = spawnSync(ffmpeg(), ['-hide_banner', '-nostats', ...args], { windowsHide: true, maxBuffer: 512 * 1024 * 1024, ...opts }); return r; }
+const ff = args => runTool(ffmpeg(), ['-hide_banner', '-nostats', ...args]);
 const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /* ------------------------------------------------------------ medição */
 const VW = 64, VH = 36;
 /** Quadros pequenos (RGB 64×36) do intervalo, numa cadência baixa, para cor e movimento. */
-function frames(file, start, span, fps) {
-  const r = ff(['-loglevel', 'error', '-ss', String(start), '-t', String(span), '-i', file, '-vf', `fps=${fps},scale=${VW}:${VH}:flags=area,format=rgb24`, '-f', 'rawvideo', 'pipe:1']);
+async function frames(file, start, span, fps) {
+  const r = await ff(['-loglevel', 'error', '-ss', String(start), '-t', String(span), '-i', file, '-vf', `fps=${fps},scale=${VW}:${VH}:flags=area,format=rgb24`, '-f', 'rawvideo', 'pipe:1']);
   if (r.status !== 0) return [];
   const px = VW * VH, n = Math.floor(r.stdout.length / (px * 3)), out = [];
   for (let i = 0; i < n; i++) out.push({ t: start + i / fps, buf: r.stdout.subarray(i * px * 3, (i + 1) * px * 3) });
@@ -64,14 +66,14 @@ function colorOf(buf) {
 }
 function motion(a, b) { let d = 0; for (let k = 0; k < a.length; k++) d += Math.abs(a[k] - b[k]); return d / a.length; }
 /** Loudness integrado + curva RMS a 10 Hz + silêncios do intervalo. */
-function audioOf(file, start, span) {
+async function audioOf(file, start, span) {
   const out = {};
-  const e = ff(['-ss', String(start), '-t', String(span), '-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-'], { encoding: 'utf8' });
+  const e = await ff(['-ss', String(start), '-t', String(span), '-i', file, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-']);
   const tail = String(e.stderr || '').split('Summary:').pop();
   const I = /I:\s*(-?[\d.]+) LUFS/.exec(tail), LRA = /LRA:\s*([\d.]+) LU/.exec(tail), TP = /Peak:\s*(-?[\d.]+) dBFS/.exec(tail);
   if (!I) return null;
   out.lufs = r2(+I[1]); out.lra = LRA ? r2(+LRA[1]) : null; out.truePeak = TP ? r2(+TP[1]) : null;
-  const pcm = ff(['-loglevel', 'error', '-ss', String(start), '-t', String(span), '-i', file, '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1']);
+  const pcm = await ff(['-loglevel', 'error', '-ss', String(start), '-t', String(span), '-i', file, '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1']);
   if (pcm.status === 0 && pcm.stdout.length) {
     const n = Math.floor(pcm.stdout.length / 2), win = 800, db = [];
     for (let i = 0; i + win <= n; i += win) { let s = 0; for (let k = i; k < i + win; k++) { const v = pcm.stdout.readInt16LE(k * 2) / 32768; s += v * v; } db.push(10 * Math.log10(s / win + 1e-10)); }
@@ -86,7 +88,7 @@ function audioOf(file, start, span) {
 async function contactSheet(file, times, outFile, labelOf) {
   const { loadImage, createCanvas } = require('@napi-rs/canvas');
   const cells = [];
-  for (const t of times) { const r = ff(['-loglevel', 'error', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-vf', 'scale=256:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']); if (r.status === 0 && r.stdout.length) cells.push({ t, img: await loadImage(r.stdout) }); }
+  for (const t of times) { const r = await ff(['-loglevel', 'error', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', '-vf', 'scale=256:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']); if (r.status === 0 && r.stdout.length) cells.push({ t, img: await loadImage(r.stdout) }); }
   if (!cells.length) return null;
   const cols = Math.min(6, cells.length), w = cells[0].img.width, h = cells[0].img.height, rows = Math.ceil(cells.length / cols), pad = 4;
   const cv = createCanvas(cols * w + (cols + 1) * pad, rows * h + (rows + 1) * pad), x = cv.getContext('2d');
@@ -108,7 +110,7 @@ async function measureLanguage(file, { duration, start = 0, end = 0, words = nul
   const cuts = (base.shots?.cutTimes || []).map(t => t + a);
   const edges = [a, ...cuts, a + span];
   const fps = span > 300 ? 2 : 4;
-  const fr = frames(file, a, span, fps);
+  const fr = await frames(file, a, span, fps);
   // por plano: cor (quadro do meio) + movimento interno (ignora 1 amostra em cada borda do corte)
   const shots = [];
   for (let i = 1; i < edges.length; i++) {
@@ -132,7 +134,7 @@ async function measureLanguage(file, { duration, start = 0, end = 0, words = nul
     const mv = []; for (let k = 1; k < wf.length; k++) mv.push(motion(wf[k - 1].buf, wf[k].buf));
     windows.push({ start: r2(w0), end: r2(w1), cutsPerMinute: r2(wc / ((w1 - w0) / 60)), motion: r2(mean(mv)), luma: wf.length ? r2(mean(wf.map(f => colorOf(f.buf).luma))) : null });
   }
-  const audio = audioOf(file, a, span);
+  const audio = await audioOf(file, a, span);
   let sheet = null;
   if (sheetFile && shots.length) {
     const pick = shots.length <= 24 ? shots : Array.from({ length: 24 }, (_, i) => shots[Math.floor(i * shots.length / 24)]);
@@ -307,7 +309,7 @@ const blueprintMethods = {
     else if (input.jobId) { const j = require('../export/render-service').renderService.getJob(String(input.jobId)); if (!j || j.projectId !== pid || j.status !== 'completed') fail('JOB_NOT_FOUND', 'Export concluído deste projeto'); file = j.outputPath; }
     else if (input.mediaName) file = require('../media/media-service').mediaService.resolveMediaFile(pid, input.mediaName);
     if (!file || !fs.existsSync(file)) fail('RESULT_REQUIRED', 'observationId (trecho renderizado), jobId (export) ou mediaName');
-    const dur = probeDuration(file);
+    const dur = await probeDuration(file);
     const res = await measureLanguage(file, { duration: dur, start: input.start, end: input.end }); if (res.audio) delete res.audio.curve;
     const M = b.measured || {}, rows = [];
     const row = (feature, metric, ref, result, target) => rows.push({ feature, metric, reference: ref, result, target: target || null, within: Array.isArray(target) && result != null ? result >= target[0] && result <= target[1] : null });
@@ -319,6 +321,6 @@ const blueprintMethods = {
       note: 'Comparação de FORMA (ritmo, movimento, cor, som) com o mesmo medidor. Não mede semelhança editorial nem qualidade; "within" só diz se a característica escolhida ficou na faixa do modo. Qualidade = avaliação do modelo/humano com evidência.' };
   }
 };
-function probeDuration(file) { const r = spawnSync(ffmpeg(), ['-hide_banner', '-i', file], { windowsHide: true }); const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(String(r.stderr)); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : 0; }
+async function probeDuration(file) { const r = await runTool(ffmpeg(), ['-hide_banner', '-i', file]); const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(String(r.stderr)); return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : 0; }
 
 module.exports = { blueprintMethods, measureLanguage, audioOf, validateBlueprint, DIMENSIONS, FEATURES, MODES };

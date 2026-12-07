@@ -2,7 +2,10 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
-const OUT = path.resolve(process.argv[2]);
+// continua uma rodada do verify-editing-fundamentals (a pasta dela como argumento); sem ela, roda a etapa aqui dentro
+const qa = require('./lib/qa');
+const OUT = process.argv[2] && !process.argv[2].startsWith('--') ? path.resolve(process.argv[2]) : qa.outDir('editing-audio');
+if (!fs.existsSync(path.join(OUT, 'report.json'))) qa.prepareWith('verify-editing-fundamentals.js', ['--out', OUT]);
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT,'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT,'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT,'empty-legacy');

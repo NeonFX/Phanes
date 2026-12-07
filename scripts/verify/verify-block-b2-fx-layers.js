@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '../..');
-const QA_ROOT = path.join(ROOT, '.qa', 'block-b', 'b2', new Date().toISOString().replace(/[:.]/g, '-'));
+const qa = require('./lib/qa');
+const QA_ROOT = qa.outDir('block-b2-fx-layers');
 fs.mkdirSync(path.join(QA_ROOT, 'evidence'), { recursive: true });
 
 process.env.CREATIVE_STUDIO_STORAGE = path.join(QA_ROOT, 'storage');
@@ -22,8 +23,8 @@ const frameExporter = require('../../src/core/export/frame-exporter');
 const { executeMcpTool } = require('../../src/mcp/tools');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
 
-const CINEMATIC_SRC = path.join(ROOT, '.qa', 'cinematic', 'production', 'footage', 'src', 'mixkit-2028-1080.mp4');
-const PRESENTER_SRC = path.join(ROOT, '.qa', 'product-parity', 'inputs', 'presenter', 'presenter-raw.mp4');
+const CINEMATIC_SRC = qa.fixture('footage/mixkit-2028-1080.mp4');
+const PRESENTER_SRC = qa.fixture('product-parity/presenter/presenter-raw.mp4');
 
 function findBrowser() {
   return [

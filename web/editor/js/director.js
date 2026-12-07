@@ -1,7 +1,7 @@
 // Diretor de IA na interface: galeria de componentes gráficos, biblioteca sonora, editor de parâmetros
 // de componentes, perfil de estilo, passagens da produção e evidência de revisão. Tudo chama as mesmas
 // operações e tools usadas pelos agentes MCP — a interface não tem chat nem modelo próprio.
-import { state, h, toast, api, commit, snapFrame, select, desktopOpenExternal } from './store.js';
+import { state, h, toast, api, commit, snapFrame, select, desktopOpenExternal, fmtDecimal } from './store.js';
 import { help, hint, searchBox, pillBar, tile } from './ui.js';
 import { icon } from './icons.js';
 import { requestRender } from './player.js';
@@ -214,7 +214,7 @@ async function placeSound(snd, at = {}) {
     const item = { soundId: snd.id, start: at.start ?? (bg ? 0 : snapFrame(state.playhead)), ...(bg || !ui.sndLevel ? {} : { level: ui.sndLevel }), ...(trackId ? { trackId } : {}) };
     const r = await api(`/projects/${state.projectId}/director/sound_library_place`, { method: 'POST', json: { items: [item] } });
     const p = r.placed?.[0];
-    toast(p ? `${snd.name || snd.id} em ${p.trackId} · ${p.start.toFixed(2)} s · nível automático (${Math.round(p.volume * 100)}%) · Ctrl+Z desfaz${r.warnings?.length ? ' · ' + r.warnings[0] : ''}` : 'Som inserido');
+    toast(p ? `${snd.name || snd.id} em ${p.trackId} · ${fmtDecimal(p.start, 2)} s · nível automático (${Math.round(p.volume * 100)}%) · Ctrl+Z desfaz${r.warnings?.length ? ' · ' + r.warnings[0] : ''}` : 'Som inserido');
     const { reloadTimeline, refreshMedias } = await import('./store.js');
     await refreshMedias().catch(() => {});
     await reloadTimeline(true);
@@ -314,7 +314,7 @@ const soundName = s => { if (s.source === 'local') return s.name; const t = Stri
 function soundRow(s) {
   const bg = s.placement === 'background';
   const playing = previewId === s.id;
-  const meta = [sndLabel(s.category), s.variableDuration ? 'duração ajustável' : `${(+s.duration).toFixed(2).replace('.', ',')} s`, s.bpm ? `${s.bpm} BPM` : null].filter(Boolean).join(' · ');
+  const meta = [sndLabel(s.category), s.variableDuration ? 'duração ajustável' : `${fmtDecimal(+s.duration, 2)} s`, s.bpm ? `${s.bpm} BPM` : null].filter(Boolean).join(' · ');
   const tip = [s.description, s.mood, s.source === 'pack' ? `${s.origin} · CC0` : s.source === 'local' ? `${s.origin} · ${s.license} · só nesta máquina` : 'Sintetizado neste computador · original', s.sourceUrl].filter(Boolean).join(String.fromCharCode(10));
   const addLabel = bg ? 'Usar como trilha de fundo' : 'Adicionar à timeline';
   const row = h('div', { class: `snd-row${playing ? ' playing' : ''}`, draggable: 'true', dataset: { sound: s.id }, title: tip },

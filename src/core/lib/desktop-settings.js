@@ -2,6 +2,7 @@
 // Pastas e configurações do aplicativo desktop (config/desktop-settings.json, runtime-endpoint.json) e validação de
 // pastas escolhidas pelo usuário. Não depende do estado do estúdio.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {
@@ -30,13 +31,27 @@ function getDesktopDirectories() {
   };
 }
 
+/**
+ * Pasta padrão das exportações. No app instalado (pasta de dados padrão do usuário), Vídeos\Phanes: a pasta de dados
+ * fica em AppData, que o Explorer esconde, e quem escolhe apagar os dados ao desinstalar perderia os vídeos prontos.
+ * Em testes e no servidor de desenvolvimento (outra pasta de dados), continua dentro do workspace.
+ */
+function defaultExportsDir() {
+  const inWorkspace = path.join(STORAGE_ROOT, 'exports');
+  if (process.platform !== 'win32' || process.env.CREATIVE_STUDIO_DESKTOP !== '1') return inWorkspace;
+  const standard = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'CreativeStudio');
+  if (path.resolve(getAppDataDir()).toLowerCase() !== path.resolve(standard).toLowerCase()) return inWorkspace;
+  const videos = path.join(os.homedir(), 'Videos');
+  return fs.existsSync(videos) ? path.join(videos, 'Phanes') : inWorkspace;
+}
+
 function defaultDesktopSettings() {
   const dirs = getDesktopDirectories();
   return {
     projectsDir: PROJECTS_DIR,
     assetsDir: path.join(STORAGE_ROOT, 'assets'),
     cacheDir: dirs.cacheDir,
-    exportsDir: path.join(STORAGE_ROOT, 'exports'),
+    exportsDir: defaultExportsDir(),
     whisperDefaultModel: 'small',
     whisperVocabulary: '',
     whisperAliases: {},

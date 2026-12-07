@@ -27,10 +27,16 @@ const REFERENCE = { what: '46 inserts da explicação longa de referência (96×
 
 function ffmpegPath() { try { return require('../../integrations/tool-locator').getToolCapabilities().ffmpeg?.path || 'ffmpeg'; } catch { return 'ffmpeg'; } }
 /** Decodifica o trecho em RGB 96×54 a 6 qps. */
+const decodeArgs = (file, start, end) => ['-v', 'error', ...(start > 0 ? ['-ss', String(start)] : []), '-i', file, ...(end != null ? ['-t', String(Math.max(0.2, end - start))] : []), '-an', '-vf', `fps=${FPS},scale=${W}:${H}:flags=area`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'];
 function decode(file, { start = 0, end = null } = {}) {
-  const args = ['-v', 'error', ...(start > 0 ? ['-ss', String(start)] : []), '-i', file, ...(end != null ? ['-t', String(Math.max(0.2, end - start))] : []), '-an', '-vf', `fps=${FPS},scale=${W}:${H}:flags=area`, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'];
-  const r = spawnSync(ffmpegPath(), args, { windowsHide: true, maxBuffer: 1 << 30 });
+  const r = spawnSync(ffmpegPath(), decodeArgs(file, start, end), { windowsHide: true, maxBuffer: 1 << 30 });
   if (r.status !== 0 || !r.stdout?.length) fail('CRAFT_DECODE_FAILED', `Não foi possível ler o vídeo para a medição: ${String(r.stderr || '').slice(0, 200)}`);
+  return r.stdout;
+}
+/** O mesmo, com o FFmpeg fora da thread principal (a ferramenta do agente roda no processo que serve a interface). */
+async function decodeAsync(file, { start = 0, end = null } = {}) {
+  const r = await require('../lib/off-thread-spawn').runTool(ffmpegPath(), decodeArgs(file, start, end));
+  if (r.status !== 0 || !r.stdout.length || r.stdout.length > (1 << 30)) fail('CRAFT_DECODE_FAILED', `Não foi possível ler o vídeo para a medição: ${String(r.stderr || '').slice(0, 200)}`);
   return r.stdout;
 }
 
@@ -113,7 +119,7 @@ function assess(m, { format = 'insert', targets } = {}) {
 function measureFile(file, opts = {}) { return assess(measureFrames(decode(file, opts)), opts); }
 
 /** Mede o render de uma composição do projeto, ou uma mídia do projeto (ex.: um trecho exportado). */
-function audit(pid, { compositionId, mediaName, start, end, format, targets } = {}) {
+async function audit(pid, { compositionId, mediaName, start, end, format, targets } = {}) {
   const { mediaService } = require('../media/media-service');
   let name = mediaName, dur = null;
   if (compositionId) { const spec = require('../creative/creative-engine').creativeEngine.ready(pid, compositionId); name = spec.renderedMediaName; dur = spec.duration; }
@@ -121,7 +127,8 @@ function audit(pid, { compositionId, mediaName, start, end, format, targets } = 
   const file = mediaService.resolveMediaFile(pid, name);
   let fmt = format;
   if (!fmt) { try { const mode = require('../audio/sound-design-service').soundDesignService.loadState(pid)?.mode; fmt = ['ad', 'motion', 'short'].includes(mode) ? 'ad' : 'insert'; } catch { fmt = 'insert'; } }
-  return { ...measureFile(file, { start: Number(start) || 0, end: Number.isFinite(end) ? end : null, format: fmt, targets }), target: compositionId ? { compositionId, mediaName: name, duration: dur } : { mediaName: name } };
+  const opts = { start: Number(start) || 0, end: Number.isFinite(end) ? end : null, format: fmt, targets };
+  return { ...assess(measureFrames(await decodeAsync(file, opts)), opts), target: compositionId ? { compositionId, mediaName: name, duration: dur } : { mediaName: name } };
 }
 
-module.exports = { visualCraft: { audit, measureFile, measureFrames, frameMetrics, assess, decode }, VISUAL_CRAFT_TARGETS: TARGETS, VISUAL_CRAFT_REFERENCE: REFERENCE, CRAFT_FRAME: { W, H, FPS } };
+module.exports = { visualCraft: { audit, measureFile, measureFrames, frameMetrics, assess, decode, decodeAsync }, VISUAL_CRAFT_TARGETS: TARGETS, VISUAL_CRAFT_REFERENCE: REFERENCE, CRAFT_FRAME: { W, H, FPS } };

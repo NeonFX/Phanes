@@ -291,6 +291,10 @@ class Sam:
 
 
 def main():
+    # os pedidos trazem caminhos (pasta do usuário: "C:\Users\João\..."): o Node escreve UTF-8, e com -I o Python
+    # leria na codificação do Windows (cp1252) e não acharia os arquivos de quem tem acento no nome
+    sys.stdin.reconfigure(encoding='utf-8')
+    sys.stdout.reconfigure(encoding='utf-8')
     sam = Sam(sys.argv[1], sys.argv[2])
     say({'ready': True})
     for line in sys.stdin:

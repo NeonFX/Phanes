@@ -4,9 +4,9 @@
 /**
  * Suíte de aceitação de produto: três classes de material, MESMO mecanismo de edição.
  *
- *   node scripts/verify/verify-product-parity.js [--cases presenter,demo,narrated] [--out .qa/product-parity/acceptance] [--port 4231] [--min-ssim 0.85]
+ *   node scripts/verify/verify-product-parity.js [--cases presenter,demo,narrated] [--out <pasta>] [--keep] [--port 4231] [--min-ssim 0.85]
  *
- * Para cada pasta em .qa/product-parity/inputs/<caso> o script age como um cliente MCP externo (SDK oficial,
+ * Para cada pasta da fixture product-parity/<caso> (npm run qa:fixtures) o script age como um cliente MCP externo (SDK oficial,
  * stdio) e aplica UMA política genérica — não há código condicionado a nome de arquivo, tema ou roteiro:
  *   1. importa tudo e analisa (transcrição, cenas, pausas, índice visual);
  *   2. escolhe a fonte narrativa pelo índice (mídia com mais fala) e monta um corte com os recursos gerais
@@ -32,8 +32,9 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 const ROOT = path.resolve(__dirname, '../..');
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : d; };
-const OUT = path.resolve(arg('out', path.join(ROOT, '.qa/product-parity/acceptance')));
-const INPUTS = path.resolve(arg('inputs', path.join(ROOT, '.qa/product-parity/inputs')));
+const qa = require('./lib/qa');
+const OUT = qa.outDir('product-parity');
+const INPUTS = arg('inputs') ? path.resolve(arg('inputs')) : qa.fixture('product-parity');
 const CASES = String(arg('cases', 'presenter,demo,narrated')).split(',').filter(Boolean);
 const PORT = Number(arg('port', 4231));
 const MIN_SSIM = arg('min-ssim', null) === null ? null : Number(arg('min-ssim'));

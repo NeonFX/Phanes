@@ -5,7 +5,8 @@
  * análise completa da mídia: andamento da trilha (beat-track), qualidade de trechos (shot-scout) e
  * quem fala (speaker-turns). Nada vai para o disco; tudo roda local.
  */
-const { spawn } = require('node:child_process');
+// o processo nasce fora da thread principal (ver off-thread-spawn)
+const { spawnTool: spawn } = require('./off-thread-spawn');
 const { getToolCapabilities } = require('../../integrations/tool-locator');
 
 function ffmpegPath() {

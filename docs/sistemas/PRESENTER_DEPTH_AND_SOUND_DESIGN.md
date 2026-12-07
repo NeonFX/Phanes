@@ -191,7 +191,7 @@ Em vídeos longos só as janelas com efeito são processadas. Estimativa, **não
 
 ## Validação
 
-`node scripts/verify/verify-presenter-depth.js a|b` grava as evidências em `.qa/presenter-depth/scenario-<x>/evidence/`.
+`node scripts/verify/verify-presenter-depth.js a|b` lê as entradas da fixture `presenter-depth/` e grava as evidências numa pasta temporária; com `--keep`, em `.qa/runs/presenter-depth-<x>/<data>/evidence/`.
 
 - **A — talking head 16:9** (14/14):
   - transcrição Whisper local;

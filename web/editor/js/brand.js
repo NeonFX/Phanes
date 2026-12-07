@@ -1,7 +1,7 @@
 // Marca: kits de marca (logo, cores, fontes, estilo de legenda e de títulos) e os modelos salvos do usuário
 // ("Salvar como modelo"). A página mora na casa; os diálogos de salvar modelo e de novo episódio abrem de qualquer
 // lugar (cartão do projeto, inspetor do editor). Fontes enviadas viram @font-face para a prévia do editor.
-import { h, put, toast, api, apiUrl, fmtDur, cleanUiErrorMessage } from './store.js';
+import { h, put, toast, api, apiUrl, fmtDur, cleanUiErrorMessage, MEDIA_ACCEPT } from './store.js';
 import { openModal, openMenu, hint, iconEl } from './ui.js';
 import { openConfirmModal, openTextInputModal, resolveApiMediaUrl } from './home.js';
 import { PLACE_KEY } from './shell.js';
@@ -388,7 +388,7 @@ async function uploadInto(projectId, file) {
 export function openNewEpisode(t, { openEditor } = {}) {
   let title = `${t.name} · novo`, busy = '', error = null;
   const content = h('div', { class: 'stack' }), footer = h('div', { class: 'row', style: { width: '100%', justifyContent: 'flex-end' } });
-  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: 'video/*,audio/*,image/*,.mkv', onchange: e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) start(files); } });
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: MEDIA_ACCEPT, onchange: e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) start(files); } });
   const dlg = openModal({ title: t.name, width: 'min(460px, 94vw)', body: content, footer });
   async function start(files = []) {
     if (busy) return;

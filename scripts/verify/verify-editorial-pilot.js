@@ -5,13 +5,13 @@
  *
  *   node scripts/verify/verify-editorial-pilot.js build    → importa, transcreve, corta, planeja, constrói
  *                                                     e revisa (sem aprovar nada); para para inspeção
- *   node scripts/verify/verify-editorial-pilot.js finish   → lê .qa/editorial/pilot/agent-review.json
+ *   node scripts/verify/verify-editorial-pilot.js finish   → lê .qa/runs/editorial-pilot/agent-review.json
  *                                                     (edições e aprovações visuais do agente), aplica,
  *                                                     revisa de novo, exporta e revisa o MP4
  *
  * Tudo passa pelas ferramentas MCP (as mesmas de um agente). Armazenamento isolado em
- * .qa/editorial/pilot/workspace. Entrada: .qa/editorial/inputs/pilot-raw.mp4 (gravação real do
- * editor + narração TTS local; ver SOURCES.txt). Evidências em .qa/editorial/pilot/evidence.
+ * .qa/runs/editorial-pilot/workspace. Entrada: fixture editorial/pilot-raw.mp4 (gravação real do
+ * editor + narração TTS local; npm run qa:fixtures). Evidências em .qa/runs/editorial-pilot/evidence.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,10 +19,11 @@ const { execFileSync } = require('node:child_process');
 
 const PHASE = process.argv[2] || 'build';
 const ROOT = path.resolve(__dirname, '../..');
-const OUT = path.join(ROOT, '.qa', 'editorial', 'pilot');
+const qa = require('./lib/qa');
+// em etapas (build → prepare → finish): a pasta fica em .qa/runs/editorial-pilot entre uma e outra
+const OUT = qa.outDir('editorial-pilot', { persistent: true });
 const EVD = path.join(OUT, 'evidence');
-const IN = path.join(ROOT, '.qa', 'editorial', 'inputs');
-if (PHASE === 'build') fs.rmSync(OUT, { recursive: true, force: true });
+if (PHASE === 'build' && !qa.argValue('out')) fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(EVD, { recursive: true });
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'no-legacy');
@@ -54,7 +55,7 @@ async function build() {
   const t0 = Date.now();
   const pid = storage.createProject({ title: 'Piloto editorial — Phanes', format: '16:9', resolution: '1080p', fps: 30 }).id;
   ev.projectId = pid; fs.writeFileSync(stateFile, JSON.stringify({ pid }));
-  await step('Importar gravação bruta', () => media.importLocalMedia(pid, path.join(IN, 'pilot-raw.mp4'), { targetName: 'pilot-raw.mp4' }));
+  await step('Importar gravação bruta', () => media.importLocalMedia(pid, qa.fixture('editorial/pilot-raw.mp4'), { targetName: 'pilot-raw.mp4' }));
   await step('Transcrever (Whisper local)', async () => {
     const { job } = await mi.startAnalysis(pid, { mediaNames: ['pilot-raw.mp4'], transcribe: true, language: 'pt' });
     await mi.waitJob(job.id, 600);

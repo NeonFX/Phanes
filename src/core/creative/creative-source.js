@@ -6,6 +6,30 @@ const RICH = /<\/?(em|strong|b|i|br)\b[^>]*>/i;
 const TOKENS = `:root{--paper:#f3eee5;--paper-2:#e3dace;--ink:#191b24;--yellow:#b4a1ee;--red:#cc555c;--orange:#d59a60;--bg:var(--paper);--fg:var(--ink);--accent:var(--yellow);--muted:#656577;--font-display:'EB Garamond',Georgia,serif;--font-label:Inter,sans-serif;--font-hand:'EB Garamond',serif;--font-body:Inter,sans-serif;--font-mono:'JetBrains Mono',monospace;--wt-thin:400;--wt-reg:400;--wt-bold:700;--wt-black:700;--size-mega:260px;--size-display:140px;--size-title:92px;--size-headline:56px;--size-body:32px;--size-label:24px;--size-tiny:18px;--track-tight:-.03em;--track-wide:.16em;--radius:6px;--pad:56px;--grid-line:#191b2410;--grid-size:64px;--tex-grain:none;--tex-halftone:radial-gradient(circle,#191b24 1px,transparent 1.5px);--tex-halftone-size:7px 7px;--dur-in:.42s;--dur-out:.3s;--ease-out:cubic-bezier(.16,1,.3,1);--ease-in:cubic-bezier(.5,0,.75,0);--ease-snap:cubic-bezier(.16,1,.3,1);--marker-skew:-1.4deg}
 html,body{margin:0;background:transparent;overflow:hidden}*{box-sizing:border-box}`;
 
+/**
+ * Como o runtime do HyperFrames (init.ts, applyCompositionSizing/applyClipLayout): a composição raiz recebe em
+ * linha o tamanho de data-width/data-height, posição relativa (se não tiver) e overflow escondido. Os blocos do
+ * catálogo contam com isso: raiz só com filhos absolutos ficava com altura 0 e, com overflow:hidden, o quadro
+ * saía vazio (vfx-liquid-background). Raiz = a marcada data-root="true", senão a primeira composição.
+ */
+function sizeRootComposition(body) {
+  const roots = [];
+  const walk = n => { if (n.attrs?.some(a => a.name === 'data-composition-id')) roots.push(n); for (const c of n.childNodes || []) walk(c); };
+  walk(body);
+  const root = roots.find(n => n.attrs.some(a => a.name === 'data-root' && a.value === 'true')) || roots[0];
+  if (!root) return;
+  const attr = name => root.attrs.find(a => a.name === name)?.value;
+  const px = v => { const n = Number.parseFloat(v); return Number.isFinite(n) && n > 0 ? `${n}px` : null; };
+  const w = px(attr('data-width')), h = px(attr('data-height'));
+  if (!w && !h) return;
+  const style = (attr('style') || '').trim().replace(/;\s*$/, '');
+  const add = [/(^|;)\s*position\s*:/i.test(style) ? '' : 'position:relative', 'overflow:hidden',
+    w && `width:${w}`, h && `height:${h}`, w && `--comp-width:${w}`, h && `--comp-height:${h}`].filter(Boolean).join(';');
+  const value = style ? `${style};${add}` : add;
+  const at = root.attrs.find(a => a.name === 'style');
+  if (at) at.value = value; else root.attrs.push({ name: 'style', value });
+}
+
 async function prepareDocument(source, spec, { nonce, host }) {
   const { parse, serialize, parseFragment } = await import('parse5');
   const doc = parse(source);
@@ -16,7 +40,7 @@ async function prepareDocument(source, spec, { nonce, host }) {
     el.childNodes = richNodes(c.childNodes || [], el);
     return [el];
   });
-  let gsapSeen = false;
+  let gsapSeen = false, threeGlobal = false;
   const find = (n, tag) => n.tagName === tag ? n : (n.childNodes || []).map(c => find(c, tag)).find(Boolean);
   const head = find(doc, 'head'), body = find(doc, 'body');
   function processNode(n) {
@@ -24,6 +48,10 @@ async function prepareDocument(source, spec, { nonce, host }) {
     if (n.tagName === 'script') {
       // This is dependency localization, NOT the security boundary (Chromium + CSP + Job).
       if (a.src && /gsap(?:\.min)?\.js(?:\?|$)/i.test(a.src)) { a.src = `${host}/runtime/gsap.js`; gsapSeen = true; }
+      // three.js clássico (global THREE) da CDN: vira o three local, que é módulo; os scripts escritos depois
+      // dele no bloco passam a módulo também, senão rodariam antes de o THREE existir (ver three-global.js)
+      else if (a.src && /(?:^|\/)three(?:\.min)?\.js(?:\?|$)/i.test(a.src)) { a.src = `${host}/runtime/three-global.js`; a.type = 'module'; threeGlobal = true; }
+      else if (threeGlobal && !a.src && (!a.type || /^(text|application)\/(java|ecma)script$/i.test(a.type))) a.type = 'module';
       a.nonce = nonce;
     }
     if (n.tagName === 'link' && /tokens\.css$/.test(a.href || '')) { n.tagName = 'style'; n.nodeName = 'style'; n.attrs = []; n.childNodes = [{ nodeName: '#text', value: TOKENS, parentNode: n }]; }
@@ -52,6 +80,7 @@ async function prepareDocument(source, spec, { nonce, host }) {
   if (body.childNodes.filter(n => n.tagName).every(n => ['template', 'script', 'style'].includes(n.tagName))) {
     body.childNodes = body.childNodes.flatMap(n => n.tagName === 'template' ? n.content.childNodes : [n]);
   }
+  sizeRootComposition(body);
   const appendMarkup = (parent, markup, first = false) => {
     const f = parse(`<html><head></head><body>${markup}</body></html>`);
     const nodes = find(f, 'body').childNodes; nodes.forEach(n => { n.parentNode = parent; });

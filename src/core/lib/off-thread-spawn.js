@@ -121,4 +121,41 @@ function spawnOffThread(command, args = [], options = {}) {
   return c;
 }
 
-module.exports = { spawnOffThread };
+/**
+ * Troca direta de spawn(command, args, options) para programas que não leem stdin (FFmpeg de análise, decodificação
+ * para PCM, filtros que só escrevem em stdout/stderr). Na thread principal o processo nasce na worker; fora dela
+ * (já numa worker) usa o spawn comum. stdin fica sempre fechado; 'ignore' em stdout/stderr descarta a saída sem
+ * travar o filho na contrapressão. Quem escreve no stdin do processo continua com o spawn comum.
+ */
+function spawnTool(command, args = [], options = {}) {
+  const { stdio, ...rest } = options;
+  const s = Array.isArray(stdio) ? stdio : [stdio, stdio, stdio];
+  const out = s[1] === 'ignore' ? 'ignore' : 'pipe', err = s[2] === 'ignore' ? 'ignore' : 'pipe';
+  if (!require('node:worker_threads').isMainThread) {
+    return require('node:child_process').spawn(command, args, { windowsHide: true, ...rest, stdio: ['ignore', out, err] });
+  }
+  const c = spawnOffThread(command, args, rest);
+  if (out === 'ignore' && c.stdout) c.stdout.resume();
+  if (err === 'ignore' && c.stderr) c.stderr.resume();
+  return c;
+}
+
+/**
+ * O lugar de um spawnSync que só lê a saída: roda até o fim fora da thread principal e devolve
+ * { status, stdout (Buffer), stderr (texto) }. Não rejeita: falha ao iniciar vem com status -1 e o motivo em stderr.
+ */
+function runTool(command, args = [], options = {}) {
+  return new Promise(resolve => {
+    let p;
+    try { p = spawnTool(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] }); }
+    catch (e) { resolve({ status: -1, stdout: Buffer.alloc(0), stderr: String(e?.message || e) }); return; }
+    const out = [], err = [];
+    let failed = null;
+    p.stdout.on('data', d => out.push(d));
+    p.stderr.on('data', d => err.push(d));
+    p.on('error', e => { failed = e; });
+    p.on('close', code => resolve({ status: failed ? -1 : code, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8') + (failed ? String(failed.message || failed) : '') }));
+  });
+}
+
+module.exports = { spawnOffThread, spawnTool, runTool };

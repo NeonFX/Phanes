@@ -6,8 +6,9 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const root = path.resolve(process.env.PHANES_QA_BACKEND || path.resolve(__dirname, '../..'));
 const requireRuntime = require('node:module').createRequire(path.join(root, 'package.json'));
-process.env.CREATIVE_STUDIO_STORAGE = process.env.PHANES_QA_CREATIVE_STORAGE ||
-  path.join(root, '.qa/open-engine/verification', `run-${Date.now()}`);
+// o instalador (verify-desktop-installer) passa storage e relatório; sozinho, tudo vai para uma pasta temporária
+const OUT = process.env.PHANES_QA_CREATIVE_STORAGE && process.env.PHANES_QA_CREATIVE_REPORT ? null : require('./lib/qa').outDir('creative-engine');
+process.env.CREATIVE_STUDIO_STORAGE = process.env.PHANES_QA_CREATIVE_STORAGE || path.join(OUT, 'storage');
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = requireRuntime('./src/core/storage');
 const { timelineEngine } = requireRuntime('./src/core/timeline/timeline-engine');
@@ -134,6 +135,6 @@ async function main() {
     assert(result.ok);
   });
   const report = { storage: process.env.CREATIVE_STUDIO_STORAGE, checks, editorialQualityClaim: false };
-  fs.writeFileSync((process.env.PHANES_QA_CREATIVE_REPORT || path.join(root, '.qa/open-engine/verification-report.json')), JSON.stringify(report, null, 2));
+  fs.writeFileSync((process.env.PHANES_QA_CREATIVE_REPORT || path.join(OUT, 'verification-report.json')), JSON.stringify(report, null, 2));
 }
 main().catch(err => { console.error(err); process.exitCode = 1; });

@@ -4,7 +4,7 @@
 // e na exportação.
 import { useEffect, useState } from 'react';
 import { Section, IconButton, Toggle, Badge } from '../../ds/components';
-import { commit, subscribe, type Clip } from 'legacy:store';
+import { commit, subscribe, type Clip, fmtDecimal } from 'legacy:store';
 import { addonState, addonProgress, onAddons } from 'legacy:addons';
 import { objectJob, pickObject, retrackObject, pickingObject } from 'legacy:object-mask';
 import { NumRow, SelectRow, Note } from './controls';
@@ -81,7 +81,7 @@ export function ObjectMaskSection({ clip, locked }: { clip: Clip; locked: boolea
         <button type="button" className="cs-link" disabled={busy} onClick={() => void retrackObject(clip)}>Seguir de novo</button></Note>}
       {why === 'media' && <Note tone="warn">A mídia do clipe mudou: escolha o objeto de novo.</Note>}
       {why === 'stabilize' && <Note tone="warn">Com a estabilização ligada a máscara fica fora do lugar: desligue uma das duas.</Note>}
-      {!why && lost > 0.3 && <Note>O objeto sumiu por {lost.toFixed(1).replace('.', ',')} s; ali a máscara fica vazia.</Note>}
+      {!why && lost > 0.3 && <Note>O objeto sumiu por {fmtDecimal(lost, 1)} s; ali a máscara fica vazia.</Note>}
     </Section>
   );
 }

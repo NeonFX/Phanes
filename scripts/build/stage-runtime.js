@@ -222,6 +222,34 @@ async function stageNode(nodeInfo, destNodeDir) {
   await copyFileSafe(nodeInfo.path, path.join(destNodeDir, 'node.exe'));
 }
 
+/**
+ * Oferta escrita do código-fonte (GPLv3 §6b). O FFmpeg empacotado é um build GPLv3 estático: quem distribui o
+ * binário precisa entregar o código-fonte correspondente (FFmpeg + bibliotecas + configuração) ou oferecê-lo por
+ * escrito por três anos. O contato vem de CREATIVE_STUDIO_SOURCE_OFFER_CONTACT (e-mail ou endereço); sem ele o
+ * build avisa, porque um instalador para venda não deve sair com a oferta sem contato.
+ */
+function ffmpegSourceOffer() {
+  const contact = String(process.env.CREATIVE_STUDIO_SOURCE_OFFER_CONTACT || '').trim();
+  if (!contact) log('AVISO: CREATIVE_STUDIO_SOURCE_OFFER_CONTACT vazio; defina o contato da oferta de código-fonte do FFmpeg antes de distribuir.');
+  const whereEn = contact || 'the support contact published on the official Phanes website';
+  const wherePt = contact || 'o contato de suporte publicado no site oficial do Phanes';
+  return [
+    '--- Written Offer for Source Code (GPLv3 section 6b) ---',
+    'ffmpeg.exe and ffprobe.exe are unmodified third-party programs, distributed alongside Phanes as separate',
+    'programs ("aggregate"). They are licensed under the GNU GPL v3; the Phanes license does not restrict your',
+    'rights to them. For at least three years from the date you received this copy, and for as long as this',
+    'version is offered or supported, anyone who received these binaries may request the complete Corresponding',
+    'Source (FFmpeg and every library listed below, with the build configuration) at no charge beyond the cost',
+    `of physically performing the transfer, by contacting: ${whereEn}`,
+    '',
+    'ffmpeg.exe e ffprobe.exe são programas de terceiros, sem modificação, distribuídos junto com o Phanes como',
+    'programas separados. Eles seguem a GNU GPL v3, e a licença do Phanes não limita seus direitos sobre eles. Por',
+    'pelo menos três anos a partir do recebimento desta cópia, quem recebeu estes binários pode pedir o código-fonte',
+    'correspondente completo (FFmpeg, as bibliotecas listadas abaixo e a configuração do build), sem custo além do',
+    `da transferência, pelo contato: ${wherePt}`
+  ];
+}
+
 async function stageFfmpeg(ffmpegInfo, destFfmpegDir) {
   log(`Staging FFmpeg & FFprobe (${ffmpegInfo.ffmpegVersion}) from ${ffmpegInfo.binDir}`);
   await copyFileSafe(ffmpegInfo.ffmpegExe, path.join(destFfmpegDir, 'ffmpeg.exe'));
@@ -240,21 +268,28 @@ async function stageFfmpeg(ffmpegInfo, destFfmpegDir) {
 
   const foundLicense = licenseCandidates.find(p => fs.existsSync(p));
   const foundReadme = readmeCandidates.find(p => fs.existsSync(p));
+  const readmeText = foundReadme ? await fsp.readFile(foundReadme, 'utf8') : '';
+  // Só o nome do pacote: o caminho inteiro mostrava a pasta do usuário de quem montou o build.
+  const sourceCommit = (readmeText.match(/Source Code:\s*(\S+)/) || [])[1] || '';
 
   const sections = [
     'Phanes — Bundled FFmpeg Attribution & License Notice',
     '====================================================================',
     `FFmpeg Version:  ${ffmpegInfo.ffmpegVersion}`,
     `FFprobe Version: ${ffmpegInfo.ffprobeVersion}`,
-    `Source Package:  ${ffmpegInfo.packageDir}`,
+    `Build Package:   ${path.basename(ffmpegInfo.packageDir)}`,
+    ...(sourceCommit ? [`FFmpeg Source:   ${sourceCommit}`] : []),
     'Upstream Site:   https://ffmpeg.org/ (legal: https://ffmpeg.org/legal.html)',
+    '',
+    ...ffmpegSourceOffer(),
     ''
   ];
 
-  if (foundReadme) {
-    const readmeText = await fsp.readFile(foundReadme, 'utf8');
-    const previewLines = readmeText.split(/\r?\n/).slice(0, 40).join('\n');
-    sections.push('--- Build Info (from upstream README.txt) ---', previewLines, '');
+  if (readmeText) {
+    // configuração do build e bibliotecas externas (a lista completa de codecs sai em `ffmpeg -buildconf`)
+    const lines = readmeText.split(/\r?\n/);
+    const stop = lines.findIndex(l => /^Enabled (decoders|encoders):/.test(l));
+    sections.push('--- Build Info (from upstream README.txt) ---', lines.slice(0, stop > 0 ? stop : 120).join('\n').trimEnd(), '');
   }
 
   if (foundLicense) {
@@ -309,6 +344,8 @@ async function stagePython(pythonBase, venvSitePackages, destPythonDir) {
   });
 
   // Copy stdlib Lib/ excluding global site-packages, test suites, Tcl/Tk IDE, and caches.
+  // venv e ensurepip (~2 MB) ficam: as vozes locais criam o ambiente delas a partir deste Python. Sem eles, quem
+  // compra precisava instalar o Python 3.12 do python.org à parte (python-sitecustomize.py isola esse ambiente).
   const excludedStdlibDirs = new Set([
     'site-packages',
     'test',
@@ -316,8 +353,6 @@ async function stagePython(pythonBase, venvSitePackages, destPythonDir) {
     'idlelib',
     'tkinter',
     'turtledemo',
-    'ensurepip',
-    'venv',
     'pydoc_data',
     'lib2to3'
   ]);
@@ -374,6 +409,8 @@ async function stagePython(pythonBase, venvSitePackages, destPythonDir) {
     ''
   ].join('\r\n');
   await fsp.writeFile(path.join(destPythonDir, 'python312._pth'), pthContent, 'utf8');
+  // num venv (vozes locais), os site-packages acima saem do caminho: ver python-sitecustomize.py
+  await fsp.copyFile(path.join(__dirname, 'python-sitecustomize.py'), path.join(destPythonDir, 'Lib', 'sitecustomize.py'));
 }
 
 async function stageBackend(destBackendDir) {
@@ -546,6 +583,25 @@ async function walkStats(dirPath) {
   return { totalFiles, totalBytes };
 }
 
+/** Licenças dos pacotes npm e Python que vão no instalador (Configurações › Sobre lê este arquivo). */
+async function writeLicenseInventory(runtimeDir) {
+  const inv = require('./license-inventory').buildLicenseInventory(runtimeDir);
+  await fsp.writeFile(path.join(runtimeDir, 'licenses.json'), JSON.stringify(inv, null, 2), 'utf8');
+  log(`Licenses: ${inv.totals.npm} npm + ${inv.totals.python} Python packages; ${inv.review.length} to review`);
+  for (const r of inv.review) log(`  review: [${r.ecosystem}] ${r.name}@${r.version} — ${r.license || '(none)'}`);
+}
+
+/** De qual commit saiu este runtime (aparece em Configurações › Sobre e nos relatórios de suporte). */
+function gitBuildInfo() {
+  const git = (args) => {
+    const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+    return r.status === 0 ? String(r.stdout).trim() : '';
+  };
+  const commit = git(['rev-parse', 'HEAD']);
+  if (!commit) return { commit: null, dirty: null };
+  return { commit, short: commit.slice(0, 7), branch: git(['rev-parse', '--abbrev-ref', 'HEAD']) || null, dirty: git(['status', '--porcelain', '--untracked-files=no']).length > 0 };
+}
+
 async function buildManifest(runtimeDir, pkg, versions) {
   const keyRelPaths = [
     'node/node.exe',
@@ -556,6 +612,9 @@ async function buildManifest(runtimeDir, pkg, versions) {
     'python/python3.dll',
     'python/python312.dll',
     'python/python312._pth',
+    'python/Lib/sitecustomize.py',
+    'python/Lib/venv/__init__.py',
+    'python/Lib/ensurepip/__init__.py',
     'backend/server.js',
     'backend/transcribe_json.py',
     'backend/package.json',
@@ -638,6 +697,7 @@ async function buildManifest(runtimeDir, pkg, versions) {
     architecture: 'x64',
     platform: process.platform,
     stagedAt: new Date().toISOString(),
+    build: gitBuildInfo(),
     versions,
     totalFiles: stats.totalFiles,
     totalBytes: stats.totalBytes,
@@ -659,6 +719,7 @@ async function main() {
     await fsp.rm(path.join(RUNTIME_DIR, 'backend'), { recursive: true, force: true });
     await stageBackend(path.join(RUNTIME_DIR, 'backend'));
     const probe = verifyStagedNodeIsolated(path.join(RUNTIME_DIR, 'node/node.exe'), path.join(RUNTIME_DIR, 'backend'));
+    await writeLicenseInventory(RUNTIME_DIR);
     const manifest = await buildManifest(RUNTIME_DIR, pkg, { ...old.versions, mcpSdk: probe.mcpSdk });
     log(`Backend-only update verified: ${manifest.totalFiles} files; no native runtime or installer rebuilt`);
     return;
@@ -681,6 +742,7 @@ async function main() {
   const pyProbe = verifyStagedPythonIsolated(path.join(RUNTIME_DIR, 'python', 'python.exe'), RUNTIME_DIR);
   const nodeProbe = verifyStagedNodeIsolated(path.join(RUNTIME_DIR, 'node', 'node.exe'), path.join(RUNTIME_DIR, 'backend'));
 
+  await writeLicenseInventory(RUNTIME_DIR);
   const manifest = await buildManifest(RUNTIME_DIR, pkg, {
     node: nodeInfo.version,
     ffmpeg: ffmpegInfo.ffmpegVersion,

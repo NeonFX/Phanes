@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Section, Button, IconButton, Badge, ProgressBar, Spinner } from '../../ds/components';
 import { Popover } from '../../ds/overlays';
-import { state, api, toast, type Clip } from 'legacy:store';
+import { state, api, toast, type Clip, fmtDecimal } from 'legacy:store';
 import { stabState, retryStabilize } from 'legacy:stabilize';
 import { NumRow, Row, Seg, ToggleRow, SelectRow, Note, Actions } from './controls';
 import { liveRender, send, setClip, useTick } from './edit';
@@ -246,7 +246,7 @@ export function StabilizeSection({ clip, locked }: { clip: Clip; locked: boolean
       </>}
       <Actions>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void analyze()}>{busy ? <><Spinner /> Medindo</> : 'Medir tremida'}</Button>
-        {shake && shake.available !== false && <Badge tone={tone as any} title="Tremida: desvio do caminho da câmera, em % da largura">{shake.shakePct.toFixed(2)}%</Badge>}
+        {shake && shake.available !== false && <Badge tone={tone as any} title="Tremida: desvio do caminho da câmera, em % da largura">{fmtDecimal(shake.shakePct, 2)}%</Badge>}
       </Actions>
       {shake?.available === false && <Note tone="warn">{shake.reason}</Note>}
       {shake?.recommendation?.reasons?.length ? <Note>{shake.recommendation.reasons[0]}</Note> : null}

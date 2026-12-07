@@ -2,7 +2,8 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto'),{spawnSync}=require('node:child_process');
 const {Client}=require('@modelcontextprotocol/sdk/client/index.js');
 const {StdioClientTransport}=require('@modelcontextprotocol/sdk/client/stdio.js');
-const ROOT=path.resolve(__dirname,'../..'),OUT=path.join(ROOT,process.argv.includes('--clone-fix-final')?'.qa/clone-validation/desktop-final':process.argv.includes('--clone-fix')?'.qa/clone-validation/desktop':process.argv.includes('--voice-quality')?'.qa/voice-quality/desktop':'.qa/tts'),INSTALL=path.join(OUT,'clean-install');
+const ROOT=path.resolve(__dirname,'../..'),OUT=require('./lib/qa').outDir('tts-desktop'),INSTALL=path.resolve(require('./lib/qa').argValue('install')||path.join(OUT,'clean-install'));
+if(!fs.existsSync(path.join(INSTALL,'Phanes.exe'))){console.error('Falta uma instalação limpa do Phanes: passe --install <pasta com Phanes.exe e runtime/>.');process.exit(2);}
 const sha=f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 async function main(){
  const env={...process.env,PATH:'C:\\Windows\\System32;C:\\Windows',Path:'C:\\Windows\\System32;C:\\Windows',CREATIVE_STUDIO_APPDATA_DIR:path.join(OUT,'clean-appdata'),CREATIVE_STUDIO_STORAGE:path.join(OUT,'clean-workspace'),CREATIVE_STUDIO_LEGACY_WORKSPACE:path.join(OUT,'no-legacy'),CREATIVE_STUDIO_TTS_HOME:path.join(OUT,'empty-optional')};

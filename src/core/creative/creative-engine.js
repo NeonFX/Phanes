@@ -32,7 +32,8 @@ function renderKeyRuntime(engine) {
   const browser = browserPath();
   return {
     worker: sha(fs.readFileSync(path.join(__dirname, 'creative-render-worker.js'))),
-    adapter: sha(fs.readFileSync(path.join(__dirname, 'creative-source.js'))),
+    // three-global.js faz parte da adaptação dos blocos de three.js clássico (ver creative-source.js)
+    adapter: sha(Buffer.concat([fs.readFileSync(path.join(__dirname, 'creative-source.js')), fs.readFileSync(path.join(__dirname, '../../assets/creative-runtime/three-global.js'))])),
     libraries: contract.libraries,
     shaderRuntime: contract.shaderRuntimeHash,
     browserBuild: browser ? fs.statSync(browser).mtimeMs : undefined
@@ -322,7 +323,7 @@ class CreativeEngine {
     ctx.transcriptStamp = this.transcriptStamp(pid, sources.map(x => x.name).filter(Boolean));
     ctx.mediaFingerprints = {};
     for (const x of sources) if (x.name && !ctx.mediaFingerprints[x.name]) { try { ctx.mediaFingerprints[x.name] = mediaService.fingerprintOf(pid, x.name, { strong: Boolean(strong) }); } catch { ctx.mediaFingerprints[x.name] = null; } }
-    if (sync.envelope && sources.length && !light) ctx.envelope = { fps: fpsEnv, data: this.envelope(sources, spec.duration, fpsEnv) };
+    if (sync.envelope && sources.length && !light) ctx.envelope = { fps: fpsEnv, data: await this.envelope(sources, spec.duration, fpsEnv) };
     // regiões medidas (rostos, linhas de texto, conteúdo) de mídias de origem: regionsAt()/frameRegions() no kit
     if (Array.isArray(sync.regions) && sync.regions.length) {
       ctx.sync.regions = sync.regions.slice(0, 4).map(r => Object.fromEntries(Object.entries({ mediaName: String(r.mediaName || ''), times: Array.isArray(r.times) ? r.times.slice(0, 60).map(Number).filter(Number.isFinite) : undefined, start: r.times ? undefined : Number(r.start ?? 0), end: r.times ? undefined : (r.end !== undefined ? Number(r.end) : undefined), every: r.times ? undefined : Number(r.every || 2) }).filter(([, v]) => v !== undefined)));
@@ -392,14 +393,17 @@ class CreativeEngine {
     return rest;
   }
   /** RMS por quadro (0–255, curva perceptual ^0.6, normalizado pelo pico) de um ou mais trechos de áudio. */
-  envelope(sources, duration, fps) {
-    const { spawnSync } = require('node:child_process');
+  async envelope(sources, duration, fps) {
+    // FFmpeg fora da thread principal (cada trecho é um processo, ~1 s no Windows), três de cada vez; a soma é na ordem
+    const { runTool } = require('../lib/off-thread-spawn');
     const ff = getToolCapabilities().ffmpeg.path, SR = 8000, n = Math.ceil(duration * fps), out = new Float64Array(n);
-    for (const src of sources) {
-      if (!src.file || !fs.existsSync(src.file)) continue;
-      const len = (src.end - src.start) * src.speed;
-      const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-ss', String(src.srcStart), '-t', String(len), '-i', src.file, '-vn', '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-'], { windowsHide: true, maxBuffer: 512 * 1024 * 1024 });
-      if (r.status !== 0 || !r.stdout?.length) continue;
+    const decode = src => (!src.file || !fs.existsSync(src.file)) ? null
+      : runTool(ff, ['-hide_banner', '-loglevel', 'error', '-ss', String(src.srcStart), '-t', String((src.end - src.start) * src.speed), '-i', src.file, '-vn', '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-']);
+    const decoded = [];
+    for (let i = 0; i < sources.length; i += 3) decoded.push(...await Promise.all(sources.slice(i, i + 3).map(decode)));
+    for (const [si, src] of sources.entries()) {
+      const r = decoded[si];
+      if (!r || r.status !== 0 || !r.stdout.length || r.stdout.length > 512 * 1024 * 1024) continue;
       const f = new Float32Array(r.stdout.buffer.slice(r.stdout.byteOffset, r.stdout.byteOffset + Math.floor(r.stdout.length / 4) * 4));
       for (let i = Math.floor(src.start * fps); i < Math.min(n, Math.ceil(src.end * fps)); i++) {
         const s0 = Math.floor((i / fps - src.start) * src.speed * SR), s1 = Math.min(f.length, Math.floor(((i + 1) / fps - src.start) * src.speed * SR));
@@ -478,7 +482,7 @@ class CreativeEngine {
     return { ok: true, times: frames.map(f => f.time), frames, sheet: file, width, cached: Boolean(r.cached), seconds: +((Date.now() - t0) / 1000).toFixed(2), timing: r.timing, deterministic: r.diagnostics?.deterministic, sourceHash: spec.sourceHash,
       note: 'Quadros de inspeção, não evidência de aprovação: aprove só um render final. Use at+span para ver o movimento ao redor de um instante.' };
   }
-  sheet(pid, id, opts = {}) {
+  async sheet(pid, id, opts = {}) {
     const spec = this.get(pid, id);
     const evidenceId = opts.evidenceId || spec.renderEvidenceId;
     if (!/^[a-f0-9]{64}$/.test(evidenceId || '')) fail('RENDER_REQUIRED', 'Render the composition (final or draft) first and pass its evidenceId');
@@ -491,8 +495,7 @@ class CreativeEngine {
     const count = Math.min(48, Math.max(1, Math.round((b - a) * fps))), rows = Math.ceil(count / cols), cellW = Math.max(160, Math.min(480, Math.floor(1920 / cols / 2) * 2));
     const out = path.join(dir, `sheet-${a.toFixed(2)}-${b.toFixed(2)}-${fps}-${cols}.jpg`);
     if (!fs.existsSync(out)) {
-      const { spawnSync } = require('node:child_process');
-      const r = spawnSync(getToolCapabilities().ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-c:v', 'libvpx-vp9', '-ss', String(a - r0), '-t', String(b - a), '-i', video, '-vf', `fps=${(count / (b - a)).toFixed(4)},scale=${cellW}:-2,tile=${cols}x${rows}:padding=4:color=0x202020`, '-frames:v', '1', '-q:v', '3', out], { windowsHide: true });
+      const r = await require('../lib/off-thread-spawn').runTool(getToolCapabilities().ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-c:v', 'libvpx-vp9', '-ss', String(a - r0), '-t', String(b - a), '-i', video, '-vf', `fps=${(count / (b - a)).toFixed(4)},scale=${cellW}:-2,tile=${cols}x${rows}:padding=4:color=0x202020`, '-frames:v', '1', '-q:v', '3', out], { windowsHide: true });
       if (r.status !== 0 || !fs.existsSync(out)) fail('SHEET_FAILED', String(r.stderr || '').slice(-400));
     }
     return { evidenceId, draft: Boolean(res.draft), start: a, end: b, fps: +(count / (b - a)).toFixed(3), frames: count, cols, rows, file: out, order: 'left→right, top→bottom; cell i ≈ start + i/fps' };
@@ -559,6 +562,8 @@ class CreativeEngine {
     if (!fs.existsSync(destination) || fileHashSync(destination) !== result.outputHash) fs.copyFileSync(outputFile, destination);
     Object.assign(current, { renderedMediaName: name, renderedVideoPath: destination, renderEvidenceId: key, renderSeconds: result.renderSeconds });
     atomicWriteJsonSync(path.join(compDir(pid, id), 'spec.json'), current); this.syncIndex(pid, current);
+    // beats do render aprovado medidos já, fora da thread: o desenho de som e as checagens (síncronos) leem o cache
+    require('./composition-events').prefetch(pid, id).catch(() => null);
     return name;
   }
   async render(pid, id, opts = {}) {
@@ -691,8 +696,7 @@ class CreativeEngine {
       // concatena sem recodificar (VP9 sem perdas + alpha preservados) e confere o total de quadros
       const list = path.join(dir, 'chunks.txt');
       fs.writeFileSync(list, chunks.map(c => `file '${c.outputFile.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'));
-      const { spawnSync } = require('node:child_process');
-      const cr = spawnSync(getToolCapabilities().ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', outputFile], { windowsHide: true });
+      const cr = await require('../lib/off-thread-spawn').runTool(getToolCapabilities().ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', outputFile]);
       if (cr.status !== 0 || !fs.existsSync(outputFile)) fail('COMPOSITION_RENDER_FAILED', `Chunk concat failed: ${String(cr.stderr || '').slice(-400)}`);
       const sum = k => results.reduce((acc, x) => acc + (x.timing?.[k] || 0), 0);
       const frames = results.flatMap(x => x.diagnostics.frames);

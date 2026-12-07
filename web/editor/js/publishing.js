@@ -1,7 +1,7 @@
 // Publicação: contas das redes, publicações e o diálogo "Publicar". Tudo passa por /api/publishing, a rota do usuário:
 // é só por ela que se conecta uma conta e se aprova um envio. O agente usa a ferramenta MCP "publishing", que propõe e
 // consulta; o que ele propõe aparece aqui em poucos segundos, esperando a aprovação.
-import { h, put, api, apiUrl, toast, cleanUiErrorMessage, copyText, fmtBytes, fmtDur, desktopOpenExternal, desktopOpenPath, desktopPickPath, isTauriDesktop, tauriInvoke } from './store.js';
+import { h, put, api, apiUrl, toast, cleanUiErrorMessage, copyText, fmtBytes, fmtDur, desktopOpenExternal, desktopOpenPath, desktopPickPath, isTauriDesktop, tauriInvoke, fmtDecimal } from './store.js';
 import { icon } from './icons.js';
 import { openModal, openMenu, hint, pillBar, iconEl, chip, ago, moreButton } from './ui.js';
 import { openConfirmModal } from './home.js';
@@ -697,7 +697,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
         gen || (ts.busy === 'load' && !set) ? [0, 1, 2].map(() => h('div', { class: 'pb-ts-cand is-skel' }))
           : set ? set.candidates.map(c => {
             const on = thumbName === `${c.id}.jpg`;
-            return h('button', { type: 'button', class: `pb-ts-cand${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), title: `${c.layoutLabel || c.layout} · ${c.time.toFixed(1)} s`, onclick: () => chooseCandidate(c) },
+            return h('button', { type: 'button', class: `pb-ts-cand${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), title: `${c.layoutLabel || c.layout} · ${fmtDecimal(c.time, 1)} s`, onclick: () => chooseCandidate(c) },
               h('img', { src: tsSrc(c), alt: c.layoutLabel || 'Candidata', loading: 'lazy' }), on ? h('span', { class: 'pb-ts-check', html: icon('check', 12) }) : null);
           }) : null);
       // ajuste fino da candidata escolhida: quadro vizinho e estilo, sem perder as outras
@@ -800,7 +800,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       else if (q?.status === 'done') {
         const count = (n, one, many) => (n ? `${n} ${n === 1 ? one : many}` : null);
         const found = [count(q.errors, 'problema', 'problemas'), count(q.warnings, 'aviso', 'avisos')].filter(Boolean);
-        status = found.length ? found.join(' · ') : ['Sem problemas', Number.isFinite(q.loudness) ? `${q.loudness.toFixed(1).replace('.', ',')} LUFS` : null].filter(Boolean).join(' · ');
+        status = found.length ? found.join(' · ') : ['Sem problemas', Number.isFinite(q.loudness) ? `${fmtDecimal(q.loudness, 1)} LUFS` : null].filter(Boolean).join(' · ');
         tone = q.errors ? 'danger' : q.warnings ? 'warn' : 'ok';
         below = found.length ? h('ul', { class: 'pb-findings' }, q.issues.map(i => h('li', { class: i.severity }, Number.isFinite(i.at) ? h('code', {}, fmtDur(i.at)) : null, h('span', {}, i.message)))) : null;
       }

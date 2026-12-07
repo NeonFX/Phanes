@@ -5,13 +5,13 @@
 // validação humana só pela interface), blueprint de referência (observação × interpretação, cópia de texto
 // recusada, adaptação/remoção, comparação de forma) e evidência sonora/pacote de revisão.
 // Testa CONTRATOS; não prova direção artística (isso exige um agente real sobre material real).
-// Projeto descartável em .qa/block-d; nenhum projeto real é tocado.
+// Projeto descartável numa pasta temporária (--keep guarda em .qa/runs); nenhum projeto real é tocado.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-const OUT = path.join(root, '.qa/block-d', `verify-${Date.now()}`);
+const OUT = require('./lib/qa').outDir('autonomous-production');
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');

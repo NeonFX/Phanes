@@ -1,5 +1,5 @@
 // Timeline multitrilha: arraste, trim, snapping, marcadores, transições e edição visual de keyframes.
-import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, selectedClips, sortedTracks, mediaByName, commit, undo, redo, canUndo, canRedo, clipKind, thumbUrl, uploadFiles, editCompound } from './store.js';
+import { state, C, on, emit, h, toast, api, fps, fmtTime, snapFrame, setPlayhead, select, clipById, trackById, primaryClip, selectedClips, sortedTracks, mediaByName, commit, undo, redo, canUndo, canRedo, clipKind, thumbUrl, uploadFiles, editCompound, fmtDecimal, fmtNum } from './store.js';
 import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import * as A from './actions.js';
@@ -231,7 +231,7 @@ function drawRuler() {
       g.fillStyle = '#9a9892';
       const m = Math.floor(t / 60);
       const s = t - m * 60;
-      g.fillText(major < 1 ? `${m}:${s.toFixed(2).padStart(5, '0')}` : `${m}:${String(Math.round(s)).padStart(2, '0')}`, x + 4, MARK_H + 2);
+      g.fillText(major < 1 ? `${m}:${s.toFixed(2).padStart(5, '0').replace('.', ',')}` : `${m}:${String(Math.round(s)).padStart(2, '0')}`, x + 4, MARK_H + 2);
     }
   }
   // grade de batidas: um traço âmbar na base da régua por batida; afastado demais do zoom, só uma a cada 2/4/8…
@@ -309,7 +309,7 @@ function clipElement(clip, track, glue = {}) {
   const tags = [];
   const speed = clip.speed || 1;
   if (clip.speedRamp) tags.push('rampa');
-  else if (Math.abs(speed - 1) > 0.01) tags.push(`${speed.toFixed(2).replace(/\.?0+$/, '')}x`);
+  else if (Math.abs(speed - 1) > 0.01) tags.push(`${fmtNum(speed, 2)}x`);
   if (clip.compound) tags.push('composto');
   if (mc && !clip.multicam.audio) tags.push('multicam');
   if (clip.freeze) tags.push('congelado');
@@ -393,7 +393,7 @@ function yToGain(y) {
   if (Math.abs(db) < 0.6) db = 0; // ímã no 0 dB
   return Math.min(4, Math.round(10 ** (db / 20) * 10000) / 10000);
 }
-export const fmtDb = g => { const db = gainDb(g); return Number.isFinite(db) ? `${db >= 0.05 ? '+' : db <= -0.05 ? '−' : ''}${Math.abs(db).toFixed(1)} dB` : '−∞ dB'; };
+export const fmtDb = g => { const db = gainDb(g); return Number.isFinite(db) ? `${db >= 0.05 ? '+' : db <= -0.05 ? '−' : ''}${fmtDecimal(Math.abs(db), 1)} dB` : '−∞ dB'; };
 const envBase = clip => Number(clip.audio?.volume ?? 1);
 const envList = clip => (clip.keyframes?.volume || []).slice().sort((a, b) => a.t - b.t);
 const envValueAt = (clip, t) => { const list = envList(clip); return list.length ? C.interpolateKeyframes(list, t, envBase(clip)) : envBase(clip); };
@@ -447,7 +447,7 @@ function paintEnvelope(wrap, clip) {
   svg.append(unity, poly('env-line'), poly('env-hit'));
   const hit = svg.lastChild;
   hit.setAttribute('data-tip', '1');
-  wrap.replaceChildren(svg, ...list.map((k, i) => h('i', { class: 'env-pt', dataset: { i }, title: `${fmtDb(k.v)} · ${k.t.toFixed(2)} s`, style: { left: `${px(k.t)}px`, top: `${gainToY(k.v)}%` } })));
+  wrap.replaceChildren(svg, ...list.map((k, i) => h('i', { class: 'env-pt', dataset: { i }, title: `${fmtDb(k.v)} · ${fmtDecimal(k.t, 2)} s`, style: { left: `${px(k.t)}px`, top: `${gainToY(k.v)}%` } })));
   wrap.classList.toggle('has-pts', list.length > 0);
   wrap.title = list.length ? '' : `Volume ${fmtDb(envBase(clip))} · arraste a linha · Ctrl+clique cria um ponto`;
 }
@@ -536,7 +536,7 @@ function envPointerDown(ev, clipId) {
       const lo = i > 0 ? list[i - 1].t + 0.01 : 0, hi = i < list.length - 1 ? list[i + 1].t - 0.01 : clip.duration;
       const t = e.shiftKey ? k.t : Math.max(lo, Math.min(hi, tAt(e.clientX)));
       list[i] = { ...k, t: Math.round(t * 1000) / 1000, v: yToGain(yPct(e.clientY)) };
-      label = `${fmtDb(list[i].v)} · ${list[i].t.toFixed(2)} s`;
+      label = `${fmtDb(list[i].v)} · ${fmtDecimal(list[i].t, 2)} s`;
     }
     apply();
     repaintEnvelope(clipId);
@@ -793,7 +793,7 @@ function render({ reuse = false } = {}) {
           h('div', { class: 'kf-span', style: { left: `${px(kc.start)}px`, width: `${px(kc.duration)}px` } }));
         (kc.keyframes?.[prop] || []).forEach((k, i) => {
           const on2 = activeKf && activeKf.clipId === kc.id && activeKf.prop === prop && activeKf.index === i;
-          row.append(h('div', { class: `kfd${on2 ? ' on' : ''}`, dataset: { index: i }, title: `${KF_LABELS[prop] || prop}: ${k.v} @ ${k.t.toFixed(2)}s (${k.e || 'linear'})`, style: { left: `${px(kc.start + k.t)}px` } }));
+          row.append(h('div', { class: `kfd${on2 ? ' on' : ''}`, dataset: { index: i }, title: `${KF_LABELS[prop] || prop}: ${typeof k.v === 'number' ? fmtNum(k.v, 3) : k.v} em ${fmtDecimal(k.t, 2)} s (${k.e || 'linear'})`, style: { left: `${px(kc.start + k.t)}px` } }));
         });
         rows.push(row);
       }
@@ -805,7 +805,7 @@ function render({ reuse = false } = {}) {
   // marcadores
   rulerEl.querySelectorAll('.marker, .prot-range').forEach(m => m.remove());
   // trechos protegidos pelo usuário (Direção): faixa no topo da régua
-  for (const r of tl.protectedRanges || []) rulerEl.append(h('div', { class: `prot-range${r.grant && Date.parse(r.grant.until) > Date.now() ? ' granted' : ''}`, title: `Protegido: ${r.note || 'trecho aprovado'} (${r.start.toFixed(2)}–${r.end.toFixed(2)} s)`, style: { left: `${px(r.start)}px`, width: `${Math.max(2, px(r.end) - px(r.start))}px` } }));
+  for (const r of tl.protectedRanges || []) rulerEl.append(h('div', { class: `prot-range${r.grant && Date.parse(r.grant.until) > Date.now() ? ' granted' : ''}`, title: `Protegido: ${r.note || 'trecho aprovado'} (${fmtDecimal(r.start, 2)}–${fmtDecimal(r.end, 2)} s)`, style: { left: `${px(r.start)}px`, width: `${Math.max(2, px(r.end) - px(r.start))}px` } }));
   // nome ao lado da bandeira quando cabe até o próximo marcador; capítulo tem bandeira própria
   const sortedMarkers = [...(tl.markers || [])].sort((a, b) => a.time - b.time);
   sortedMarkers.forEach((m, i) => {
@@ -844,7 +844,7 @@ function drawRange() {
   const left = px(r.start), width = Math.max(2, px(r.end) - px(r.start));
   for (const el of [rangeEl, rangeVeil]) Object.assign(el.style, { left: `${left}px`, width: `${width}px` });
   rangeEl.classList.toggle('from-text', r.source === 'transcript');
-  rangeEl.title = `${r.source === 'transcript' ? 'Texto selecionado' : 'Trecho marcado'}: ${fmtTime(r.start)}–${fmtTime(r.end)} (${(r.end - r.start).toFixed(1)} s) · Ctrl+Shift+C copia para o agente`;
+  rangeEl.title = `${r.source === 'transcript' ? 'Texto selecionado' : 'Trecho marcado'}: ${fmtTime(r.start)}–${fmtTime(r.end)} (${fmtDecimal(r.end - r.start, 1)} s) · Ctrl+Shift+C copia para o agente`;
 }
 
 function updatePlayhead(follow = false) {
@@ -1521,9 +1521,9 @@ function bindPointer() {
       return openMenu(ev.clientX, ev.clientY, [
         { label: 'Editar valor…', action: () => {
           if (!kf) return;
-          const raw = prompt(`Valor de ${KF_LABELS[base.property] || base.property} em ${kf.t.toFixed(2)}s:`, String(kf.v));
+          const raw = prompt(`Valor de ${KF_LABELS[base.property] || base.property} em ${fmtDecimal(kf.t, 2)} s:`, String(kf.v).replace('.', ','));
           if (raw === null) return;
-          const v = Number(raw);
+          const v = Number(raw.trim().replace(',', '.'));
           if (!Number.isFinite(v)) return toast('Valor numérico inválido', true);
           commit({ type: 'moveKeyframe', ...base, value: v }, 'Editar valor do keyframe');
         } },

@@ -164,14 +164,17 @@ async function faceSamples(pid, file, size, ranges, fps) {
 }
 /** sem detector: centróide da pele em quadros pequenos, também em leitura sequencial (mais grosseiro; o resultado diz qual foi usado) */
 async function skinSamples(file, size, ranges, fps) {
-  const { spawnSync } = require('node:child_process');
+  // FFmpeg fora da thread principal (cada processo trava ~1 s no Windows), três trechos por vez; leitura na ordem dos trechos
+  const { runTool } = require('../lib/off-thread-spawn');
   const ffmpeg = require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path;
   const W = 160, H = Math.round(W * size.height / size.width / 2) * 2, F = W * H * 3;
   const skin = require('../publishing/thumbnail-studio').skinFocus;
+  const read = r => runTool(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', r.start.toFixed(3), '-i', file, '-t', (r.end - r.start).toFixed(3), '-an', '-vf', `fps=${fps},scale=${W}:${H},format=rgb24`, '-f', 'rawvideo', 'pipe:1']);
+  const bufs = [];
+  for (let i = 0; i < ranges.length; i += 3) bufs.push(...(await Promise.all(ranges.slice(i, i + 3).map(read))).map(p => p.stdout));
   const times = [], faces = [];
-  for (const r of ranges) {
-    const p = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', r.start.toFixed(3), '-i', file, '-t', (r.end - r.start).toFixed(3), '-an', '-vf', `fps=${fps},scale=${W}:${H},format=rgb24`, '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, maxBuffer: 512 * 1024 * 1024 });
-    const buf = p.stdout || Buffer.alloc(0);
+  for (const [i, r] of ranges.entries()) {
+    const buf = bufs[i] || Buffer.alloc(0);
     for (let k = 0; (k + 1) * F <= buf.length; k++) {
       const f = skin(buf.subarray(k * F, (k + 1) * F), W, H);
       times.push(r3(r.start + k / fps));
@@ -466,7 +469,15 @@ async function poster(pid, t, mediaName = null) {
   const { timelineEngine } = require('../timeline/timeline-engine');
   const { mediaService } = require('../media/media-service');
   const comp = require('../../engine/compositor');
-  const { spawnSync } = require('node:child_process');
+  // o diálogo de cortes pede 6 prévias de uma vez; com spawnSync eram 12 FFmpeg travando o servidor em série
+  const { spawnTool } = require('../lib/off-thread-spawn');
+  const run = (args, maxBytes = 0) => new Promise(resolve => {
+    const p = spawnTool(ffmpeg, args, { windowsHide: true, stdio: ['ignore', maxBytes ? 'pipe' : 'ignore', 'ignore'] });
+    const chunks = []; let size = 0;
+    if (maxBytes) p.stdout.on('data', d => { if (size < maxBytes) { chunks.push(d); size += d.length; } });
+    p.on('error', () => resolve({ status: -1, stdout: Buffer.alloc(0) }));
+    p.on('close', code => resolve({ status: code, stdout: Buffer.concat(chunks) }));
+  });
   let clip, srcT;
   if (mediaName) {
     const m = mediaService.lookupMediaSync(pid, mediaName);
@@ -496,14 +507,18 @@ async function poster(pid, t, mediaName = null) {
   const sw = info.width || 1920, sh = info.height || 1080;
   // centro pela pele num quadro pequeno; recorte 9:16 da altura inteira
   const W = 160, H = Math.round(W * sh / sw / 2) * 2;
-  const small = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', srcT.toFixed(3), '-i', input, '-frames:v', '1', '-vf', `scale=${W}:${H},format=rgb24`, '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+  const small = await run(['-hide_banner', '-loglevel', 'error', '-ss', srcT.toFixed(3), '-i', input, '-frames:v', '1', '-vf', `scale=${W}:${H},format=rgb24`, '-f', 'rawvideo', 'pipe:1'], 4 * 1024 * 1024);
   let cx = 0.5;
   if (small.stdout?.length >= W * H * 3) { const f = require('../publishing/thumbnail-studio').skinFocus(small.stdout, W, H); if (f.source === 'pele') cx = f.x; }
   const oh = 384, ow = 216; // saída
   const cropW = Math.min(1, (sh * 9 / 16) / sw); // fração da largura
   const left = clamp(cx - cropW / 2, 0, 1 - cropW);
-  const r = spawnSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', srcT.toFixed(3), '-i', input, '-frames:v', '1',
-    '-vf', `crop=iw*${cropW.toFixed(4)}:ih:iw*${left.toFixed(4)}:0,scale=${ow}:${oh}:flags=bicubic,setsar=1`, '-q:v', '4', out], { windowsHide: true });
+  // grava num temporário e renomeia: dois pedidos da mesma prévia ao mesmo tempo não deixam um JPEG pela metade
+  const part = `${out}.${process.pid}-${Math.random().toString(36).slice(2, 8)}.jpg`;
+  const r = await run(['-hide_banner', '-loglevel', 'error', '-y', '-ss', srcT.toFixed(3), '-i', input, '-frames:v', '1',
+    '-vf', `crop=iw*${cropW.toFixed(4)}:ih:iw*${left.toFixed(4)}:0,scale=${ow}:${oh}:flags=bicubic,setsar=1`, '-q:v', '4', part]);
+  if (r.status === 0 && fs.existsSync(part)) { try { fs.renameSync(part, out); } catch { try { fs.rmSync(part, { force: true }); } catch {} } }
+  else { try { fs.rmSync(part, { force: true }); } catch {} }
   if (r.status !== 0 || !fs.existsSync(out)) fail('POSTER_FAILED', 'Não foi possível gerar a prévia.', 500);
   // poda simples: mantém as 120 mais recentes
   try { const all = fs.readdirSync(dir).map(n => ({ n, m: fs.statSync(path.join(dir, n)).mtimeMs })).sort((a, b) => b.m - a.m); for (const x of all.slice(120)) fs.rmSync(path.join(dir, x.n), { force: true }); } catch {}

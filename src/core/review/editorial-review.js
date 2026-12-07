@@ -35,10 +35,13 @@ const stems = s => new Set(clean(s).split(' ').filter(w => w.length > 2 && !STOP
 const LIMITS = { cyclesPerScene: 2, reviewCycles: 3, readWps: 3.4, minOccupancy: 0.18, lateReveal: 0.8 };
 const CRITERIA = ['comunica', 'hierarquia', 'legibilidade', 'escala', 'densidade', 'continuidade', 'estilo', 'transicoes', 'legendas', 'som-movimento', 'honestidade', 'ritmo'];
 
-function lumaStats(file) {
+// FFmpeg do localizador (pelo nome, sem FFmpeg no PATH de quem compra, estas checagens sumiam em silêncio) e fora da thread principal
+async function lumaStats(file) {
   try {
-    const { execFileSync } = require('node:child_process');
-    const raw = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'scale=160:90,format=gray', '-f', 'rawvideo', '-'], { windowsHide: true, maxBuffer: 1 << 20 });
+    const ff = require('../../integrations/tool-locator').getToolCapabilities().ffmpeg?.path || 'ffmpeg';
+    const r = await require('../lib/off-thread-spawn').runTool(ff, ['-v', 'error', '-i', file, '-vf', 'scale=160:90,format=gray', '-f', 'rawvideo', '-']);
+    if (r.status !== 0 || r.stdout.length > (1 << 20)) return null;
+    const raw = r.stdout;
     let sum = 0, sq = 0, edges = 0;
     for (let i = 0; i < raw.length; i++) { sum += raw[i]; sq += raw[i] * raw[i]; if (i % 160 && Math.abs(raw[i] - raw[i - 1]) > 40) edges++; }
     const n = raw.length, mean = sum / n;
@@ -111,7 +114,8 @@ async function review(pid, { sheet = true, technical = true, exportFile } = {}) 
     }
     if (s.kind === 'evidence' && s.content.media?.synthetic) add('error', 'FICTIONAL_EVIDENCE', 'honestidade', 'Interface sintética usada como demonstração real.', where);
     // 10. quadros reais da cena
-    const st = (s.frames || []).map(f => lumaStats(f.file));
+    const st = [];
+    for (let i = 0; i < (s.frames || []).length; i += 4) st.push(...await Promise.all(s.frames.slice(i, i + 4).map(f => lumaStats(f.file))));
     if (st.length >= 3) {
       if (st.some((x, i) => s.frames[i].t >= .6 && x && x.std < 5)) add('warning', 'FRAME_EMPTY', 'escala', `Quadro quase vazio na cena ${s.id}.`, where);
       if (st.some(x => x && x.edges > 0.16)) add('warning', 'FRAME_BUSY', 'densidade', `Quadro com detalhe excessivo na cena ${s.id}.`, where);

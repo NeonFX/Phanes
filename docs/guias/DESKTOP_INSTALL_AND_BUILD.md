@@ -24,7 +24,7 @@ O aplicativo Desktop empacota toda a pilha audiovisual em um único instalador W
 3. **Runtime Empacotado (`<InstallDir>\runtime\`)**
    - `runtime/node/node.exe` — Node.js 24 x64 portátil.
    - `runtime/ffmpeg/ffmpeg.exe`, `ffprobe.exe` e `LICENSE-FFMPEG.txt` — FFmpeg/FFprobe com aviso de atribuição e licença.
-   - `runtime/python/` — Python 3.12 x64 relocável e isolado via `python312._pth` (impede vazamento de `PYTHONPATH` ou instalações globais do Windows), contendo `faster_whisper`, `ctranslate2`, `huggingface_hub`, `tokenizers`, `onnxruntime`, `av`, `numpy` e dependências auxiliares.
+   - `runtime/python/` — Python 3.12 x64 relocável e isolado via `python312._pth` (impede vazamento de `PYTHONPATH` ou instalações globais do Windows), contendo `faster_whisper`, `ctranslate2`, `huggingface_hub`, `tokenizers`, `onnxruntime`, `av`, `numpy` e dependências auxiliares. Leva também `venv` e `ensurepip` (as vozes locais criam o ambiente delas a partir dele) e um `Lib/sitecustomize.py` que, só dentro de um venv, tira esses pacotes do caminho.
    - `runtime/backend/` — `server.js`, `transcribe_json.py`, `src/`, `web/` e `node_modules/` (incluindo `@napi-rs/canvas` e `@modelcontextprotocol/sdk`).
    - `runtime/manifest.json` — Manifesto com versão, arquitetura, versões dos componentes e hashes SHA-256.
 

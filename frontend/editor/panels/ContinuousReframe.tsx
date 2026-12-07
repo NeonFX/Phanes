@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, primaryClip, reloadTimeline, select, setPlayhead, toast } from 'legacy:store';
+import { api, primaryClip, reloadTimeline, select, setPlayhead, toast, fmtDecimal } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
 import { Button, Input, Select } from '../ds/components';
 
@@ -93,7 +93,7 @@ export function ContinuousReframe({ projectId, close }: { projectId: string; clo
     <div className="cs-advanced__fields">
       <label>Movimento ({Math.round(intensity * 100)}%)<input type="range" min={0} max={1} step={.05} value={intensity} disabled={busy} onChange={e => setIntensity(Number(e.target.value))} /></label>
       <label>Margem ({Math.round(margin * 100)}%)<input type="range" min={.02} max={.35} step={.01} value={margin} disabled={busy} onChange={e => setMargin(Number(e.target.value))} /></label>
-      <label>Zoom ({zoom.toFixed(2)}×)<input type="range" min={1} max={2} step={.05} value={zoom} disabled={busy} onChange={e => setZoom(Number(e.target.value))} /></label>
+      <label>Zoom ({fmtDecimal(zoom, 2)}×)<input type="range" min={1} max={2} step={.05} value={zoom} disabled={busy} onChange={e => setZoom(Number(e.target.value))} /></label>
     </div>
     <details><summary>Alvo, região excluída e trecho</summary>
       <div className="cs-advanced__fields">

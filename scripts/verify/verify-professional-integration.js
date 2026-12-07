@@ -2,7 +2,7 @@
 // Focused engineering contracts; real productions are exercised by the stdio
 // runner. Does not write to the user's projects or run the reference kit scripts.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), vm = require('node:vm');
-const root = path.resolve(__dirname, '../..'), out = path.join(root, '.qa/professional/contracts');
+const root = path.resolve(__dirname, '../..'), out = require('./lib/qa').outDir('professional-integration');
 fs.mkdirSync(out, { recursive: true });
 process.env.CREATIVE_STUDIO_STORAGE = path.join(out, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(out, 'appdata');

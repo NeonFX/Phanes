@@ -4,11 +4,12 @@
  * Verificação cruzada da inteligência visual em três classes de material (apresentador, demo de
  * software, narrado com footage), pelo MCP real (SDK oficial, stdio) e com armazenamento isolado.
  *
- *   node scripts/verify/verify-visual-intelligence.js --phase prepare   # folhas de quadros por cena → .qa/visual-intelligence/<caso>
+ *   node scripts/verify/verify-visual-intelligence.js --phase prepare   # folhas de quadros por cena → .qa/runs/visual-intelligence/<caso>
  *   (o modelo conectado — aqui, o agente que conduz a verificação — olha as folhas e escreve annotations.json)
  *   node scripts/verify/verify-visual-intelligence.js --phase verify    # registra leituras e testa o resto
  *
- * Reaproveita os projetos analisados pela suíte de aceitação (.qa/product-parity/acceptance/workspace).
+ * Parte dos projetos analisados pela suíte de aceitação: --acceptance <pasta de uma rodada do
+ * verify-product-parity>, ou roda a suíte dentro da própria pasta quando ela ainda não está lá.
  * Não há código condicionado a nome de arquivo ou tema: as consultas vêm da fala transcrita.
  */
 const fs = require('node:fs');
@@ -20,12 +21,14 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : d; };
 const ROOT = path.resolve(__dirname, '../..');
-const ACC = path.resolve(arg('acceptance', path.join(ROOT, '.qa/product-parity/acceptance')));
-const OUT = path.resolve(arg('out', path.join(ROOT, '.qa/visual-intelligence')));
+const qa = require('./lib/qa');
+// em etapas (prepare → o agente anota → verify): a pasta fica em .qa/runs/visual-intelligence entre uma e outra
+const OUT = qa.outDir('visual-intelligence', { persistent: true });
+const ACC = arg('acceptance') ? path.resolve(arg('acceptance')) : path.join(OUT, 'acceptance');
 const STORAGE = path.join(ACC, 'workspace');
 const CASES = String(arg('cases', 'presenter,demo,narrated')).split(',').filter(Boolean);
 const PHASE = arg('phase', 'prepare');
-fs.mkdirSync(OUT, { recursive: true });
+if (!arg('acceptance') && CASES.some(c => !fs.existsSync(path.join(ACC, c, 'result.json')))) qa.prepareWith('verify-product-parity.js', ['--out', ACC, '--cases', CASES.join(',')]);
 
 let client = null; const log = [];
 async function call(tool, args = {}, { allowError = false } = {}) {

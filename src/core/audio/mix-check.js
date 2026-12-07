@@ -78,8 +78,8 @@ function timelineMix(pid, tl = timelineEngine.getTimeline(pid)) {
  * Picos no arquivo renderizado: blocos de 400 ms muito acima do nível típico da fala.
  * Referência = mediana da loudness momentânea nos trechos com fala (o que o ouvinte calibra).
  */
-function exportSpikes(pid, file, { offset = 0, tl = timelineEngine.getTimeline(pid) } = {}) {
-  const buf = levels.decode(file, { maxSeconds: 900 }); if (!buf) return null;
+function exportSpikes(pid, file, { offset = 0, tl = timelineEngine.getTimeline(pid), buf = null } = {}) {
+  buf ||= levels.decode(file, { maxSeconds: 900 }); if (!buf) return null;
   const SR = 48000, blk = Math.round(SR * 0.1);
   const kl = levels.kWeight(buf.L), kr = levels.kWeight(buf.R);
   const nb = Math.ceil(buf.n / blk), bms = new Float64Array(nb);

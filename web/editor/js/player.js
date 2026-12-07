@@ -1296,9 +1296,12 @@ function holdPictureAtPreviewSize() {
   ctx.drawImage(heldPicture, 0, 0, w, hgt, 0, 0, previewWidth, previewHeight);
 }
 
-/** Timecode do monitor: com hora quando o vídeo passa de 1 h (as duas partes no mesmo formato). */
+/**
+ * Timecode do monitor, sempre HH:MM:SS:FF como nos outros editores: em MM:SS:FF, 1 s aparecia "00:01:00" e um vídeo
+ * de 39 s "00:39:13", que se lê como minutos.
+ */
 function updateTimecode(tl) {
-  const hours = tl.duration >= 3600;
+  const hours = true;
   const cur = fmtTime(!state.playing && previewTime !== null && !previewQuiet ? previewTime : state.playhead, fps(), { hours });
   const dur = fmtTime(tl.duration, fps(), { hours });
   if (tcCur.textContent !== cur) tcCur.textContent = cur;
@@ -2118,9 +2121,9 @@ export function mountPlayer(root) {
   tcDur = h('span', { class: 'tc-dur' });
   tcEl = h('div', { class: 'tc' }, tcCur, ' / ', tcDur);
   qualityStatus = h('span', { class: 'muted preview-media-status', role: 'status', title: 'Estado da prévia durante a edição e a reprodução' });
-  const aspect = h('select', { title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
+  const aspect = h('select', { class: 'tp-aspect', title: 'Proporção do vídeo', onchange: e => commit({ type: 'setSettings', aspectRatio: e.target.value }, `Proporção ${e.target.value}`) },
     ['16:9', '9:16', '1:1', '4:5'].map(v => h('option', { value: v }, v)));
-  const quality = h('select', { title: 'Qualidade do preview', onchange: e => { state.quality = e.target.value; localStorage.setItem('cs.editor.quality', state.quality); layoutStage(); } },
+  const quality = h('select', { class: 'tp-quality', title: 'Qualidade do preview', onchange: e => { state.quality = e.target.value; localStorage.setItem('cs.editor.quality', state.quality); layoutStage(); } },
     [['auto', 'Preview: Auto'], ['high', 'Alta'], ['medium', 'Média'], ['low', 'Baixa']].map(([v, l]) => h('option', { value: v }, l)));
   state.quality = localStorage.getItem('cs.editor.quality') || 'auto';
   quality.value = state.quality;

@@ -2,13 +2,13 @@
 // Verificação focada das extensões profissionais do Creative Engine (docs/historico/CREATIVE_STUDIO_PROFESSIONAL_CAPABILITIES.md):
 // sync (palavras/envelope/marcadores) + creative/kit, render draft, render em blocos (paralelo, cache, retomada),
 // edições parciais, histórico/reversão, folha de contato, attach em segmentos e pacotes sonoros CC0.
-// Projeto descartável em .qa/capabilities; nenhum projeto real é tocado.
+// Projeto descartável numa pasta temporária (--keep guarda em .qa/runs); nenhum projeto real é tocado.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-const OUT = path.join(root, '.qa/capabilities', `run-${Date.now()}`);
+const OUT = require('./lib/qa').outDir('creative-capabilities');
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');
@@ -61,7 +61,7 @@ async function main() {
   await check('kit roda no sandbox (import creative/kit), draft = meia resolução e meio fps, sem vínculo de review', async () => {
     const d = await e.render(pid, comp.id, { quality: 'draft' });
     assert(d.ok && d.draft); assert.equal(d.fps, 6); assert.equal(d.frameCount, 18);
-    const s = e.sheet(pid, comp.id, { evidenceId: d.evidenceId, fps: 4, cols: 4 }); assert(fs.existsSync(s.file));
+    const s = await e.sheet(pid, comp.id, { evidenceId: d.evidenceId, fps: 4, cols: 4 }); assert(fs.existsSync(s.file));
     assert.throws(() => e.review(pid, comp.id, { sourceHash: comp.sourceHash, evidenceId: d.evidenceId, approved: true, reviewer: 'qa', notes: 'rascunho' }), /Draft/);
     return { draftMs: d.timing?.totalMs, msPerFrame: d.timing?.msPerFrame, sheet: path.relative(OUT, s.file) };
   });
@@ -136,7 +136,11 @@ async function main() {
   const qa = { scopes: ['read', 'edit', 'render'], clientName: 'capabilities-qa' };
   await check('catálogo unificado: a operação do editor (creative_catalog resources) e o MCP de sons devolvem os mesmos ids', async () => {
     const cat = await executeMcpTool('creative_catalog', { action: 'resources', kind: 'sound', limit: 1000 }, qa);
-    const lib = await executeMcpTool('sound_library_list', { projectId: pid, limit: 400 }, qa);
+    // o MCP devolve no máximo 400 por chamada: percorre as páginas pelo nextOffset
+    const sounds = []; let page = { nextOffset: 0 }, pages = 0;
+    while (page.nextOffset !== undefined && pages++ < 20) { page = await executeMcpTool('sound_library_list', { projectId: pid, limit: 400, offset: page.nextOffset }, qa); sounds.push(...page.sounds); }
+    assert.equal(sounds.length, page.total, 'páginas somam o total'); assert.equal(new Set(sounds.map(s => s.id)).size, sounds.length, 'id repetido entre páginas');
+    const lib = { sounds };
     const a = cat.items.map(i => i.id).sort(), b = lib.sounds.map(i => i.id).sort();
     assert.deepEqual(a, b); assert.equal(cat.items.filter(i => i.source === 'pack').length, 341); assert.equal(cat.health.sound.errors.length, 0);
     assert(cat.items.filter(i => i.category === 'jingle').every(i => i.placement === 'playhead'), 'jingles não são trilha de fundo');

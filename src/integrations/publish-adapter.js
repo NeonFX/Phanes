@@ -26,7 +26,12 @@ function chaptersOf(timeline, { markersOnly = false } = {}) {
   const source = chapterMarkers.length ? chapterMarkers : markers.filter(m => !/^Marcador \d+$/i.test(String(m.label).trim()));
   for (const mk of source) raw.push({ seconds: Math.max(0, Number(mk.time) || 0), title: String(mk.label).trim() });
   if (!raw.length && !markersOnly) {
-    for (const clip of (timeline.clips || []).filter(c => c.trackId === 'v1' && String(c.label || '').trim())) raw.push({ seconds: Math.max(0, Number(clip.start) || 0), title: String(clip.label).trim() });
+    // só rótulos dados por alguém: o automático é o nome do arquivo ("m-382ceb2377b7_cortes.mp4"), que não é título de capítulo
+    const named = c => {
+      const l = String(c.label || '').trim();
+      return l && l !== 'Clipe' && l !== c.mediaName && l !== c.file && !/\.(?:mp4|mov|m4v|webm|mkv|avi|mp3|wav|m4a|aac|flac|ogg|png|jpe?g|webp|gif)$/i.test(l);
+    };
+    for (const clip of (timeline.clips || []).filter(c => c.trackId === 'v1' && named(c))) raw.push({ seconds: Math.max(0, Number(clip.start) || 0), title: String(clip.label).trim() });
   }
   raw.sort((a, b) => a.seconds - b.seconds);
   // o YouTube ignora marcas a menos de 10 s da anterior: fica a primeira de cada trecho

@@ -1,8 +1,9 @@
 // Exportação Desktop profissional: configuração completa, progresso por quadros/ETA e ações nativas de saída.
 import {
-  state, h, toast, api, apiUrl, flushDebounced, whenIdle, fmtDur, fmtBytes, cleanUiErrorMessage,
+  state, h, toast, api, apiUrl, flushDebounced, whenIdle, fmtDur, fmtBytes, fmtDecimal, cleanUiErrorMessage,
   desktopIcon, desktopOpenPath, desktopOpenFile, desktopPickPath, desktopCopyFile,
-  refreshDesktopSettings, refreshDesktopStorage
+  refreshDesktopSettings, refreshDesktopStorage,
+  fmtNum
 } from './store.js';
 import { icon } from './icons.js';
 import { openModal } from './ui.js';
@@ -39,6 +40,31 @@ const VIDEO_MBPS_EST = {
   '4k': { draft: 10, standard: 18, high: 32, max: 50 }
 };
 const EST_SPREAD = [0.55, 1.6];
+// A tabela vale para filmagem. Gravação de tela, slides e fala parada saem muito abaixo dela: um vídeo de tela de 39 s
+// tinha a estimativa "28–80 MB" e saiu com 1,4 MB. Com qualidade constante, a taxa acompanha a complexidade da imagem,
+// e a taxa da origem é a pista dela. Multiplicador por nível de qualidade sobre a taxa de vídeo da origem:
+const SOURCE_FACTOR = { draft: 0.6, standard: 1, high: 1.6, max: 2.4 };
+/**
+ * Taxa de vídeo (Mbps) das origens dos clipes de vídeo da timeline, ponderada pela duração de cada clipe e levada à área
+ * de saída (a taxa cresce menos que a área: expoente 0,75); null sem clipe de vídeo com taxa conhecida. A taxa do
+ * contêiner inclui o áudio, que não se sabe à parte: tira até 0,16 Mbps (AAC comum), no máximo metade do total.
+ */
+export function sourceVideoMbps(tl, medias, outW, outH) {
+  const byName = new Map((medias || []).map(m => [m.name, m]));
+  let sum = 0, dur = 0;
+  for (const c of tl?.clips || []) {
+    const m = c.type === 'media' ? byName.get(c.mediaName) : null;
+    const d = Math.max(0, Number(c.duration) || 0);
+    if (!m || !m.video || m.isImage || !(Number(m.bitRate) > 0) || !(d > 0)) continue;
+    const total = Number(m.bitRate) / 1e6;
+    const video = total - (m.audio ? Math.min(0.16, total / 2) : 0);
+    const area = (Number(m.width) || 0) * (Number(m.height) || 0);
+    const scale = area > 0 ? Math.pow(Math.min(4, Math.max(0.25, (outW * outH) / area)), 0.75) : 1;
+    sum += video * scale * d;
+    dur += d;
+  }
+  return dur > 0 ? sum / dur : null;
+}
 /** Taxa total (Mbps) da exportação mais recente deste projeto com as mesmas opções de formato, ou null. */
 export function measuredMbps(jobs, opts) {
   const sized = j => {
@@ -155,7 +181,7 @@ function detectMatchingPreset(opts, projectAspect, projectFps) {
   return 'custom';
 }
 
-function computeEstimate(tl, opts, jobs = null) {
+function computeEstimate(tl, opts, jobs = null, medias = state.medias) {
   const totalDur = Math.max(0.05, Number(tl.duration) || 0);
   let dur = totalDur;
   if (opts.batch === 'cuts') dur = Math.max(0.05, Number(opts.cutsDuration) || 0);
@@ -180,10 +206,16 @@ function computeEstimate(tl, opts, jobs = null) {
   // HEVC ≈ metade do H.264 na mesma qualidade; ProRes 422 HQ ≈ 220 Mbps em 1080p30, escala com pixels e fps
   if (opts.format === 'hevc') videoMbps = Math.round(videoMbps * 0.55 * 10) / 10;
   if (opts.format === 'prores' || opts.format === 'alpha') videoMbps = Math.round((opts.format === 'alpha' ? 330 : 220) * ({ '720p': 0.45, '1080p': 1, '4k': 4 }[opts.resolution] || 1) * (fps / 30));
+  const auto = !(opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0);
+  // qualidade constante com origem leve (tela, slides): a taxa da origem manda, a tabela fica de teto (ver SOURCE_FACTOR)
+  if (auto && (opts.format === 'mp4' || opts.format === 'hevc')) {
+    const [w, hh] = DIMS[opts.aspectRatio]?.[opts.resolution] || [1920, 1080];
+    const src = sourceVideoMbps(tl, medias, w, hh);
+    if (src != null) videoMbps = Math.min(videoMbps, Math.max(0.05, Math.round(src * (SOURCE_FACTOR[opts.quality] || 1) * (opts.format === 'hevc' ? 0.55 : 1) * 100) / 100));
+  }
   const audioKbps = opts.includeAudio ? (isPcmVideo(opts.format) ? 2304 : (parseInt(opts.audioBitrate, 10) || 192)) : 0;
   const totalMbps = videoMbps + (audioKbps / 1000);
   const estimatedMb = Math.max(0.1, (totalMbps * dur) / 8);
-  const auto = !(opts.videoBitrateMbps !== '' && Number.isFinite(customMbps) && customMbps > 0);
   // qualidade constante: taxa real de uma exportação igual, ou uma faixa
   if (auto && (opts.format === 'mp4' || opts.format === 'hevc')) {
     const real = measuredMbps(jobs, opts);
@@ -320,7 +352,7 @@ export function openExport({ format, cuts } = {}) {
     if (!estimateEl) return;
     const [w, hh] = DIMS[opts.aspectRatio]?.[opts.resolution] || [1920, 1080];
     const est = computeEstimate(tl, opts, recentJobs);
-    const mb = v => (v >= 1000 ? `${(v / 1024).toFixed(1)} GB` : `${v >= 100 ? Math.round(v / 10) * 10 : v >= 10 ? Math.round(v) : v.toFixed(1)} MB`);
+    const mb = v => (v >= 1000 ? `${fmtDecimal(v / 1024, 1)} GB` : `${v >= 100 ? Math.round(v / 10) * 10 : v >= 10 ? Math.round(v) : fmtDecimal(v, 1)} MB`);
     const sizeText = est.range ? `${mb(est.range[0]).replace(/ (MB|GB)$/, (u, x) => (mb(est.range[1]).endsWith(x) ? '' : u))}–${mb(est.range[1])}` : mb(est.estimatedMb);
     const kind = kindOf();
     const gifW = Math.min(w, hh >= w ? 540 : 720), gifH = Math.round(gifW * hh / w / 2) * 2;
@@ -778,7 +810,7 @@ export function openExport({ format, cuts } = {}) {
               aspectField,
               shapeNote,
               resolutionField,
-              field('Quadros por segundo', h('select', { class: 'field', onchange: e => onVideoSettingChange('fps', window.CSTimebase.value(e.target.value)) }, window.CSTimebase.PRESETS.map(r => h('option', { value: r, selected: Math.abs(window.CSTimebase.value(r) - opts.fps) < 0.0001 }, window.CSTimebase.value(r).toFixed(r.endsWith('/1001') ? 3 : 0))))),
+              field('Quadros por segundo', h('select', { class: 'field', onchange: e => onVideoSettingChange('fps', window.CSTimebase.value(e.target.value)) }, window.CSTimebase.PRESETS.map(r => h('option', { value: r, selected: Math.abs(window.CSTimebase.value(r) - opts.fps) < 0.0001 }, fmtNum(window.CSTimebase.value(r), 3))))),
               field('Qualidade', seg(opts.quality, [
                 ['draft', 'Rascunho', 'Arquivo menor'],
                 ['standard', 'Padrão'],
@@ -1057,7 +1089,7 @@ export function openExport({ format, cuts } = {}) {
     const rf = j.renderedFrames != null ? Number(j.renderedFrames) : null;
     const tf = j.totalFrames != null ? Number(j.totalFrames) : est.totalFrames;
     const framesText = rf != null ? `${rf.toLocaleString('pt-BR')} / ${tf.toLocaleString('pt-BR')}` : `0 / ${tf.toLocaleString('pt-BR')}`;
-    const rFps = j.renderFps != null && Number(j.renderFps) > 0 ? `${Number(j.renderFps).toFixed(1)} fps` : '—';
+    const rFps = j.renderFps != null && Number(j.renderFps) > 0 ? `${fmtDecimal(j.renderFps, 1)} fps` : '—';
     const elapsed = j.elapsedSeconds != null ? formatClockSeconds(j.elapsedSeconds) : '0s';
     const eta = j.etaSeconds != null && Number(j.etaSeconds) >= 0 ? formatClockSeconds(j.etaSeconds) : 'Calculando…';
     return { framesText, rFps, elapsed, eta, pct: Math.max(0, Math.min(100, Math.round(Number(j.progress) || 0))) };
@@ -1199,7 +1231,7 @@ export function openExport({ format, cuts } = {}) {
         : `${codecName(meta.videoCodec || 'h264')} / ${meta.audioCodec ? codecName(meta.audioCodec) : 'Sem áudio'}`;
     const encoderUsed = job.encoder || opts.encoder || 'libx264';
     const renderTime = job.renderSeconds != null
-      ? `${Number(job.renderSeconds).toFixed(1)}s`
+      ? `${fmtDecimal(job.renderSeconds, 1)} s`
       : (job.elapsedSeconds != null ? formatClockSeconds(job.elapsedSeconds) : '—');
 
     const recentSection = h('div', { class: 'exp-recent', hidden: true });

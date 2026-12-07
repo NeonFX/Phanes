@@ -2,7 +2,7 @@
 // O corte ao vivo é no visor de câmeras embaixo do monitor (web/editor/js/multicam.js).
 import { useState, type CSSProperties } from 'react';
 import { Section, Badge } from '../../ds/components';
-import { state, type Clip } from 'legacy:store';
+import { state, type Clip, fmtDecimal } from 'legacy:store';
 import { breakMulticam, switchAngle, setMulticam, autoMulticam } from 'legacy:actions';
 
 type Angle = { id: string; name: string; mediaName: string; video: boolean; offset: number; synced: string; mediaDuration: number };
@@ -48,7 +48,7 @@ export function MulticamSection({ clip, locked }: { clip: Clip; locked: boolean 
       {adjustable && cur && (
         <div className="mc-line" title="Adianta ou atrasa esta câmera em relação à primeira, um quadro por vez">
           <label>Sincronia</label>
-          <span className="mc-off">{cur.offset >= 0 ? '+' : '−'}{Math.abs(cur.offset).toFixed(3)} s</span>
+          <span className="mc-off">{cur.offset >= 0 ? '+' : '−'}{fmtDecimal(Math.abs(cur.offset), 3)} s</span>
           <button type="button" aria-label="Atrasar a câmera um quadro" onClick={() => nudge(-1)}>−1 q</button>
           <button type="button" aria-label="Adiantar a câmera um quadro" onClick={() => nudge(1)}>+1 q</button>
         </div>

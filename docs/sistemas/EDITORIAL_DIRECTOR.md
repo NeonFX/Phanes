@@ -71,7 +71,7 @@ As decisões vêm do papel da frase no argumento, não de palavras soltas.
 
 ## Piloto autônomo
 
-O script é `scripts/verify/verify-editorial-pilot.js`, com as fases `build` e depois `finish`. O armazenamento fica isolado em `.qa/editorial/pilot/workspace`, que é gitignored.
+O script é `scripts/verify/verify-editorial-pilot.js`, com as fases `build` e depois `finish`. O armazenamento fica isolado em `.qa/runs/editorial-pilot/workspace` (fora do git), que a fase seguinte relê.
 
 ### Material
 
@@ -166,10 +166,10 @@ Isto **não** atinge a qualidade do vídeo de referência.
 node scripts/verify/verify-editorial-pilot.js build
 ```
 
-Depois de inspecionar os quadros, escreva `.qa/editorial/pilot/agent-review.json` com `edits` e `approvals` e rode:
+Depois de inspecionar os quadros, escreva `.qa/runs/editorial-pilot/agent-review.json` com `edits` e `approvals` e rode:
 
 ```bash
 node scripts/verify/verify-editorial-pilot.js finish
 ```
 
-As entradas ficam em `.qa/editorial/inputs/` e não são distribuídas.
+A gravação de entrada é a fixture `editorial/pilot-raw.mp4` (`npm run qa:fixtures`, ver `scripts/README.md`) e não é distribuída.

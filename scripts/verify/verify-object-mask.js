@@ -18,14 +18,15 @@ const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
-const OUT = makeTempDir('cs-objmask-');
+// pasta com acento de propósito: o worker recebe caminhos pelo stdin e, sem UTF-8, não achava os quadros de "João"
+const OUT = makeTempDir('cs-objmask-joão-');
 const ROOT = path.join(__dirname, '../..');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 process.env.CREATIVE_STUDIO_ADDONS_DIR = path.join(OUT, 'addons');
-const ADDON_CACHE = path.join(ROOT, '.qa', 'addons-cache');
+const ADDON_CACHE = require('./lib/qa').ADDON_CACHE;
 const HAS_MODEL = fs.existsSync(path.join(ADDON_CACHE, 'mobile_sam_image_encoder.onnx')) && fs.existsSync(path.join(ADDON_CACHE, 'sam_mask_decoder_multi.onnx'));
 if (HAS_MODEL) process.env.CREATIVE_STUDIO_ADDON_SOURCE = ADDON_CACHE;
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');

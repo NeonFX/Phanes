@@ -10,7 +10,7 @@
  *   4. Etapa A3: upload binário `POST /media/record-voiceover`, WAV 48 kHz em `raw/`, waveform, inserção atômica em `a1`,
  *      undo/redo, rota `overdub/preview` (segura contra path traversal), allowlist `/api/creative/` e visão via MCP stdio.
  *
- * Isolamento total em `.qa/block-a-audio/` (nunca toca projetos de usuários).
+ * Isolamento total numa pasta temporária, nunca toca projetos de usuários (`--keep` ou uma pasta como argumento guardam a evidência).
  */
 const fs = require('node:fs');
 const fsp = fs.promises;
@@ -19,9 +19,8 @@ const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '../..');
-const OUT = path.resolve(process.argv[2] || path.join(ROOT, '.qa/block-a-audio'));
-fs.rmSync(OUT, { recursive: true, force: true });
-fs.mkdirSync(OUT, { recursive: true });
+const qa = require('./lib/qa');
+const OUT = qa.outDir('block-a-audio', { out: process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : qa.argValue('out') });
 
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
@@ -178,13 +177,13 @@ async function runBrowser(fn) {
 
 async function main() {
   const report = { outDir: OUT, checks: {} };
-  const sampleVoice = path.join(ROOT, '.qa/capability-audit/media/narracao-bruta.wav');
+  const sampleVoice = qa.fixtureOptional('speech/narracao-bruta.wav');
   const fixtures = path.join(OUT, 'fixtures');
   fs.mkdirSync(fixtures, { recursive: true });
 
   // Prepara amostra limpa base (1.2s silêncio + 4s fala + 1.2s silêncio, 48 kHz estéreo)
   const cleanPad = path.join(fixtures, 'clean-pad.wav');
-  if (fs.existsSync(sampleVoice)) {
+  if (sampleVoice) {
     runFf([
       '-hide_banner', '-loglevel', 'error', '-y',
       '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000:d=1.2',
@@ -279,6 +278,79 @@ async function main() {
     assert.ok(calJson.voice.enabled === true && calJson.voice.denoise > 0 && calJson.voice.denoise <= 0.5);
     const tlCal = timelineEngine.getTimeline(p1.id);
     const voiceCfg = tlCal.clips.find(c => c.id === 'v1').audio.voice;
+
+    // pedaços da mesma gravação: uma análise, a mesma cadeia em todos e uma revisão só (um passo de desfazer)
+    {
+      const pm = storage.createProject({ title: 'Block A Studio Sound pedaços', fps: '30/1' });
+      await mediaService.importLocalMedia(pm.id, noisySpeech, { targetName: 'noisy.wav' });
+      await mediaService.importLocalMedia(pm.id, cleanPad, { targetName: 'clean.wav' });
+      timelineEngine.applyOperations(pm.id, [
+        { type: 'addMedia', clipId: 'p1', mediaName: 'noisy.wav', trackId: 'a1', start: 0, duration: 3, inPoint: 0 },
+        { type: 'addMedia', clipId: 'p2', mediaName: 'noisy.wav', trackId: 'a1', start: 3, duration: 3, inPoint: 3 },
+        { type: 'addMedia', clipId: 'c1', mediaName: 'clean.wav', trackId: 'a1', start: 6, duration: 2 }
+      ], { client: 'qa-block-a' });
+      const { revision: rev, revisionNumber: revN } = timelineEngine.getTimeline(pm.id);
+      const cal = url => fetch(`${baseUrl}/projects/${pm.id}/audio/calibrate-voice`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(url) });
+      const mixed = await cal({ clipIds: ['p1', 'c1'] });
+      assert.equal(mixed.status, 400, 'clipes de mídias diferentes numa calibração só deveriam ser recusados');
+      const both = await cal({ clipIds: ['p1', 'p2'], expectedRevision: rev });
+      assert.equal(both.status, 200, `calibrar dois pedaços falhou: ${both.status}`);
+      const bj = await both.json();
+      assert.deepEqual(bj.clipIds, ['p1', 'p2']);
+      const tlm = timelineEngine.getTimeline(pm.id);
+      assert.equal(tlm.revisionNumber, revN + 1, 'os dois pedaços deveriam mudar numa revisão só');
+      const [v1p, v2p] = ['p1', 'p2'].map(id => tlm.clips.find(c => c.id === id).audio.voice);
+      assert.ok(v1p?.enabled && JSON.stringify(v1p) === JSON.stringify(v2p), 'os pedaços deveriam receber a mesma cadeia');
+      assert.ok(!tlm.clips.find(c => c.id === 'c1').audio?.voice, 'o clipe da outra mídia não deveria mudar');
+
+      // revisão velha: recusada na hora, antes de analisar
+      const stale = await cal({ clipIds: ['p1', 'p2'], expectedRevision: rev });
+      assert.equal(stale.status, 409, `revisão velha deveria dar 409: ${stale.status}`);
+      assert.equal((await stale.json()).code, 'REVISION_CONFLICT');
+
+      // editar enquanto a análise roda (segundos) não descarta a calibração: aplica na revisão nova, nos clipes que
+      // continuam lá, sem desfazer a edição feita no meio
+      const orig = vp.analyzeAsync;
+      vp.analyzeAsync = async (...a) => {
+        const r = await orig(...a);
+        timelineEngine.applyOperations(pm.id, [{ type: 'deleteClip', clipId: 'p2' }, { type: 'setVolume', clipId: 'c1', volume: 0.5 }], { client: 'qa-meio' });
+        return r;
+      };
+      try {
+        const midRev = timelineEngine.getTimeline(pm.id);
+        const mid = await cal({ clipIds: ['p1', 'p2'], expectedRevision: midRev.revision, denoise: 0.3 });
+        assert.equal(mid.status, 200, `edição durante a análise não deveria dar conflito: ${mid.status}`);
+        assert.deepEqual((await mid.json()).clipIds, ['p1'], 'só o clipe que continuou na timeline');
+        const after = timelineEngine.getTimeline(pm.id);
+        assert.equal(after.revisionNumber, midRev.revisionNumber + 2, 'a edição do meio e a calibração, uma revisão cada');
+        assert.equal(after.clips.find(c => c.id === 'c1').audio.volume, 0.5, 'a edição feita no meio continua');
+        assert.ok(after.clips.find(c => c.id === 'p1').audio.voice?.enabled);
+
+        // todos os clipes saíram durante a análise: nada aplicado, e o motivo
+        vp.analyzeAsync = async (...a) => {
+          const r = await orig(...a);
+          timelineEngine.applyOperations(pm.id, [{ type: 'deleteClip', clipId: 'p1' }], { client: 'qa-meio' });
+          return r;
+        };
+        const gone = await cal({ clipIds: ['p1'] });
+        assert.equal(gone.status, 409);
+        assert.equal((await gone.json()).code, 'CLIPS_CHANGED');
+      } finally { vp.analyzeAsync = orig; }
+
+      // Equilibrar: a revisão vale no começo; o plano é feito sobre a timeline relida depois das medições
+      const ab = require('../../src/core/audio/audio-balance');
+      timelineEngine.applyOperations(pm.id, [{ type: 'addMedia', clipId: 'p3', mediaName: 'noisy.wav', trackId: 'a1', start: 0, duration: 3, inPoint: 0 }], { client: 'qa-block-a' });
+      const balRev = timelineEngine.getTimeline(pm.id);
+      await assert.rejects(ab.balance(pm.id, { preset: 'youtube', expectedRevision: 'revision-1' }), e => e.code === 'REVISION_CONFLICT');
+      const running = ab.balance(pm.id, { preset: 'youtube', expectedRevision: balRev.revision });
+      // roda enquanto as medições esperam o FFmpeg
+      timelineEngine.applyOperations(pm.id, [{ type: 'addMarker', markerId: 'meio', time: 1, label: 'no meio' }], { client: 'qa-meio' });
+      const balanced = await running;
+      assert.ok(balanced.ok && balanced.changes > 0, 'o equilíbrio deveria aplicar mesmo com a edição no meio');
+      const afterBal = timelineEngine.getTimeline(pm.id);
+      assert.ok(afterBal.markers.some(m => m.id === 'meio'), 'o marcador criado no meio continua');
+      assert.equal(afterBal.revision, balanced.revision);
+    }
 
     const nr = Math.round(Math.max(0.5, Math.min(24, voiceCfg.denoise * 24)) * 10) / 10;
     const nf = Math.round(Math.max(-80, Math.min(-20, voiceCfg.noiseFloorDb)) * 10) / 10;

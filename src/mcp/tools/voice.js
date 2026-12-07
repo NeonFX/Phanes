@@ -63,13 +63,15 @@ async function executeVoiceTool(name, args, ctx = {}) {
       const n = voice.get(pid, args.narrationId), vp = require('../../core/voice/voice-processing'), { mediaService } = require('../../core/media/media-service'), { timelineEngine } = require('../../core/timeline/timeline-engine');
       if (n.status !== 'completed') throw Object.assign(new Error('Conclua a geração antes de tratar a voz'), { code: 'TTS_NOT_READY' });
       const files = n.segments.filter(s => s.result).map(s => mediaService.resolveMediaFile(pid, s.result.mediaName));
-      const r = vp.analyze(files, args.voice || {});
-      const previews = vp.writePreviews(files, r.chain, require('node:path').join(require('../../core/storage').storage.projectPaths(pid).base, 'voice', n.id, 'treatment'));
+      // a revisão pedida vale antes da análise; depois aplica na timeline relida (editar no meio não descarta a análise)
+      if (!args.dryRun) timelineEngine.assertRevision(pid, args.expectedRevision);
+      const r = await vp.analyzeAsync(files, args.voice || {});
+      const previews = await vp.writePreviewsAsync(files, r.chain, require('node:path').join(require('../../core/storage').storage.projectPaths(pid).base, 'voice', n.id, 'treatment'));
       if (args.dryRun) return { dryRun: true, ...r, previews };
       const ids = new Set((n.placements || []).flatMap(p => p.clipIds)), tl = timelineEngine.getTimeline(pid);
       const ops = tl.clips.filter(c => ids.has(c.id)).map(c => ({ type: 'setClipProps', clipId: c.id, props: { audio: { voice: r.chain } } }));
       if (!ops.length) throw Object.assign(new Error('Insira a narração na timeline antes de tratar (insert)'), { code: 'TTS_NOT_PLACED' });
-      const applied = timelineEngine.applyOperations(pid, ops, { expectedRevision: args.expectedRevision || tl.revision, tool: 'voice_narration', summary: `Tratamento de voz em ${ops.length} clipe(s)` });
+      const applied = timelineEngine.applyOperations(pid, ops, { expectedRevision: tl.revision, tool: 'voice_narration', summary: `Tratamento de voz em ${ops.length} clipe(s)` });
       return { ...r, previews, revision: applied.revision, clipIds: ops.map(o => o.clipId) };
     }
     if (a === 'analyze') {

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { Section, IconButton, Select, Input } from '../../ds/components';
 import { Icon } from '../../ds/Icon';
-import { state, setPlayhead, fps, type Clip } from 'legacy:store';
+import { state, setPlayhead, fps, type Clip, fmtDecimal, fmtNum } from 'legacy:store';
 import * as MS from 'legacy:motion-studio';
 import type { MotionNode } from 'legacy:motion-studio';
 import { useTick } from './edit';
@@ -301,7 +301,7 @@ function CurvesSection({ clip, node, locked }: { clip: Clip; node: MotionNode; l
         {keys.map((key, i) => (
           <circle key={i} cx={X(key.t)} cy={Y(key.v)} r={selKey === i ? 5 : 4} className={`ms-graph__key${selKey === i ? ' is-sel' : ''}`}
             onPointerDown={ev => down(i, ev)} onDoubleClick={() => setPlayhead(clip.start + key.t)}>
-            <title>{`${key.t.toFixed(2)} s · ${Math.round(key.v * 100) / 100}`}</title>
+            <title>{`${fmtDecimal(key.t, 2)} s · ${fmtNum(key.v, 2)}`}</title>
           </circle>
         ))}
       </svg>
@@ -309,7 +309,7 @@ function CurvesSection({ clip, node, locked }: { clip: Clip; node: MotionNode; l
         <Seg label="Curva do trecho" value={k.e || 'linear'} options={EASES}
           onPick={e => void MS.setKeys(clip, node.id, prop, keys.map((x, j) => (j === selKey ? { ...x, e } : x)), 'Curva do keyframe')} />
         <div className="ms-keybar">
-          <span>{k.t.toFixed(2)} s</span>
+          <span>{fmtDecimal(k.t, 2)} s</span>
           <IconButton icon="trash" size="sm" label="Excluir keyframe" disabled={locked}
             onClick={() => { const next = keys.filter((_, j) => j !== selKey); setSelKey(null); void (next.length ? MS.setKeys(clip, node.id, prop, next, 'Excluir keyframe') : MS.edit(clip, [{ op: 'keys', id: node.id, prop, mode: 'clear' }], 'Excluir keyframe')); }} />
         </div>

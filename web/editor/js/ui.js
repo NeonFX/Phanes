@@ -25,6 +25,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu();
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 let modalSeq = 0;
+const openModals = new Set(); // fecha-funções dos modais abertos (closeAllModals)
+
+/** Fecha todos os modais legados abertos (a rota mudou: o diálogo da página anterior não pode ficar por cima da nova). */
+export function closeAllModals() { for (const close of [...openModals]) close(); }
 
 /**
  * Modal legado com foco controlado: role=dialog/aria-modal, foco inicial dentro do diálogo, Tab/Shift+Tab presos,
@@ -37,6 +41,7 @@ export function openModal({ title, body, footer, onClose, width }) {
   const close = () => {
     if (closed) return;
     closed = true;
+    openModals.delete(close);
     document.removeEventListener('keydown', lostFocusEsc, true);
     shade.remove();
     onClose?.();
@@ -69,6 +74,7 @@ export function openModal({ title, body, footer, onClose, width }) {
   }
   document.addEventListener('keydown', lostFocusEsc, true); // antes de quem fecha menus: um Esc fecha só o menu
   document.body.append(shade);
+  openModals.add(close);
   // primeiro campo/controle do corpo; senão o próprio diálogo (o botão Fechar não é um bom foco inicial)
   queueMicrotask(() => {
     if (closed || shade.contains(document.activeElement)) return;

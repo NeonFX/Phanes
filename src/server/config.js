@@ -15,7 +15,9 @@ const PKG_VERSION = (() => {
 })();
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024 * 1024;
 const INCOMING_PACKAGES_DIR = path.join(require('node:os').tmpdir(), 'creative-studio-incoming');
-const SUPPORTED_UPLOAD_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif|json|lottie)$/i;
+// além dos formatos que o Phanes lê direto, os que a importação converte (HEIC do iPhone, .opus do WhatsApp, .mts de
+// filmadora, .wmv…: src/core/media/import-formats.js)
+const SUPPORTED_UPLOAD_RE = new RegExp(`\\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif|json|lottie|${require('../core/media/import-formats').CONVERTIBLE_EXTS.join('|')})$`, 'i');
 const EDITOR_DIR = path.join(ROOT, 'web', 'editor');
 
 module.exports = {

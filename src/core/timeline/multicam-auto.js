@@ -18,7 +18,8 @@
  * Limites declarados: fala sobreposta fica com quem está mais alto; câmeras que ouvem o mesmo som precisam
  * de vozes distinguíveis; trechos com velocidade alterada ficam como estão.
  */
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 
 const BIN = 0.05;      // segundos por medida de nível
 const RATE = 8000;     // Hz do áudio decodificado (a voz cabe)

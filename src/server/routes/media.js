@@ -254,7 +254,9 @@ async function handle({ req, res, url, pathname }) {
     const contentLen = +req.headers['content-length'] || 0;
     if (contentLen > MAX_UPLOAD_BYTES) return sendError(res, 413, 'Arquivo excede o limite de 8 GB');
 
-    const original = cleanFileName(url.searchParams.get('name') || 'video.mp4');
+    // nome guardado curto (80): a biblioteca mostra o enviado, e os derivados ("….proxy.mp4", "….whisper….json")
+    // ficam longe dos 260 caracteres que o Python não passa num Windows sem caminhos longos liberados
+    let original = cleanFileName(url.searchParams.get('name') || 'video.mp4', 'video.mp4', 80);
     if (!SUPPORTED_UPLOAD_RE.test(original)) {
       return sendError(res, 415, 'Formato de mídia não suportado');
     }
@@ -273,9 +275,36 @@ async function handle({ req, res, url, pathname }) {
 
     // grava com outro nome e só troca quando o envio chega inteiro: uma queda no meio não deixa meia mídia na
     // biblioteca (o .tmp some na próxima abertura do projeto, media-service.listMedia)
-    const partPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+    let partPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
+    let checked = null;
     try {
       await pipeline(req, byteCounter, fs.createWriteStream(partPath, { flags: 'wx' }));
+      // formato que o editor não lê direto (HEIC do iPhone, .opus do WhatsApp, .mts de filmadora, .wmv…): convertido
+      // aqui, uma vez, ainda como .tmp; o nome guardado troca a extensão e a biblioteca mostra o nome enviado
+      const { importPlan, convertForImport, withExt } = require('../../core/media/import-formats');
+      if (importPlan(original)) {
+        let made;
+        try { made = await convertForImport(partPath, original, { dir: paths.raw, targetName: storedName }); }
+        catch (err) {
+          await fsp.rm(partPath, { force: true });
+          if (err.code === 'MEDIA_CONVERT_FAILED') return sendError(res, 422, err.message, { code: err.code });
+          throw err;
+        }
+        if (made.tmp) { await fsp.rm(partPath, { force: true }); partPath = made.tmp; }
+        original = withExt(original, made.name.split('.').pop());
+        storedName = made.name;
+        destPath = made.file;
+      }
+      // Arquivo que o FFmpeg não lê, ou sem vídeo nem áudio: recusa já, com o motivo (antes ele entrava na biblioteca e
+      // só falhava ao ir para a timeline, com um erro técnico de transação). A checagem é no .tmp, antes de o arquivo
+      // aparecer na pasta: a análise de outra mídia pode listar a pasta no meio e deixaria uma entrada "faltando".
+      if (!/\.(json|lottie)$/i.test(original)) {
+        checked = await mediaService.probeFile(partPath, { name: original });
+        if (!checked.unprobed && (checked.unreadable || (!checked.video && !checked.audio))) {
+          await fsp.rm(partPath, { force: true });
+          return sendError(res, 422, 'Não deu para ler vídeo nem áudio neste arquivo. Ele pode estar corrompido, incompleto ou com a extensão trocada.', { code: 'MEDIA_UNREADABLE' });
+        }
+      }
       await fsp.rename(partPath, destPath);
     } catch (err) {
       await fsp.rm(partPath, { force: true });
@@ -296,8 +325,13 @@ async function handle({ req, res, url, pathname }) {
       }
     }
 
-    const probed = await mediaService.probeFile(destPath);
-    const listed = (await mediaService.listMedia(pid)).find(m => m.name === storedName);
+    // o probe do .tmp serve para a resposta e para o índice da biblioteca: um FFprobe só por envio (cada um custa
+    // ~1–2 s no Windows com o FFmpeg de 228 MB; antes eram dois para o mesmo arquivo)
+    const probed = checked || await mediaService.probeFile(destPath);
+    // o nome guardado é ASCII ("Gravacao_da_reuniao.mp4"); a biblioteca e os clipes mostram o enviado, com acento e espaço
+    const uploadName = String(url.searchParams.get('name') || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f]/g, '').trim().slice(0, 160);
+    const known = checked ? { [storedName]: { ...checked, ...(uploadName && uploadName !== original ? { uploadName } : {}) } } : null;
+    const listed = (await mediaService.listMedia(pid, { known })).find(m => m.name === storedName);
     if (listed?.audio) mediaService.getWaveform(pid, storedName).catch(() => {});
     if (listed?.video || listed?.isImage) mediaService.ensureThumbnail(pid, storedName).catch(() => {});
     if (listed?.video) {

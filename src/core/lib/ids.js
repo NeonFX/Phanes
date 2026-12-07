@@ -13,13 +13,16 @@ function safeId(value) {
   return /^[\w.-]{1,90}$/.test(trimmed) && !trimmed.includes('..') ? trimmed : null;
 }
 
-function cleanFileName(name, fallback = 'arquivo') {
-  const cleaned = String(name || fallback)
+function cleanFileName(name, fallback = 'arquivo', max = 110) {
+  const full = String(name || fallback)
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .replace(/^\.+/, '')
-    .slice(0, 110);
+    .replace(/^\.+/, '');
+  // encurta o nome e n\u00e3o a extens\u00e3o: um v\u00eddeo baixado com o t\u00edtulo inteiro (120+ caracteres) perdia o ".mp4" e
+  // era recusado como "formato n\u00e3o suportado"
+  const ext = (full.match(/\.[a-zA-Z0-9]{1,8}$/) || [''])[0];
+  const cleaned = full.length <= max ? full : full.slice(0, max - ext.length).replace(/[._-]+$/, '') + ext;
   return cleaned || fallback;
 }
 

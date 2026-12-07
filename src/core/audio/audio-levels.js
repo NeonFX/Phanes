@@ -169,11 +169,11 @@ module.exports = { SR, decode, analyzeBuffer, measureFile, flush, kWeight, ROLE_
 
 /* ---------------------------------------------------------------- análise assíncrona (indexação em lote) */
 
-function decodeAsync(file, { maxSeconds = 90 } = {}) {
+function decodeAsync(file, { maxSeconds = 90, start = 0, duration = null } = {}) {
   const ff = ffmpegPath(); if (!ff) return Promise.resolve(null);
   return new Promise(resolve => {
     // criado fora da thread principal: no Windows o CreateProcess do ffmpeg.exe prende quem chama ~1 s
-    const p = spawnOffThread(ff, ['-hide_banner', '-loglevel', 'error', '-t', String(maxSeconds), '-i', file, '-ac', '2', '-ar', String(SR), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
+    const p = spawnOffThread(ff, ['-hide_banner', '-loglevel', 'error', ...(start > 0 ? ['-ss', String(start)] : []), '-t', String(duration ?? maxSeconds), '-i', file, '-ac', '2', '-ar', String(SR), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
     const chunks = []; let size = 0;
     p.stdout.on('data', d => { chunks.push(d); size += d.length; if (size > 400 * 1024 * 1024) p.kill(); });
     p.on('error', () => resolve(null));
@@ -227,8 +227,10 @@ function analyzeOffThread(buf) {
     let done = false;
     const end = v => { if (!done) { done = true; resolve(v); } };
     w.once('message', end);
-    w.once('error', () => end(analyzeBuffer(buf)));
-    w.once('exit', () => end(analyzeBuffer(buf)));
+    // só mede aqui se a worker caiu antes de responder: a worker sempre sai depois de responder, e medir de
+    // novo na saída (argumento avaliado antes de end) gastava ~1 s de CPU na thread principal a cada arquivo longo
+    w.once('error', () => { if (!done) end(analyzeBuffer(buf)); });
+    w.once('exit', () => { if (!done) end(analyzeBuffer(buf)); });
   });
 }
 
@@ -236,12 +238,12 @@ function analyzeOffThread(buf) {
  * measureFile sem travar o processo (mesma chave de cache): aquece a medição antes de um laço síncrono que vai
  * pedi-la (sound design, balanceamento). A primeira medição de cada arquivo custa um FFmpeg inteiro.
  */
-async function measureFileAsync(file) {
+async function measureFileAsync(file, opts = {}) {
   let st; try { st = fs.statSync(file); } catch { return null; }
-  const key = `${path.resolve(file).toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}|0|`;
+  const key = `${path.resolve(file).toLowerCase()}|${st.size}|${Math.round(st.mtimeMs)}|${opts.start || 0}|${opts.duration || ''}`;
   const c = loadCache();
   if (c.items[key]) return c.items[key];
-  const buf = await decodeAsync(file, { maxSeconds: 240 }); if (!buf || !buf.n) return null;
+  const buf = await decodeAsync(file, { maxSeconds: 240, start: opts.start || 0, duration: opts.duration ?? null }); if (!buf || !buf.n) return null;
   const a = await analyzeOffThread(buf);
   c.items[key] = a; dirty++; saveCache();
   return a;

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+// usa o pacote que o verify-editing-portability exporta depois da revisão visual: a pasta da rodada como argumento
+if(!process.argv[2]||!fs.existsSync(path.join(process.argv[2],'portable-full.zip'))){console.error('Passe a pasta de uma rodada do verify-editing-fundamentals já revisada pelo verify-editing-portability (ela tem portable-full.zip).');process.exit(2);}
 const OUT=path.resolve(process.argv[2]);
 process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE=path.join(OUT,'empty-legacy');
 const backend=process.env.CREATIVE_STUDIO_TEST_BACKEND || path.resolve(__dirname,'../..');

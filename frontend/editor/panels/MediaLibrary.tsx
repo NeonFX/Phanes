@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
   state, api, toast, thumbUrl, fmtDur, refreshMedias, reloadTimeline, desktopOpenPath, desktopPickPath,
-  selectedClips, clipKind, desktopOpenExternal, type MediaItem, type ApiError
+  selectedClips, clipKind, desktopOpenExternal, MEDIA_ACCEPT, type MediaItem, type ApiError
 } from 'legacy:store';
 import { addMedia, detachAudio, placeMedia, holdMedia, openSource, sourceRange, setSourceRange } from 'legacy:actions';
 import { Skim } from './SourceMonitor';
@@ -117,7 +117,7 @@ function MediaBadges({ m }: { m: MediaItem }) {
   return <>
     {m.proxy?.status === 'running' && <Badge tone="accent" title="Gerando proxy de edição">proxy {Math.round(m.proxy.progress || 0)}%</Badge>}
     {m.contentChangedAt && <Badge tone="warn" title={`Arquivo substituído (${m.contentChangedAt.slice(0, 16).replace('T', ' ')}): miniaturas, proxy e forma de onda refeitos; análise e transcrição marcadas para nova análise.`}>conteúdo novo</Badge>}
-    {m.duplicateOf && <Badge title={`Mesmo conteúdo de ${m.duplicateOf}`}>duplicada</Badge>}
+    {m.duplicateOf && <Badge title={`Mesmo conteúdo de ${m.duplicateOfLabel || m.duplicateOf}`}>duplicada</Badge>}
     {m.stock && <Badge tone={m.stock.credit ? 'info' : 'neutral'} title={`${m.stock.creator ? `${m.stock.creator} · ` : ''}${m.stock.licenseLabel || ''}${m.stock.credit ? ' · pede crédito' : ''}`}>{m.stock.licenseLabel || 'banco'}</Badge>}
   </>;
 }
@@ -288,7 +288,8 @@ export function MediaLibrary({ variant, importMessage, onImport, onRelinkAll }: 
 
   const missingAll = medias.filter(isMissing).length;
   const missingHere = items.all.filter(isMissing).length;
-  const accept = isAudio ? 'audio/*' : 'video/*,image/*,audio/*,.json,.lottie';
+  // os formatos que o servidor converte na importação (.opus do WhatsApp, .wma, .aiff; HEIC, .mts…) entram também
+  const accept = isAudio ? `audio/*,${MEDIA_ACCEPT.split(',').filter(a => /^\.(opus|oga|mpga|m4b|m4r|wma|amr|awb|aif|aiff|aifc|caf|ac3|eac3|ec3|dts|mka|3ga|mp2|weba|spx|wv|ape|tta|au|snd)$/.test(a)).join(',')}` : `${MEDIA_ACCEPT},.json,.lottie`;
   const listView = isAudio || view === 'list';
   const stock = mode === 'stock';
   const switchMode = (v: 'project' | 'stock') => { setMode(v); setPref(`cs-lib-mode-${variant}`, v); };

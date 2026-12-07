@@ -22,7 +22,9 @@ async function placeSounds(pid, items, timeline, { spokenAt, profile } = {}) {
   const tracks = new Set(timeline.tracks.map(t => t.id));
   const ops = [], placed = [], warnings = [];
   const media = await mediaService.listMedia(pid);
-  // voz efetiva (com os ganhos atuais): efeitos e trilha entram relativos a ela; audio_balance depois move tudo junto
+  // voz efetiva (com os ganhos atuais): efeitos e trilha entram relativos a ela; audio_balance depois move tudo junto.
+  // As medições da voz são feitas antes, fora da thread principal (voiceReference só lê o cache).
+  await balance.warm(pid, timeline, { only: 'voice' });
   const voiceRef = balance.voiceReference(pid, timeline)?.lufs ?? null;
   if (voiceRef === null) warnings.push('Sem voz mensurável na timeline: efeitos entram em nível conservador. Rode audio_balance depois de inserir a voz.');
   const words = (() => { try { return require('../review/review-evidence').reviewEvidence.editedWords(timeline) || []; } catch { return []; } })();
@@ -58,14 +60,16 @@ async function placeSounds(pid, items, timeline, { spokenAt, profile } = {}) {
       if (!media.some(m => m.name === mediaName)) { await mediaService.importLocalMedia(pid, file, { targetName: mediaName }); media.push({ name: mediaName }); }
       provenance[mediaName] = { source: 'local-library', library: local.library, libraryName: local.libraryName, file: path.basename(file), rights: local.rights };
     } else {
-      const mat = soundLibrary.materializeSound(snd.id, { duration: dur });
+      // gerar, converter e medir sem travar o servidor (uma trilha longa leva segundos de CPU e um FFmpeg)
+      const [mat] = await soundLibrary.materializeAsync([{ id: snd.id, duration: dur }]);
+      if (!mat?.file) throw Object.assign(new Error(mat?.error || `Falha ao preparar o som ${snd.id}`), { code: mat?.code || 'SOUND_MATERIALIZE_FAILED' });
       mediaName = soundLibrary.projectMediaName(snd.id, dur); file = mat.file;
       if (!media.some(m => m.name === mediaName)) { await mediaService.importLocalMedia(pid, mat.file, { targetName: mediaName }); media.push({ name: mediaName }); }
     }
-    const analysis = local?.sliceStartMs ? levels.measureFile(file, { start: local.sliceStartMs / 1000, duration: local.durationMs / 1000 }) : levels.measureFile(file);
+    const analysis = local?.sliceStartMs ? await levels.measureFileAsync(file, { start: local.sliceStartMs / 1000, duration: local.durationMs / 1000 }) : await levels.measureFileAsync(file);
     const hitOffset = (analysis?.hitMs ?? 0) / 1000;
     const hitAt = start;
-    if (it.syncPeak && !variable) start -= local ? hitOffset : (soundLibrary.peakTime(snd.id) ?? hitOffset);
+    if (it.syncPeak && !variable) start -= local ? hitOffset : ((await soundLibrary.peakTimeAsync(snd.id)) ?? hitOffset);
     let inPoint = 0;
     if (start < 0) { inPoint = -start; start = 0; }
     let length = dur - inPoint;

@@ -1,7 +1,7 @@
 // Vozes IA: usa exatamente as mesmas operações validadas do MCP (voice_models, voice_library, voice_narration).
 // A tela mostra primeiro o que a pessoa quer fazer (escrever o roteiro, ouvir, inserir); motores, perfis e
 // armazenamento ficam recolhidos, e os dados técnicos (recibos, revisões, ids) só aparecem quando pedidos.
-import { state, h, api, toast, mediaUrl, refreshMedias, reloadTimeline, uploadFiles } from './store.js';
+import { state, h, api, toast, mediaUrl, refreshMedias, reloadTimeline, uploadFiles, fmtDecimal } from './store.js';
 import { openModal, miniPlayer, isPlayingIn, chip, help, hint, moreButton, field, ago } from './ui.js';
 import { icon } from './icons.js';
 
@@ -26,7 +26,7 @@ function fitForm() {
   if (m.mode === 'clone') form.cloneMode = engine.id === 'chatterbox' ? 'prompt' : ['icl', 'x-vector'].includes(form.cloneMode) ? form.cloneMode : (profile?.referenceText ? 'icl' : 'x-vector');
   for (const k of ['temperature', 'top_p', 'top_k', 'exaggeration', 'cfg_weight']) if (!SAMPLING[engine.id].includes(k)) form[k] = '';
 }
-const bytes = n => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${((n || 0) / 1e6).toFixed(n >= 1e8 ? 0 : 1)} MB`;
+const bytes = n => n >= 1e9 ? `${fmtDecimal(n / 1e9, 2)} GB` : `${fmtDecimal((n || 0) / 1e6, n >= 1e8 ? 0 : 1)} MB`;
 const clock = s => { s = Math.max(0, Math.round(Number(s) || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const meta = (text, faint) => h('div', { class: `pn-meta${faint ? ' faint' : ''}` }, text);
 const call = (tool, action, args = {}) => api('/voice', { json: { tool, action, ...args } });
@@ -80,7 +80,7 @@ const INSTALL_KIND = { 'model-install': 'Baixando o modelo', 'runtime-setup': 'I
 function progressBar(fraction) { return h('div', { class: `pn-progress${fraction == null ? ' indeterminate' : ''}` }, h('i', { style: fraction == null ? null : { width: `${Math.max(2, Math.min(100, fraction * 100))}%` } })); }
 function drawStatus() {
   if (!data || !statusEl) return;
-  const out = [], i = data.installation, engines = data.providers || [];
+  const out = [], i = data.installation;
   if (submitting) out.push(h('div', { class: 'pn-banner info' }, h('div', { class: 'grow' }, submitting)));
   if (i?.status === 'running') {
     const fraction = i.kind === 'model-install' && Number.isFinite(i.bytes) && i.totalBytes > 0 ? i.bytes / i.totalBytes : null;
@@ -97,10 +97,7 @@ function drawStatus() {
       h('span', {}, `${job.step || 'Preparando'} · ${completed}/${job.segments.length} trechos prontos`),
       h('div', { class: 'pn-actions' }, button('Cancelar', () => call('voice_narration', 'cancel', { projectId, narrationId: job.id }))))));
   }
-  if (engines.length && !engines.some(p => p.runtime.installed) && i?.status !== 'running') {
-    out.push(h('div', { class: 'pn-banner' }, h('div', { class: 'grow' }, h('b', {}, 'Nenhum motor de voz instalado'), 'As vozes rodam no seu computador; o download é opcional.',
-      h('div', { class: 'pn-actions' }, h('button', { type: 'button', class: 'btn sm primary', onclick: () => { modelsSection.open = true; modelsSection.scrollIntoView({ block: 'start', behavior: 'smooth' }); } }, 'Ver motores')))));
-  }
+  // sem motor instalado, o aviso fica só em "Nova narração" (com o botão de instalar); repetir aqui dizia o mesmo duas vezes
   replace(statusEl, out);
   statusEl.hidden = !out.length;
 }
@@ -268,7 +265,7 @@ function evaluate(n) {
 }
 async function compare() {
   const result = await call('voice_narration', 'compare', { projectId, narrationIds: [...selectedNarrations] });
-  openModal({ title: 'Comparar vozes', body: h('div', { class: 'pn' }, meta(`Todas tocam no mesmo volume (${result.targetLufs.toFixed(1)} LUFS)${result.sameText ? '' : '. Os textos são diferentes: para comparar de verdade, use a prévia.'}`), help(result.notice),
+  openModal({ title: 'Comparar vozes', body: h('div', { class: 'pn' }, meta(`Todas tocam no mesmo volume (${fmtDecimal(result.targetLufs, 1)} LUFS)${result.sameText ? '' : '. Os textos são diferentes: para comparar de verdade, use a prévia.'}`), help(result.notice),
     ...result.samples.map(s => h('div', { class: 'pn-card' }, h('div', { class: 'pn-name' }, s.identity?.label || s.config.modelId), miniPlayer(mediaUrl(s.mediaName, false), { gain: s.playbackGain })))) });
 }
 async function cleanup(args) {

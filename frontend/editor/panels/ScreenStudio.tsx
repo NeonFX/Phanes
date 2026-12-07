@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, isTauriDesktop, refreshMedias, reloadTimeline, select, setPlayhead, state, tauriInvoke, toast } from 'legacy:store';
+import { api, isTauriDesktop, refreshMedias, reloadTimeline, select, setPlayhead, state, tauriInvoke, toast, fmtDecimal } from 'legacy:store';
 import { openTeleprompter } from 'legacy:organizer';
 import { Button, Input, Select } from '../ds/components';
 import { confirmDialog } from '../ds/overlays';
@@ -191,7 +191,7 @@ export function ScreenStudio({ projectId, status, onStatus }: {
     </details>}
     {image && <img className="cs-advanced__comparison" src={image} alt="Prévia local da captura" />}
     {active && <p role="status">{status.state === 'recording' ? '● Gravando' : status.state === 'paused' ? 'Gravação pausada' : 'Prévia ativa'} · {durationLabel(status.elapsed || 0)}</p>}
-    {active && status.peakDb !== null && status.peakDb !== undefined && <label>Nível de áudio ({status.peakDb.toFixed(1)} dBFS)<meter min={-80} max={0} low={-36} high={-3} optimum={-12} value={status.peakDb} /></label>}
+    {active && status.peakDb !== null && status.peakDb !== undefined && <label>Nível de áudio ({fmtDecimal(status.peakDb, 1)} dBFS)<meter min={-80} max={0} low={-36} high={-3} optimum={-12} value={status.peakDb} /></label>}
     {count > 0 && <p role="status">Gravação em {count}…</p>}
     {desktop && <div className="cs-advanced__actions">
       {!active && <>
@@ -220,7 +220,7 @@ export function ScreenStudio({ projectId, status, onStatus }: {
             label: `${c.sourceKind === 'window' ? 'Janela' : 'Tela'} · ${c.id.slice(-6)} · trecho ${s.number} · ${s.eventCount || 0} eventos` })))
         ]} /></label>
         <label>Movimento<Select value={zoomMode} onChange={e => setZoomMode(e.target.value)} options={[{ value: 'click', label: 'Zoom nos cliques' }, { value: 'follow', label: 'Seguir cursor' }]} /></label>
-        <label>Zoom {zoom.toFixed(2)}×<input type="range" min={1.05} max={2.5} step={.05} value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label>
+        <label>Zoom {fmtDecimal(zoom, 2)}×<input type="range" min={1.05} max={2.5} step={.05} value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label>
       </div>
       <div className="cs-advanced__actions">
         <label><input type="checkbox" checked={highlight} disabled={zoomMode === 'follow'} onChange={e => setHighlight(e.target.checked)} /> Destacar cliques</label>

@@ -173,8 +173,14 @@ a.nav-back-btn, a.nav-back-btn:visited { text-decoration: none; color: inherit; 
 .stage-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); pointer-events: none; text-align: center; }
 .stage-empty-mark { display: inline-grid; color: var(--cs-accent); opacity: .6; filter: drop-shadow(0 0 14px rgba(238, 184, 121, .35)); }
 .stage-empty-mark svg.ic { width: 38px; height: 38px; stroke-width: 1.4; }
-.transport { height: 40px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-top: 1px solid var(--line); background: var(--panel); }
-.transport .tc { font-family: var(--mono); font-size: 12px; min-width: 150px; }
+.transport { height: 40px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-top: 1px solid var(--line); background: var(--panel); container-type: inline-size; }
+.transport .tc { font-family: var(--mono); font-size: 12px; min-width: 150px; white-space: nowrap; flex: none; }
+/* monitor estreito (janela de 940 px com os dois painéis abertos: ~390 px de barra para ~700 de controles): em vez de
+   cortar os botões da direita, somem os ajustes que têm outro lugar ou são finos (qualidade e zoom da prévia, volume
+   de monitoramento; a proporção também fica no painel do projeto) */
+@container (max-width: 760px) { .transport .tp-quality, .transport .vol { display: none; } }
+@container (max-width: 560px) { .transport .zoom-sel, .transport .tp-aspect, .transport .preview-media-status { display: none; } }
+@container (max-width: 400px) { .transport .tc { font-size: 11px; min-width: 0; } }
 .transport .tc b { color: var(--accent); font-weight: 500; }
 .transport .tc-cur { font: inherit; color: var(--accent); font-weight: 500; background: transparent; border: 0; padding: 1px 3px; margin: 0 -3px; border-radius: 4px; cursor: text; }
 .transport .tc-cur:hover { background: var(--cs-surface-2); }
@@ -528,6 +534,9 @@ button.th.kfh:hover, button.th.kfh.on { color: var(--text); }
 .exp-done { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 .exp-video-wrap { border-radius: 10px; background: #050507; overflow: hidden; aspect-ratio: 16 / 9; display: grid; place-items: center; }
 .exp-video-wrap.is-tall { aspect-ratio: 4 / 5; }
+/* linha da grade com a altura da caixa: com a linha "auto", o height: 100% virava a altura natural do vídeo e o
+   vertical (9:16) ou o quadrado saía cortado embaixo, justo onde ficam as legendas */
+.exp-video-wrap:not(.is-audio) { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .exp-video-wrap video, .exp-video-wrap img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .exp-video-wrap.is-audio { aspect-ratio: auto; padding: 28px 16px 16px; gap: 16px; }
 .exp-video-wrap.is-audio audio { width: 100%; }
@@ -1867,6 +1876,8 @@ button.pchip.accent:hover { background: color-mix(in srgb, var(--accent) 22%, tr
 .row-item.click, .row-item.pick { cursor: pointer; }
 .row-item.click:hover, .row-item.pick:hover { background: rgba(255, 255, 255, .04); }
 .row-item.click:focus-visible { box-shadow: inset var(--cs-focus-ring); }
+.about-lead { margin: 0; font-size: 12px; }
+.about-notice { margin: 0; max-height: 62vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--cs-hairline); border-radius: 10px; background: rgba(0, 0, 0, .22); font: 11px/1.55 var(--mono); color: var(--cs-text-2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .row-item .ver { max-width: 170px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-item .progress, .stat-card .progress { max-width: 360px; margin: 4px 0 2px; }
 .row-item.sub { min-height: 44px; padding-left: 37px; background: rgba(0, 0, 0, .14); }

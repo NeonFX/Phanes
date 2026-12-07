@@ -1,8 +1,8 @@
 'use strict';
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), { spawnSync } = require('node:child_process');
-const OUT = path.resolve(__dirname, '../../.qa/voice-quality', process.argv.includes('--real') ? 'real' : `directed-${Date.now()}`);
-fs.mkdirSync(OUT, { recursive: true });
+const qa = require('./lib/qa');
+const OUT = qa.outDir(process.argv.includes('--real') ? 'voice-quality-real' : 'voice-quality');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'no-legacy');
@@ -16,7 +16,7 @@ const { executeMcpTool } = require('../../src/mcp/tools');
 const ctx = { scopes: ['read', 'edit'], clientName: 'voice-quality-directed' };
 const call = (name, args, scopes = ctx.scopes) => executeMcpTool(name, args, { ...ctx, scopes });
 const nv = (args, scopes) => call('voice_narration', args, scopes), lv = args => call('voice_library', args);
-const source = path.resolve(__dirname, '../../dist/voice-studio-validation/fast-pt-BR.wav');
+const source = qa.fixture('speech/fast-pt-BR.wav');
 async function fixture(project, { preview = true, status = 'completed', speaker = 'Ryan' } = {}) {
   const id = uid('tts'), seg = uid('seg'), raw = storage.projectPaths(project.id).raw, segmentName = `tts-${id}-${seg}.wav`, masterName = `tts-${id}-narration.wav`;
   fs.copyFileSync(source, path.join(raw, segmentName)); fs.copyFileSync(source, path.join(raw, masterName));

@@ -1,7 +1,7 @@
 'use strict';
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), assert = require('node:assert/strict');
-const OUT = path.resolve(__dirname, '../../.qa/clone-validation/real'); fs.mkdirSync(OUT, { recursive: true });
+const OUT = require('./lib/qa').outDir('qwen-base-clone');
 const app = path.join(process.env.LOCALAPPDATA, 'CreativeStudio');
 process.env.CREATIVE_STUDIO_TTS_HOME = path.join(app, 'optional/qwen3-tts');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace'); process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata'); process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty');

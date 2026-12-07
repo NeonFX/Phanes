@@ -18,11 +18,14 @@ const { spawnSync } = require('node:child_process');
 
 const TMP = makeTempDir('cs-retention-render-');
 // a pasta temporária some também quando a verificação falha (antes só sumia no sucesso e as sobras se acumulavam em %TEMP%); --keep preserva
-process.on('exit', () => { if (!process.argv.includes('--keep')) try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} });
+// a pasta temporária é apagada por temp-dir.js depois que o processo sai (um FFmpeg filho ainda pode segurar arquivo)
 process.env.CREATIVE_STUDIO_STORAGE = path.join(TMP, 'storage');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(TMP, 'appdata');
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const ROOT = path.resolve(__dirname, '../..');
+// vitrines só com --keep, em .qa/runs/retention-render/<data> (uma pasta por rodada)
+let kept = null;
+const keepDir = () => kept || (kept = require('./lib/qa').outDir('retention-render'));
 const req = p => require(path.join(ROOT, p));
 const { storage } = req('src/core/storage.js');
 const { timelineEngine: te } = req('src/core/timeline/timeline-engine.js');
@@ -99,7 +102,7 @@ async function main() {
     assert.equal(st('HERO_SCALE'), 'pass');
     assert.equal(st('CONTRAST'), 'pass');
     assert.equal(st('ACCENT_DISCIPLINE'), 'pass');
-    if (process.argv.includes('--keep')) { const out = path.join(ROOT, '.qa', 'kit3-showcase.mp4'); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.copyFileSync(r.videoPath, out); }
+    if (process.argv.includes('--keep')) { const out = path.join(keepDir(), 'kit3-showcase.mp4'); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.copyFileSync(r.videoPath, out); }
     return { frames: r.frameCount, renderSeconds: r.renderSeconds, craft: craft.verdict, warn: craft.checks.filter(c => c.status === 'warn').map(c => c.id) };
   });
 
@@ -112,7 +115,7 @@ async function main() {
     const st = id => craft.checks.find(c => c.id === id).status;
     assert.equal(st('FIRST_FRAME'), 'pass', 'há conteúdo desde o primeiro quadro');
     assert.equal(st('NO_FROZEN_FRAMES'), 'pass', 'câmera e tela nunca param');
-    if (process.argv.includes('--keep')) fs.copyFileSync(r.videoPath, path.join(ROOT, '.qa', 'stage3d-showcase.mp4'));
+    if (process.argv.includes('--keep')) fs.copyFileSync(r.videoPath, path.join(keepDir(), 'stage3d-showcase.mp4'));
     return { frames: r.frameCount, renderSeconds: r.renderSeconds, craft: craft.verdict, warn: craft.checks.filter(c => c.status === 'warn').map(c => c.id) };
   });
 
@@ -129,7 +132,7 @@ async function main() {
     const r = await creativeEngine.render(pid, cid, { width: 960 });
     assert.ok(r.ok !== false && fs.existsSync(r.videoPath) && r.frameCount >= 230);
     const craft = visualCraft.measureFile(r.videoPath, { format: 'ad' });
-    if (process.argv.includes('--keep')) { fs.copyFileSync(r.videoPath, path.join(ROOT, '.qa', 'library3d-showcase.mp4')); fs.copyFileSync(look.sheet, path.join(ROOT, '.qa', 'library3d-look.jpg')); }
+    if (process.argv.includes('--keep')) { fs.copyFileSync(r.videoPath, path.join(keepDir(), 'library3d-showcase.mp4')); fs.copyFileSync(look.sheet, path.join(keepDir(), 'library3d-look.jpg')); }
     return { lookSeconds: look.seconds, stripSeconds: strip.seconds, frames: r.frameCount, renderSeconds: r.renderSeconds, craft: craft.verdict, warn: craft.checks.filter(c => c.status === 'warn').map(c => c.id) };
   });
 
@@ -148,7 +151,7 @@ async function main() {
     const r = await creativeEngine.render(pid, cid, { width: 960 });
     assert.ok(r.ok !== false && fs.existsSync(r.videoPath) && r.frameCount >= 490);
     const craft = visualCraft.measureFile(r.videoPath, { format: 'longform' });
-    if (process.argv.includes('--keep')) { fs.copyFileSync(r.videoPath, path.join(ROOT, '.qa', 'kit4-showcase.mp4')); fs.copyFileSync(look.sheet, path.join(ROOT, '.qa', 'kit4-look.jpg')); }
+    if (process.argv.includes('--keep')) { fs.copyFileSync(r.videoPath, path.join(keepDir(), 'kit4-showcase.mp4')); fs.copyFileSync(look.sheet, path.join(keepDir(), 'kit4-look.jpg')); }
     return { lookSeconds: look.seconds, frames: r.frameCount, renderSeconds: r.renderSeconds, craft: craft.verdict, warn: craft.checks.filter(c => c.status === 'warn').map(c => c.id) };
   });
 
@@ -231,7 +234,7 @@ async function main() {
     if (process.argv.includes('--keep')) {
       const times = v.slice(0, 12).map(c => +(c.start + c.duration / 2).toFixed(2)), sheet = createCanvas(4 * 320, Math.ceil(times.length / 4) * 180), sx = sheet.getContext('2d');
       for (const [i, t] of times.entries()) { const s = await renderStill(mid, te.getTimeline(mid), t, { width: 320, format: 'png' }); sx.drawImage(await loadImage(s.buffer), (i % 4) * 320, Math.floor(i / 4) * 180, 320, 180); sx.fillStyle = 'rgba(0,0,0,.6)'; sx.fillRect((i % 4) * 320, Math.floor(i / 4) * 180, 150, 24); sx.fillStyle = '#fff'; sx.font = 'bold 15px sans-serif'; sx.fillText(`${v[i].start.toFixed(1)} s · ${beatsPer[i]} tempo(s)`, (i % 4) * 320 + 6, Math.floor(i / 4) * 180 + 17); }
-      fs.mkdirSync(path.join(ROOT, '.qa'), { recursive: true }); fs.writeFileSync(path.join(ROOT, '.qa', 'montage-look.jpg'), sheet.toBuffer('image/jpeg', 88));
+      fs.writeFileSync(path.join(keepDir(), 'montage-look.jpg'), sheet.toBuffer('image/jpeg', 88));
     }
     return { shots: r.shots, bpm: r.bpm, pattern: beatsPer.join(','), beatSync: 1, cutsChecked: checked };
   });
@@ -341,7 +344,6 @@ async function main() {
   });
 
   console.log(`\n${n} verificações com render passaram.`);
-  if (!process.argv.includes('--keep')) fs.rmSync(TMP, { recursive: true, force: true });
   process.exit(0);
 }
 main().catch(e => { console.error(`FALHOU: ${e.stack || e.message}`); process.exit(1); });

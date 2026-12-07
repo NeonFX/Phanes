@@ -78,7 +78,7 @@ async function executeCreativeTool(name, args, context) {
     if (action === 'history') return engine.history(pid, args.compositionId);
     if (action === 'events') { if (args.events !== undefined) edit(); return engine.events(pid, args.compositionId, { events: args.events, expectedHash: args.expectedHash, client: context.clientName }); }
     if (action === 'look') { render(); const r = await engine.look(pid, args.compositionId, { times: args.times, at: args.at, span: args.span, count: args.count, width: args.width }); return { ...r, _images: [await preview(r.sheet, 1920)] }; }
-    if (action === 'sheet') { const r = engine.sheet(pid, args.compositionId, { evidenceId: args.evidenceId, start: args.start, end: args.end, fps: args.sheetFps, cols: args.cols }); return { ...r, _images: [await preview(r.file, 1600)] }; }
+    if (action === 'sheet') { const r = await engine.sheet(pid, args.compositionId, { evidenceId: args.evidenceId, start: args.start, end: args.end, fps: args.sheetFps, cols: args.cols }); return { ...r, _images: [await preview(r.file, 1600)] }; }
     if (action === 'resync') { edit(); return engine.resync(pid, args.compositionId, { expectedHash: args.expectedHash, force: args.force === true, client: context.clientName }); }
     if (action === 'revert') { edit(); return engine.revert(pid, args.compositionId, { toHash: args.toHash, expectedHash: args.expectedHash, client: context.clientName }); }
     if (action === 'cancel') { render(); const job = engine.jobs.get(args.jobId); if (!job || job.projectId !== pid) fail('JOB_NOT_FOUND', 'Unknown composition job'); return engine.cancel(args.jobId); }

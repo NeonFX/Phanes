@@ -1,12 +1,12 @@
 'use strict';
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const OUT=path.resolve(__dirname,'../../.qa/tts/privacy');fs.mkdirSync(OUT,{recursive:true});
+const qa=require('./lib/qa'),OUT=qa.outDir('voice-privacy');
 process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE=path.join(OUT,'empty-legacy');process.env.CREATIVE_STUDIO_TTS_HOME=path.join(OUT,'optional');
 async function main(){
  const {storage}=require('../../src/core/storage'),{mediaService}=require('../../src/core/media/media-service'),{voiceService:voice}=require('../../src/core/voice/voice-service'),{projectPackageService:packages}=require('../../src/core/project/project-package-service');
  const p=storage.createProject({title:'QA Synthetic reference privacy'});
- const media=await mediaService.importLocalMedia(p.id,path.resolve(__dirname,'../../.qa/tts/fast-pt-BR.wav'),{targetName:'qa-synthetic-reference.wav'});
+ const media=await mediaService.importLocalMedia(p.id,qa.fixture('speech/fast-pt-BR.wav'),{targetName:'qa-synthetic-reference.wav'});
  // Reference is an already generated synthetic QA asset, never a private person's recording.
  const profile=await voice.saveVoice({projectId:p.id,modelId:'0.6B-Base',name:'QA synthetic reference (no Base inference)',mediaName:media.media.name,referenceText:'Hoje vamos montar um vídeo completo, do roteiro até a exportação.',authorized:true});
  const base={mode:'full',overwrite:true};

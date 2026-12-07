@@ -1,7 +1,7 @@
 'use strict';
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict'), crypto = require('node:crypto');
-const OUT = path.resolve(__dirname, '../../.qa/clone-validation/contract'); fs.mkdirSync(OUT, { recursive: true });
+const OUT = require('./lib/qa').outDir('clone-contract');
 Object.assign(process.env, { CREATIVE_STUDIO_STORAGE: path.join(OUT, 'workspace'), CREATIVE_STUDIO_APPDATA_DIR: path.join(OUT, 'appdata'), CREATIVE_STUDIO_LEGACY_WORKSPACE: path.join(OUT, 'empty'), CREATIVE_STUDIO_TTS_HOME: path.join(OUT, 'optional') });
 const { storage, atomicWriteJsonSync } = require('../../src/core/storage'), { voiceService: voice, config, fingerprintFor } = require('../../src/core/voice/voice-service'), models = require('../../src/core/voice/tts-model-manager');
 const { inspect } = require('../../src/core/voice/voice-reference'), { matches, identity } = require('../../src/core/voice/voice-identity');

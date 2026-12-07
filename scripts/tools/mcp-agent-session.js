@@ -8,7 +8,7 @@ const readline = require('node:readline');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const root = path.resolve(__dirname, '../..');
-const evidenceDir = path.resolve(process.argv[2] || path.join(root, '.qa/open-engine/agent'));
+const evidenceDir = process.argv[2] ? path.resolve(process.argv[2]) : require('../verify/lib/qa').outDir('mcp-agent-session', { persistent: true });
 fs.mkdirSync(evidenceDir, { recursive: true });
 const log = fs.existsSync(path.join(evidenceDir, 'agent-calls.json')) ? JSON.parse(fs.readFileSync(path.join(evidenceDir, 'agent-calls.json'), 'utf8')) : [];
 async function main() {

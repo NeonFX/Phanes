@@ -4,10 +4,12 @@ import {
   state, h, put, toast, api, apiUrl, fmtDur, fmtBytes, copyText, cleanUiErrorMessage,
   isTauriDesktop, desktopIcon, desktopOpenPath, desktopPickPath, desktopRestartBackend,
   refreshDesktopSettings, saveDesktopSettings, refreshDesktopDependencies,
-  refreshDesktopStorage, refreshWhisperModels, refreshMcpInfo, registerDesktopUi
+  refreshDesktopStorage, refreshWhisperModels, refreshMcpInfo, registerDesktopUi,
+  fmtNum, MEDIA_FILE_RE, MEDIA_ACCEPT
 } from './store.js';
 import { icon } from './icons.js';
 import { accountPage } from './desktop-account.js';
+import { aboutView } from './about.js';
 import { currentTheme, cycleTheme, themeOf } from './theme.js';
 import { boardPage, scriptsPage, stageBadge, addProjectCard, boardProjectIds } from './organizer.js';
 import { publishingPage, openPublishDialog, loadPublishing, publishingAttention, agentChange } from './publishing.js';
@@ -35,7 +37,6 @@ const emptyLine = (text, action) => h('div', { class: 'pg-empty' }, h('span', {}
 /* ══════════════ Projetos ══════════════ */
 
 const SORTS = [['updatedAt', 'Última edição'], ['created', 'Criação'], ['title', 'Nome'], ['sizeBytes', 'Tamanho'], ['duration', 'Duração']];
-const MEDIA_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
 const VIDEO_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i, IMAGE_RE = /\.(png|jpe?g|webp|gif)$/i;
 export const PLACE_KEY = 'cs.place-on-open';
 export const OPEN_AT_KEY = 'cs.open-at'; // "Precisa de você": abre o projeto já no painel certo (Revisar, Direção) // mídias soltas na tela inicial: o editor as coloca na timeline ao abrir
@@ -102,7 +103,7 @@ function projectsPage({ openEditor }) {
     const r = e.currentTarget.getBoundingClientRect();
     openMenu(r.left, r.bottom + 4, SORTS.map(([id, label]) => ({ label, icon: sort === id ? 'check' : '', action: () => { sort = id; lsSet('cs-home-sort', id); renderList(); } })));
   } });
-  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: 'video/*,audio/*,image/*,.mkv,.zip', onchange: e => { const files = [...e.target.files]; e.target.value = ''; startFromFiles(files); } });
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: `${MEDIA_ACCEPT},.zip`, onchange: e => { const files = [...e.target.files]; e.target.value = ''; startFromFiles(files); } });
 
   const shortsIn = h('input', { type: 'file', hidden: true, accept: 'video/*,.mkv', onchange: e => { const files = [...e.target.files]; e.target.value = ''; startFromFiles(files, { shorts: true }); } });
   const setBusy = text => { busy = text; busyEl.hidden = !text; put(busyEl, text ? h('i', { class: 'spin' }) : null, text || ''); };
@@ -150,7 +151,7 @@ function projectsPage({ openEditor }) {
   async function startFromFiles(files, { shorts = false } = {}) {
     if (busy || !files.length) return;
     const zips = files.filter(f => /\.zip$/i.test(f.name));
-    const media = files.filter(f => MEDIA_RE.test(f.name));
+    const media = files.filter(f => MEDIA_FILE_RE.test(f.name));
     if (zips.length && !media.length) return importZip(zips[0]);
     if (!media.length) return toast('Solte vídeos, áudios, imagens ou um pacote .zip.', true);
     setBusy('Criando projeto…');
@@ -217,7 +218,7 @@ function projectsPage({ openEditor }) {
         }, 'tall')),
         h('div', { class: 'pn-grid2' },
           h('div', { class: 'pn-field' }, h('span', {}, 'Resolução'), seg([['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']], resolution, v => { resolution = v; render(); })),
-          h('div', { class: 'pn-field' }, h('span', {}, 'Quadros por segundo'), seg(window.CSTimebase.PRESETS.map(r => { const v = window.CSTimebase.value(r); return [v, v.toFixed(r.endsWith('/1001') ? 2 : 0)]; }), fps, v => { fps = v; render(); }, 'cols4'))),
+          h('div', { class: 'pn-field' }, h('span', {}, 'Quadros por segundo'), seg(window.CSTimebase.PRESETS.map(r => { const v = window.CSTimebase.value(r); return [v, fmtNum(v, 2)]; }), fps, v => { fps = v; render(); }, 'cols4'))),
         extras.length ? h('label', { class: 'pn-field' }, h('span', {}, 'Começar com'),
           h('select', { class: 'field', disabled: sending, onchange: e => { templateId = e.target.value; const t = templates.find(x => x.id === templateId); if (t) { format = t.format || format; fps = Number(t.fps) || fps; } render(); } },
             h('option', { value: (templates.find(x => x.id?.startsWith('blank') && x.format === format) || blank).id, selected: templateId.startsWith('blank') }, 'Timeline vazia'),
@@ -1002,7 +1003,7 @@ export function openOnboardingWizard() {
   let closed = false, finishing = false, timer = null;
   const done = () => { if (!finishing) { finishing = true; saveDesktopSettings({ onboardingCompleted: true }).catch(() => {}); } };
   const close = () => { done(); modal.close(); };
-  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: 'video/*,audio/*,image/*,.mkv,.zip', onchange: e => { const files = [...e.target.files]; e.target.value = ''; useFiles(files); } });
+  const fileIn = h('input', { type: 'file', multiple: true, hidden: true, accept: `${MEDIA_ACCEPT},.zip`, onchange: e => { const files = [...e.target.files]; e.target.value = ''; useFiles(files); } });
   const useFiles = files => {
     if (!files.length) return;
     close();
@@ -1107,12 +1108,13 @@ const PAGES = [
   { id: 'settings', label: 'Configurações', svg: () => icon('gear', 17), hint: 'Ajustes deste computador: componentes do programa, motores de IA locais (transcrição e vozes), espaço em disco e conta. Nada disso sai do seu computador.' }
 ];
 // Sistema, motores, armazenamento e conta eram itens do menu; viraram abas de Configurações. Os endereços antigos
-// (#/system, #/models, #/storage, #/account) continuam valendo e abrem a aba certa.
+// (#/system, #/models, #/storage, #/account) continuam valendo e abrem a aba certa; #/about abre Sobre.
 const SETTINGS_PAGE_TABS = [
   { id: 'system', label: 'Sistema', view: () => systemView({ onOnboarding: () => openOnboardingWizard() }) },
   { id: 'models', label: 'Motores de IA', view: () => modelsView() },
   { id: 'storage', label: 'Armazenamento', view: () => storageView() },
-  { id: 'account', label: 'Conta', view: () => accountPage() }
+  { id: 'account', label: 'Conta', view: () => accountPage() },
+  { id: 'about', label: 'Sobre', view: () => aboutView() }
 ];
 export const HOME_PAGES = [...PAGES.map(p => p.id), ...SETTINGS_PAGE_TABS.map(t => t.id)];
 

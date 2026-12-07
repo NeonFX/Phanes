@@ -56,7 +56,7 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     case 'media_transcribe': {
       const opts = { ...args, client: clientName };
       if (toolName === 'media_transcribe') {
-        if (!mi.whisperAvailable()) return { ok: false, available: false, reason: 'Faster-Whisper não está instalado neste computador (opcional). Instale com: .venv\\Scripts\\python -m pip install faster-whisper. Nenhum texto foi gerado.' };
+        if (!mi.whisperAvailable()) return { ok: false, available: false, reason: 'Faster-Whisper não está pronto neste computador. Peça à pessoa para abrir Configurações › Sistema no Phanes e usar Reparar no Faster-Whisper. Nenhum texto foi gerado.' };
         opts.transcribe = true;
         opts.mediaNames = args.mediaName ? [args.mediaName] : args.mediaNames;
       }
