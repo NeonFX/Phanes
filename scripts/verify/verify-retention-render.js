@@ -11,12 +11,12 @@
  * Armazenamento temporário; nada toca projetos reais. Uso: node scripts/verify/verify-retention-render.js [--keep]
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-retention-render-'));
+const TMP = makeTempDir('cs-retention-render-');
 // a pasta temporária some também quando a verificação falha (antes só sumia no sucesso e as sobras se acumulavam em %TEMP%); --keep preserva
 process.on('exit', () => { if (!process.argv.includes('--keep')) try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {} });
 process.env.CREATIVE_STUDIO_STORAGE = path.join(TMP, 'storage');

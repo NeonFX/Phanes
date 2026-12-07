@@ -12,12 +12,12 @@
  * quando existem; sem eles, as partes que dependem de modelo são puladas e o script diz quais.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 
-const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-wave2-'));
+const OUT = makeTempDir('cs-wave2-');
 const ROOT = path.join(__dirname, '../..');
 const CACHE = process.env.CREATIVE_STUDIO_ADDON_SOURCE || path.join(ROOT, '.qa', 'addons-cache');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');

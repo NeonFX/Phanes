@@ -5,11 +5,11 @@
  * A transcrição é sintética (palavras com tempo); não precisa de modelo. Roda num storage temporário.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-takes-'));
+const tmp = makeTempDir('cs-takes-');
 process.env.CREATIVE_STUDIO_STORAGE = tmp;
 const ROOT = path.resolve(__dirname, '../..');
 let passed = 0;

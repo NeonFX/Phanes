@@ -8,13 +8,13 @@
  * a renovação do token longo, a checagem que impede agendar e a desconexão. Storage temporário.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-social-'));
+const tmp = makeTempDir('cs-social-');
 process.env.CREATIVE_STUDIO_STORAGE = tmp;
 delete process.env.CREATIVE_STUDIO_APPDATA_DIR;
 const ROOT = path.resolve(__dirname, '../..');

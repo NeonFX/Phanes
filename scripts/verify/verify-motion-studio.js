@@ -14,13 +14,13 @@
  * quadros do MP4 exportado (SSIM) nos instantes das cenas motion.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 const ROOT = path.resolve(__dirname, '../..');
 const argv = process.argv.slice(2);
 const parityDir = argv.includes('--parity') ? path.resolve(ROOT, argv[argv.indexOf('--parity') + 1]) : null;
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'phanes-motion-'));
+const TMP = makeTempDir('phanes-motion-');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(TMP, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(TMP, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(TMP, 'no-legacy');

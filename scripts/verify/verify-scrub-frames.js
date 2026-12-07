@@ -8,8 +8,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const { execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');
@@ -18,7 +18,7 @@ async function main() {
   const caps = getToolCapabilities();
   const ffmpeg = caps.ffmpeg?.path, ffprobe = caps.ffprobe?.path || (ffmpeg && ffmpeg.replace(/ffmpeg(\.exe)?$/i, m => m.replace('ffmpeg', 'ffprobe')));
   if (!ffmpeg || !ffprobe) { console.log('verify-scrub-frames: FFmpeg ausente, pulado'); return; }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scrub-frames-'));
+  const dir = makeTempDir('scrub-frames-');
   const enc = (name, args) => { const f = path.join(dir, name); execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=10', ...args, f]); return f; };
   const files = {
     // GOP de 8 s com quadros B (como OBS/x264 padrão), moov no fim

@@ -12,8 +12,8 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
@@ -41,7 +41,7 @@ const citesHidden = text => hiddenNames.filter(n => new RegExp(`\\b${n}\\b`).tes
 const parse = res => JSON.parse(res.content.find(c => c.type === 'text').text);
 
 (async () => {
-  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'phanes-mcp-surface-'));
+  const appData = makeTempDir('phanes-mcp-surface-');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(ROOT, 'src/mcp/stdio.js')],

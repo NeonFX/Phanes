@@ -7,11 +7,11 @@
  * Roda num storage temporário; nada do usuário é tocado e nada fala com a rede.
  */
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-ab-'));
+const tmp = makeTempDir('cs-ab-');
 process.env.CREATIVE_STUDIO_STORAGE = tmp;
 delete process.env.CREATIVE_STUDIO_APPDATA_DIR;
 

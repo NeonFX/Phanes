@@ -37,7 +37,7 @@ npm run desktop:build              # runtime + binários Tauri; --installer gera
 ## Convenções
 
 - Mudou algo em `frontend/` (inclusive `vite.config.mts`)? Rode `npm run ui:build`: `verify-editor-modules` falha com o bundle desatualizado.
-- Verificador novo vai em `scripts/verify/`; se for rápido e não depender de nada externo, entra em `STEPS` de `scripts/check.js`. A sintaxe de arquivos novos já é checada sem editar nada.
+- Verificador novo vai em `scripts/verify/`; se for rápido e não depender de nada externo, entra em `STEPS` de `scripts/check.js`. A sintaxe de arquivos novos já é checada sem editar nada. Pasta temporária só com `makeTempDir` de `scripts/verify/lib/temp-dir.js` (apaga no fim, mesmo com falha), nunca `mkdtemp` em `os.tmpdir()`.
 - A marca é Phanes, mas identificadores internos continuam `CreativeStudio`/`creative-studio` de propósito: pasta de dados do app, variáveis `CREATIVE_STUDIO_*`, chave de desinstalação, `creative-studio-mcp.exe`. Não renomear.
 - Arquivo novo do core vai na pasta da área (`src/core/README.md`); a raiz de `src/core` é só o centro. Os arquivos mantiveram o nome ao entrar nas pastas, então buscar pelo nome acha.
 - `src/core` tem muitos `require` dentro de funções para evitar import circular. Utilitário sem estado vai em `src/core/lib`, e quem só precisa dele importa de lá, não de `storage.js`.
