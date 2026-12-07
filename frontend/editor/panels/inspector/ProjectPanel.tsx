@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Section, Button, AsyncButton, Badge, Select } from '../../ds/components';
 import { confirmDialog } from '../../ds/overlays';
-import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtTime, fps, subscribe, emit, clipKind, whenIdle } from 'legacy:store';
+import { state, commit, api, toast, reloadTimeline, sortedTracks, fmtDur, subscribe, emit, clipKind, whenIdle, fmtNum } from 'legacy:store';
 import { requestRender } from 'legacy:player';
 import { NumRow, Row, Seg, SelectRow, ToggleRow, Note } from './controls';
 import { send } from './edit';
@@ -81,8 +81,8 @@ export function ProjectPanel({ revision }: { revision: string }) {
             onClick={() => void followSubject()}>seguir o assunto</button></>}
         </>}</Note>}
         <SelectRow label="Resolução" value={st.resolution || '1080p'} options={[['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']]} onChange={v => void commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`)} />
-        {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, TB.value(v).toFixed(v.endsWith('/1001') ? 3 : 0)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
-        <div className="cs-meta-line">{st.width}×{st.height} · duração {fmtTime(tl.duration, fps())} · {tl.clips.length} clipes</div>
+        {TB && <SelectRow label="Quadros/s" value={TB.ffmpeg(st.fpsRate || st.fps)} options={TB.PRESETS.map(v => [v, fmtNum(TB.value(v), 3)])} onChange={v => void commit({ type: 'setSettings', fps: v }, `${v} fps`)} />}
+        <div className="cs-meta-line">{st.width}×{st.height} · {fmtDur(tl.duration)} · {tl.clips.length} {tl.clips.length === 1 ? 'clipe' : 'clipes'}</div>
         <Button size="sm" variant="ghost" icon="checklist" title="Check-up antes de exportar e correções automáticas" onClick={() => emit('open-tab', 'review')}>Revisar o vídeo</Button>
       </Section>
       <BrandSection revision={revision} />

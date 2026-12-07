@@ -19,7 +19,7 @@ const { spawnSync } = require('node:child_process');
 
 const OUT = makeTempDir('cs-wave2-');
 const ROOT = path.join(__dirname, '../..');
-const CACHE = process.env.CREATIVE_STUDIO_ADDON_SOURCE || path.join(ROOT, '.qa', 'addons-cache');
+const CACHE = require('./lib/qa').ADDON_CACHE;
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');

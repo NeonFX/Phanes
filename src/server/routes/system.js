@@ -28,6 +28,14 @@ async function handle({ req, res, url, pathname, resolveReqPort }) {
   if (pathname === '/api/health' && req.method === 'GET') {
     return sendJson(res, 200, { status: 'ready', mcp: { enabled: true }, storage: STORAGE_ROOT, pid: process.pid, version: PKG_VERSION });
   }
+  // Configurações › Sobre: versão, build, componentes e avisos de licença
+  if (pathname === '/api/system/about' && req.method === 'GET') {
+    return sendJson(res, 200, require('../about').aboutInfo());
+  }
+  if (pathname === '/api/system/about/notice' && req.method === 'GET') {
+    const notice = require('../about').noticeText(String(url.searchParams.get('id') || ''));
+    return notice ? sendJson(res, 200, notice) : sendError(res, 404, 'Aviso de licença não encontrado nesta instalação.');
+  }
   if (pathname === '/api/status' && req.method === 'GET') {
     await require('../../integrations/tool-locator').getToolCapabilitiesAsync();
     const portNow = resolveReqPort(req);
@@ -171,7 +179,7 @@ async function handle({ req, res, url, pathname, resolveReqPort }) {
     const body = await readJsonBody(req);
     const pkgPath = body.packagePath || body.path;
     if (!pkgPath) return sendError(res, 400, 'Informe "packagePath" para importar o pacote .zip.', { code: 'INVALID_PACKAGE' });
-    const result = await projectPackageService.importProjectPackage(pkgPath, {
+    const result = await projectPackageService.importProjectPackageAsync(pkgPath, {
       conflictPolicy: body.conflictPolicy || 'new_project',
       confirmReplace: Boolean(body.confirmReplace),
       customTitle: body.customTitle || body.title,

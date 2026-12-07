@@ -90,20 +90,58 @@ const SYSTEMS = {
  * matiz (acento = luz dominante; acento 2 = segunda luz com matiz distante ≥ 50°) e tinge as sombras
  * com o matiz das sombras reais. Retorna null se não houver material utilizável.
  */
+// Quadros do material: o FFmpeg e o FFprobe vêm do localizador (o instalado não está no PATH de quem compra; pelo
+// nome, a paleta voltava vazia em silêncio). Cada amostra é um processo (~1 s no Windows): prefetchPalette as tira
+// fora da thread principal e guarda aqui; a versão síncrona só roda o que faltar.
+const paletteSamples = new Map();
+const tools = () => { const c = require('../../integrations/tool-locator').getToolCapabilities(); return { ffmpeg: c.ffmpeg?.path || 'ffmpeg', ffprobe: c.ffprobe?.path || 'ffprobe' }; };
+const sampleFiles = files => files.filter(x => x && fs.existsSync(x)).slice(0, 8);
+const sampleCount = (f, samples) => (/\.(png|jpe?g|webp)$/i.test(f) ? 1 : samples);
+function sampleKey(f, n) { try { const st = fs.statSync(f); return `${f}|${st.size}|${st.mtimeMs}|${n}`; } catch { return null; } }
+const probeArgs = f => ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f];
+const frameArgs = (f, dur, i, n) => ['-v', 'error', ...(dur ? ['-ss', String(((i + 0.5) / n) * dur)] : []), '-i', f, '-frames:v', '1', '-vf', 'scale=64:36:flags=area,format=rgb24', '-f', 'rawvideo', 'pipe:1'];
+const MAX_FRAME = 1e7;
+/** quadros 64×36 RGB de um arquivo, na ordem (falha de um quadro só o tira da amostra) */
+function sampleFile(f, n) {
+  const key = sampleKey(f, n);
+  if (key && paletteSamples.has(key)) return paletteSamples.get(key);
+  const { spawnSync } = require('node:child_process');
+  const t = tools();
+  const pr = spawnSync(t.ffprobe, probeArgs(f), { windowsHide: true });
+  const dur = pr.status === 0 ? Number(String(pr.stdout || '').trim()) || 0 : 0;
+  const frames = [];
+  for (let i = 0; i < n; i++) {
+    const r = spawnSync(t.ffmpeg, frameArgs(f, dur, i, n), { windowsHide: true, maxBuffer: MAX_FRAME });
+    if (r.status === 0 && !r.error && r.stdout) frames.push(r.stdout);
+  }
+  if (key) paletteSamples.set(key, frames);
+  return frames;
+}
+async function sampleFileAsync(f, n) {
+  const key = sampleKey(f, n);
+  if (key && paletteSamples.has(key)) return paletteSamples.get(key);
+  const { runTool } = require('../lib/off-thread-spawn');
+  const t = tools();
+  const pr = await runTool(t.ffprobe, probeArgs(f));
+  const dur = pr.status === 0 ? Number(pr.stdout.toString().trim()) || 0 : 0;
+  const got = await Promise.all(Array.from({ length: n }, (_, i) => runTool(t.ffmpeg, frameArgs(f, dur, i, n))));
+  const frames = got.filter(r => r.status === 0 && r.stdout.length <= MAX_FRAME).map(r => r.stdout);
+  if (key) paletteSamples.set(key, frames);
+  return frames;
+}
+/** Amostra o material da paleta fora da thread principal (dois arquivos por vez); paletteFromMedia depois só lê. */
+async function prefetchPalette(files, { samples = 6 } = {}) {
+  const list = sampleFiles(files || []);
+  for (let i = 0; i < list.length; i += 2) await Promise.all(list.slice(i, i + 2).map(f => sampleFileAsync(f, sampleCount(f, samples)).catch(() => null)));
+}
+
 function paletteFromMedia(files, { light = false, samples = 6 } = {}) {
-  const { execFileSync } = require('node:child_process');
   const px = [];
   let sampled = 0;
-  for (const f of files.filter(x => x && fs.existsSync(x)).slice(0, 8)) {
-    let dur = 0;
-    try { dur = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f], { windowsHide: true }).toString().trim()) || 0; } catch {}
-    const n = /\.(png|jpe?g|webp)$/i.test(f) ? 1 : samples;
-    for (let i = 0; i < n; i++) {
-      try {
-        const buf = execFileSync('ffmpeg', ['-v', 'error', ...(dur ? ['-ss', String(((i + 0.5) / n) * dur)] : []), '-i', f, '-frames:v', '1', '-vf', 'scale=64:36:flags=area,format=rgb24', '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, maxBuffer: 1e7 });
-        for (let k = 0; k + 2 < buf.length; k += 3) px.push([buf[k], buf[k + 1], buf[k + 2]]);
-        sampled++;
-      } catch {}
+  for (const f of sampleFiles(files)) {
+    for (const buf of sampleFile(f, sampleCount(f, samples))) {
+      for (let k = 0; k + 2 < buf.length; k += 3) px.push([buf[k], buf[k + 1], buf[k + 2]]);
+      sampled++;
     }
   }
   if (px.length < 500) return null;
@@ -235,7 +273,12 @@ const artDirection = {
     return art;
   },
   ensure(projectId, text) { return this.get(projectId) || this.set(projectId, { text }); },
+  /** Antes de set/ensure num caminho assíncrono: amostra o material da paleta fora da thread principal. */
+  async prefetch(projectId, { system, overrides = {} } = {}) {
+    if (system === 'custom' || overrides.paletteFromMedia === false) return;
+    await prefetchPalette(overrides.mediaFiles || projectMediaFiles(projectId));
+  },
   build
 };
 
-module.exports = { artDirection, ART_SYSTEMS: SYSTEMS, TYPE_SCALE, paletteFromMedia };
+module.exports = { artDirection, ART_SYSTEMS: SYSTEMS, TYPE_SCALE, paletteFromMedia, prefetchPalette };

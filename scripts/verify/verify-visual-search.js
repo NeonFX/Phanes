@@ -27,7 +27,7 @@ process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 process.env.CREATIVE_STUDIO_ADDONS_DIR = path.join(OUT, 'addons');
 const ROOT = path.resolve(__dirname, '../..');
-const ADDON_CACHE = path.join(ROOT, '.qa', 'addons-cache');
+const ADDON_CACHE = require('./lib/qa').ADDON_CACHE;
 const addons = require(path.join(ROOT, 'src/core/addons'));
 const HAS_MODEL = addons.ADDONS.find(a => a.id === 'search').files.every(f => fs.existsSync(path.join(ADDON_CACHE, f.name)));
 if (HAS_MODEL) process.env.CREATIVE_STUDIO_ADDON_SOURCE = ADDON_CACHE;

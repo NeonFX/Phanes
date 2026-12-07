@@ -3,7 +3,7 @@
 // orçamento, acompanha fases/plano/decisões, aprova ou rejeita decisões, escolhe a referência (blueprint),
 // assiste às amostras e registra a avaliação humana. Nada aqui edita a timeline por conta própria.
 // Referência é um lugar só no app: esta seção (medir um vídeo, ver as fichas que o agente escreveu, aplicar à produção).
-import { state, h, api, apiUrl, toast, on, fmtTime, setPlayhead, selectedClips } from './store.js';
+import { state, h, api, apiUrl, toast, on, fmtTime, setPlayhead, selectedClips, fmtNum } from './store.js';
 import { openModal, chip, field, hint, moreButton, ago } from './ui.js';
 
 const call = (tool, args = {}) => api(`/creative/${tool}`, { json: { projectId: state.projectId, ...args } });
@@ -138,7 +138,7 @@ function budgetMeters(run) {
     const lim = run.budget?.[k], used = run.spent?.[sk] || 0;
     if (!lim) return null;
     const pct = Math.min(100, Math.round((used / lim) * 100));
-    return h('div', { class: 'prod-meter', title: `${label}: ${Math.round(used * 10) / 10} de ${lim}` },
+    return h('div', { class: 'prod-meter', title: `${label}: ${fmtNum(used, 1)} de ${fmtNum(lim, 1)}` },
       h('span', { class: 'pn-meta faint' }, label),
       h('div', { class: `pn-progress${pct >= 90 ? ' warn' : ''}` }, h('i', { style: { width: `${pct}%` } })),
       h('span', { class: 'pn-meta' }, `${Math.round(used)}/${lim}`));
@@ -298,7 +298,7 @@ function referenceSection(run) {
   const bpSel = h('select', { onchange: e => { refDraft.blueprintId = e.target.value; } }, h('option', { value: '' }, blueprints.length ? 'Escolha uma ficha' : 'Nenhuma ficha'), blueprints.map(b => h('option', { value: b.id, selected: refDraft.blueprintId === b.id }, b.name)));
   const modeSel = h('select', { onchange: e => { refDraft.mode = e.target.value; } }, MODES.map(([id, label]) => h('option', { value: id, selected: refDraft.mode === id }, label)));
   const feats = h('div', { class: 'pn-row wrap' }, FEATURES.map(([id, label]) => h('label', { class: 'pn-check' }, h('input', { type: 'checkbox', checked: refDraft.features.has(id), onchange: e => { e.target.checked ? refDraft.features.add(id) : refDraft.features.delete(id); } }), label)));
-  const measureSel = h('select', {}, h('option', { value: '' }, 'Vídeo de referência importado'), videos.map(m => h('option', { value: m.name }, m.name)));
+  const measureSel = h('select', {}, h('option', { value: '' }, 'Vídeo de referência importado'), videos.map(m => h('option', { value: m.name }, m.displayName || m.name)));
   const body = h('div', { class: 'pn-section' },
     attached ? h('div', { class: 'pn-banner info' }, h('span', { class: 'grow' }, `${attached.name || attached.blueprintId} · ${(MODES.find(m => m[0] === attached.mode) || [0, attached.mode])[1]} · ${(attached.features || []).length} características`),
       h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', disabled: busy, onclick: act(() => call('creative_reference', { action: 'detach', reason: 'removida pelo usuário' }), 'Influência da referência removida') }, 'Remover influência'))) : null,
@@ -320,7 +320,8 @@ async function measureReference(mediaName) {
     const r = await call('creative_reference', { action: 'blueprint-measure', mediaName });
     const img = r._images?.[0], M = r.measure || {};
     const kv = [['Planos', M.montage?.shots], ['Plano mediano (s)', M.montage?.shotSeconds?.median], ['Cortes/min', M.montage?.cutsPerMinute?.body ?? M.montage?.cutsPerMinute?.all], ['Planos com movimento', M.visual?.movement?.movingShotShare], ['LUFS', M.audio?.lufs], ['Silêncio', M.audio?.silenceShare]].filter(([, v]) => v != null);
-    openModal({ title: `Linguagem medida · ${mediaName}`, width: 'min(880px, 94vw)', body: h('div', { class: 'pn' },
+    const shown = (state.medias || []).find(m => m.name === mediaName)?.displayName || mediaName;
+    openModal({ title: `Linguagem medida · ${shown}`, width: 'min(880px, 94vw)', body: h('div', { class: 'pn' },
       img ? h('img', { src: `data:${img.mimeType};base64,${img.data}`, alt: 'Um quadro por plano da referência', style: { width: '100%' } }) : null,
       h('div', { class: 'pn-row wrap' }, kv.map(([k, v]) => chip(`${k}: ${v}`, '', { plain: true }))),
       h('p', { class: 'pn-meta faint' }, `Peça ao agente para escrever a ficha da referência a partir desta medição (${M.id}): observações, interpretações e técnicas.`)) });

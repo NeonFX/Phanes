@@ -4,7 +4,7 @@
 /**
  * Verificação End-to-End isolada do Bloco A — Estágios A1 (Edição por Texto) e A4 (Overdub Local).
  *
- * Tudo roda em storage isolado (.qa/block-a-speech) — nunca toca workspace/ nem modelos de usuário:
+ * Tudo roda em storage isolado (pasta temporária; --keep guarda em .qa/runs) — nunca toca workspace/ nem modelos de usuário:
  *  - Fase 1 (MCP stdio real via @modelcontextprotocol/sdk):
  *      * project_create, media_import, media_analyze_project (Faster-Whisper local, SEM criar legendas)
  *      * speech_edit: document, cut + snapToSilence, dryRun, 409 REVISION_CONFLICT
@@ -30,14 +30,13 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
 const ROOT = path.resolve(__dirname, '../..');
-const QA_ROOT = path.join(ROOT, '.qa', 'block-a-speech');
+const QA_ROOT = require('./lib/qa').outDir('block-a-speech');
 const STORAGE_DIR = path.join(QA_ROOT, 'workspace');
 const TTS_HOME_DIR = path.join(QA_ROOT, 'tts-home');
 const CHATTERBOX_HOME_DIR = path.join(QA_ROOT, 'chatterbox-home');
 const FIXTURES_DIR = path.join(QA_ROOT, 'fixtures');
 
 // Isola ANTES de carregar qualquer módulo de src/core ou servidor MCP
-fs.rmSync(QA_ROOT, { recursive: true, force: true });
 fs.mkdirSync(FIXTURES_DIR, { recursive: true });
 fs.mkdirSync(STORAGE_DIR, { recursive: true });
 fs.mkdirSync(TTS_HOME_DIR, { recursive: true });

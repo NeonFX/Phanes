@@ -20,7 +20,8 @@ const {
   discoverBlender,
   detectWebView2,
   invalidateToolCache,
-  getToolCapabilities
+  getToolCapabilities,
+  getToolCapabilitiesAsync
 } = require('../integrations/tool-locator');
 const {
   storage,
@@ -44,7 +45,27 @@ const VALID_STATUSES = new Set([
   'optional_disabled'
 ]);
 
-const REQUIRED_FFMPEG_FILTERS = ['drawtext', 'subtitles', 'loudnorm', 'atempo', 'alimiter', 'ebur128'];
+const COMPONENT_IDS = [
+  'node_runtime',
+  'canvas_compositor',
+  'ffmpeg',
+  'ffprobe',
+  'python_runtime',
+  'faster_whisper',
+  'whisper_models',
+  'qwen3_tts',
+  'chatterbox_tts',
+  'mcp_server',
+  'storage_engine',
+  'webview2',
+  'blender'
+];
+// Checados na thread do servidor: leem só pastas, e o andamento do download do Whisper fica na memória dela.
+const MAIN_THREAD_COMPONENTS = new Set(['whisper_models']);
+// Verificações com processos rodam numa worker; `inline` = já estamos nela, e CREATIVE_STUDIO_DEPS_INLINE força o
+// caminho antigo, tudo nesta thread.
+const offThread = (inline = false) => !inline && !process.env.CREATIVE_STUDIO_DEPS_INLINE;
+const REQUIRED_FFMPEG_FILTERS =['drawtext', 'subtitles', 'loudnorm', 'atempo', 'alimiter', 'ebur128'];
 
 function parseSemverParts(versionText) {
   const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(versionText || ''));
@@ -781,30 +802,19 @@ class DependencyManager {
       }
       // A verificação rápida faz ~2,6 s de spawnSync (versões de node/ffprobe/python/blender…): roda numa
       // worker thread para não congelar o event loop (boot, SSE, edição). `inline` = já estamos na worker.
-      if (!inline && !process.env.CREATIVE_STUDIO_DEPS_INLINE) return this._verifyQuickInWorker();
-    } else {
+      if (offThread(inline)) return this._verifyInWorker({ quick: true, caps: await getToolCapabilitiesAsync().catch(() => null) });
+    } else if (offThread(inline)) {
+      // A completa (Verificar em Motores, diagnóstico) refaz a descoberta (~8 s) e roda versões, filtros, o teste
+      // do NVENC e o SHA dos executáveis: na thread do servidor, a interface parava 7–10 s. A descoberta vai para a
+      // worker do tool-locator, as checagens para a de dependências.
+      return this._verifyInWorker({ quick: false, caps: await getToolCapabilitiesAsync(true) });
+    } else if (!capsOverride) {
       invalidateToolCache();
     }
 
     const caps = capsOverride || getToolCapabilities(!quick);
-    const ids = [
-      'node_runtime',
-      'canvas_compositor',
-      'ffmpeg',
-      'ffprobe',
-      'python_runtime',
-      'faster_whisper',
-      'whisper_models',
-      'qwen3_tts',
-      'chatterbox_tts',
-      'mcp_server',
-      'storage_engine',
-      'webview2',
-      'blender'
-    ];
-
     const manifest = [];
-    for (const id of ids) {
+    for (const id of COMPONENT_IDS) {
       manifest.push(await this._checkComponent(id, { quick, caps }));
     }
 
@@ -819,32 +829,51 @@ class DependencyManager {
     };
   }
 
-  _verifyQuickInWorker() {
-    if (this._quickWorker) return this._quickWorker;
+  /**
+   * Roda as checagens em dependency-check-worker.js. Sem componentId: o manifesto inteiro (rápido ou completo);
+   * com ele, só esse componente (completo). Pedidos iguais em andamento são um só. Os modelos Whisper são
+   * checados de novo aqui: o andamento do download fica na memória desta thread.
+   */
+  _verifyInWorker({ quick, caps, componentId = null }) {
+    const key = componentId ? `component:${componentId}` : (quick ? 'quick' : 'full');
+    this._workers = this._workers || new Map();
+    if (this._workers.has(key)) return this._workers.get(key);
     const { Worker } = require('node:worker_threads');
-    let caps = null;
-    try { caps = getToolCapabilities(false); } catch {}
-    this._quickWorker = new Promise((resolve, reject) => {
-      const worker = new Worker(path.join(__dirname, 'dependency-check-worker.js'), { workerData: { caps, sha: [...this.shaCache] } });
+    const limit = quick ? 60 : 120;
+    const run = new Promise((resolve, reject) => {
+      const worker = new Worker(path.join(__dirname, 'dependency-check-worker.js'), { workerData: { quick, caps, componentId, sha: [...this.shaCache] } });
       let settled = false;
-      const timer = setTimeout(() => { worker.terminate(); reject(new Error('Verificação de dependências excedeu 60 s')); }, 60000);
+      const timer = setTimeout(() => { worker.terminate(); reject(new Error(`Verificação de dependências excedeu ${limit} s`)); }, limit * 1000);
       worker.once('message', msg => {
         settled = true; clearTimeout(timer);
-        if (!msg?.ok) return reject(new Error(msg?.error || 'Falha na verificação de dependências'));
-        this.lastManifest = msg.manifest;
-        this.lastCheckedAt = msg.lastCheckedAt;
-        resolve({ ok: true, manifest: msg.manifest, summary: this._buildSummary(msg.manifest), lastCheckedAt: msg.lastCheckedAt });
+        if (!msg?.ok) return reject(Object.assign(new Error(msg?.error || 'Falha na verificação de dependências'), msg?.code ? { code: msg.code, statusCode: msg.statusCode } : {}));
+        for (const [k, v] of msg.sha || []) this.shaCache.set(k, v);
+        resolve(msg);
       });
       worker.once('error', err => { settled = true; clearTimeout(timer); reject(err); });
       worker.once('exit', code => { if (!settled) { clearTimeout(timer); reject(new Error(`Verificação de dependências terminou (${code})`)); } });
-    }).finally(() => { this._quickWorker = null; });
-    return this._quickWorker;
+    }).then(async msg => {
+      if (componentId) return { component: msg.component };
+      const manifest = await Promise.all(msg.manifest.map(m => (m.id === 'whisper_models' ? this._checkComponent('whisper_models', { quick, caps }) : m)));
+      this.lastManifest = manifest;
+      this.lastCheckedAt = msg.lastCheckedAt;
+      return { ok: true, manifest, summary: this._buildSummary(manifest), lastCheckedAt: msg.lastCheckedAt };
+    }).finally(() => { this._workers.delete(key); });
+    this._workers.set(key, run);
+    return run;
   }
 
   async verifyComponent(id) {
-    invalidateToolCache();
-    const caps = getToolCapabilities(true);
-    const component = await this._checkComponent(id, { quick: false, caps });
+    if (!COMPONENT_IDS.includes(id)) throw Object.assign(new Error(`Componente desconhecido: ${id}`), { statusCode: 404, code: 'UNKNOWN_COMPONENT' });
+    let component;
+    if (MAIN_THREAD_COMPONENTS.has(id)) {
+      component = await this._checkComponent(id, { quick: false, caps: await getToolCapabilitiesAsync().catch(() => null) });
+    } else if (offThread()) {
+      component = (await this._verifyInWorker({ quick: false, caps: await getToolCapabilitiesAsync(true), componentId: id })).component;
+    } else {
+      invalidateToolCache();
+      component = await this._checkComponent(id, { quick: false, caps: getToolCapabilities(true) });
+    }
     if (!this.lastManifest) {
       await this.verifyAll({ quick: true });
     }
@@ -868,10 +897,15 @@ class DependencyManager {
 
     for (const item of verified.manifest) {
       if (item.status === 'requires_download') {
+        // Recurso opcional ainda não baixado (vozes IA) não é problema: o editor funciona sem ele. Antes, as duas
+        // vozes viravam duas vezes "Baixe o modelo Whisper" com o Whisper já instalado.
+        if (item.optional) continue;
         recommendations.push({
           componentId: item.id,
           severity: 'warning',
-          message: 'Baixe o modelo Whisper "small" (~484 MB) para habilitar legendas e transcrição automática offline.'
+          message: item.id === 'whisper_models'
+            ? 'Baixe o modelo Whisper "small" (~484 MB) para habilitar legendas e transcrição automática offline.'
+            : `${item.name}: ${item.details}`
         });
       } else if (item.status === 'not_installed' || item.status === 'failed' || item.status === 'available_incompatible') {
         recommendations.push({

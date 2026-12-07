@@ -25,7 +25,7 @@ const fin = (v, d) => Number.isFinite(+v) ? +v : d;
 
 let ffmpegPath = null;
 function ffmpeg() {
-  // resolver o binário custa um processo (~0,3 s no Windows); a análise faz dezenas de passadas
+  // resolver o binário custa um processo (~0,3 s no Windows); a análise faz várias passadas
   if (ffmpegPath) return ffmpegPath;
   const r = require('../../integrations/tool-locator').resolveFfmpegBinary();
   const p = typeof r === 'string' ? r : r?.path;
@@ -42,11 +42,18 @@ function denoiseFilter({ nrDb, noiseFloorDb }) {
 
 /**
  * Extrai o áudio uma vez para WAV (float, taxa e canais originais) e roda fn sobre essas cópias.
- * Cada passada da análise lia o MP4 inteiro (demux de vídeo incluso): 32 passadas ≈ 69 s para 39 s de fala.
+ * Cada passada da análise lia o MP4 inteiro (demux de vídeo incluso); ler o WAV é quase de graça.
  */
 function withAudioCopies(files, fn) {
+  const copies = audioCopies(files);
+  try { return fn(copies.wavs); } finally { copies.cleanup(); }
+}
+
+/** As cópias em WAV e a limpeza da pasta delas (para quem espera uma promessa entre os dois). */
+function audioCopies(files) {
   const { spawnSync } = require('node:child_process');
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cs-voice-'));
+  const cleanup = () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} };
   try {
     const wavs = files.map((f, i) => {
       if (/\.wav$/i.test(f)) return f;
@@ -54,10 +61,8 @@ function withAudioCopies(files, fn) {
       const r = spawnSync(ffmpeg(), ['-hide_banner', '-nostats', '-loglevel', 'error', '-y', '-i', f, '-vn', '-map', '0:a:0', '-c:a', 'pcm_f32le', out], { encoding: 'utf8' });
       return r.status === 0 && fs.existsSync(out) ? out : f;
     });
-    return fn(wavs);
-  } finally {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-  }
+    return { wavs, cleanup };
+  } catch (e) { cleanup(); throw e; }
 }
 
 const BANDS = {
@@ -75,58 +80,161 @@ function inputArgs(files) {
   return { args, head: files.length > 1 ? `${files.map((_, i) => `[${i}:a]`).join('')}concat=n=${files.length}:v=0:a=1,` : '[0:a]' };
 }
 
-// as estatísticas do FFmpeg saem no stderr
-function stats(files, chain, tail) {
+const RMS = 'astats@m%=measure_perchannel=none:measure_overall=RMS_level';
+const FRAMES = 'asetnsamples=n=2400,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=f%.txt';
+const F0_RATE = 16000;
+
+/**
+ * Várias medidas numa passada só do FFmpeg. Cada grupo aplica seu trecho de cadeia (prefix) uma vez e o asplit
+ * entrega o mesmo áudio aos ramos do grupo:
+ *   { rms: filtro }    → RMS total depois do filtro (texto do FFmpeg: número ou '-inf'; undefined se faltou)
+ *   { ebur: true }     → bloco Summary do ebur128 (integrada, LRA, pico verdadeiro; com peak: false, sem o pico,
+ *                        que custa o sobreamostrador e não muda a integrada nem a LRA)
+ *   { frames: filtro } → RMS em janelas de 50 ms depois do filtro (dBFS, ordenado)
+ * Com pcm16k devolve também o áudio de origem em 16 kHz mono (float), que a F0 usa.
+ * Antes cada medida era um processo: abrir o ffmpeg.exe custa ~1 s no Windows e a análise fazia ~45 passadas,
+ * repetindo a cadeia inteira em cada uma. Agora são 6 ou 7, e a cadeia de cada grupo roda uma vez.
+ */
+function measureGraph(files, groups, { pcm16k = false } = {}) {
   const { spawnSync } = require('node:child_process');
-  const { args, head } = inputArgs(files);
-  const graph = `${head}${[chain, tail].filter(Boolean).join(',')}`;
-  const r = spawnSync(ffmpeg(), ['-hide_banner', '-nostats', ...args, '-filter_complex', graph, '-f', 'null', '-'], { encoding: 'utf8', maxBuffer: 64 << 20 });
-  if (r.status !== 0) throw Object.assign(new Error(`FFmpeg falhou: ${String(r.stderr).slice(-400)}`), { code: 'VOICE_ANALYSIS_FAILED' });
-  return `${r.stdout || ''}
-${r.stderr}`;
+  // ametadata grava as janelas em arquivos relativos à pasta de trabalho (caminho absoluto com "C:" quebra a sintaxe do filtro)
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cs-vmeasure-'));
+  try {
+    const plan = planGraph(files, groups, pcm16k);
+    const r = spawnSync(ffmpeg(), plan.argv, { cwd: dir, maxBuffer: 1 << 28 });
+    return readGraph(plan, r.status, String(r.stderr || ''), r.stdout, dir);
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
 }
 
-/** RMS em janelas de 50 ms numa banda (valores em dBFS, ordenados) */
-function frames(files, chain, band) {
-  const out = stats(files, `${chain ? `${chain},` : ''}${band},asetnsamples=n=2400,astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=RMS_level,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=-`, '');
-  return out;
+/** Monta o grafo e a linha de comando de measureGraph; slots diz de onde sai cada resultado. */
+function planGraph(files, groups, pcm16k) {
+  const { args, head } = inputArgs(files.map(f => path.resolve(f)));
+  const graph = [`${head}asplit=${groups.length + 1}${groups.map((_, g) => `[g${g}]`).join('')}[src]`];
+  const slots = [];
+  groups.forEach((grp, g) => {
+    const n = grp.branches.length;
+    graph.push(`[g${g}]${grp.prefix ? `${grp.prefix},` : ''}asplit=${n}${grp.branches.map((_, b) => `[g${g}b${b}]`).join('')}`);
+    grp.branches.forEach((br, b) => {
+      const id = slots.length, pre = f => (f ? `${f},` : '');
+      slots.push({ g, b, br, id });
+      const tail = br.ebur ? `ebur128@m${id}${br.peak === false ? '' : '=peak=true'}` : br.frames !== undefined ? `${pre(br.frames)}${FRAMES.replace('%', id)}` : `${pre(br.rms)}${RMS.replace('%', id)}`;
+      graph.push(`[g${g}b${b}]${tail},anullsink`);
+    });
+  });
+  graph.push(pcm16k ? `[src]aresample=${F0_RATE},pan=mono|c0=c0[out]` : '[src]anull[out]');
+  const argv = ['-hide_banner', '-nostats', ...args, '-filter_complex', graph.join(';'), '-map', '[out]', '-f', pcm16k ? 'f32le' : 'null', '-'];
+  return { argv, slots, groups, pcm16k };
 }
+
+function readGraph({ slots, groups, pcm16k }, status, err, stdout, dir) {
+  if (status !== 0) throw Object.assign(new Error(`FFmpeg falhou: ${err.slice(-400)}`), { code: 'VOICE_ANALYSIS_FAILED' });
+  const results = groups.map(grp => new Array(grp.branches.length));
+  for (const { g, b, br, id } of slots) {
+    if (br.ebur) {
+      const at = [...err.matchAll(new RegExp(String.raw`\[ebur128@m${id} @ [^\]]*\] Summary:`, 'g'))].pop()?.index;
+      const rest = at === undefined ? '' : err.slice(at);
+      const stop = rest.indexOf('\n[');
+      results[g][b] = stop < 0 ? rest : rest.slice(0, stop);
+    } else if (br.frames !== undefined) {
+      let text = '';
+      try { text = fs.readFileSync(path.join(dir, `f${id}.txt`), 'utf8'); } catch {}
+      results[g][b] = parseFrames(text);
+    } else {
+      results[g][b] = [...err.matchAll(new RegExp(String.raw`\[astats@m${id} @ [^\]]*\][^\n]*?RMS level dB:\s*(-?[\d.]+|-inf)`, 'g'))].pop()?.[1];
+    }
+  }
+  const rate = err.match(/Audio:[^\n]*?(\d{4,6}) Hz/); // a primeira linha "Audio:" é a da entrada 0
+  return { results, sampleRate: rate ? +rate[1] : 48000, pcm: pcm16k ? stdout : null };
+}
+
+/** measureGraph sem bloquear: o mesmo grafo num processo assíncrono. */
+async function measureGraphAsync(files, groups, { pcm16k = false } = {}) {
+  const dir = await fsp.mkdtemp(path.join(require('node:os').tmpdir(), 'cs-vmeasure-'));
+  try {
+    const plan = planGraph(files, groups, pcm16k);
+    const { status, err, out } = await new Promise((resolve, reject) => {
+      const p = spawn(ffmpeg(), plan.argv, { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const chunks = [], errs = [];
+      p.stdout.on('data', d => { if (pcm16k) chunks.push(d); });
+      p.stderr.on('data', d => errs.push(d));
+      p.on('error', reject);
+      p.on('close', code => resolve({ status: code, err: Buffer.concat(errs).toString('utf8'), out: Buffer.concat(chunks) }));
+    });
+    return readGraph(plan, status, err, out, dir);
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// custo relativo de cada ramo (segundos de FFmpeg medidos num áudio de 5:23) e do trecho de cadeia que o grupo repete
+const branchCost = br => br.ebur ? (br.peak === false ? 0.2 : 0.7) : br.frames !== undefined ? 0.75 + (/deesser/.test(br.frames) ? 0.5 : 0) : br.rms ? 0.55 : 0.3;
+const prefixCost = p => (p ? 0.5 + (/afftdn/.test(p) ? 3 : 0) : 0);
+const PARALLEL_PARTS = Math.max(1, Math.min(3, (require('node:os').availableParallelism?.() || 2) - 1));
+
+/**
+ * measureGraph dividido em até 3 processos simultâneos: cada um lê o WAV e roda só os ramos que recebeu (e a cadeia
+ * dos grupos deles). Abrir os processos juntos custa o mesmo que abrir um (~0,9 s), então a passada leva o tempo da
+ * parte mais pesada. Os valores são os mesmos: cada ramo vê o mesmo áudio pela mesma cadeia.
+ */
+async function measureGraphParallel(files, groups, { pcm16k = false, parts = PARALLEL_PARTS } = {}) {
+  const slots = groups.flatMap((grp, g) => grp.branches.map((br, b) => ({ g, b, cost: branchCost(br) })));
+  const k = Math.max(1, Math.min(parts, slots.length));
+  if (k === 1) return measureGraphAsync(files, groups, { pcm16k });
+  const bins = Array.from({ length: k }, (_, i) => ({ load: i === 0 && pcm16k ? 0.3 : 0, groups: new Set(), slots: [] }));
+  for (const s of [...slots].sort((a, b) => b.cost - a.cost)) {
+    const extra = bin => s.cost + (bin.groups.has(s.g) ? 0 : prefixCost(groups[s.g].prefix));
+    const bin = bins.reduce((best, x) => (x.load + extra(x) < best.load + extra(best) ? x : best));
+    bin.load += extra(bin); bin.groups.add(s.g); bin.slots.push(s);
+  }
+  const runs = bins.map((bin, i) => {
+    if (!bin.slots.length && !(i === 0 && pcm16k)) return null;
+    const gs = [...bin.groups].sort((a, b) => a - b);
+    const sub = gs.map(g => ({ prefix: groups[g].prefix, branches: bin.slots.filter(s => s.g === g).sort((a, b) => a.b - b.b) }));
+    const run = measureGraphAsync(files, sub.map(x => ({ prefix: x.prefix, branches: x.branches.map(s => groups[s.g].branches[s.b]) })), { pcm16k: i === 0 && pcm16k });
+    return run.then(r => ({ r, sub }));
+  }).filter(Boolean);
+  const done = await Promise.all(runs);
+  const results = groups.map(grp => new Array(grp.branches.length));
+  for (const { r, sub } of done) sub.forEach((x, sg) => x.branches.forEach((s, sb) => { results[s.g][s.b] = r.results[sg][sb]; }));
+  return { results, sampleRate: done[0].r.sampleRate, pcm: pcm16k ? done[0].r.pcm : null };
+}
+
 const pct = (a, p) => a.length ? a[Math.floor((a.length - 1) * p)] : null;
 
 /**
  * Sibilância de pico: p98 das janelas de 50 ms em 5–9 kHz menos a mediana do corpo nas janelas com fala.
  * É o que o ouvido percebe como "s" estridente; a média da banda quase não muda com um de-esser.
  */
-function sibilancePeak(files, chain = '', gate = null) {
-  const body = parseFrames(frames(files, chain, BANDS.body)), sib = parseFrames(frames(files, chain, BANDS.sibilance));
+function sibilanceFrom(body, sib) {
   const g = pct(body, 0.35), speech = body.filter(v => v > g);
   return { peakDb: r1(pct(sib, 0.98) - pct(speech, 0.5)), medianDb: r1(pct(sib, 0.5) - pct(speech, 0.5)), gate: g };
 }
+const sibilanceBranches = (lead = '') => [{ frames: [lead, BANDS.body].filter(Boolean).join(',') }, { frames: [lead, BANDS.sibilance].filter(Boolean).join(',') }];
 function parseFrames(text) { return [...String(text).matchAll(/RMS_level=(-?[\d.]+)/g)].map(m => +m[1]).filter(v => v > -90).sort((a, b) => a - b); }
 
-function measure(files, chain = '', gate = null) {
-  const pre = chain ? `${chain},` : '';
-  const bands = {};
-  for (const [k, f] of Object.entries(BANDS)) {
-    const out = stats(files, `${pre}${f ? `${f},` : ''}astats=measure_perchannel=none:measure_overall=RMS_level`, '');
-    const rms = out.match(/RMS level dB:\s*(-?[\d.]+|-inf)/g)?.pop()?.split(':')[1]?.trim();
-    bands[k] = rms === '-inf' || rms === undefined ? -120 : r1(+rms);
-  }
-  const eb = stats(files, `${pre}ebur128=peak=true`, '');
-  const sum = eb.slice(eb.lastIndexOf('Summary:'));
+// ramos de uma medida completa: RMS por banda, ebur128 e janelas de corpo/sibilância (readMeasure lê nesta ordem)
+const MEASURE_BRANCHES = [...Object.values(BANDS).map(f => ({ rms: f })), { ebur: true }, ...sibilanceBranches()];
+function readMeasure(r) {
+  const keys = Object.keys(BANDS), bands = {};
+  keys.forEach((k, i) => { bands[k] = r[i] === '-inf' || r[i] === undefined ? -120 : r1(+r[i]); });
+  const sum = r[keys.length];
   const num = rx => { const m = sum.match(rx); return m ? r1(+m[1]) : null; };
-  const rel = k => r1(bands[k] - bands.body), sib = sibilancePeak(files, chain, gate);
+  const rel = k => r1(bands[k] - bands.body), sib = sibilanceFrom(r[keys.length + 1], r[keys.length + 2]);
   return { integratedLufs: num(/I:\s*(-?[\d.]+) LUFS/), lra: num(/LRA:\s*(-?[\d.]+) LU/), truePeak: num(/Peak:\s*(-?[\d.]+) dBFS/), rmsDb: bands.full,
     relativeToBodyDb: { sub60: rel('low'), mud: rel('mud'), presence: rel('presence'), sibilance: rel('sibilance') }, sibilancePeakDb: sib.peakDb, sibilanceMedianDb: sib.medianDb, gate: sib.gate };
 }
 
-/** F0 por autocorrelação em janelas sonoras (40 ms, 60–400 Hz); devolve p10/p50 em Hz. */
-function fundamental(files) {
-  const { spawnSync } = require('node:child_process');
-  const { args, head } = inputArgs(files), SR = 16000;
-  const r = spawnSync(ffmpeg(), ['-hide_banner', '-nostats', ...args, '-filter_complex', `${head}${files.length > 1 ? '' : ''}aresample=${SR},pan=mono|c0=c0[o]`, '-map', '[o]', '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
-  if (r.status !== 0) return null;
-  const x = new Float32Array(r.stdout.buffer, r.stdout.byteOffset, Math.floor(r.stdout.length / 4));
+function measure(files, chain = '') {
+  return readMeasure(measureGraph(files, [{ prefix: chain, branches: MEASURE_BRANCHES }]).results[0]);
+}
+
+/** F0 por autocorrelação em janelas sonoras (40 ms, 60–400 Hz) sobre PCM float mono 16 kHz; devolve p10/p50 em Hz. */
+function fundamental(pcm) {
+  if (!pcm?.length) return null;
+  const SR = F0_RATE;
+  const x = new Float32Array(pcm.buffer, pcm.byteOffset, Math.floor(pcm.length / 4));
   const N = Math.round(SR * 0.04), hop = Math.round(SR * 0.02), lo = Math.floor(SR / 400), hi = Math.ceil(SR / 60), f0 = [];
   let maxE = 0; for (let i = 0; i + N < x.length; i += hop) { let e = 0; for (let j = 0; j < N; j++) e += x[i + j] * x[i + j]; maxE = Math.max(maxE, e); }
   for (let i = 0; i + N + hi < x.length; i += hop) {
@@ -138,12 +246,6 @@ function fundamental(files) {
   }
   f0.sort((a, b) => a - b);
   return f0.length > 20 ? { p10: Math.round(pct(f0, 0.1)), p50: Math.round(pct(f0, 0.5)), frames: f0.length } : null;
-}
-
-function sampleRate(file) {
-  const { spawnSync } = require('node:child_process');
-  const r = spawnSync(ffmpeg(), ['-hide_banner', '-i', file], { encoding: 'utf8' });
-  const m = String(r.stderr).match(/Audio:[^\n]*?(\d{4,6}) Hz/); return m ? +m[1] : 48000;
 }
 
 /** Normaliza parâmetros vindos do agente/inspector (valores fora da faixa são presos, chaves desconhecidas descartadas). */
@@ -264,18 +366,43 @@ function measureNoiseProfile(files, preFilter = '') {
 /** Mede a voz e deriva a cadeia; mede de novo com a cadeia aplicada e ajusta o ganho de compensação. */
 function analyze(files, overrides = {}) {
   if (!files.length) throw Object.assign(new Error('Sem áudio de voz para analisar'), { code: 'VOICE_EMPTY' });
-  return withAudioCopies(files, wavs => analyzeFiles(wavs, overrides));
+  return withAudioCopies(files, wavs => {
+    const steps = analyzeSteps(wavs, overrides);
+    for (let s = steps.next(); ;) {
+      if (s.done) return s.value;
+      s = steps.next(s.value.noise !== undefined ? measureNoiseProfile(wavs, s.value.noise) : measureGraph(wavs, s.value.groups, s.value));
+    }
+  });
 }
 
-function analyzeFiles(files, overrides) {
-  const before = measure(files), rel = before.relativeToBodyDb, sr = sampleRate(files[0]), reasons = {};
+/** analyze com cada passada dividida em processos simultâneos (measureGraphParallel); roda no processo de áudio. */
+async function analyzeParallel(files, overrides = {}) {
+  if (!files.length) throw Object.assign(new Error('Sem áudio de voz para analisar'), { code: 'VOICE_EMPTY' });
+  const { wavs, cleanup } = audioCopies(files);
+  try {
+    const steps = analyzeSteps(wavs, overrides);
+    for (let s = steps.next(); ;) {
+      if (s.done) return s.value;
+      s = steps.next(s.value.noise !== undefined ? measureNoiseProfile(wavs, s.value.noise) : await measureGraphParallel(wavs, s.value.groups, s.value));
+    }
+  } finally { cleanup(); }
+}
+
+/**
+ * Os passos da análise. Cada medida sai como yield { groups, pcm16k } (o grafo de measureGraph) ou { noise: filtro }
+ * (measureNoiseProfile), e quem conduz devolve o resultado: assim a mesma lógica roda síncrona ou em paralelo.
+ */
+function* analyzeSteps(files, overrides) {
+  // origem: medida completa, taxa de amostragem e o PCM da F0 saem da mesma passada
+  const src = yield { groups: [{ prefix: '', branches: MEASURE_BRANCHES }], pcm16k: true };
+  const before = readMeasure(src.results[0]), rel = before.relativeToBodyDb, sr = src.sampleRate, reasons = {};
   // passa-altas: abaixo da fundamental da fala (≤ 0,8 × F0 p10, onde a atenuação de 24 dB/oitava já é ~1 dB),
   // subindo dentro de 70–100 Hz quando há energia sub-60 Hz relevante (ronco, plosivas)
-  const f0 = fundamental(files), ceiling = f0 ? clamp(Math.floor(f0.p10 * 0.8 / 5) * 5, 70, 100) : 90;
+  const f0 = fundamental(src.pcm), ceiling = f0 ? clamp(Math.floor(f0.p10 * 0.8 / 5) * 5, 70, 100) : 90;
   const want = rel.sub60 > -20 ? 100 : rel.sub60 > -30 ? 90 : 80, hpf = Math.min(want, ceiling);
   reasons.hpf = `F0 ${f0 ? `p10 ${f0.p10} Hz / mediana ${f0.p50} Hz` : 'não estimada'}; energia < 60 Hz a ${rel.sub60} dB do corpo → ${hpf} Hz, 24 dB/oitava (teto ${ceiling} Hz para não afinar a fundamental)`;
 
-  const noise = measureNoiseProfile(files, `highpass=f=${hpf},highpass=f=${hpf}`);
+  const noise = yield { noise: `highpass=f=${hpf},highpass=f=${hpf}` };
   let denoise = noise.autoDenoise;
   const noiseFloorDb = Number.isFinite(+overrides.noiseFloorDb) ? r1(clamp(+overrides.noiseFloorDb, -80, -20)) : noise.afftdnFloorDb;
   if (overrides.denoise === false) denoise = 0;
@@ -294,35 +421,53 @@ function analyzeFiles(files, overrides) {
   reasons.compressor = `LRA ${before.lra} LU, RMS ${before.rmsDb} dBFS → ${ratio}:1 a partir de ${thresholdDb} dBFS (ataque 10 ms preserva consoantes)`;
   // de-esser: menor intensidade que leva os picos de sibilância (p98, 5–9 kHz) a ≤ +0,5 dB da mediana do corpo
   let deess = 0; const tried = [];
-  const pre = sibilancePeak(files, filters(normalize({ hpf, denoise, noiseFloorDb, mudGain, ratio, thresholdDb, deess: 0 })).join(','), before.gate);
+  const compressed = filters(normalize({ hpf, denoise, noiseFloorDb, mudGain, ratio, thresholdDb, deess: 0 })).join(',');
+  const presenceGain = rel.presence < -10 ? r1(clamp(-10 - rel.presence + 1, 1, 3)) : rel.presence < -6 ? 1 : 0;
+  const airGain = sr >= 32000 ? 1 : 0;
+  const cleanOverrides = { ...overrides };
+  delete cleanOverrides.denoise;
+  delete cleanOverrides.noiseFloorDb;
+  const chainWith = d => normalize({ hpf, denoise, noiseFloorDb, mudGain, deess: d, ratio, thresholdDb, attackMs: 10, releaseMs: 140, presenceGain, airGain, makeupDb: 0, ...cleanOverrides });
+  // a loudness da cadeia sem de-esser já sai junto com a sibilância: quando o de-esser não entra (o caso comum),
+  // é a medida do ganho de compensação e poupa uma passada. Só a integrada importa ali: sem bandas, janelas e pico
+  const LOUDNESS = { ebur: true, peak: false }, guess = filters(chainWith(0)).join(',');
+  const [preFrames, [guessSum]] = (yield { groups: [{ prefix: compressed, branches: sibilanceBranches() }, { prefix: guess, branches: [LOUDNESS] }] }).results;
+  const pre = sibilanceFrom(...preFrames);
   if (pre.peakDb > 0.5 && overrides.deess === undefined) {
-    for (const i of [0.5, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85]) {
-      const m = sibilancePeak(files, [...filters(normalize({ hpf, denoise, noiseFloorDb, mudGain, ratio, thresholdDb, deess: 0 })), `deesser=i=${i}:m=${i}:f=0.4:s=o`].join(','), before.gate); tried.push({ intensity: i, peakDb: m.peakDb, medianDb: m.medianDb }); deess = i;
+    // todas as intensidades numa passada (a cadeia comprimida roda uma vez); vale a primeira que resolve, como antes
+    const LEVELS = [0.5, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85];
+    const [fr] = (yield { groups: [{ prefix: compressed, branches: LEVELS.flatMap(i => sibilanceBranches(`deesser=i=${i}:m=${i}:f=0.4:s=o`)) }] }).results;
+    for (let k = 0; k < LEVELS.length; k++) {
+      const m = sibilanceFrom(fr[2 * k], fr[2 * k + 1]); tried.push({ intensity: LEVELS[k], peakDb: m.peakDb, medianDb: m.medianDb }); deess = LEVELS[k];
       if (m.peakDb <= 0.5) break;
     }
   }
   reasons.deess = pre.peakDb > 0.5 ? `picos de sibilância a +${before.sibilancePeakDb} dB do corpo na origem, +${pre.peakDb} dB depois do compressor → intensidade ${deess} (${tried.map(t => `${t.intensity}:${t.peakDb}`).join(', ')})` : `picos de sibilância a ${pre.peakDb} dB do corpo depois do compressor → sem de-esser`;
-  const presenceGain = rel.presence < -10 ? r1(clamp(-10 - rel.presence + 1, 1, 3)) : rel.presence < -6 ? 1 : 0;
   reasons.presence = `2–5 kHz a ${rel.presence} dB do corpo → ${presenceGain ? `+${presenceGain} dB em 3,5 kHz` : 'sem realce (voz já presente)'}`;
-  const airGain = sr >= 32000 ? 1 : 0;
   reasons.air = sr >= 32000 ? `amostragem ${sr} Hz → shelf +1 dB em 10 kHz` : `amostragem ${sr} Hz não tem banda acima de ${sr / 2 / 1000} kHz → sem shelf de ar`;
-  const cleanOverrides = { ...overrides };
-  delete cleanOverrides.denoise;
-  delete cleanOverrides.noiseFloorDb;
-  let chain = normalize({ hpf, denoise, noiseFloorDb, mudGain, deess, ratio, thresholdDb, attackMs: 10, releaseMs: 140, presenceGain, airGain, makeupDb: 0, ...cleanOverrides });
-  const pass1 = measure(files, filters(chain).join(','), before.gate);
-  const makeupDb = r1(clamp((before.integratedLufs ?? 0) - (pass1.integratedLufs ?? 0), -12, 12));
+  let chain = chainWith(deess);
+  const pass1Chain = filters(chain).join(',');
+  const pass1Sum = pass1Chain === guess ? guessSum : (yield { groups: [{ prefix: pass1Chain, branches: [LOUDNESS] }] }).results[0][0];
+  const pass1Lufs = (m => (m ? r1(+m[1]) : null))(pass1Sum.match(/I:\s*(-?[\d.]+) LUFS/));
+  const makeupDb = r1(clamp((before.integratedLufs ?? 0) - (pass1Lufs ?? 0), -12, 12));
   reasons.makeup = `compensa ${makeupDb} dB para manter ${before.integratedLufs} LUFS (o master normaliza a entrega)`;
   chain = normalize({ ...chain, makeupDb: overrides.makeupDb ?? makeupDb, reasons, analyzedAt: new Date().toISOString() });
-  // efeito médio do de-esser nos agudos, medido nesta voz: o preview (WebAudio, sem de-esser) aplica
-  // um shelf com esse ganho para soar como a exportação em média (o comportamento dinâmico fica só no export)
-  if (chain.deess > 0.01) {
-    const hf = c => { const o = stats(files, `${filters(c).join(',')},highpass=f=4500,highpass=f=4500,astats=measure_perchannel=none:measure_overall=RMS_level`, ''); const m = o.match(/RMS level dB:\s*(-?[\d.]+)/g)?.pop()?.split(':')[1]; return m ? +m : null; };
-    const w = hf(chain), wo = hf({ ...chain, deess: 0 });
+  // a medida final e o efeito do de-esser nos agudos saem da mesma passada: o preview (WebAudio, sem de-esser)
+  // aplica um shelf com esse ganho para soar como a exportação em média (o comportamento dinâmico fica só no export)
+  const finalChain = filters(chain).join(','), HF = 'highpass=f=4500,highpass=f=4500', withShelf = chain.deess > 0.01;
+  const last = (yield { groups: [
+    { prefix: finalChain, branches: [...MEASURE_BRANCHES, ...(withShelf ? [{ rms: HF }] : [])] },
+    ...(withShelf ? [{ prefix: filters({ ...chain, deess: 0 }).join(','), branches: [{ rms: HF }] }] : [])
+  ] }).results;
+  if (withShelf) {
+    const db = t => (t === undefined || t === '-inf' ? null : +t);
+    const w = db(last[0][MEASURE_BRANCHES.length]), wo = db(last[1][0]);
     if (w !== null && wo !== null) chain = normalize({ ...chain, previewShelfDb: r1(clamp(w - wo, -12, 0)) });
   }
-  const after = measure(files, filters(chain).join(','), before.gate);
-  return { sampleRate: sr, fundamental: fundamental(files), noise, before, after, chain, filters: filters(chain) };
+  // o shelf do preview não entra nos filtros da exportação; se um dia entrar, a medida final precisa ser refeita
+  const after = readMeasure(filters(chain).join(',') === finalChain ? last[0]
+    : (yield { groups: [{ prefix: filters(chain).join(','), branches: MEASURE_BRANCHES }] }).results[0]);
+  return { sampleRate: sr, fundamental: f0, noise, before, after, chain, filters: filters(chain) };
 }
 
 const denoiseJobs = new Map();
@@ -414,4 +559,18 @@ function writePreviews(files, chain, dir) {
   return out;
 }
 
-module.exports = { analyze, measure, measureNoiseProfile, filters, denoiseFilter, normalize, ensureDenoisedAudio, writePreviews };
+/*
+ * analyze e writePreviews são síncronos (FFmpeg em série: 6 a 7 passadas sobre o áudio inteiro). No servidor eles
+ * prendiam a thread, e com ela a interface, durante toda a análise (26 s numa gravação de 5:23). As versões abaixo
+ * rodam o mesmo código no processo do audio-worker (chamado pelo caminho, sem importar: ver lib/node-task), onde a
+ * análise divide cada passada em processos simultâneos (analyzeParallel).
+ */
+const inAudioWorker = (task, payload, label) => require('../lib/node-task')
+  .runNodeTask(path.join(__dirname, '..', 'audio', 'audio-worker.js'), { task, ...payload }, { label, codePrefix: 'AUDIO' });
+function analyzeAsync(files, overrides = {}) {
+  if (!files?.length) return Promise.reject(Object.assign(new Error('Sem áudio de voz para analisar'), { code: 'VOICE_EMPTY' }));
+  return inAudioWorker('voice-analyze', { files, overrides }, 'Análise de voz');
+}
+const writePreviewsAsync = (files, chain, dir) => inAudioWorker('voice-previews', { files, chain, dir }, 'Prévia do tratamento de voz');
+
+module.exports = { analyze, analyzeAsync, analyzeParallel, measure, measureNoiseProfile, filters, denoiseFilter, normalize, ensureDenoisedAudio, writePreviews, writePreviewsAsync };

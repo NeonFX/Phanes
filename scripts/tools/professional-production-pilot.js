@@ -5,7 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), { execFileSync } = r
 const assert = require('node:assert/strict'), crypto = require('node:crypto');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-const ROOT = path.resolve(__dirname, '../..'), OUT = path.join(ROOT, '.qa/professional'), INPUT = path.join(OUT, 'inputs');
+const ROOT = path.resolve(__dirname, '../..'), OUT = require('../verify/lib/qa').outDir('professional-production-pilot', { persistent: true }), INPUT = path.join(OUT, 'inputs');
 const command = process.argv[2] || 'status', scenario = (process.argv[3] || 'a').toLowerCase();
 if (!['a', 'b'].includes(scenario)) throw new Error('Use a or b');
 const EVIDENCE = path.join(OUT, scenario), stateFile = path.join(EVIDENCE, 'state.json');
@@ -23,7 +23,7 @@ async function call(name, args) {
 }
 function prepare() {
   if (scenario === 'a') {
-    const source = path.join(ROOT, '.qa/editorial/inputs/pilot-raw.mp4');
+    const source = require('../verify/lib/qa').fixture('editorial/pilot-raw.mp4');
     if (!fs.existsSync(source)) throw new Error('Authorized pilot source missing. Supply a raw 30–60 second recording locally.');
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', source, '-t', '54', '-c:v', 'libx264', '-preset', 'fast', '-crf', '16', '-c:a', 'pcm_s16le', '-f', 'matroska', path.join(INPUT, 'talking-source.mkv')], { windowsHide: true });
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', path.join(INPUT, 'talking-source.mkv'), '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', path.join(INPUT, 'talking-source.mp4')], { windowsHide: true });

@@ -2,7 +2,10 @@
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 // Metadata fixture: no fabricated inference or claim of visually approved media.
 const path=require('node:path'),assert=require('node:assert/strict'),fs=require('node:fs');
-const OUT=path.resolve(__dirname,'../../.qa/tts');process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');
+const qa=require('./lib/qa'),FROM=qa.argValue('from'),OUT=FROM?path.resolve(FROM):qa.outDir('voice-invalidation');
+// parte do projeto que o verify-qwen-tts gera (modelo real instalado): --from <pasta dela>, ou roda aqui dentro
+if(!fs.existsSync(path.join(OUT,'validation.json')))qa.prepareWith('verify-qwen-tts.js',['--out',OUT]);
+process.env.CREATIVE_STUDIO_APPDATA_DIR=path.join(OUT,'appdata');process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,'workspace');
 process.env.CREATIVE_STUDIO_TTS_HOME ||= path.join(process.env.LOCALAPPDATA,'CreativeStudio/optional/qwen3-tts');
 async function main(){
  const r=require(path.join(OUT,'validation.json')),{voiceService:voice}=require('../../src/core/voice/voice-service'),{creativeEngine:engine}=require('../../src/core/creative/creative-engine'),{storage,atomicWriteJsonSync}=require('../../src/core/storage');

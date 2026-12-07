@@ -13,7 +13,10 @@
 .cs-review__more:hover { text-decoration: underline; }
 .cs-review__more:focus-visible { outline: 2px solid var(--cs-border-focus); outline-offset: 2px; border-radius: 2px; }
 .cs-review__first { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--cs-hairline, var(--cs-border)); font-size: var(--cs-fs-xs); color: var(--cs-text-2); }
-.cs-review__first > span { flex: 1; min-width: 0; line-height: 1.35; }
+.cs-review__first > span { flex: 1 1 140px; min-width: 0; line-height: 1.35; }
+/* painel estreito (janela na largura mínima): o botão desce para a linha de baixo em vez de espremer o texto */
+.cs-review__first { flex-wrap: wrap; }
+.cs-review__first > button { flex: none; }
 .cs-review__err { display: flex; align-items: center; gap: 6px; font-size: var(--cs-fs-sm, 12px); color: var(--cs-text-2); }
 
 .cs-review__group { display: flex; flex-direction: column; gap: 2px; }

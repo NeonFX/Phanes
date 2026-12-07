@@ -17,10 +17,11 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 const { storage, uid, safeId } = require('../storage');
 const { mediaService } = require('../media/media-service');
-const { getToolCapabilities, killProcessTree } = require('../../integrations/tool-locator');
+const { getToolCapabilities, getToolCapabilitiesAsync, quickToolPath, toolCapabilitiesReady, killProcessTree } = require('../../integrations/tool-locator');
 
 const SCHEMA = 2;
 const SEGMENT_VERSION = 3; // muda quando a regra de segmentação muda: os segmentos são regerados sem reanalisar o arquivo
@@ -54,7 +55,9 @@ function readJson(file, fallback = null) {
 
 /** Executa o FFmpeg entregando o stderr linha a linha (sem acumular) e, opcionalmente, o stdout bruto. */
 function runFfmpeg(args, { onStderrLine, onStdout, signal, timeout = 60 * 60 * 1000 } = {}) {
-  const ffmpeg = getToolCapabilities().ffmpeg.path;
+  // a análise começa logo depois da importação, quando a descoberta das ferramentas pode estar rodando na worker: o
+  // caminho sai dos arquivos (quickToolPath), sem refazer a descoberta na thread do servidor
+  const ffmpeg = quickToolPath('ffmpeg') || (toolCapabilitiesReady() ? getToolCapabilities().ffmpeg.path : null);
   if (!ffmpeg) return Promise.reject(new Error('FFmpeg não está disponível neste computador'));
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(abortError());
@@ -1055,6 +1058,8 @@ class MediaIntelligenceService {
   }
 
   async runJob(entry, medias) {
+    // whisperAvailable (síncrona) lê a descoberta completa: na partida, espera a da worker em vez de refazê-la aqui
+    if (!toolCapabilitiesReady()) await getToolCapabilitiesAsync().catch(() => null);
     const { job, controller } = entry;
     const byName = new Map(medias.map(m => [m.name, m]));
     let lastPersist = 0;

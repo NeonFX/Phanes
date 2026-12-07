@@ -1,0 +1,696 @@
+{
+  "about": "Entradas dos verificadores e benchmarks (npm run qa:fixtures). Ficam em .qa/fixtures/<path>, fora do git: parte é material de terceiros que não pode ser redistribuído. how: synth = gerado pelo script; download = baixado da origem (só com --download); local = material próprio, copiado da .qa antiga quando existe. legacy = onde o arquivo ficava antes.",
+  "files": [
+    {
+      "path": "speech/narracao-bruta.wav",
+      "bytes": 7577366,
+      "sha256": "a1ddebb1a32da53dd826b1b6c5e21315ebe7d54d9cfd01c5fdd2c41c95af1872",
+      "legacy": [
+        "capability-audit/media/narracao-bruta.wav"
+      ],
+      "how": "synth",
+      "recipe": "narracao-bruta",
+      "origin": "Narração bruta de tutorial com retomada (\"não, espera\"), \"Ahn\" e repetição, voz Maria do Windows",
+      "license": "gerado localmente",
+      "usedBy": [
+        "verify-block-a-audio (opcional)",
+        "verify-preview-parity"
+      ]
+    },
+    {
+      "path": "speech/tutorial-bruto.mp4",
+      "bytes": 982518,
+      "sha256": "7b37778fa7ec2e67ff59c3dc18e8b39bb3bd858a647a204d2cb5a6b72cf94246",
+      "legacy": [
+        "capability-audit/media/tutorial-bruto.mp4"
+      ],
+      "how": "local",
+      "origin": "Captura de uma página de exemplo com a narração bruta (capability-audit, 14/11)",
+      "license": "material próprio",
+      "usedBy": [
+        "verify-editing-fundamentals"
+      ]
+    },
+    {
+      "path": "speech/tutorial-bruto.whisper.small.pt.json",
+      "bytes": 5960,
+      "sha256": "b4fdbac8f9dfb940805f668aa44d70ccba2d37bfaa79a67b5c711c06a98bbb24",
+      "legacy": [
+        "capability-audit/b/workspace/projects/proj-c73f44e9f23f/analysis/tutorial-bruto.mp4.whisper.small.pt.json"
+      ],
+      "how": "local",
+      "origin": "Transcrição Whisper small do tutorial-bruto.mp4 (evita rodar o Whisper no verificador)",
+      "license": "derivado de material próprio",
+      "usedBy": [
+        "verify-editing-fundamentals"
+      ]
+    },
+    {
+      "path": "speech/tutorial-bruto.intelligence.json",
+      "bytes": 16755,
+      "sha256": "1ee1f2cdc986e3422701f466f51e1cc468fcfd4fc146cc63e4c64d5dcadd2b2c",
+      "legacy": [
+        "capability-audit/b/workspace/projects/proj-c73f44e9f23f/analysis/intelligence/media-4e48801406.json"
+      ],
+      "how": "local",
+      "origin": "Análise de mídia do tutorial-bruto.mp4 (cenas, fala)",
+      "license": "derivado de material próprio",
+      "usedBy": [
+        "verify-editing-fundamentals"
+      ]
+    },
+    {
+      "path": "speech/fast-pt-BR.wav",
+      "bytes": 453212,
+      "sha256": "55b6f44c9ef7b2d80379f00f624dbfb3fd0710d333a34a3281232f8c5597315d",
+      "legacy": [
+        "tts/fast-pt-BR.wav"
+      ],
+      "how": "local",
+      "license": "gerado localmente",
+      "origin": "Fala PT-BR curta gerada na entrega do TTS (15/11)",
+      "usedBy": [
+        "verify-voice-privacy"
+      ]
+    },
+    {
+      "path": "packages/pacote-b.zip",
+      "bytes": 5721631,
+      "sha256": "cc5ec5bafb4eda6377d4f2b2594f50cdb2ffd375525a17a8b6fad9b677c0a4f9",
+      "legacy": [
+        "capability-audit/b/pacote-b.zip"
+      ],
+      "how": "local",
+      "origin": "Pacote de projeto exportado pela versão de 14/11 (testa a importação de pacote antigo)",
+      "license": "material próprio",
+      "usedBy": [
+        "verify-editing-desktop"
+      ]
+    },
+    {
+      "path": "footage/mixkit-2028-1080.mp4",
+      "bytes": 19017981,
+      "sha256": "66d8796fe28077e4c0892c46a027fefca30cd97cad0d6aaff3a8f66cd571d7b0",
+      "legacy": [
+        "cinematic/production/footage/src/mixkit-2028-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 2028: https://mixkit.co/free-stock-video/city-buildings-lit-up-at-night-2028/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/2028/2028-1080.mp4",
+      "usedBy": [
+        "verify-block-b1-color",
+        "verify-block-b2-fx-layers",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "footage/mixkit-1618-1080.mp4",
+      "bytes": 68987990,
+      "sha256": "f3168b10b185cb999987b2b200ab59d0af80f8e20221ba04555b3009cbee797a",
+      "legacy": [
+        "cinematic/production/footage/src/mixkit-1618-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 1618: https://mixkit.co/free-stock-video/aerial-view-of-a-city-during-the-sunrise-1618/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/1618/1618-1080.mp4",
+      "usedBy": [
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "footage/gravacao-podcast.mp4",
+      "bytes": 23412461,
+      "sha256": "93dc8fa07a9377fda23f25dac1602e16cf910e26a3a80fee55a1e0d2450aaf15",
+      "legacy": [
+        "audit/media/gravacao-podcast.mp4"
+      ],
+      "how": "local",
+      "origin": "Mesmo arquivo que editorial/pilot-raw.mp4 (captura do editor com narração TTS local), copiado com outro nome na auditoria de 01/12",
+      "license": "material próprio",
+      "usedBy": [
+        "verify-editor-wave-3 (opcional, detecção de rosto real)"
+      ]
+    },
+    {
+      "path": "editorial/pilot-raw.mp4",
+      "bytes": 23412461,
+      "sha256": "93dc8fa07a9377fda23f25dac1602e16cf910e26a3a80fee55a1e0d2450aaf15",
+      "legacy": [
+        "editorial/inputs/pilot-raw.mp4"
+      ],
+      "how": "local",
+      "origin": "Captura de 81 s do próprio editor com narração TTS local (piloto editorial)",
+      "license": "material próprio",
+      "usedBy": [
+        "verify-editorial-pilot",
+        "bench-product-fundamentals",
+        "autodirector-proof",
+        "professional-production-pilot"
+      ]
+    },
+    {
+      "path": "product-parity/PROVENANCE.md",
+      "bytes": 1086,
+      "sha256": "5abba2e77862ed2cc610d052e9e9bd6f2c43153f78845170b4cde178fc5ee752",
+      "legacy": [
+        "product-parity/inputs/PROVENANCE.md"
+      ],
+      "how": "local",
+      "origin": "Suíte de aceitação, ver product-parity/PROVENANCE.md",
+      "license": "material próprio / TTS local",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-block-b1-color",
+        "verify-block-b2-fx-layers",
+        "verify-block-b-director",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/demo/screen-demo-raw.mp4",
+      "bytes": 23412461,
+      "sha256": "93dc8fa07a9377fda23f25dac1602e16cf910e26a3a80fee55a1e0d2450aaf15",
+      "legacy": [
+        "product-parity/inputs/demo/screen-demo-raw.mp4"
+      ],
+      "how": "local",
+      "origin": "Suíte de aceitação, ver product-parity/PROVENANCE.md",
+      "license": "material próprio / TTS local",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-block-b1-color",
+        "verify-block-b2-fx-layers",
+        "verify-block-b-director",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/mixkit-1618-1080.mp4",
+      "bytes": 68987990,
+      "sha256": "f3168b10b185cb999987b2b200ab59d0af80f8e20221ba04555b3009cbee797a",
+      "legacy": [
+        "product-parity/inputs/narrated/mixkit-1618-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 1618: https://mixkit.co/free-stock-video/aerial-view-of-a-city-during-the-sunrise-1618/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/1618/1618-1080.mp4",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/mixkit-2028-1080.mp4",
+      "bytes": 19017981,
+      "sha256": "66d8796fe28077e4c0892c46a027fefca30cd97cad0d6aaff3a8f66cd571d7b0",
+      "legacy": [
+        "product-parity/inputs/narrated/mixkit-2028-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 2028: https://mixkit.co/free-stock-video/city-buildings-lit-up-at-night-2028/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/2028/2028-1080.mp4",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/mixkit-3429-1080.mp4",
+      "bytes": 35766511,
+      "sha256": "d84a9626761d3d57bb8d9981b23ddda5b01e15f239f5b383f336906d1c35238b",
+      "legacy": [
+        "product-parity/inputs/narrated/mixkit-3429-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 3429: https://mixkit.co/free-stock-video/city-street-with-trolleybus-at-night-3429/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/3429/3429-1080.mp4",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/mixkit-40635-1080.mp4",
+      "bytes": 33274890,
+      "sha256": "b41bc6527ab8a14580b07eb1cab0ed28eb27e3a4f09baeb72c469735c2d68910",
+      "legacy": [
+        "product-parity/inputs/narrated/mixkit-40635-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 40635: https://mixkit.co/free-stock-video/cars-on-an-avenue-of-a-big-city-during-sunset-40635/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/40635/40635-1080.mp4",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/mixkit-40652-1080.mp4",
+      "bytes": 61166151,
+      "sha256": "7ceb011f2dff277e7b14c941288627fb6a4f4f68b873794711a2db6026cf3f36",
+      "legacy": [
+        "product-parity/inputs/narrated/mixkit-40652-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 40652: https://mixkit.co/free-stock-video/high-skyscrapers-of-a-city-during-sunset-40652/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/40652/40652-1080.mp4",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/mixkit-40746-1080.mp4",
+      "bytes": 40083620,
+      "sha256": "1c48bae00ab5db7bb72efdf298d85e7cdc57647954cab5f20bcdd02370de8622",
+      "legacy": [
+        "product-parity/inputs/narrated/mixkit-40746-1080.mp4"
+      ],
+      "how": "download",
+      "origin": "Mixkit 40746: https://mixkit.co/free-stock-video/night-walk-through-the-streets-of-a-big-city-40746/",
+      "license": "Mixkit Free License (uso livre, sem redistribuir o arquivo)",
+      "url": "https://assets.mixkit.co/videos/40746/40746-1080.mp4",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/music-114.mp3",
+      "bytes": 5912134,
+      "sha256": "5d5a8cd4c9ca8b17391029ccfef7b28bbe036167c089333bb898542acfb26a85",
+      "legacy": [
+        "product-parity/inputs/narrated/music-114.mp3"
+      ],
+      "how": "download",
+      "origin": "Mixkit música 114",
+      "license": "Mixkit Free License",
+      "url": "https://assets.mixkit.co/music/114/114.mp3",
+      "usedBy": [
+        "verify-product-parity"
+      ]
+    },
+    {
+      "path": "product-parity/narrated/narration.wav",
+      "bytes": 3840078,
+      "sha256": "77480ba7305a8fa34ceb74c348cc84d73ee8c4e4eb29d2fc02843eba65a3cf48",
+      "legacy": [
+        "product-parity/inputs/narrated/narration.wav"
+      ],
+      "how": "local",
+      "origin": "Suíte de aceitação, ver product-parity/PROVENANCE.md",
+      "license": "material próprio / TTS local",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-block-b1-color",
+        "verify-block-b2-fx-layers",
+        "verify-block-b-director",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "product-parity/presenter/presenter-raw.mp4",
+      "bytes": 14892323,
+      "sha256": "9457046e6c3f79d514453a41dff16a784091cbbf9a96b0f78c179f3e297b8652",
+      "legacy": [
+        "product-parity/inputs/presenter/presenter-raw.mp4"
+      ],
+      "how": "local",
+      "origin": "Suíte de aceitação, ver product-parity/PROVENANCE.md",
+      "license": "Pexels License + TTS local",
+      "usedBy": [
+        "verify-product-parity",
+        "verify-block-b1-color",
+        "verify-block-b2-fx-layers",
+        "verify-block-b-director",
+        "verify-tier-s-journey"
+      ]
+    },
+    {
+      "path": "presenter-depth/SOURCES.txt",
+      "bytes": 726,
+      "sha256": "005f60dea383150957cdb0b5911be2e78a56bfd1c489774398071b607185b212",
+      "legacy": [
+        "presenter-depth/inputs/SOURCES.txt"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/narration-a.wav",
+      "bytes": 598584,
+      "sha256": "50fab94f86bde8fd8ebecab346509dc811041236c372609014ceda06a6b22775",
+      "legacy": [
+        "presenter-depth/inputs/narration-a.wav"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/narration-b.wav",
+      "bytes": 727408,
+      "sha256": "e6625af44359f9958a465fd641d5e3791f0734a57d4a7bb6315c3df084cb5c55",
+      "legacy": [
+        "presenter-depth/inputs/narration-b.wav"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/pexels-8048249-talking-16x9.jpg",
+      "bytes": 12842,
+      "sha256": "b1df7c38b47f6f687a34fde6363a0a5a1110715532ea51a0c30c494d19679e8a",
+      "legacy": [
+        "presenter-depth/inputs/pexels-8048249-talking-16x9.jpg"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "Pexels License",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/pexels-8048249-talking-16x9.mp4",
+      "bytes": 6646632,
+      "sha256": "454b3d7629212733451e33da62b13daa9272f3851fc9378ab4c2b5567b584902",
+      "legacy": [
+        "presenter-depth/inputs/pexels-8048249-talking-16x9.mp4"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "Pexels License",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/pexels-8048443-talking-9x16.jpg",
+      "bytes": 26720,
+      "sha256": "f5460739288769b0357b4f245f6fd999ab6816d1bc6775831b1735d8ae9e2e96",
+      "legacy": [
+        "presenter-depth/inputs/pexels-8048443-talking-9x16.jpg"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "Pexels License",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/pexels-8048443-talking-9x16.mp4",
+      "bytes": 7069026,
+      "sha256": "e1d728cbeccd191b4608acab52962670ec8a45be4be0a0ce7358cd387eb8b475",
+      "legacy": [
+        "presenter-depth/inputs/pexels-8048443-talking-9x16.mp4"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "Pexels License",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/photo-11.jpg",
+      "bytes": 52567,
+      "sha256": "8ce585d0016a1438a4dc3defa4c231b28ca70748b3dee01fd13ae41b3626487f",
+      "legacy": [
+        "presenter-depth/inputs/photo-11.jpg"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/photo-2.jpg",
+      "bytes": 55785,
+      "sha256": "89e44833a10199210293b49f49c6c6a0b1c69dadc15e5c35f5b03062e4bbf492",
+      "legacy": [
+        "presenter-depth/inputs/photo-2.jpg"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/photo-6.jpg",
+      "bytes": 55773,
+      "sha256": "2e16bf63d5e81f06be102b0f55a58428f1694735699dd1e3bf43371ac27c299a",
+      "legacy": [
+        "presenter-depth/inputs/photo-6.jpg"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/scenario-a-talk.mp4",
+      "bytes": 6749341,
+      "sha256": "ce8927addd9bbd1ed4f67d59217ea13057430f84257dbbed1d9bf4b966310927",
+      "legacy": [
+        "presenter-depth/inputs/scenario-a-talk.mp4"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/scenario-b-screen.mp4",
+      "bytes": 81359,
+      "sha256": "f6e430fd68a82e366bbe63ff472fb1424fcb414cd8459dd4226ec05c60575f9b",
+      "legacy": [
+        "presenter-depth/inputs/scenario-b-screen.mp4"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/scenario-b-talk.mp4",
+      "bytes": 7193817,
+      "sha256": "1ffb116a0788f3bd3e846e3e7b878724097636223e35c695f5f2ceee94b300d2",
+      "legacy": [
+        "presenter-depth/inputs/scenario-b-talk.mp4"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-depth/screen-check.png",
+      "bytes": 88384,
+      "sha256": "ee51a724a0eecbf880ccd9abd4b142ee2b01f1110203c42c62d2f53a600ba51d",
+      "legacy": [
+        "presenter-depth/inputs/screen-check.png"
+      ],
+      "how": "local",
+      "origin": "Entradas do presenter-depth, ver presenter-depth/SOURCES.txt",
+      "license": "TTS local / material próprio",
+      "usedBy": [
+        "verify-presenter-depth",
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "presenter-matte/matte_6715d4331ee4.webm",
+      "bytes": 321538,
+      "sha256": "84aa5900628bea29849db1fdddab897fef2ed5fe2c5a85846c9693c9ad482167",
+      "legacy": [
+        "presenter-depth/scenario-a/workspace/projects/proj-32c95fc7f4ea/raw/matte_6715d4331ee4.webm"
+      ],
+      "how": "local",
+      "origin": "Recorte (matte) do apresentador do cenário A, gerado pelo verify-presenter-depth",
+      "license": "derivado de Pexels",
+      "usedBy": [
+        "verify-block-b-director"
+      ]
+    },
+    {
+      "path": "captions-ptbr/corpus.json",
+      "bytes": 353,
+      "sha256": "0f913bf2368535d98667b6343acbe805c4511d9072a0edfbade82b0d17978c4e",
+      "legacy": [
+        "captions-ptbr/corpus/corpus.json"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria-rapido.terms.txt",
+      "bytes": 87,
+      "sha256": "82281ec9a39f916f2abf0a37c14544e8a5b2ae0c1c910801fb3fbf5a67fe574e",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria-rapido.terms.txt"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria-rapido.txt",
+      "bytes": 1368,
+      "sha256": "58f200572983e4da41c07ce9d99434d5636233f61eaf8b55eb73cfac0fb2802a",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria-rapido.txt"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria-rapido.wav",
+      "bytes": 3191082,
+      "sha256": "d594a9c9acb8519257da303bd34eaa1ebbf4f25e806b1ee90555dc1a53073ca2",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria-rapido.wav"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria-rapido.words.json",
+      "bytes": 22763,
+      "sha256": "4f6583f934aa6a2d3d33840f9b6d166511de9b3c073b8d5de14a3ad8e8e67b5e",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria-rapido.words.json"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria.terms.txt",
+      "bytes": 87,
+      "sha256": "82281ec9a39f916f2abf0a37c14544e8a5b2ae0c1c910801fb3fbf5a67fe574e",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria.terms.txt"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria.txt",
+      "bytes": 1368,
+      "sha256": "58f200572983e4da41c07ce9d99434d5636233f61eaf8b55eb73cfac0fb2802a",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria.txt"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria.wav",
+      "bytes": 4418734,
+      "sha256": "2c1ce9457963c09b0976f049723941643961268582b610782986fbb39bd82b21",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria.wav"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    },
+    {
+      "path": "captions-ptbr/sintetico-maria.words.json",
+      "bytes": 22830,
+      "sha256": "de5740ec3854e10ce7beeba46e3534b425bc3e5587a5c68fe96b1ff8340abe9c",
+      "legacy": [
+        "captions-ptbr/corpus/sintetico-maria.words.json"
+      ],
+      "how": "local",
+      "origin": "Corpus sintético de legendas PT-BR (voz Maria do Windows, scripts/fixtures/make-ptbr-speech.ps1)",
+      "license": "gerado localmente",
+      "usedBy": [
+        "bench-captions-ptbr",
+        "bench-crash-recovery"
+      ]
+    }
+  ]
+}

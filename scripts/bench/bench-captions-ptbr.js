@@ -12,7 +12,7 @@
  *  - tempo por palavra contra gabarito (<base>.words.json, ver fixtures/make-ptbr-speech.ps1);
  *  - texto contra referência (<base>.txt): taxa de erro de palavra, pontuação e termos (<base>.terms.txt).
  *
- * Corpus: todos os áudios/vídeos de --corpus (padrão .qa/captions-ptbr/corpus) mais os caminhos listados
+ * Corpus: todos os áudios/vídeos de --corpus (padrão: a fixture captions-ptbr/) mais os caminhos listados
  * em corpus.json [{ path, name?, music? }] (music: a régua de energia não vale com trilha por baixo).
  * Uso: node scripts/bench/bench-captions-ptbr.js [--corpus dir] [--out relatorio.json] [--model small]
  *      [--language auto] [--label antes] [--only nome] [--vocab "Nome, Termo"] (nomes e termos, como em
@@ -26,7 +26,7 @@ const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '../..');
 const arg = (name, def) => { const i = process.argv.indexOf(`--${name}`); return i > -1 ? process.argv[i + 1] : def; };
-const CORPUS = path.resolve(arg('corpus', path.join(ROOT, '.qa', 'captions-ptbr', 'corpus')));
+const CORPUS = arg('corpus') ? path.resolve(arg('corpus')) : require('../verify/lib/qa').fixture('captions-ptbr');
 const MODEL = arg('model', 'small');
 const LANGUAGE = arg('language', 'auto');
 const LABEL = arg('label', 'medição');

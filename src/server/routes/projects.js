@@ -253,7 +253,7 @@ async function handle({ req, res, url, pathname }) {
       }
       if (sub2 === 'export' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        const result = await projectPackageService.exportProjectPackage(projectId, {
+        const result = await projectPackageService.exportProjectPackageAsync(projectId, {
           includePrivateVoiceReferences: body.includePrivateVoiceReferences === true,
           mode: body.mode || 'full',
           outputPath: body.outputPath || undefined,
@@ -364,14 +364,14 @@ async function handle({ req, res, url, pathname }) {
     if (sub1 === 'duplicate' && req.method === 'POST') {
       let body = {};
       try { body = await readJsonBody(req); } catch {}
-      const copy = storage.duplicateProject(projectId, { title: body.title });
+      const copy = await storage.duplicateProjectAsync(projectId, { title: body.title });
       try { await mediaService.listMedia(copy.id); } catch {}
       return sendJson(res, 201, { project: editorProjectSummary(copy) });
     }
 
     if (sub1 === 'media' && sub2 === 'relink-scan' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const result = migrationService.scanRelinkCandidates(storage, projectId, {
+      const result = await migrationService.scanRelinkCandidatesAsync(storage, projectId, {
         searchDirectory: body.searchDirectory || body.dirPath || body.directory,
         maxDepth: body.maxDepth
       });
@@ -380,7 +380,7 @@ async function handle({ req, res, url, pathname }) {
 
     if (sub1 === 'media' && sub2 === 'relink' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const result = migrationService.relinkProjectMedia(storage, projectId, body);
+      const result = await migrationService.relinkProjectMediaAsync(storage, projectId, body);
       const timeline = timelineEngine.getTimeline(projectId);
       const rawMedias = await mediaService.listMedia(projectId);
       const medias = migrationService.augmentProjectMediasWithMissing(storage, projectId, rawMedias, timeline);
@@ -460,38 +460,49 @@ async function handle({ req, res, url, pathname }) {
       if (!pid || !storage.getProject(pid)) return sendError(res, 404, 'Projeto não encontrado');
       const body = await readJsonBody(req);
       const tl = timelineEngine.getTimeline(pid);
-      const clip = body.clipId ? tl.clips.find(c => c.id === body.clipId) : null;
-      if (body.clipId && !clip) return sendError(res, 404, `Clipe não encontrado: ${body.clipId}`);
+      // clipIds: vários clipes da mesma mídia (uma gravação cortada em pedaços) com uma análise só e um passo de desfazer
+      const ids = Array.isArray(body.clipIds) ? body.clipIds.map(String).slice(0, 2000) : body.clipId ? [String(body.clipId)] : [];
+      const clips = ids.map(id => tl.clips.find(c => c.id === id));
+      const missing = ids.find((id, i) => !clips[i]);
+      if (missing) return sendError(res, 404, `Clipe não encontrado: ${missing}`);
+      const clip = clips[0] || null;
       const mediaName = clip?.mediaName || body.mediaName;
       if (!mediaName) return sendError(res, 400, 'Informe clipId ou mediaName para calibrar a voz');
+      if (clips.some(c => c.mediaName !== mediaName)) return sendError(res, 400, 'Os clipes precisam ser da mesma mídia: a análise é de uma gravação por vez');
       const file = mediaService.resolveMediaFile(pid, mediaName);
       const vp = require('../../core/voice/voice-processing');
       const overrides = body.denoise !== undefined ? { denoise: body.denoise } : {};
-      const analysis = vp.analyze([file], overrides);
+      const conflict = err => sendError(res, 409, err.message, { code: 'REVISION_CONFLICT', expectedRevision: err.expectedRevision, currentRevision: err.currentRevision });
+      // a revisão pedida vale agora; a análise leva segundos e editar nesse meio-tempo não pode descartá-la
+      try { timelineEngine.assertRevision(pid, body.expectedRevision); }
+      catch (err) { if (err.code === 'REVISION_CONFLICT') return conflict(err); throw err; }
+      const analysis = await vp.analyzeAsync([file], overrides);
       const voice = { ...analysis.chain, enabled: true };
       let tlRes = null;
+      let applied = clips;
       if (clip) {
+        // aplica na timeline de agora, nos clipes que continuam lá com a mesma mídia
+        const fresh = timelineEngine.getTimeline(pid);
+        applied = clips.map(c => fresh.clips.find(x => x.id === c.id && x.mediaName === mediaName)).filter(Boolean);
+        if (!applied.length) return sendError(res, 409, 'Os clipes foram removidos ou trocados durante a análise: nada foi aplicado.', { code: 'CLIPS_CHANGED' });
         try {
-          tlRes = timelineEngine.applyOperations(pid, [
-            { type: 'setClip', clipId: clip.id, audio: { voice } }
-          ], {
-            expectedRevision: body.expectedRevision,
+          tlRes = timelineEngine.applyOperations(pid, applied.map(c => ({ type: 'setClip', clipId: c.id, audio: { voice } })), {
+            expectedRevision: fresh.revision,
             client: 'web-ui',
             transport: 'rest-api',
             tool: 'voice_calibrate',
-            summary: `Studio Sound calibrado em "${clip.label || clip.id}"`
+            summary: applied.length > 1 ? `Studio Sound calibrado em ${applied.length} clipes` : `Studio Sound calibrado em "${applied[0].label || applied[0].id}"`
           });
         } catch (err) {
-          if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') {
-            return sendError(res, 409, err.message, { code: 'REVISION_CONFLICT', expectedRevision: err.expectedRevision, currentRevision: err.currentRevision });
-          }
+          if (err.code === 'REVISION_CONFLICT' || err.name === 'RevisionConflictError') return conflict(err);
           throw err;
         }
       }
       return sendJson(res, 200, {
         ok: true,
         projectId: pid,
-        clipId: clip?.id || null,
+        clipId: applied[0]?.id || null,
+        clipIds: applied.map(c => c.id),
         mediaName,
         voice,
         noise: analysis.noise,

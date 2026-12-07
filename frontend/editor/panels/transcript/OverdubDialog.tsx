@@ -1,7 +1,7 @@
 // Overdub: troca um trecho da fala por voz local (perfil clonado e autorizado em Vozes IA).
 // Planeja pelo trecho da timeline (start/end), gera prévia para ouvir e só então aplica — um Ctrl+Z desfaz.
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, apiUrl, reloadTimeline, state, toast, type ApiError } from 'legacy:store';
+import { api, apiUrl, reloadTimeline, state, toast, type ApiError, fmtDecimal } from 'legacy:store';
 import { Button, Input, NumberField, Select, Slider, Spinner, Toggle, Tooltip } from '../../ds/components';
 import { Modal } from '../../ds/overlays';
 import { Icon } from '../../ds/Icon';
@@ -153,7 +153,7 @@ export function OverdubDialog({ range, onClose }: { range: OverdubRange | null; 
                 <strong>{plan.target.originalText || '(trecho)'}</strong>
                 {plan.context.after && <span>{plan.context.after} …</span>}
                 <div className="cs-od__stats" style={{ marginTop: 6 }}>
-                  <span>{plan.target.duration.toFixed(2)} s</span>
+                  <span>{fmtDecimal(plan.target.duration, 2)} s</span>
                   <span>·</span>
                   <span>{plan.target.loudness.effectiveLufs ?? '—'} LUFS</span>
                   {plan.target.voiceChain && (<><span>·</span><span>Herda o Studio Sound</span></>)}
@@ -211,8 +211,8 @@ export function OverdubDialog({ range, onClose }: { range: OverdubRange | null; 
               <div className="cs-od__preview-box">
                 <audio controls className="native-audio cs-tx-audio" src={audioSrc} />
                 <div className="cs-od__stats">
-                  <span>Prévia {preview.duration.toFixed(2)} s</span><span>·</span>
-                  <span>Trecho {preview.target.duration.toFixed(2)} s</span><span>·</span>
+                  <span>Prévia {fmtDecimal(preview.duration, 2)} s</span><span>·</span>
+                  <span>Trecho {fmtDecimal(preview.target.duration, 2)} s</span><span>·</span>
                   <span>{preview.measuredLufs ?? '—'} LUFS</span><span>·</span>
                   <span>{TRIM_METHOD[preview.trimMethod] || preview.trimMethod}</span>
                 </div>

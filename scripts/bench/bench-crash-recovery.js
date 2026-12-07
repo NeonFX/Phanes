@@ -32,7 +32,7 @@ const ENV = {
 };
 const WHISPER_MODELS = process.env.CREATIVE_STUDIO_WHISPER_MODELS_DIR || path.join(os.homedir(), 'AppData', 'Local', 'CreativeStudio', 'models', 'whisper');
 if (fs.existsSync(WHISPER_MODELS)) ENV.CREATIVE_STUDIO_WHISPER_MODELS_DIR = WHISPER_MODELS;
-const SPEECH = arg('speech', path.join(ROOT, '.qa', 'captions-ptbr', 'corpus', 'sintetico-maria.wav'));
+const SPEECH = arg('speech') || require('../verify/lib/qa').fixture('captions-ptbr/sintetico-maria.wav');
 
 // sorteio reproduzível (mulberry32)
 let seed = Number(arg('seed', 7)) >>> 0;

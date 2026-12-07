@@ -2,6 +2,9 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),zlib=require('node:zlib'),assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
+// etapa de revisão visual: recebe a pasta de uma rodada do verify-editing-fundamentals feita com --keep ou --out
+// (alguém olha os quadros e passa --evidence-id e --notes; não dá para rodar sozinha)
+if(!process.argv[2]||process.argv[2].startsWith('--')||!fs.existsSync(path.join(process.argv[2],'report.json'))){console.error('Passe a pasta de uma rodada do verify-editing-fundamentals feita com --keep ou --out (ela tem report.json e pending-review.json).');process.exit(2);}
 const OUT=path.resolve(process.argv[2]);
 const importing=process.argv.includes('--import');
 process.env.CREATIVE_STUDIO_STORAGE=path.join(OUT,importing?'import-workspace':'workspace');
@@ -22,7 +25,7 @@ async function main(){
       const result=packages.importProjectPackage(path.join(OUT,`${name}.zip`),{conflictPolicy:'new_project'}),pid=result.project.id;
       const spec=engine.get(pid,pending.compositionId);
       assert.equal(spec.review.approved,expected,`${name}: incorrect approval`);
-      if(expected){assert.equal(engine.ready(pid,spec.id).review.outputHash,spec.review.outputHash);const record=mi.loadRecord(pid,'speech.mp4');assert(record?.transcript?.file);assert(mi.loadTranscript(pid,record).segments.some(s=>s.text.includes('atalho rápido')));assert(mi.freshness(pid,{name:'speech.mp4'},true).state==='fresh');assert(fs.existsSync(path.join(storage.projectPaths(pid).base,'plans','portable-plan.json')));const editorial = clips => clips.map(({mediaBytes,mediaFingerprint,mediaSha256,...clip})=>clip);assert.deepEqual(editorial(te.getTimeline(pid).clips),editorial(report.portableTimelineClips));}
+      if(expected){assert.equal(engine.ready(pid,spec.id).review.outputHash,spec.review.outputHash);const record=mi.loadRecord(pid,'speech.mp4');assert(record?.transcript?.file);assert(mi.loadTranscript(pid,record).segments.some(s=>s.text.includes('atalho rápido')));const fresh=mi.freshness(pid,{name:'speech.mp4'},true);assert(['fresh','partial'].includes(fresh.state),`speech.mp4 importada: ${fresh.state}`);assert.deepEqual(fresh.need||[],report.sourceNeed,'a importação pede reanálise do que já estava feito');assert(fs.existsSync(path.join(storage.projectPaths(pid).base,'plans','portable-plan.json')));const editorial = clips => clips.map(({mediaBytes,mediaFingerprint,mediaSha256,...clip})=>clip);assert.deepEqual(editorial(te.getTimeline(pid).clips),editorial(report.portableTimelineClips));}
       results.push({name,projectId:pid,integrity:result.integrityReport.status,evidenceValidation:result.evidenceValidation,approved:spec.review.approved});
     }
     const b=packages.importProjectPackage(path.join(OUT,'fractional-project.zip'),{conflictPolicy:'new_project'});
@@ -43,9 +46,10 @@ async function main(){
   const spec=engine.get(pending.pid,pending.compositionId);
   changedZip(full.outputPath,'portable-changed-render',items=>{const item=items.find(e=>e.archivePath===`raw/${spec.renderedMediaName}`);item.buffer=Buffer.concat([item.buffer,Buffer.from([0])]);});
   changedZip(full.outputPath,'portable-changed-source',items=>{const item=items.find(e=>e.archivePath===`compositions/${spec.id}/index.html`);item.buffer=Buffer.from(item.buffer.toString().replace('#193c55','#315a70'));});
-  report.portableTimelineClips=te.getTimeline(pending.pid).clips;fs.writeFileSync(path.join(OUT,'report.json'),JSON.stringify(report,null,2));
+  // o registro semeado pode não ter passos que entraram depois (ex.: look); a importação não pode pedir mais que isso
+  report.portableTimelineClips=te.getTimeline(pending.pid).clips;report.sourceNeed=mi.freshness(pending.pid,{name:'speech.mp4'},true).need||[];fs.writeFileSync(path.join(OUT,'report.json'),JSON.stringify(report,null,2));
   const r=spawnSync(process.execPath,[__filename,OUT,'--import'],{encoding:'utf8',windowsHide:true,maxBuffer:4*1024*1024});
   if(r.error||r.status!==0)throw new Error(r.error?.message||r.stderr||r.stdout);console.log(r.stdout);
-  report.scenarios.C={status:'passed',...JSON.parse(fs.readFileSync(path.join(OUT,'portability-report.json')))};delete report.portableTimelineClips;fs.writeFileSync(path.join(OUT,'report.json'),JSON.stringify(report,null,2));
+  report.scenarios.C={status:'passed',...JSON.parse(fs.readFileSync(path.join(OUT,'portability-report.json')))};delete report.portableTimelineClips;delete report.sourceNeed;fs.writeFileSync(path.join(OUT,'report.json'),JSON.stringify(report,null,2));
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

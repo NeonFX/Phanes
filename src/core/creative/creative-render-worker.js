@@ -33,6 +33,7 @@ async function main(requestFile) {
       ['runtime/gsap.js', { path: require.resolve('gsap/dist/gsap.min.js'), mime: 'text/javascript' }],
       ['runtime/three.module.js', { path: path.join(path.dirname(require.resolve('three')), 'three.module.js'), mime: 'text/javascript' }],
       ['runtime/three.core.js', { path: path.join(path.dirname(require.resolve('three')), 'three.core.js'), mime: 'text/javascript' }],
+      ['runtime/three-global.js', { path: path.join(__dirname, '../../assets/creative-runtime/three-global.js'), mime: 'text/javascript' }],
       // Original Phanes stage kit (lit set, clay primitives, camera rig, seek-safe motion).
       ['runtime/stage-kit.js', { path: path.join(__dirname, '../../assets/creative-runtime/stage-kit.js'), mime: 'text/javascript' }],
       ['runtime/director-camera.js', { path: path.join(__dirname, '..', '..', 'engine', 'director-camera.js'), mime: 'text/javascript' }],

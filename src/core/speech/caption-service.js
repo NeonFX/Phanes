@@ -13,10 +13,24 @@ const { timelineEngine } = require('../timeline/timeline-engine');
 const { mediaService } = require('../media/media-service');
 const compositor = require('../../engine/compositor');
 const { whisperModelManager } = require('./whisper-model-manager');
-const { getToolCapabilities, runExecutable, resolveWhisperModelsDir } = require('../../integrations/tool-locator');
+const { getToolCapabilities, getToolCapabilitiesAsync, runExecutable, resolveWhisperModelsDir } = require('../../integrations/tool-locator');
 const segmenter = require('./caption-segmenter');
 
 const round = v => Math.round(v * 1000) / 1000;
+/** Nome da mídia como a biblioteca mostra ("tutorial.mp4"), não o guardado ("m-<id>_tutorial.mp4"). */
+const shownName = (projectId, mediaName) =>
+  mediaService.lookupMediaSync(projectId, mediaName)?.displayName || String(mediaName || '').replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '');
+/** Aviso quando o reconhecimento de fala não roda: onde se conserta no app, e o que dá para fazer enquanto isso. */
+const WHISPER_MISSING = 'O reconhecimento de fala (Faster-Whisper) não está pronto neste computador. Em Configurações › Sistema, use Reparar; enquanto isso, dá para importar um arquivo .srt.';
+/**
+ * Linha do worker (transcribe_json.py) como a pessoa lê no progresso. O worker escreve para o log ("Carregando
+ * faster-whisper small (cpu, int8)", "CUDA indisponivel…"); só as que dizem algo útil viram texto, as outras ficam fora.
+ */
+function workerMessage(line, shown) {
+  if (/^Carregando faster-whisper/i.test(line)) return `Preparando a transcrição de ${shown}`;
+  if (/^CUDA indispon|^Falha em cuda/i.test(line)) return `Placa de vídeo indisponível: transcrevendo ${shown} pelo processador (mais lento)`;
+  return null;
+}
 /** Chave de comparação de nomes: sem caixa, sem acento, sem pontuação, um espaço entre palavras. */
 const vocabKey = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
@@ -37,7 +51,7 @@ class CaptionService {
       .filter(c => c.start >= 0);
     const result = timelineEngine.applyOperations(
       projectId,
-      [{ type: 'addCaptions', trackId: options.trackId || 'cap1', replaceExisting: Boolean(options.replaceExisting), stylePreset: options.stylePreset || 'caption', style: options.style, captions }],
+      [{ type: 'addCaptions', trackId: options.trackId || 'cap1', replaceExisting: Boolean(options.replaceExisting), stylePreset: options.stylePreset || undefined, style: options.style, captions }],
       { expectedRevision: options.expectedRevision, client: options.client || 'web-ui', transport: options.transport, tool: 'captions_import_srt', summary: `${captions.length} legendas importadas de ${format.toUpperCase()}` }
     );
     return { ...result, imported: captions.length, format };
@@ -193,9 +207,12 @@ class CaptionService {
 
   /** Transcreve uma mídia (com cache em analysis/<nome>.whisper.json). */
   async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress, localFilesOnly, reuseExisting = false } = {}) {
+    // a legenda automática começa logo depois da primeira importação, quando a descoberta das ferramentas pode estar
+    // rodando na worker: espera sem travar, senão whisperStatus (síncrona) refaria a descoberta na thread do servidor
+    await getToolCapabilitiesAsync().catch(() => null);
     const status = this.whisperStatus();
     if (!status.available) {
-      throw new Error('Faster-Whisper não está disponível. Instale com: .venv\\Scripts\\python -m pip install faster-whisper (ou importe um arquivo SRT).');
+      throw Object.assign(new Error(WHISPER_MISSING), { code: 'WHISPER_UNAVAILABLE' });
     }
     const selectedModel = model || getDesktopSettings().whisperDefaultModel || 'small';
     const resolvedModel = whisperModelManager.resolveModelPath(selectedModel);
@@ -226,6 +243,8 @@ class CaptionService {
     const terms = this.vocabulary();
     if (terms.length) pyArgs.push('--hotwords', terms.join(', '));
     let release;
+    const shown = shownName(projectId, mediaName);
+    let transcribing = false;
     const requestedDevice = process.env.CREATIVE_STUDIO_WHISPER_DEVICE || 'auto';
     if (requestedDevice !== 'cpu') {
       try { release = require('../gpu-lease').acquire('whisper'); }
@@ -245,9 +264,17 @@ class CaptionService {
           CREATIVE_STUDIO_WHISPER_MODELS_DIR: resolveWhisperModelsDir()
         },
         onStdoutLine: line => {
-          const m = /^PROGRESS\s+([0-9.]+)/.exec(line.trim());
-          if (m && onProgress) onProgress(Math.min(1, +m[1]), null);
-          else if (onProgress && line.trim()) onProgress(null, line.trim().slice(0, 160));
+          if (!onProgress) return;
+          const t = line.trim();
+          const m = /^PROGRESS\s+([0-9.]+)/.exec(t);
+          // o primeiro avanço troca "Preparando…" por "Transcrevendo…"; os seguintes só mexem na porcentagem
+          if (m) {
+            onProgress(Math.min(1, +m[1]), transcribing ? null : `Transcrevendo ${shown}`);
+            transcribing = true;
+            return;
+          }
+          const msg = t && workerMessage(t, shown);
+          if (msg) onProgress(null, msg);
         }
       });
       if (terms.length) {
@@ -267,6 +294,7 @@ class CaptionService {
    */
   async ensureWordTiming(projectId, mediaPath, file, data, signal) {
     if (!data || Number(data.wordTiming) >= 2 || !(data.segments || []).some(s => s.words?.length)) return data;
+    await getToolCapabilitiesAsync().catch(() => null);
     const status = this.whisperStatus();
     if (!status.available) return data;
     const tmp = `${file}.${uid('retime')}.tmp`;
@@ -316,7 +344,7 @@ class CaptionService {
         require('../fonts').registerBundledFonts(lib);
         this.measureCtx = lib.createCanvas(8, 8).getContext('2d');
       }
-      const presetKey = compositor.CAPTION_PRESETS.includes(options.stylePreset) ? options.stylePreset : (timeline.brand?.captionPreset || 'caption');
+      const presetKey = compositor.CAPTION_PRESETS.includes(options.stylePreset) ? options.stylePreset : (timeline.settings?.captionPreset || timeline.brand?.captionPreset || 'caption');
       const style = { ...require('../timeline/timeline-ops-ext').presetStyle(timeline, presetKey), ...(options.style || {}) };
       const lines = text => compositor.layoutText(this.measureCtx, { type: 'caption', text, style }, timeline).lines.length;
       // largura média de um caractere neste estilo, medida num texto corrido
@@ -365,7 +393,8 @@ class CaptionService {
     const medias = [...new Set(targets.map(c => c.mediaName))];
     const transcripts = new Map();
     for (let i = 0; i < medias.length; i++) {
-      hooks.onProgress?.(i / medias.length, `Transcrevendo ${medias[i]}`);
+      // "Transcrevendo" só quando o worker começa a avançar (transcribeFile troca o texto)
+      hooks.onProgress?.(i / medias.length, `Preparando a transcrição de ${shownName(projectId, medias[i])}`);
       const tr = await this.transcribeFile(projectId, medias[i], {
         language: options.language || 'auto',
         model: options.model || getDesktopSettings().whisperDefaultModel || 'small',
@@ -401,7 +430,7 @@ class CaptionService {
 
     const result = timelineEngine.applyOperations(
       projectId,
-      [{ type: 'addCaptions', trackId: options.trackId && timeline.tracks.find(t => t.id === options.trackId)?.type === 'caption' ? options.trackId : 'cap1', replaceExisting: options.replaceExisting !== false, stylePreset: options.stylePreset || 'caption', style: options.style, captions }],
+      [{ type: 'addCaptions', trackId: options.trackId && timeline.tracks.find(t => t.id === options.trackId)?.type === 'caption' ? options.trackId : 'cap1', replaceExisting: options.replaceExisting !== false, stylePreset: options.stylePreset || undefined, style: options.style, captions }],
       { client: options.client || 'web-ui', transport: options.transport, tool: 'captions_generate', summary: `${captions.length} legendas geradas com Faster-Whisper` }
     );
     return { ok: true, generated: captions.length, language: [...transcripts.values()][0]?.language || null, revision: result.revision, timeline: result.timeline };
@@ -448,4 +477,4 @@ class CaptionService {
 }
 
 const captionService = new CaptionService();
-module.exports = { captionService, CaptionService };
+module.exports = { captionService, CaptionService, workerMessage };

@@ -13,8 +13,17 @@ let capabilityDiscoveryPromise = null;
 // Expensive binary/GPU/Python probes must not freeze the HTTP/UI event loop.
 function getToolCapabilitiesAsync(forceRefresh = false) {
   if (cachedCapabilities && !forceRefresh) return Promise.resolve(cachedCapabilities);
-  if (!forceRefresh) { const disk = readCapabilityDiskCache(); if (disk) { cachedCapabilities = disk; return Promise.resolve(disk); } }
+  if (!forceRefresh) {
+    const disk = readCapabilityDiskCache(); if (disk) { cachedCapabilities = disk; return Promise.resolve(disk); }
+    // cache vencido (mais de 12 h) dos mesmos executáveis: vale já e é refeito na worker. Sem isso, a primeira
+    // abertura do dia refazia a descoberta (~8 s) e quem chegasse antes dela terminar esperava ou travava a thread
+    const stale = readCapabilityDiskCache({ allowStale: true });
+    if (stale) { cachedCapabilities = stale; discoverInWorker().catch(() => {}); return Promise.resolve(stale); }
+  }
   else { try { fs.rmSync(capabilityCacheFile(), { force: true }); } catch {} } // o worker não pode reaproveitar o disco num refresh
+  return discoverInWorker();
+}
+function discoverInWorker() {
   if (capabilityDiscoveryPromise) return capabilityDiscoveryPromise;
   const { Worker } = require('node:worker_threads');
   capabilityDiscoveryPromise = new Promise((resolve, reject) => {
@@ -141,18 +150,41 @@ function isExistingFile(filePath) {
   }
 }
 
+/**
+ * Procura no PATH como o where/which, na mesma ordem (pasta do PATH, depois PATHEXT), mas sem abrir processo:
+ * o where custava ~120 ms a 0,6 s na thread principal a cada chamada (a tela Agente procura o creative-studio-mcp
+ * toda vez que abre). Diferenças de propósito: a pasta atual não entra (um executável plantado ali não é escolhido) e,
+ * no Windows, o arquivo sem extensão também não (o "npx"/"hyperframes" sem extensão é script de shell e não executa).
+ */
+const pathDirNames = new Map(); // pasta do PATH → { at, names } (cada pasta é listada uma vez a cada 15 s)
+function listPathDir(dir, win) {
+  const now = Date.now(), hit = pathDirNames.get(dir);
+  if (hit && now - hit.at < 15000) return hit.names;
+  let names = null;
+  try { names = new Set(fs.readdirSync(dir).map(n => (win ? n.toLowerCase() : n))); } catch {}
+  pathDirNames.set(dir, { at: now, names });
+  return names;
+}
 function whereBinary(cmd) {
-  const checker = process.platform === 'win32' ? 'where' : 'which';
-  try {
-    const res = spawnSync(checker, [cmd], { encoding: 'utf8', timeout: 2500, windowsHide: true });
-    if (res.status !== 0 || !res.stdout) return [];
-    return res.stdout
-      .split(/\r?\n/)
-      .map(s => s.trim())
-      .filter(s => s && isExistingFile(s));
-  } catch {
-    return [];
+  const name = String(cmd || '').trim();
+  if (!name || /[\\/]/.test(name)) return [];
+  const win = process.platform === 'win32';
+  const pathExts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').map(e => e.trim().toLowerCase()).filter(Boolean);
+  const exts = !win ? [''] : pathExts.includes(path.extname(name).toLowerCase()) ? [''] : pathExts;
+  const found = [], seen = new Set();
+  for (const raw of String(process.env.PATH || '').split(path.delimiter)) {
+    const dir = raw.trim().replace(/^"(.*)"$/, '$1');
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const names = listPathDir(dir, win);
+    if (!names) continue;
+    for (const ext of exts) {
+      const file = name + ext, full = path.join(dir, file), key = win ? full.toLowerCase() : full;
+      if (seen.has(key) || !names.has(win ? file.toLowerCase() : file)) continue;
+      seen.add(key);
+      if (isExistingFile(full)) found.push(full);
+    }
   }
+  return found;
 }
 
 function findFilesRecursive(baseDir, targetName, maxDepth = 4, currentDepth = 0) {
@@ -347,9 +379,27 @@ function resolveFfmpegBinary() {
     },
     {
       tier: 'system_discovered',
-      candidates: discoverSystemFfmpegCandidates()
+      // só varre o sistema (WinGet, PATH, pastas comuns) quando o instalador, o gerenciado e o configurado não têm
+      candidates: () => discoverSystemFfmpegCandidates()
     }
   ]);
+}
+
+// Caminho do ffmpeg/ffprobe sem rodar nada. Com a descoberta pronta, é o dela; antes disso, o primeiro arquivo que existe
+// na ordem do localizador (instalador, gerenciado, configurado, sistema). A descoberta completa (versões, filtros, GPU,
+// Python) leva ~8 s numa instalação nova e passou de 30 s com a máquina ocupada; importar um vídeo só precisa do caminho.
+const quickPaths = new Map();
+/** A descoberta completa já está na memória (getToolCapabilities não vai rodá-la de novo na thread de quem chama). */
+function toolCapabilitiesReady() { return Boolean(cachedCapabilities); }
+function quickToolPath(name) {
+  if (cachedCapabilities) return cachedCapabilities[name]?.available ? cachedCapabilities[name].path || null : null;
+  if (name !== 'ffmpeg' && name !== 'ffprobe') return null;
+  if (!quickPaths.has(name)) {
+    const ffmpeg = resolveFfmpegBinary().path || null;
+    quickPaths.set('ffmpeg', ffmpeg);
+    quickPaths.set('ffprobe', resolveFfprobeBinary(ffmpeg).path || null);
+  }
+  return quickPaths.get(name);
 }
 
 function resolveFfprobeBinary(preferredFfmpegPath = null) {
@@ -438,15 +488,26 @@ function inspectFfmpegBinary(ffmpegPath, sourceTier = 'system_discovered') {
     ? sourceTier
     : probeResolution.sourceTier || (ffprobePath ? 'system_discovered' : 'none');
 
-  const verRes = spawnSync(ffmpegPath, ['-version'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
+  // tempo esgotado não quer dizer FFmpeg ausente: o primeiro spawn de um .exe de 200 MB passa de 4 s com o antivírus
+  // lendo o arquivo (primeira execução) ou a máquina ocupada (~0,9 s parada). Tenta de novo com folga; se ainda
+  // assim esgotar, a descoberta sai marcada (probeTimedOut) e não vai para o cache em disco
+  let probeTimedOut = false;
+  const probe = (args, timeout) => {
+    let res = spawnSync(ffmpegPath, args, { encoding: 'utf8', timeout, windowsHide: true });
+    if (res.error?.code === 'ETIMEDOUT') res = spawnSync(ffmpegPath, args, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+    if (res.error?.code === 'ETIMEDOUT') probeTimedOut = true;
+    return res;
+  };
+
+  const verRes = probe(['-version'], 4000);
   if (verRes.status !== 0) return null;
   const versionLine = (verRes.stdout || '').split(/\r?\n/)[0] || 'unknown';
 
-  const filtersRes = spawnSync(ffmpegPath, ['-hide_banner', '-filters'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  const filtersRes = probe(['-hide_banner', '-filters'], 5000);
   const filtersOut = filtersRes.stdout || '';
   const hasFilter = name => new RegExp(`\\b${name}\\b`).test(filtersOut);
 
-  const encodersRes = spawnSync(ffmpegPath, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+  const encodersRes = probe(['-hide_banner', '-encoders'], 5000);
   const encodersOut = encodersRes.stdout || '';
   const hasEncoder = name => new RegExp(`\\b${name}\\b`).test(encodersOut);
 
@@ -464,7 +525,9 @@ function inspectFfmpegBinary(ffmpegPath, sourceTier = 'system_discovered') {
     silencedetect: hasFilter('silencedetect'),
     blackdetect: hasFilter('blackdetect'),
     overlay: hasFilter('overlay'),
-    vidstab: hasFilter('vidstabdetect') && hasFilter('vidstabtransform')
+    vidstab: hasFilter('vidstabdetect') && hasFilter('vidstabtransform'),
+    // HDR → SDR (src/core/lib/hdr.js): sem os dois, o mapeamento vai por lutrgb, que todo FFmpeg tem
+    zscale: hasFilter('zscale') && hasFilter('tonemap')
   };
 
   let nvencWorking = false;
@@ -511,6 +574,7 @@ function inspectFfmpegBinary(ffmpegPath, sourceTier = 'system_discovered') {
     encoders,
     hwaccel,
     preferredVideoEncoder: encoders.h264_nvenc_functional ? 'h264_nvenc' : 'libx264',
+    probeTimedOut,
     score
   };
 }
@@ -842,15 +906,21 @@ function capabilityStamp(caps) {
   const files = [caps?.ffmpeg?.path, caps?.ffprobe?.path, caps?.python?.path, path.join(getRepoRoot(), 'transcribe_json.py')].filter(Boolean);
   return `v${CAPS_SCHEMA};` + files.map(p => { try { return `${p}|${fs.statSync(p).mtimeMs}`; } catch { return `${p}|missing`; } }).join(';');
 }
-function readCapabilityDiskCache() {
+function readCapabilityDiskCache({ allowStale = false } = {}) {
   try {
     const entry = JSON.parse(fs.readFileSync(capabilityCacheFile(), 'utf8'));
-    if (!entry?.caps || Date.now() - entry.at > DISK_CACHE_TTL_MS || entry.node !== process.version) return null;
-    if (entry.stamp !== capabilityStamp(entry.caps)) return null;
+    if (!entry?.caps || (!allowStale && Date.now() - entry.at > DISK_CACHE_TTL_MS) || entry.node !== process.version) return null;
+    if (!cacheableCapabilities(entry.caps) || entry.stamp !== capabilityStamp(entry.caps)) return null;
     return entry.caps;
   } catch { return null; }
 }
+// sem FFmpeg, ou com uma sondagem que esgotou o tempo, a descoberta não vai para o disco: um "não encontrado" de uma
+// partida lenta ficaria valendo 12 h (e, vencido, ainda serviria até a revalidação); a próxima partida descobre de novo
+function cacheableCapabilities(caps) {
+  return Boolean(caps?.ffmpeg?.available && !caps.ffmpeg.probeTimedOut);
+}
 function writeCapabilityDiskCache(caps) {
+  if (!cacheableCapabilities(caps)) return;
   try {
     const file = capabilityCacheFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -862,6 +932,7 @@ function writeCapabilityDiskCache(caps) {
 
 function invalidateToolCache() {
   cachedCapabilities = null;
+  quickPaths.clear();
   try { fs.rmSync(capabilityCacheFile(), { force: true }); } catch {}
 }
 
@@ -941,7 +1012,8 @@ function getToolCapabilities(forceRefresh = false) {
       filters: bestFfmpeg.filters,
       encoders: bestFfmpeg.encoders,
       hwaccel: bestFfmpeg.hwaccel || { cuda: false, cudaError: null, d3d11va: false },
-      preferredVideoEncoder: bestFfmpeg.preferredVideoEncoder
+      preferredVideoEncoder: bestFfmpeg.preferredVideoEncoder,
+      probeTimedOut: Boolean(bestFfmpeg.probeTimedOut)
     },
     ffprobe: {
       available: Boolean(bestFfmpeg.ffprobePath),
@@ -1004,6 +1076,20 @@ function isAllowedExecutable(execFile) {
 }
 
 function runExecutable(executable, args = [], opts = {}) {
+  // descoberta das ferramentas ainda rodando (partida): espera a da worker em vez de refazê-la aqui de forma síncrona,
+  // o que travava o servidor ~8 s justo no primeiro vídeo solto na tela
+  if (!cachedCapabilities) {
+    // ffmpeg e ffprobe não esperam: o caminho sai dos arquivos (quickToolPath)
+    const quick = executable === 'ffmpeg' || executable === 'ffprobe' ? quickToolPath(executable) : null;
+    if (quick) return runExecutableNow(quick, args, opts);
+    const go = () => runExecutableNow(executable, args, opts);
+    return getToolCapabilitiesAsync().then(go, go);
+  }
+  return runExecutableNow(executable, args, opts);
+}
+// nomes que a descoberta traduz para um caminho; um caminho já resolvido não precisa dela
+const CAPABILITY_COMMANDS = new Set(['ffmpeg', 'ffprobe', 'python', 'python3', 'node', 'blender', 'hyperframes']);
+function runExecutableNow(executable, args = [], opts = {}) {
   const cwd = opts.cwd || process.cwd();
   const timeout = opts.timeout || 15 * 60 * 1000;
   const onStdoutLine = opts.onStdoutLine || null;
@@ -1018,13 +1104,13 @@ function runExecutable(executable, args = [], opts = {}) {
   let execFile = executable.trim();
   let finalArgs = args.map(a => String(a));
 
-  const caps = getToolCapabilities();
-  if (execFile === 'ffmpeg' && caps.ffmpeg.path) execFile = caps.ffmpeg.path;
-  else if (execFile === 'ffprobe' && caps.ffprobe.path) execFile = caps.ffprobe.path;
-  else if ((execFile === 'python' || execFile === 'python3') && caps.python.path) execFile = caps.python.path;
-  else if (execFile === 'node' && caps.nodePath) execFile = caps.nodePath;
-  else if (execFile === 'blender' && caps.blender.path) execFile = caps.blender.path;
-  else if (execFile === 'hyperframes' && caps.hyperframes.directBinary) execFile = caps.hyperframes.directBinary;
+  const caps = CAPABILITY_COMMANDS.has(execFile) ? getToolCapabilities() : null;
+  if (caps && execFile === 'ffmpeg' && caps.ffmpeg.path) execFile = caps.ffmpeg.path;
+  else if (caps && execFile === 'ffprobe' && caps.ffprobe.path) execFile = caps.ffprobe.path;
+  else if (caps && (execFile === 'python' || execFile === 'python3') && caps.python.path) execFile = caps.python.path;
+  else if (caps && execFile === 'node' && caps.nodePath) execFile = caps.nodePath;
+  else if (caps && execFile === 'blender' && caps.blender.path) execFile = caps.blender.path;
+  else if (caps && execFile === 'hyperframes' && caps.hyperframes.directBinary) execFile = caps.hyperframes.directBinary;
   else if (ALLOWED_BARE_COMMANDS.has(execFile)) {
     const found = whereBinary(execFile)[0];
     if (found) execFile = found;
@@ -1169,6 +1255,10 @@ module.exports = {
   invalidateToolCache,
   getToolCapabilities,
   getToolCapabilitiesAsync,
+  quickToolPath,
+  toolCapabilitiesReady,
   runExecutable,
-  killProcessTree
+  killProcessTree,
+  // para o verify-tool-cache: o que vai para o cache em disco e o que volta dele
+  capabilityDiskCache: { read: readCapabilityDiskCache, write: writeCapabilityDiskCache, file: capabilityCacheFile }
 };

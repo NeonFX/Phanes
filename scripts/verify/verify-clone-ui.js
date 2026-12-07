@@ -2,9 +2,13 @@
 // Real editor -> REST -> MCP -> service -> verified cached Base result; no native computer use.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), assert = require('node:assert/strict'), { spawn } = require('node:child_process');
 const puppeteer = require('puppeteer-core');
-const ROOT = path.resolve(__dirname, '../..'), QA = path.join(ROOT, '.qa/clone-validation'), OUT = path.join(QA, 'ui', String(Date.now())); fs.mkdirSync(OUT, { recursive: true });
-const real = JSON.parse(fs.readFileSync(path.join(QA, 'real/validation.json'))), projectId = real.projectId;
-fs.cpSync(path.join(QA, 'real/workspace'), path.join(OUT, 'workspace'), { recursive: true });
+const qa = require('./lib/qa');
+const ROOT = path.resolve(__dirname, '../..'), OUT = qa.outDir('clone-ui');
+// parte de uma rodada do verify-qwen-base-clone (modelo Base instalado e perfil "Minha voz"): --from <pasta dela>, ou roda aqui dentro
+const BASE = qa.argValue('from') ? path.resolve(qa.argValue('from')) : path.join(OUT, 'base-clone');
+if (!qa.argValue('from')) qa.prepareWith('verify-qwen-base-clone.js', ['--out', BASE]);
+const real = JSON.parse(fs.readFileSync(path.join(BASE, 'validation.json'))), projectId = real.projectId;
+fs.cpSync(path.join(BASE, 'workspace'), path.join(OUT, 'workspace'), { recursive: true });
 const ttsHome = path.join(process.env.LOCALAPPDATA, 'CreativeStudio/optional/qwen3-tts');
 const env = { ...process.env, PORT: '4192', CREATIVE_STUDIO_TTS_HOME: ttsHome, CREATIVE_STUDIO_STORAGE: path.join(OUT, 'workspace'), CREATIVE_STUDIO_APPDATA_DIR: path.join(OUT, 'appdata'), CREATIVE_STUDIO_LEGACY_WORKSPACE: path.join(OUT, 'empty') }; Object.assign(process.env, env);
 const sha = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -15,7 +19,7 @@ const requests = [], errors = [];
 async function post(body) { const r = await fetch(base + '/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await r.json(); if (!r.ok) throw Error(data.error || 'Request failed'); return data; }
 async function main() {
   const { mediaService } = require('../../src/core/media/media-service');
-  await mediaService.importLocalMedia(projectId, path.join(ROOT, 'dist/voice-studio-validation/fast-pt-BR.wav'), { targetName: 'qa-synthetic-reference.wav' });
+  await mediaService.importLocalMedia(projectId, qa.fixture('speech/fast-pt-BR.wav'), { targetName: 'qa-synthetic-reference.wav' });
   server = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); const log = fs.createWriteStream(path.join(OUT, 'server.log')); server.stdout.pipe(log); server.stderr.pipe(log);
   for (let i = 0; i < 100; i++) { try { if ((await fetch(base + '/api/voice?project=' + projectId)).ok) break; } catch {} await delay(200); }
   browser = await puppeteer.launch({ executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: true, pipe: true, args: ['--disable-extensions', '--disable-background-networking'] });
@@ -66,6 +70,6 @@ async function main() {
   await page.evaluate(() => { const s = [...document.querySelectorAll('summary')].find(s => s.textContent === 'Salvar perfil de voz'); if (s.parentElement.open) s.click(); });
   await page.screenshot({ path: path.join(OUT, 'clone-history.png'), fullPage: true }); assert.equal(errors.length, 0, JSON.stringify(errors)); assert.deepEqual([sha(referenceFile), sha(profileFile)], baseline);
   const report = { ok: true, browser: 'Chrome headless / Puppeteer; no computer use or native Tauri UI automation', projectId, jobId, actualCachedBaseThroughUiRestMcp: true, correctProfileAndModeWithoutSpeaker: true, historyUsesVerifiedProfileName: true, submitAndCompletionVisible: true, progressRetainedAfterTabChange: true, profileSavedAndAutoSelected: true, downloadProgressByteFixtureOnly: true, runtimeUsesPhaseWithoutInventedPercent: true, noNewDownloads: true, protectedProfileUnchanged: true, errors, requests, artifactDir: OUT };
-  fs.writeFileSync(path.join(QA, 'ui-validation.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ ok: true, projectId, jobId, profileSavedAndAutoSelected: true, noComputerUse: true }));
+  fs.writeFileSync(path.join(OUT, 'ui-validation.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify({ ok: true, projectId, jobId, profileSavedAndAutoSelected: true, noComputerUse: true }));
 }
 main().catch(e => { console.error(e.message); process.exitCode = 1; }).finally(async () => { if (createdProfile) await post({ tool: 'voice_library', action: 'delete', voiceId: createdProfile }).catch(() => {}); await browser?.close(); server?.kill(); });

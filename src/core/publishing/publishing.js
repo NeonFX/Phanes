@@ -1396,7 +1396,14 @@ async function checkQuality(id, actor, { wait = false } = {}) {
         await null; // o registro "checando" abaixo é gravado antes de qualquer resultado
         const report = await require('../review/qa-service').qaService.analyzeExport(pub.projectId, { jobId: pub.source.jobId, frames: 3 });
         // só o que é do arquivo: os achados da timeline atual não descrevem o que vai ser enviado
-        const issues = (report.issues || []).filter(i => /^EXPORT_/.test(String(i.code)) && i.severity !== 'info');
+        let issues = (report.issues || []).filter(i => /^EXPORT_/.test(String(i.code)) && i.severity !== 'info');
+        // o limite geral (-30 LUFS) é de arquivo quebrado; para rede o que importa é soar como os vizinhos do feed:
+        // as redes tocam perto de -14 LUFS e o YouTube só abaixa vídeo alto, não aumenta o baixo
+        const lufs = Number(report.exportAudio?.integratedLufs);
+        if (Number.isFinite(lufs) && lufs < -20 && lufs > -70 && !issues.some(i => i.code === 'EXPORT_TOO_QUIET')) {
+          issues.push({ severity: 'warning', code: 'EXPORT_QUIET_FOR_PLATFORM', timeRange: [0, 0],
+            message: `Volume de ${lufs.toFixed(1)} LUFS: no ${PROVIDERS.get(pub.provider)?.label || 'feed'} vai soar mais baixo que os outros vídeos (as redes tocam perto de -14 LUFS). Exporte com "Normalizar sonoridade" ou use Equilibrar no mixer.` });
+        }
         store({ status: 'done', signature, checkedAt: iso(), errors: issues.filter(i => i.severity === 'error').length, warnings: issues.filter(i => i.severity === 'warning').length,
           issues: issues.slice(0, 12).map(i => ({ severity: i.severity, code: i.code, message: String(i.message).slice(0, 240), at: Number.isFinite(i.timeRange?.[0]) && i.timeRange[1] > i.timeRange[0] ? i.timeRange[0] : null })),
           loudness: report.exportAudio?.integratedLufs ?? null, truePeak: report.exportAudio?.truePeakDbfs ?? null });

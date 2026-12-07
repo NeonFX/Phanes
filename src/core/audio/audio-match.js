@@ -20,7 +20,8 @@
  * Limite honesto: um EQ aproxima a resposta de frequência, não a reverberação da sala nem a distorção do microfone.
  */
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 
 const RATE = 32000;
 const N = 2048;

@@ -16,7 +16,16 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+// FFmpeg fora da thread principal: a observação decodifica o trecho e extrai dezenas de quadros, e as ferramentas
+// do agente rodam no processo que serve a interface (com spawnSync ela parava o tempo todo)
+const { runTool } = require('../lib/off-thread-spawn');
+const breathe = () => new Promise(r => setImmediate(r));
+/** fn em cada item, n de cada vez (cada quadro é um processo do FFmpeg, ~1 s no Windows); resultados na ordem */
+async function inBatches(items, n, fn) {
+  const out = [];
+  for (let i = 0; i < items.length; i += n) out.push(...await Promise.all(items.slice(i, i + n).map((x, k) => fn(x, i + k))));
+  return out;
+}
 const { atomicWriteJsonSync } = require('../lib/atomic-fs');
 const { uid } = require('../lib/ids');
 const { timelineEngine } = require('../timeline/timeline-engine');
@@ -28,24 +37,25 @@ const AW = 160, AH = 90; // grade de análise (luma), suficiente para movimento/
 const NOT_JUDGED = ['qualidade estética', 'clareza da mensagem', 'adequação ao tom', 'legibilidade real de texto em movimento (sem OCR)', 'qualidade perceptiva do áudio (exige escuta)', 'naturalidade do ritmo'];
 
 function obsDir(pid) { const d = path.join(projectDir(pid).analysis, 'direction', 'observations'); fs.mkdirSync(d, { recursive: true }); return d; }
-function run(args, opts = {}) {
-  const r = spawnSync(ffmpeg(), ['-hide_banner', '-loglevel', 'error', ...args], { windowsHide: true, maxBuffer: 256 * 1024 * 1024, ...opts });
+async function run(args) {
+  const r = await runTool(ffmpeg(), ['-hide_banner', '-loglevel', 'error', ...args]);
   if (r.status !== 0) fail('FFMPEG_FAILED', String(r.stderr || '').slice(0, 400));
   return r.stdout;
 }
-function probeDuration(file) {
-  const r = spawnSync(ffmpeg(), ['-hide_banner', '-i', file], { windowsHide: true });
+async function probeDuration(file) {
+  const r = await runTool(ffmpeg(), ['-hide_banner', '-i', file]);
   const m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(String(r.stderr));
   return m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : null;
 }
 
 /** Luma 160×90 por quadro na cadência pedida → métricas de movimento. */
-function motionOf(file, fps, offset = 0) {
+async function motionOf(file, fps, offset = 0) {
   // RGB reduzido: jump cuts entre tomadas parecidas mudam cor/posição mais que a luma média
-  const buf = run(['-i', file, '-vf', `fps=${fps},scale=${AW}:${AH}:flags=area,format=rgb24`, '-f', 'rawvideo', 'pipe:1']);
+  const buf = await run(['-i', file, '-vf', `fps=${fps},scale=${AW}:${AH}:flags=area,format=rgb24`, '-f', 'rawvideo', 'pipe:1']);
   const px = AW * AH, n = Math.floor(buf.length / (px * 3)), frames = [];
   let prev = null;
   for (let i = 0; i < n; i++) {
+    if (i % 50 === 49) await breathe();
     const f = buf.subarray(i * px * 3, (i + 1) * px * 3);
     let sum = 0, lo = 0, hi = 0, diff = 0;
     for (let k = 0; k < px; k++) {
@@ -162,9 +172,9 @@ function speechChecks(pid, start, end) {
 }
 
 /** Extrai quadros (JPEG) de um trecho para uma pasta temporária. */
-function extract(file, outDir, tag, { ss = 0, t, fps, width }) {
+async function extract(file, outDir, tag, { ss = 0, t, fps, width }) {
   fs.mkdirSync(outDir, { recursive: true });
-  run(['-y', '-ss', String(ss), ...(t ? ['-t', String(t)] : []), '-i', file, '-vf', `${fps ? `fps=${fps},` : ''}scale=${width}:-2`, ...(fps ? [] : ['-frames:v', '1']), '-q:v', '3', path.join(outDir, `${tag}-%04d.jpg`)]);
+  await run(['-y', '-ss', String(ss), ...(t ? ['-t', String(t)] : []), '-i', file, '-vf', `${fps ? `fps=${fps},` : ''}scale=${width}:-2`, ...(fps ? [] : ['-frames:v', '1']), '-q:v', '3', path.join(outDir, `${tag}-%04d.jpg`)]);
   return fs.readdirSync(outDir).filter(f => f.startsWith(`${tag}-`)).sort().map(f => path.join(outDir, f));
 }
 /** Monta uma folha com rótulos de tempo (canvas em CPU; sem depender de fontconfig do FFmpeg). */
@@ -190,7 +200,7 @@ async function strips(file, outDir, base, { fps, cols = 6, rows = 3, width = 128
   const perSheet = cols * rows, tmp = path.join(outDir, `${base}-frames`);
   const cellW = Math.floor((width - (cols + 1) * 4) / cols);
   try {
-    const frames = extract(file, tmp, 'f', { fps, width: cellW, t: duration });
+    const frames = await extract(file, tmp, 'f', { fps, width: cellW, t: duration });
     const out = [];
     for (let s = 0; s < Math.min(6, Math.ceil(frames.length / perSheet)); s++) {
       const part = frames.slice(s * perSheet, (s + 1) * perSheet);
@@ -208,10 +218,10 @@ async function strips(file, outDir, base, { fps, cols = 6, rows = 3, width = 128
  * saltos bruscos de nível em pontos de edição (corte sonoro seco) e um WAV curto para clientes que
  * escutam. Medições, não julgamento da mixagem.
  */
-function audioEvidence(file, outDir, id, offset, edits) {
+async function audioEvidence(file, outDir, id, offset, edits) {
   const { audioOf } = require('../direction/reference-blueprint');
-  const dur = probeDuration(file) || 0;
-  const a = audioOf(file, 0, Math.max(0.5, dur));
+  const dur = (await probeDuration(file)) || 0;
+  const a = await audioOf(file, 0, Math.max(0.5, dur));
   if (!a) return { present: false, note: 'O trecho renderizado não tem áudio.' };
   const flags = [], curve = a.curve || [];
   const at = t => curve[Math.max(0, Math.min(curve.length - 1, Math.round((t - offset) * 10)))];
@@ -223,7 +233,7 @@ function audioEvidence(file, outDir, id, offset, edits) {
     for (const e of pts) { const before = at(e - 0.15), after = at(e + 0.1); if (before === undefined || after === undefined) continue; const jump = after - before; if (Math.abs(jump) >= 15 && Math.max(before, after) > -38) flags.push({ code: 'AUDIO_ABRUPT_EDGE', kind: 'heuristic', severity: 'warning', t: e, detail: `Nível muda ${jump > 0 ? '+' : ''}${jump.toFixed(1)} dB em ~0,25 s na borda de clipe em ${e} s (corte sonoro seco?). Fade/J-L ou intencional?` }); }
   }
   let wav = null;
-  try { wav = path.join(outDir, `${id}.wav`); run(['-y', '-i', file, '-vn', '-ac', '1', '-ar', '22050', wav]); } catch { wav = null; }
+  try { wav = path.join(outDir, `${id}.wav`); await run(['-y', '-i', file, '-vn', '-ac', '1', '-ar', '22050', wav]); } catch { wav = null; }
   return { present: true, lufs: a.lufs, truePeak: a.truePeak, lra: a.lra, silenceShare: a.silenceShare, onsetsPerMinute: a.onsetsPerMinute, dynamicsDb: a.dynamicsP90minusP10, curve10Hz: curve.length <= 600 ? curve : undefined, silences: a.silences, wav, flags, notJudged: ['inteligibilidade da voz', 'equilíbrio voz/música', 'adequação da música', 'função dos efeitos sonoros'] };
 }
 
@@ -249,10 +259,10 @@ class PerceptualReview {
     // cópia durável: previews da fila podem ser sobrescritos; a observação precisa ser comparável depois
     const keep = path.join(dir, `${id}.mp4`); fs.copyFileSync(video, keep);
     const renderMs = Date.now() - t0;
-    const frames = motionOf(keep, fps, input.file ? 0 : start);
+    const frames = await motionOf(keep, fps, input.file ? 0 : start);
     const motion = analyzeMotion(frames, fps);
     const speech = input.file ? null : speechChecks(pid, start, end);
-    const sheets = await strips(keep, dir, id, { fps: stripFps, offset: input.file ? 0 : start, duration: probeDuration(keep) || (end - start), cols: input.cols || 6, rows: input.rows || 3 });
+    const sheets = await strips(keep, dir, id, { fps: stripFps, offset: input.file ? 0 : start, duration: (await probeDuration(keep)) || (end - start), cols: input.cols || 6, rows: input.rows || 3 });
     const flags = [];
     for (const c of motion.cuts) { const w = speech?.words.find(w => c.t > w.start + .04 && c.t < w.end - .04); if (w) flags.push({ code: 'VISUAL_CUT_INSIDE_WORD', kind: 'heuristic', severity: 'info', t: c.t, detail: `Mudança de quadro durante "${w.text}" (${w.start}–${w.end}). Pode ser J/L intencional.` }); }
     for (const s of motion.spikes) flags.push({ code: 'ABRUPT_MOTION', kind: 'heuristic', severity: 'warning', t: s.t, detail: `Pico de movimento ${s.motion} vs ${s.local} ao redor, sem corte. Verifique na tira se o salto é intencional.` });
@@ -274,23 +284,25 @@ class PerceptualReview {
     if (movements.length && input.movementSheet !== false) {
       const tmp = path.join(dir, `${id}-mv`), cells = [];
       try {
-        for (const mv of movements.slice(0, 6)) for (const [lab, tt] of [['início', mv.start - .1], ['25%', mv.start + (mv.end - mv.start) * .25], ['meio', (mv.start + mv.end) / 2], ['75%', mv.start + (mv.end - mv.start) * .75], ['fim', mv.end + .1]]) {
-          const rel = Math.max(0, tt - (input.file ? 0 : start)), [f] = extract(keep, tmp, `m${cells.length}`, { ss: rel.toFixed(3), width: 320 });
-          if (f) cells.push({ file: f, label: `${lab} ${tt.toFixed(2)} s` });
-        }
+        const plan = movements.slice(0, 6).flatMap(mv => [['início', mv.start - .1], ['25%', mv.start + (mv.end - mv.start) * .25], ['meio', (mv.start + mv.end) / 2], ['75%', mv.start + (mv.end - mv.start) * .75], ['fim', mv.end + .1]]);
+        const got = await inBatches(plan, 4, async ([lab, tt], k) => {
+          const rel = Math.max(0, tt - (input.file ? 0 : start)), [f] = await extract(keep, tmp, `m${k}`, { ss: rel.toFixed(3), width: 320 });
+          return f ? { file: f, label: `${lab} ${tt.toFixed(2)} s` } : null;
+        });
+        cells.push(...got.filter(Boolean));
         if (cells.length) movementSheet = await sheet(cells, 5, path.join(dir, `${id}-movements.jpg`));
       } catch {} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     }
     // áudio do MESMO render: o que o espectador ouve (medições; julgar a mixagem continua exigindo escuta)
     let audio = null;
-    if (input.audio !== false) { try { audio = audioEvidence(keep, dir, id, input.file ? 0 : start, input.file ? null : { tl, start, end }); } catch (e) { audio = { error: String(e.message || e).slice(0, 200) }; } }
+    if (input.audio !== false) { try { audio = await audioEvidence(keep, dir, id, input.file ? 0 : start, input.file ? null : { tl, start, end }); } catch (e) { audio = { error: String(e.message || e).slice(0, 200) }; } }
     for (const f of audio?.flags || []) flags.push(f);
     for (const o of speech?.offBase || []) flags.push({ code: 'SPEECH_OFF_BASE', kind: 'technical', severity: 'warning', t: o.t, detail: `${o.clipId} (${o.trackId}) toca ${o.words} palavra(s) de fala, mas a fala editável só lê v1/áudio: edição pelo texto, cortes por citação e estas medições não a veem. Fala na v1; camadas visuais acima ou numa faixa de fundo (addTrack fica abaixo).` });
     for (const g of speech?.gaps || []) flags.push(g.untranscribedSpeech
       ? { code: 'UNTRANSCRIBED_SPEECH', kind: 'measure', severity: 'info', t: g.start, detail: `${g.seconds} s entre ${g.start} e ${g.end} sem palavras transcritas, mas com voz medida em ${Math.round(g.soundShare * 100)}% do trecho: provável fala que a transcrição perdeu. Ouça o WAV antes de tratar como pausa.` }
       : { code: 'LONG_SPEECH_GAP', kind: 'heuristic', severity: 'info', t: g.start, detail: `${g.seconds} s sem fala entre ${g.start} e ${g.end}.` });
     const record = {
-      id, at: new Date().toISOString(), start: input.file ? 0 : start, end: input.file ? (probeDuration(keep) || 0) : end,
+      id, at: new Date().toISOString(), start: input.file ? 0 : start, end: input.file ? ((await probeDuration(keep)) || 0) : end,
       revision: input.file ? null : tl.revision, label: input.label ? String(input.label).slice(0, 200) : undefined,
       video: keep, jobId: job?.id || null, analysisFps: fps,
       measurements: { frames: frames.length, cuts: motion.cuts, motionMean: motion.motionMean, motionP90: motion.motionP90, flashes: motion.flashes, stillStretches: motion.still, blackRuns: motion.blackRuns, cutsPerMinute: +(motion.cuts.length / Math.max(1e-6, (end - start) / 60)).toFixed(2), words: speech?.words.length ?? null, speechGaps: speech?.gaps || null },
@@ -344,12 +356,8 @@ class PerceptualReview {
     const times = Array.from({ length: n }, (_, i) => r3((i + .5) * len / n));
     try {
       const cells = [];
-      times.forEach((t, i) => {
-        for (const [tag, r] of [['A', a], ['B', b]]) {
-          const [f] = extract(r.video, tmp, `${tag}${i}`, { ss: t, width: 480 });
-          cells.push({ file: f, label: `${tag} +${t.toFixed(2)} s` });
-        }
-      });
+      const plan = times.flatMap((t, i) => [['A', a], ['B', b]].map(([tag, r]) => ({ tag, r, t, i })));
+      cells.push(...await inBatches(plan, 4, async ({ tag, r, t, i }) => ({ file: (await extract(r.video, tmp, `${tag}${i}`, { ss: t, width: 480 }))[0], label: `${tag} +${t.toFixed(2)} s` })));
       await sheet(cells, 2, out);
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     const d = (k) => ({ a: a.measurements[k], b: b.measurements[k] });

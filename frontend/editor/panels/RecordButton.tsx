@@ -1,7 +1,7 @@
 // "Gravar" na barra do editor: tela (com câmera e microfone, pelo Screen Studio) ou narração por cima do vídeo.
 // Enquanto a captura roda, o botão vira o estado dela ("● Gravando 1:23") e reabre o painel.
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { isTauriDesktop, tauriInvoke } from 'legacy:store';
+import { api, isTauriDesktop, tauriInvoke } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
 import { Button, Spinner } from '../ds/components';
 import { Modal, Popover } from '../ds/overlays';
@@ -45,6 +45,26 @@ export function RecordButton() {
   const [voice, setVoice] = useState(false);
   const desktop = isTauriDesktop();
   const active = status.state === 'recording' || status.state === 'paused' || status.state === 'preview';
+  // projeto que a casa criou só para esta gravação (cartão Gravar): fechar o gravador sem nada gravado não deixa
+  // um "Gravação dd/mm" vazio na lista; volta para Projetos
+  const [fromCard, setFromCard] = useState<string | null>(null);
+  const dropIfUnused = async () => {
+    const pid = fromCard;
+    setFromCard(null);
+    if (!pid || pid !== projectId) return;
+    try {
+      // confere no servidor: a lista do editor pode ainda não ter recebido a gravação recém-importada
+      await new Promise(r => setTimeout(r, 400));
+      const [tl, medias] = await Promise.all([api<{ clips?: unknown[] }>(`/projects/${encodeURIComponent(pid)}/timeline`), api<unknown[]>(`/media?project=${encodeURIComponent(pid)}`)]);
+      if ((tl?.clips?.length || 0) > 0 || (Array.isArray(medias) && medias.length > 0)) return;
+      if (desktop) {
+        const cap = await tauriInvoke<CaptureState>('screen_session', { action: 'status' }).catch(() => null);
+        if (!cap || cap.state !== 'idle') return;
+      }
+      await api(`/projects/${encodeURIComponent(pid)}`, { method: 'DELETE', json: { createBackup: false, deleteFiles: true } });
+      location.hash = '#/projects';
+    } catch { /* na dúvida, o projeto fica */ }
+  };
 
   useEffect(() => {
     if (!projectId) return;
@@ -52,6 +72,7 @@ export function RecordButton() {
     try { wanted = sessionStorage.getItem(OPEN_RECORDER_KEY) || ''; } catch {}
     if (wanted !== projectId) return;
     try { sessionStorage.removeItem(OPEN_RECORDER_KEY); } catch {}
+    setFromCard(projectId);
     if (desktop) setScreen(true); else setVoice(true);
   }, [projectId, desktop]);
 
@@ -77,13 +98,13 @@ export function RecordButton() {
           </button>
         </div>
       </Popover>}
-    {screen && projectId && <Modal open onOpenChange={o => { if (!o) setScreen(false); }} title="Gravar tela" width={800}>
+    {screen && projectId && <Modal open onOpenChange={o => { if (!o) { setScreen(false); void dropIfUnused(); } }} title="Gravar tela" width={800}>
       <div className="cs-advanced">
         <Suspense fallback={<Spinner />}>
-          <ScreenStudio projectId={projectId} status={status} onStatus={setStatus} close={() => setScreen(false)} />
+          <ScreenStudio projectId={projectId} status={status} onStatus={setStatus} close={() => { setScreen(false); void dropIfUnused(); }} />
         </Suspense>
       </div>
     </Modal>}
-    {voice && <VoiceRecorder open={voice} onOpenChange={setVoice} />}
+    {voice && <VoiceRecorder open={voice} onOpenChange={o => { setVoice(o); if (!o) void dropIfUnused(); }} />}
   </>;
 }

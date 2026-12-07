@@ -21,7 +21,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 const { storage, atomicWriteJsonSync } = require('../storage');
 
 const VERSION = 1;

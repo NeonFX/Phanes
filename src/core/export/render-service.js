@@ -24,6 +24,9 @@ function escapeDrawtext(str) {
     .replace(/\r?\n/g, ' ');
 }
 
+/** Contagem de quadros como a tela mostra ao lado ("1.184", não "1184"). */
+const quadros = n => Number(n || 0).toLocaleString('pt-BR');
+
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
@@ -395,7 +398,11 @@ class RenderService {
     const isCustomOutputTarget = Boolean(rawOutDir || rawOutFileName);
 
     let targetDir = paths.exports;
-    let targetFileName = `${id}-${mode}-${jobId}.${fmt.ext}`;
+    // nome padrão (exportação do agente ou da API sem nome): começa pelo título do projeto, que é o que a pessoa vê em
+    // Publicação e na pasta; o "-export-<job>" do fim fica porque a limpeza de órfãos (DEFAULT_OUTPUT_RE) lê o job dali
+    const titleBase = String(storage.getProject(id)?.title || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 60).replace(/^[. ]+|[. ]+$/g, '');
+    const nameBase = titleBase && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(titleBase) ? titleBase : id;
+    let targetFileName = `${nameBase}-${mode}-${jobId}.${fmt.ext}`;
 
     if (isCustomOutputTarget) {
       if (rawOutDir) {
@@ -711,7 +718,7 @@ class RenderService {
           onStart: meta => {
             if (meta?.totalFrames) job.totalFrames = meta.totalFrames;
             if (meta?.encoder) job.encoder = meta.encoder;
-            job.step = `Renderizando quadro 0 de ${job.totalFrames || 0}...`;
+            job.step = `Renderizando quadro 0 de ${quadros(job.totalFrames || 0)}...`;
             job.updatedAt = new Date().toISOString();
             this._syncJobToState(job);
             storage.saveStateSync();
@@ -727,7 +734,7 @@ class RenderService {
             if (telemetry.elapsedSeconds !== undefined) job.elapsedSeconds = telemetry.elapsedSeconds;
             if (telemetry.etaSeconds !== undefined) job.etaSeconds = telemetry.etaSeconds;
             if (telemetry.encoder) job.encoder = telemetry.encoder;
-            job.step = `Renderizando quadro ${rendered} de ${totalF} (${pct}%)`;
+            job.step = `Renderizando quadro ${quadros(rendered)} de ${quadros(totalF)} (${pct}%)`;
             job.updatedAt = new Date().toISOString();
             if (Date.now() - lastSave > 1000) {
               lastSave = Date.now();
@@ -1158,7 +1165,7 @@ class RenderService {
     const startedAtMs = Date.now();
     job.encoder = chosenEncoder;
     job.totalFrames = totalFrames;
-    job.step = `Renderizando quadro 0 de ${totalFrames}...`;
+    job.step = `Renderizando quadro 0 de ${quadros(totalFrames)}...`;
     storage.saveStateSync();
 
     await runExecutable('ffmpeg', ffmpegArgs, {
@@ -1181,7 +1188,7 @@ class RenderService {
           const sec = (+m[1]) / 1_000_000;
           const pct = Math.min(98, Math.max(15, Math.round(15 + (sec / totalDuration) * 83)));
           job.progress = pct;
-          job.step = `Renderizando quadro ${job.renderedFrames || 0} de ${totalFrames} (${pct}%)`;
+          job.step = `Renderizando quadro ${quadros(job.renderedFrames || 0)} de ${quadros(totalFrames)} (${pct}%)`;
           job.updatedAt = new Date().toISOString();
         }
       }

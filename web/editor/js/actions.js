@@ -1,5 +1,5 @@
 // Ações de edição compartilhadas por barra de ferramentas, atalhos e menus.
-import { state, C, commit, editCompound as storeEditCompound, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind, api, refreshMedias, reloadTimeline } from './store.js';
+import { state, C, commit, editCompound as storeEditCompound, toast, select, selectedClips, primaryClip, clipById, trackById, sortedTracks, mediaByName, setPlayhead, snapFrame, emit, clipKind, api, refreshMedias, reloadTimeline, fmtDecimal } from './store.js';
 import { getActiveKeyframe, copyActiveKeyframe, pasteKeyframeAtPlayhead } from './timeline.js';
 
 const unlocked = clip => !trackById(clip.trackId)?.locked;
@@ -41,7 +41,7 @@ export function splitAtPlayhead() {
   let targets = selectedClips().filter(c => t > c.start + 0.04 && t < c.start + c.duration - 0.04);
   if (!targets.length) targets = under(t);
   if (!targets.length) return toast('Posicione o playhead sobre um clipe para dividir');
-  return commit(targets.map(c => ({ type: 'splitClip', clipId: c.id, at: t })), `Dividir em ${t.toFixed(2)}s`);
+  return commit(targets.map(c => ({ type: 'splitClip', clipId: c.id, at: t })), `Dividir em ${fmtDecimal(t, 2)} s`);
 }
 
 export function deleteSelected(ripple = false) {

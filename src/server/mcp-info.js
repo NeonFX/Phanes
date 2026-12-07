@@ -49,7 +49,10 @@ function buildMcpIntegrationInfo(portNow) {
           ...envBlock
         }
       },
-      toml: `[mcp_servers.phanes]\ncommand = ${JSON.stringify(stdioCommand)}\nargs = ${JSON.stringify(stdioArgs)}`
+      // sem o env, o Codex abriria a pasta de dados padrão e não veria os projetos desta instalação
+      // (string JSON é string básica válida em TOML: mesmas aspas e escapes)
+      toml: `[mcp_servers.phanes]\ncommand = ${JSON.stringify(stdioCommand)}\nargs = ${JSON.stringify(stdioArgs)}${envBlock.env
+        ? `\nenv = { ${Object.entries(envBlock.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(', ')} }` : ''}`
     },
     genericStdio: {
       command: stdioCommand,

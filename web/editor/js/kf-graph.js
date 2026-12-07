@@ -1,7 +1,7 @@
 // Gráfico de valor de uma propriedade com keyframes, dentro da timeline (linha de keyframe aberta).
 // A curva desenhada é a do motor (C.interpolateKeyframes): o que se vê aqui é o que o quadro usa. Arrastar um ponto
 // muda tempo e valor; arrastar uma alça molda o trecho (grava cubic-bezier). Cada gesto vira UMA operação.
-import { state, C, h, commit, snapFrame, fps } from './store.js';
+import { state, C, h, commit, snapFrame, fps, fmtDecimal } from './store.js';
 import { requestRender } from './player.js';
 
 export const GRAPH_H = 136;
@@ -83,7 +83,7 @@ export function graphLane(clip, prop, px, label) {
         hs.forEach((hd, which) => nodes.push(h('div', { class: 'kfg-h', title: 'Arraste para moldar a curva deste trecho', style: { left: `${X(hd.t)}px`, top: `${Y(hd.v)}px` }, onpointerdown: ev => start(ev, { kind: 'handle', i, which }) })));
       }
     });
-    l.forEach((k, i) => nodes.push(h('div', { class: `kfd kfg-pt${drag?.kind === 'point' && drag.i === i ? ' on' : ''}`, dataset: { index: i }, title: `${label}: ${fmt(k.v)} em ${k.t.toFixed(2)} s (${k.e || 'linear'}) · arraste; Shift trava o tempo`, style: { left: `${X(k.t)}px`, top: `${Y(k.v)}px` }, onpointerdown: ev => start(ev, { kind: 'point', i }) })));
+    l.forEach((k, i) => nodes.push(h('div', { class: `kfd kfg-pt${drag?.kind === 'point' && drag.i === i ? ' on' : ''}`, dataset: { index: i }, title: `${label}: ${fmt(k.v)} em ${fmtDecimal(k.t, 2)} s (${k.e || 'linear'}) · arraste; Shift trava o tempo`, style: { left: `${X(k.t)}px`, top: `${Y(k.v)}px` }, onpointerdown: ev => start(ev, { kind: 'point', i }) })));
     arms.setAttribute('d', armsD);
     dots.replaceChildren(...nodes);
   }
@@ -111,7 +111,7 @@ export function graphLane(clip, prop, px, label) {
       let t = ev.shiftKey ? k.t : snapFrame(clip.start + tRaw) - clip.start;
       t = clamp(t, drag.i > 0 ? l[drag.i - 1].t + gap : 0, drag.i < l.length - 1 ? l[drag.i + 1].t - gap : dur);
       k.t = r3(t); k.v = r3(clamp(vRaw, bounds[0], bounds[1]));
-      tip.textContent = `${fmt(k.v)} · ${k.t.toFixed(2)} s`;
+      tip.textContent = `${fmt(k.v)} · ${fmtDecimal(k.t, 2)} s`;
     } else {
       const a = l[drag.i], b = l[drag.i + 1];
       const bz = M().bezierOf(a.e) || [0.333, 0.333, 0.667, 0.667];

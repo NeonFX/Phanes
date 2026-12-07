@@ -1,18 +1,19 @@
 'use strict';
 // Latência de busca no WebView2 com o visor de câmeras do multicam aberto.
-// node scripts/bench/bench-native-multicam-seek.cjs --out <pasta em .qa> [--proxies close|all] [--height 720|1080] [--no-tiles] [--port 49365]
+// node scripts/bench/bench-native-multicam-seek.cjs [--out <pasta>] [--keep] [--fixture <pasta de uma rodada do verify-multicam-long>] [--proxies close|all] [--height 720|1080] [--no-tiles] [--port 49365]
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const assert = require('node:assert/strict');
 const { connect } = require('puppeteer-core');
+const qa = require('../verify/lib/qa');
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
 const FFMPEG = path.resolve('build-runtime/runtime/ffmpeg/ffmpeg.exe');
 
 function proxyFor(name, source, height) {
-  const cache = path.resolve('.qa/native-multicam-proxy-cache');
+  const cache = path.join(qa.CACHE_DIR, 'native-multicam-proxy');
   fs.mkdirSync(cache, { recursive: true });
   const out = path.join(cache, `${name}.${height}.proxy.mp4`);
   if (fs.existsSync(out)) return out;
@@ -30,16 +31,15 @@ function proxyFor(name, source, height) {
 }
 
 async function run() {
-  const outName = arg('out');
-  assert.ok(outName, '--out');
   const proxies = arg('proxies', 'close');
   const height = Number(arg('height', 720));
   const noTiles = process.argv.includes('--no-tiles');
-  const out = path.resolve('.qa', outName);
-  fs.rmSync(out, { recursive: true, force: true });
-  fs.mkdirSync(out, { recursive: true });
+  const out = qa.outDir('bench-native-multicam-seek');
   const storage = path.join(out, 'storage');
-  const fixture = path.resolve('.qa/multicam-long-20261201');
+  fs.rmSync(storage, { recursive: true, force: true });
+  // projeto multicam longo: --fixture <pasta de uma rodada do verify-multicam-long>, ou o de .qa/cache (gerado na primeira vez)
+  const fixture = arg('fixture') ? path.resolve(arg('fixture')) : path.join(qa.CACHE_DIR, 'multicam-long');
+  if (!fs.existsSync(path.join(fixture, 'report.json'))) qa.prepareWith('verify-multicam-long.js', [fixture]);
   fs.cpSync(path.join(fixture, 'storage'), storage, { recursive: true });
   const pid = JSON.parse(fs.readFileSync(path.join(fixture, 'report.json'))).projectId;
   const proj = path.join(storage, 'projects', pid);
@@ -207,7 +207,7 @@ async function run() {
     const method = process.argv.includes('--readback') ? 'getImageData no canvas do monitor a cada quadro (medidor de 1/12)' : 'gesto ate o quadro de animacao seguinte ao desenho do quadro exato';
     const report = { webview: version.Browser, pid, proxies, height, noTiles, exportJob, method, stats, detail, wrong, ...result, events };
     fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));
-    console.log(JSON.stringify({ out: outName, proxies, height, noTiles, exportJob, stats, detail, wrong, tiles: result.tiles, rafMs: result.rafMs }));
+    console.log(JSON.stringify({ out, proxies, height, noTiles, exportJob, stats, detail, wrong, tiles: result.tiles, rafMs: result.rafMs }));
     assert.deepEqual(wrong, [], 'todo quadro deve ser o exato');
   } catch (err) {
     fs.writeFileSync(path.join(out, 'failure.json'), JSON.stringify({ error: String(err), events }, null, 2));

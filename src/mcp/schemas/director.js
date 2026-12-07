@@ -113,7 +113,8 @@ const DIRECTOR_TOOL_DEFINITIONS = [
     source: { type: 'string', enum: ['generated', 'pack', 'local'] },
     query: { type: 'string', description: 'Busca textual no id/uso (ex.: "metal", "erro", "8-bit", "contador")' },
     maxIntensity: { type: 'number', minimum: 1, maximum: 4 },
-    limit: { type: 'number', minimum: 1, maximum: 400 }
+    limit: { type: 'number', minimum: 1, maximum: 400 },
+    offset: { type: 'number', minimum: 0, description: 'Para ver mais: o nextOffset da resposta anterior' }
   }, [], false),
   def('sound_library_place', 'Coloca sons da biblioteca na timeline em lote (uma transação): gera o arquivo localmente, importa como mídia do projeto e cria os clipes. Item: { soundId, start | atClip (+ align: start|end, offset), duration (trilhas/ambientes), syncPeak (alinha o pico do efeito ao instante), level (dB relativo ao alvo do papel; padrão 0), role (impact|boom|drop|whoosh|swipe|riser|glitch|pop|tap|click|ui|chime|paper|typing|...; padrão: detectado), maxDuration, fadeIn, fadeOut, trackId, clipId }. O VOLUME É AUTOMÁTICO: cada efeito é medido (loudness momentânea) e posicionado abaixo da voz pelo papel (impactos −3 dB, whooshes −7, cliques −12…; −3 dB a mais sobre palavras). "volume" manual só em último caso — avisa se passar da voz. Efeitos simultâneos vão para faixas separadas; música entra na faixa de música com ducking.', {
     items: { type: 'array', items: { type: 'object' } },

@@ -2,7 +2,7 @@
 // controle das camadas de cada efeito. Tudo passa pelas mesmas tools do MCP (/api/creative/<tool>), então UI e agente
 // produzem o mesmo dado. Storyboard, look e sound design por cena ficam com o agente (direction_storyboard,
 // sound_design); para quem edita, o check-up e as correções automáticas moram no Revisar.
-import { state, h, api, toast, reloadTimeline, commit, commitSoon, valueNow, setLocal, hasKeyframes, select, setPlayhead, emit } from './store.js';
+import { state, h, api, toast, reloadTimeline, commit, commitSoon, valueNow, setLocal, hasKeyframes, select, setPlayhead, emit, fmtDecimal } from './store.js';
 import { openModal } from './ui.js';
 import { requestRender } from './player.js';
 
@@ -93,7 +93,7 @@ export function depthSourceSection(clip, section, rerender) {
       const off = members.every(c => c.disabled);
       const label = EFFECTS.find(e => e[0] === g.fx.effect)?.[1] || g.fx.effect;
       children.push(h('div', { class: 'hist-item hist-row' },
-        h('div', { class: 'hist-info', style: { cursor: 'pointer' }, onclick: () => { setPlayhead(g.fx.window?.[0] ?? g.start); select(g.id); } }, h('b', {}, label), `${(g.fx.window?.[0] ?? 0).toFixed(2)}–${(g.fx.window?.[1] ?? 0).toFixed(2)}s · ${members.length} camadas`),
+        h('div', { class: 'hist-info', style: { cursor: 'pointer' }, onclick: () => { setPlayhead(g.fx.window?.[0] ?? g.start); select(g.id); } }, h('b', {}, label), `${fmtDecimal(g.fx.window?.[0] ?? 0, 2)}–${fmtDecimal(g.fx.window?.[1] ?? 0, 2)} s · ${members.length} camadas`),
         h('div', { class: 'row', style: { gap: '4px' } },
           btn(off ? 'Ativar' : 'Desativar', () => run(off ? 'Ativando' : 'Desativando', () => call('presenter_fx', { action: 'toggle', group: g.fx.group, enabled: off }), rerender)),
           btn('Máscara', async () => { try { const r = await call('presenter_depth', { action: 'review-mask', segmentId: g.subject?.segmentId, count: 6 }); openModal({ title: 'Revisão do recorte (fundo magenta)', width: 860, body: h('div', {}, images(r), note('Bordas de cabelo e mãos devem estar limpas; o magenta não deve aparecer dentro do apresentador.')) }); } catch (e) { toast(e.message, true); } }),
@@ -127,7 +127,7 @@ export function depthLayerSection(clip, section, ctl) {
       commitSoon(`${clip.id}:tiltY`, hasKeyframes(clip, 'tiltY') ? { type: 'applyKeyframes', clipId: clip.id, keyframes: { tiltY: clip.keyframes.tiltY } } : { type: 'setClip', clipId: clip.id, transform: { tiltY: v } }, 'Inclinação');
     }
   });
-  const sfx = clip.sfx ? note(`Som de ${clip.sfx.event || 'evento'} · impacto em ${(clip.start - (clip.inPoint || 0) + (clip.sfx.hitOffset || 0)).toFixed(2)}s${clip.sfx.auto ? ' (automático)' : ''}`) : null;
+  const sfx = clip.sfx ? note(`Som de ${clip.sfx.event || 'evento'} · impacto em ${fmtDecimal(clip.start - (clip.inPoint || 0) + (clip.sfx.hitOffset || 0), 2)} s${clip.sfx.auto ? ' (automático)' : ''}`) : null;
   return section('depthlayer', isSubject ? 'Recorte do apresentador' : 'Camada de profundidade', [
     note(isSubject ? 'Esta camada recorta o apresentador do vídeo base; elementos com profundidade < 0 ficam atrás dela.' : 'Profundidade < 0: atrás do apresentador · ≥ 0: na frente. Use keyframes para atravessar.'),
     depthCtl, isSubject ? null : tilt, sfx,

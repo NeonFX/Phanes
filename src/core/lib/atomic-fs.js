@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { runIoSync } = require('./io-steps');
 
 function isSubPath(candidate, parent) {
   if (!candidate || !parent) return false;
@@ -156,7 +157,8 @@ function isPidAlive(pid) {
   }
 }
 
-function copyDirRecursiveSync(srcDir, dstDir, { link = false } = {}) {
+/** Copia uma pasta inteira. Passos de E/S (./io-steps.js): a cópia de cada arquivo é pedida com yield. */
+function* copyDirSteps(srcDir, dstDir, { link = false } = {}) {
   if (!fs.existsSync(srcDir)) return;
   fs.mkdirSync(dstDir, { recursive: true });
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
@@ -164,12 +166,16 @@ function copyDirRecursiveSync(srcDir, dstDir, { link = false } = {}) {
     const srcPath = path.join(srcDir, entry.name);
     const dstPath = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
-      copyDirRecursiveSync(srcPath, dstPath, { link });
+      yield* copyDirSteps(srcPath, dstPath, { link });
     } else if (entry.isFile()) {
       if (link) { try { fs.linkSync(srcPath, dstPath); continue; } catch { /* outro volume ou sem permissão: copia */ } }
-      fs.copyFileSync(srcPath, dstPath);
+      yield ['copy', srcPath, dstPath];
     }
   }
+}
+
+function copyDirRecursiveSync(srcDir, dstDir, opts = {}) {
+  return runIoSync(copyDirSteps(srcDir, dstDir, opts));
 }
 
 module.exports = {
@@ -181,5 +187,6 @@ module.exports = {
   sweepStaleTempFiles,
   atomicWriteJsonSync,
   isPidAlive,
+  copyDirSteps,
   copyDirRecursiveSync
 };

@@ -194,7 +194,7 @@ function setupRuntime({ confirm = false, device = 'cuda', provider: prov, modelI
       return r.status === 0;
     });
     const wanted = p.python.map(([a, b]) => `${a}.${b}`).join(' ou ');
-    if (!base) fail('TTS_PYTHON_REQUIRED', `Instale Python ${wanted} x64 completo (python.org) ou configure esse Python nas Dependências. O Python compacto do Whisper é preservado e não contém venv/pip. Depois repita a instalação opcional.`);
+    if (!base) fail('TTS_PYTHON_REQUIRED', `Atualize o Phanes (o Python que vem com as versões novas já cria o ambiente das vozes) ou instale Python ${wanted} x64 completo (python.org) e configure esse Python nas Dependências. Depois repita a instalação opcional.`);
     await fsp.rm(path.join(root, 'runtime-receipt.json'), { force: true });
     await runPython(base, ['-m', 'venv', '--copies', path.join(root, 'runtime')], signal, progress);
     const py = pythonPath(id), tts = path.resolve(__dirname, '../../tts');

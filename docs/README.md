@@ -18,6 +18,8 @@ Os dois `.json` desta pasta são inventários de licença e origem: `CREATIVE_RE
 - [QWEN3_TTS_INTEGRATION.md](guias/QWEN3_TTS_INTEGRATION.md): Qwen3-TTS e Voice Studio
 - [CHATTERBOX_PT_BR.md](guias/CHATTERBOX_PT_BR.md): segundo motor de voz, pt-BR
 - [GSAP_LICENCA.md](guias/GSAP_LICENCA.md): situação da licença do GSAP
+- [RASCUNHO_EULA.md](guias/RASCUNHO_EULA.md): rascunho do contrato de licença de uso, para revisão de advogado
+- [RASCUNHO_PRIVACIDADE.md](guias/RASCUNHO_PRIVACIDADE.md): rascunho da política de privacidade (LGPD, dados do Google), para revisão de advogado
 
 ## sistemas
 
@@ -62,4 +64,5 @@ Os dois `.json` desta pasta são inventários de licença e origem: `CREATIVE_RE
 | [PHANES_MOTION_STUDIO_PRO.md](historico/PHANES_MOTION_STUDIO_PRO.md) | Motion Studio Pro (21/11) |
 | [PHANES_AUDITORIA_PRODUTO_E_MERCADO_2026-12-01.md](historico/PHANES_AUDITORIA_PRODUTO_E_MERCADO_2026-12-01.md) | Auditoria de produto e mercado (01/12) |
 | [PHANES_PLANO_TIER_S.md](historico/PHANES_PLANO_TIER_S.md) | Plano para chegar a Tier S (01/12) |
+| [PHANES_PRONTIDAO_VENDA_2026-12-07.md](historico/PHANES_PRONTIDAO_VENDA_2026-12-07.md) | Prontidão para venda: mercado, distribuição, correções (07/12) |
 | [CREATIVE_STUDIO_ADVANCED_CREATION.md](historico/CREATIVE_STUDIO_ADVANCED_CREATION.md) | Bloco C: criação avançada |

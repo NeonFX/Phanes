@@ -100,15 +100,21 @@ async function executeMcpTool(toolName, args = {}, context = {}) {
 
 // Schemas anunciados são contrato: sem isto, enums inválidos (ex.: fps 25) eram trocados em silêncio
 // por padrões. Valida tipo, enum e obrigatórios; propriedades extras continuam aceitas.
-let argValidators = null;
+// Compilado por ferramenta, na primeira chamada de cada uma: compilar todos os schemas de uma vez custava
+// ~280 ms de thread principal na primeira ação da interface (medido em 2026-12-07).
+let ajv = null;
+const argValidators = new Map();
+function validatorFor(toolName) {
+  if (argValidators.has(toolName)) return argValidators.get(toolName);
+  const def = TOOL_DEFINITIONS.find(t => t.name === toolName);
+  if (!def) return null; // nome desconhecido não entra no cache (viria de fora, sem limite)
+  let check = null;
+  try { ajv ||= new (require('ajv'))({ strict: false, allErrors: true }); check = ajv.compile(def.inputSchema || { type: 'object' }); } catch {}
+  argValidators.set(toolName, check);
+  return check;
+}
 function validateToolArgs(toolName, args) {
-  if (!argValidators) {
-    const Ajv = require('ajv');
-    const ajv = new Ajv({ strict: false, allErrors: true });
-    argValidators = new Map();
-    for (const t of TOOL_DEFINITIONS) { try { argValidators.set(t.name, ajv.compile(t.inputSchema || { type: 'object' })); } catch {} }
-  }
-  const check = argValidators.get(toolName);
+  const check = validatorFor(toolName);
   if (!check) {
     if (!TOOL_DEFINITIONS.some(t => t.name === toolName)) throw Object.assign(new Error(`Ferramenta desconhecida: ${toolName}`), { code: 'UNKNOWN_TOOL' });
     return;
@@ -353,7 +359,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'project_duplicate': {
-      const copy = storage.duplicateProject(args.projectId, { title: args.title });
+      const copy = await storage.duplicateProjectAsync(args.projectId, { title: args.title });
       try { await mediaService.listMedia(copy.id); } catch {}
       storage.recordAudit({
         client: clientName,
@@ -455,7 +461,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
     }
 
     case 'project_export_package': {
-      const res = await projectPackageService.exportProjectPackage(args.projectId, {
+      const res = await projectPackageService.exportProjectPackageAsync(args.projectId, {
         mode: args.mode || 'full',
         outputPath: args.outputPath,
         overwrite: Boolean(args.overwrite),
@@ -480,7 +486,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
           code: 'CONFIRMATION_REQUIRED'
         });
       }
-      const res = await projectPackageService.importProjectPackage(args.packagePath, {
+      const res = await projectPackageService.importProjectPackageAsync(args.packagePath, {
         conflictPolicy: args.conflictPolicy || 'new_project',
         confirmReplace: Boolean(args.confirmReplace),
         customTitle: args.customTitle,
@@ -569,11 +575,11 @@ async function runMcpTool(toolName, args = {}, context = {}) {
 
     case 'media_relink': {
       if (args.scanOnly) {
-        return migrationService.scanRelinkCandidates(storage, args.projectId, {
+        return migrationService.scanRelinkCandidatesAsync(storage, args.projectId, {
           searchDirectory: args.searchDirectory
         });
       }
-      const res = migrationService.relinkProjectMedia(storage, args.projectId, {
+      const res = await migrationService.relinkProjectMediaAsync(storage, args.projectId, {
         assetId: args.assetId,
         mediaName: args.mediaName,
         newPath: args.newPath,

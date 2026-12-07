@@ -1,4 +1,4 @@
-import { state, h, api, apiUrl, toast, refreshMedias, reloadTimeline, snapFrame, mediaUrl, on, emit } from './store.js';
+import { state, h, api, apiUrl, toast, refreshMedias, reloadTimeline, snapFrame, mediaUrl, on, emit, fmtDecimal, fmtNum } from './store.js';
 import { openModal, openMenu, chip, hint, searchBox, glyph, moreButton, iconEl } from './ui.js';
 
 let projectId = null, panel = 'catalog', query = '', provider = '', category = '', availability = '', offset = 0;
@@ -22,9 +22,9 @@ async function load() {
 }
 function previewImages(result) {
   const frames = result._images || [];
-  return h('div', { class: 'creative-samples' }, frames.map((i, n) => h('figure', {}, h('img', { src: `data:${i.mimeType};base64,${i.data}`, alt: `Quadro ${n + 1}` }), h('figcaption', {}, `${(result.diagnostics?.frames?.[n]?.time || 0).toFixed(2)}s`))));
+  return h('div', { class: 'creative-samples' }, frames.map((i, n) => h('figure', {}, h('img', { src: `data:${i.mimeType};base64,${i.data}`, alt: `Quadro ${n + 1}` }), h('figcaption', {}, `${fmtDecimal(result.diagnostics?.frames?.[n]?.time || 0, 2)} s`))));
 }
-const timingLabel = r => r.cached ? ' · Render reaproveitado do cache.' : r.renderSeconds ? ` · Render em ${r.renderSeconds.toFixed(1)} s${r.chunked ? ` (${r.chunks.length} blocos, ${r.chunks.filter(c => c.cached).length} do cache, ${r.timing.parallel} em paralelo)` : ''}${r.timing?.msPerFrame ? `, ${r.timing.msPerFrame} ms/quadro` : ''}.` : '';
+const timingLabel = r => r.cached ? ' · Render reaproveitado do cache.' : r.renderSeconds ? ` · Render em ${fmtDecimal(r.renderSeconds, 1)} s${r.chunked ? ` (${r.chunks.length} blocos, ${r.chunks.filter(c => c.cached).length} do cache, ${r.timing.parallel} em paralelo)` : ''}${r.timing?.msPerFrame ? `, ${r.timing.msPerFrame} ms/quadro` : ''}.` : '';
 
 /* ------------------------------------------------------------------ renders observáveis (jobs) */
 // Um render é um job do motor: o editor acompanha o mesmo estado que o agente lê com action=status.
@@ -83,7 +83,7 @@ function jobCard(compId) {
   const j = jobs.get(compId);
   if (!j) return [];
   const job = j.job, L = job.live, comp = j.comp;
-  const title = `${j.quality === 'draft' ? 'Rascunho' : 'Render final'}${L ? ` · ${L.width}×${L.height} · ${+(L.fps || 0).toFixed(2)} fps` : job.width ? ` · ${job.width}×${job.height}` : ''}`;
+  const title = `${j.quality === 'draft' ? 'Rascunho' : 'Render final'}${L ? ` · ${L.width}×${L.height} · ${fmtNum(L.fps || 0, 2)} fps` : job.width ? ` · ${job.width}×${job.height}` : ''}`;
   if (j.active) {
     const phase = PHASE[L?.phase] || PHASE[job.status] || 'Processando';
     const c = L?.chunks;
@@ -103,7 +103,7 @@ function jobCard(compId) {
   if (job.status === 'completed') return [h('div', { class: 'cr-job done' }, h('div', { class: 'cr-job-head' }, h('b', {}, title), h('span', {}, job.cached ? 'do cache' : 'concluído')),
     h('div', { class: 'row' }, button(j.quality === 'draft' ? 'Ver folha de contato' : 'Revisar resultado', () => showResult(comp, j.quality, j.result), true), button('Fechar', () => { jobs.delete(compId); notifyJobs(); })))];
   // cancelar também encerra o bloco em andamento; só chamar de falha quando não foi o usuário que interrompeu
-  const failed = job.failedChunk ? ` Bloco ${job.failedChunk.index + 1} (${job.failedChunk.start.toFixed(1)}–${job.failedChunk.end.toFixed(1)} s) ${job.status === 'cancelled' ? 'interrompido' : 'falhou'}.` : '';
+  const failed = job.failedChunk ? ` Bloco ${job.failedChunk.index + 1} (${fmtDecimal(job.failedChunk.start, 1)}–${fmtDecimal(job.failedChunk.end, 1)} s) ${job.status === 'cancelled' ? 'interrompido' : 'falhou'}.` : '';
   return [h('div', { class: 'cr-job err' }, h('div', { class: 'cr-job-head' }, h('b', {}, title), h('span', {}, { cancelled: 'cancelado', interrupted: 'interrompido', failed: 'falhou' }[job.status] || job.status)),
     h('div', { class: 'muted cr-job-line' }, `${failed}${job.cachedChunks ? ` ${job.cachedChunks} bloco(s) prontos no cache serão reaproveitados.` : ''}`),
     job.error ? h('details', {}, h('summary', {}, 'Ver erro'), h('pre', { class: 'cr-job-err' }, job.error)) : null,
@@ -307,12 +307,12 @@ async function fillInspector(box, clip) {
 
 function assetsPanel() {
   const q = h('input', { class: 'field', placeholder: 'Assunto ou tags do recurso' }), results = h('div');
-  const search = async () => { const r = await call('creative_assets', { action: 'search', query: q.value }); results.replaceChildren(...r.items.map(m => h('div', { class: 'creative-project-item' }, h('b', {}, m.displayName || m.name), h('span', {}, `${m.kind} · ${m.width || '—'}×${m.height || '—'} · ${m.duration?.toFixed(1) || '—'}s`), note(m.provenance.license || 'Licença ainda não registrada'), button('Registrar origem e licença', () => provenance(m))))); };
+  const search = async () => { const r = await call('creative_assets', { action: 'search', query: q.value }); results.replaceChildren(...r.items.map(m => h('div', { class: 'creative-project-item' }, h('b', {}, m.displayName || m.name), h('span', {}, `${m.kind} · ${m.width || '—'}×${m.height || '—'} · ${m.duration != null ? `${fmtDecimal(m.duration, 1)} s` : '—'}`), note(m.provenance.license || 'Licença ainda não registrada'), button('Registrar origem e licença', () => provenance(m))))); };
   return [h('div', { class: 'row' }, q, button('Pesquisar mídia local', search)), note('Recursos externos precisam de origem e licença registradas por arquivo.'), results, button('Ver provedores', async () => { const r = await call('creative_assets', { action: 'providers' }); openModal({ title: 'Fontes de assets', body: h('div', {}, r.providers.map(p => note(`${p.id}: ${p.available ? 'disponível' : p.reason || `configure ${p.keyEnv}`} `))) }); })];
 }
 function provenance(m) {
   const license = h('input', { class: 'field', placeholder: 'Licença e titular dos direitos' }), url = h('input', { class: 'field', placeholder: 'URL de origem (opcional para arquivo próprio)' }), desc = h('textarea', { class: 'field', placeholder: 'Descrição e relação com o assunto' });
-  openModal({ title: `Origem · ${m.name}`, body: h('div', { class: 'creative-form' }, license, url, desc, button('Confirmar direitos e registrar', async () => { await call('creative_assets', { action: 'register', mediaName: m.name, origin: 'local', license: license.value, sourceUrl: url.value, description: desc.value, rightsConfirmed: true }); toast('Origem registrada.'); }, true)) });
+  openModal({ title: `Origem · ${m.displayName || m.name}`, body: h('div', { class: 'creative-form' }, license, url, desc, button('Confirmar direitos e registrar', async () => { await call('creative_assets', { action: 'register', mediaName: m.name, origin: 'local', license: license.value, sourceUrl: url.value, description: desc.value, rightsConfirmed: true }); toast('Origem registrada.'); }, true)) });
 }
 const MAIN_PANELS = [['catalog', 'Biblioteca'], ['project', 'Projeto'], ['code', 'Código']];
 // referências moram em Agente → Produção → Referência; preferências em Agente → Direção → Preferências

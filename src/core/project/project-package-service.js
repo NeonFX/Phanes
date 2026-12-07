@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const { runIoSync, runIoAsync } = require('../lib/io-steps');
 const {
   storage,
   uid,
@@ -68,9 +69,10 @@ function stripAbsolutePath(val) {
 /**
  * Computes full SHA-256 and CRC-32 of a disk file in streaming chunks without buffering the entire file in RAM.
  */
-function hashDiskFileStats(filePath) {
-  const stat = fs.statSync(filePath);
-  const fd = fs.openSync(filePath, 'r');
+/** SHA-256 e CRC-32 de um arquivo em blocos de 1 MB. Passos de E/S: ver src/core/lib/io-steps.js. */
+function* hashFileSteps(filePath) {
+  const stat = yield ['stat', filePath];
+  const fd = yield ['open', filePath, 'r'];
   const sha = crypto.createHash('sha256');
   let crc = 0;
   const bufSize = 1024 * 1024;
@@ -78,7 +80,7 @@ function hashDiskFileStats(filePath) {
   try {
     let offset = 0;
     while (offset < stat.size) {
-      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, stat.size - offset), offset);
+      const n = yield ['read', fd, buf, 0, Math.min(buf.length, stat.size - offset), offset];
       if (n <= 0) break;
       const slice = buf.subarray(0, n);
       sha.update(slice);
@@ -86,7 +88,7 @@ function hashDiskFileStats(filePath) {
       offset += n;
     }
   } finally {
-    fs.closeSync(fd);
+    yield ['close', fd];
   }
   return {
     bytes: stat.size,
@@ -99,18 +101,19 @@ function hashDiskFileStats(filePath) {
 /**
  * Writes a standard ZIP file using STORE (method 0) for compressed media and DEFLATE (method 8) for metadata.
  * Streams disk files directly to the output descriptor so multi-hundred-MB packages stay low memory.
+ * Passos de E/S (src/core/lib/io-steps.js): writeStandardZip roda síncrono, writeStandardZipAsync no pool de threads.
  */
-function writeStandardZip(outputPath, entries = []) {
+function* writeZipSteps(outputPath, entries = []) {
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   const tmpPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
-  const fd = fs.openSync(tmpPath, 'w');
+  const fd = yield ['open', tmpPath, 'w'];
   const cdRecords = [];
   let offset = 0;
 
-  const writeChunk = buf => {
+  const writeChunk = function* (buf) {
     let written = 0;
     while (written < buf.length) {
-      written += fs.writeSync(fd, buf, written, buf.length - written, offset + written);
+      written += yield ['write', fd, buf, written, buf.length - written, offset + written];
     }
     offset += buf.length;
   };
@@ -147,11 +150,11 @@ function writeStandardZip(outputPath, entries = []) {
         }
         compSize = memPayload.length;
       } else if (entry.filePath) {
-        const meta = entry._hashed || hashDiskFileStats(entry.filePath);
+        const meta = entry._hashed || (yield* hashFileSteps(entry.filePath));
         uncompSize = meta.bytes;
         crc = meta.crc32 >>> 0;
         if (!ALREADY_COMPRESSED_RE.test(normName) && meta.bytes > 64 && meta.bytes <= 32 * 1024 * 1024) {
-          const rawBuf = fs.readFileSync(entry.filePath);
+          const rawBuf = yield ['readFile', entry.filePath];
           const deflated = zlib.deflateRawSync(rawBuf, { level: 6 });
           if (deflated.length < rawBuf.length) {
             method = 8;
@@ -190,24 +193,24 @@ function writeStandardZip(outputPath, entries = []) {
       lfh.writeUInt16LE(nameBuf.length, 26);
       lfh.writeUInt16LE(0, 28); // extra len
       nameBuf.copy(lfh, 30);
-      writeChunk(lfh);
+      yield* writeChunk(lfh);
 
       if (memPayload) {
-        writeChunk(memPayload);
+        yield* writeChunk(memPayload);
       } else {
         // Stream from disk using bounded 1 MB chunk buffer
-        const srcFd = fs.openSync(entry.filePath, 'r');
+        const srcFd = yield ['open', entry.filePath, 'r'];
         try {
           const chunkBuf = Buffer.allocUnsafe(Math.min(1024 * 1024, Math.max(1, uncompSize)));
           let pos = 0;
           while (pos < uncompSize) {
-            const read = fs.readSync(srcFd, chunkBuf, 0, Math.min(chunkBuf.length, uncompSize - pos), pos);
+            const read = yield ['read', srcFd, chunkBuf, 0, Math.min(chunkBuf.length, uncompSize - pos), pos];
             if (read <= 0) break;
-            writeChunk(chunkBuf.subarray(0, read));
+            yield* writeChunk(chunkBuf.subarray(0, read));
             pos += read;
           }
         } finally {
-          fs.closeSync(srcFd);
+          yield ['close', srcFd];
         }
       }
 
@@ -244,7 +247,7 @@ function writeStandardZip(outputPath, entries = []) {
       cdfh.writeUInt32LE(0, 38); // external attrs
       cdfh.writeUInt32LE(rec.localHeaderOffset, 42);
       rec.nameBuf.copy(cdfh, 46);
-      writeChunk(cdfh);
+      yield* writeChunk(cdfh);
     }
 
     const cdSize = offset - cdStart;
@@ -261,17 +264,19 @@ function writeStandardZip(outputPath, entries = []) {
     eocd.writeUInt32LE(cdSize >>> 0, 12);
     eocd.writeUInt32LE(cdStart >>> 0, 16);
     eocd.writeUInt16LE(0, 20);
-    writeChunk(eocd);
+    yield* writeChunk(eocd);
   } catch (err) {
-    try { fs.closeSync(fd); } catch {}
+    try { yield ['close', fd]; } catch {}
     try { if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true }); } catch {}
     throw err;
   }
 
-  fs.closeSync(fd);
+  yield ['close', fd];
   atomicRenameSync(tmpPath, outputPath);
   return fs.statSync(outputPath).size;
 }
+const writeStandardZip = (outputPath, entries = []) => runIoSync(writeZipSteps(outputPath, entries));
+const writeStandardZipAsync = (outputPath, entries = []) => runIoAsync(writeZipSteps(outputPath, entries));
 
 /**
  * Validates and parses a ZIP archive's central directory cleanly, enforcing path traversal,
@@ -547,7 +552,8 @@ function readZipEntryBuffer(fd, entry, maxBytes = MAX_SINGLE_METADATA_BYTES) {
   return outBuf;
 }
 
-function extractZipEntryToFile(fd, entry, destFile) {
+/** Extrai uma entrada para destFile conferindo CRC-32 e SHA-256. Passos de E/S: ver src/core/lib/io-steps.js. */
+function* extractZipEntrySteps(fd, entry, destFile) {
   fs.mkdirSync(path.dirname(destFile), { recursive: true });
 
   if (entry.method === 8 || entry.uncompSize <= 8 * 1024 * 1024) {
@@ -559,7 +565,7 @@ function extractZipEntryToFile(fd, entry, destFile) {
 
   // Stream STORE large media file in 1 MB chunks, verifying CRC-32 and SHA-256 on the fly
   const lfh = Buffer.allocUnsafe(30);
-  fs.readSync(fd, lfh, 0, 30, entry.localHeaderOffset);
+  yield ['read', fd, lfh, 0, 30, entry.localHeaderOffset];
   if (lfh.readUInt32LE(0) !== 0x04034b50) {
     throw Object.assign(new Error(`Cabeçalho local corrompido para: ${entry.archivePath}`), { statusCode: 400 });
   }
@@ -568,7 +574,7 @@ function extractZipEntryToFile(fd, entry, destFile) {
   const dataOffset = entry.localHeaderOffset + 30 + nameLen + extraLen;
 
   const tmpDest = `${destFile}.${process.pid}.${Date.now()}.tmp`;
-  const outFd = fs.openSync(tmpDest, 'w');
+  const outFd = yield ['open', tmpDest, 'w'];
   const sha = crypto.createHash('sha256');
   let crc = 0;
   const buf = Buffer.allocUnsafe(1024 * 1024);
@@ -579,25 +585,25 @@ function extractZipEntryToFile(fd, entry, destFile) {
   try {
     while (remaining > 0) {
       const toRead = Math.min(buf.length, remaining);
-      const n = fs.readSync(fd, buf, 0, toRead, srcPos);
+      const n = yield ['read', fd, buf, 0, toRead, srcPos];
       if (n <= 0) break;
       const slice = buf.subarray(0, n);
       sha.update(slice);
       crc = zlib.crc32(slice, crc);
       let written = 0;
       while (written < n) {
-        written += fs.writeSync(outFd, slice, written, n - written);
+        written += yield ['write', outFd, slice, written, n - written, null];
       }
       remaining -= n;
       srcPos += n;
       totalWritten += n;
     }
   } catch (err) {
-    try { fs.closeSync(outFd); } catch {}
+    try { yield ['close', outFd]; } catch {}
     try { if (fs.existsSync(tmpDest)) fs.rmSync(tmpDest, { force: true }); } catch {}
     throw err;
   }
-  fs.closeSync(outFd);
+  yield ['close', outFd];
 
   if (totalWritten !== entry.uncompSize || (crc >>> 0) !== (entry.crc >>> 0)) {
     try { if (fs.existsSync(tmpDest)) fs.rmSync(tmpDest, { force: true }); } catch {}
@@ -620,6 +626,10 @@ class ProjectPackageService {
   }
 
   _collectProjectExportPlan(projectId, mode = 'full', planOptions = {}) {
+    return runIoSync(this._exportPlanSteps(projectId, mode, planOptions));
+  }
+
+  *_exportPlanSteps(projectId, mode = 'full', planOptions = {}) {
     const id = safeId(projectId);
     const project = this.storage.getProject(id);
     if (!project) {
@@ -683,7 +693,7 @@ class ProjectPackageService {
 
       if (disk) {
         if (!sha256 || cleanMode === 'full') {
-          diskStats = hashDiskFileStats(disk.filePath);
+          diskStats = yield* hashFileSteps(disk.filePath);
           sha256 = diskStats.sha256;
           bytes = diskStats.bytes;
         }
@@ -1146,9 +1156,18 @@ class ProjectPackageService {
   }
 
   exportProjectPackage(projectId, options = {}) {
+    return runIoSync(this._exportSteps(projectId, options));
+  }
+
+  /** Igual a exportProjectPackage, sem parar o servidor: hash, leitura e escrita do ZIP rodam no pool de threads. */
+  exportProjectPackageAsync(projectId, options = {}) {
+    return runIoAsync(this._exportSteps(projectId, options));
+  }
+
+  *_exportSteps(projectId, options = {}) {
     const cleanMode = options.mode === 'lightweight' ? 'lightweight' : 'full';
     const overwrite = Boolean(options.overwrite);
-    const plan = this._collectProjectExportPlan(projectId, cleanMode, { excludeRestricted: options.excludeRestricted !== false, includePrivateVoiceReferences: options.includePrivateVoiceReferences === true });
+    const plan = yield* this._exportPlanSteps(projectId, cleanMode, { excludeRestricted: options.excludeRestricted !== false, includePrivateVoiceReferences: options.includePrivateVoiceReferences === true });
 
     let outPath = String(options.outputPath || '').trim();
     if (!outPath) {
@@ -1168,6 +1187,18 @@ class ProjectPackageService {
       });
     }
 
+    // Arquivos pequenos que não são mídia (composições, amostras da revisão, fontes, LUTs) entram como lidos agora.
+    // Na exportação assíncrona o projeto continua editável: um arquivo regravado entre o hash do manifesto e a escrita
+    // do ZIP quebraria a integridade na importação. As mídias são lidas na escrita (não mudam depois de importadas).
+    for (const entry of plan.dataEntries) {
+      if (!entry.filePath || entry.buffer !== undefined || entry.category === 'media') continue;
+      const st = yield ['stat', entry.filePath];
+      if (st.size > 32 * 1024 * 1024) continue;
+      entry.buffer = yield ['readFile', entry.filePath];
+      delete entry.filePath;
+      delete entry._hashed;
+    }
+
     const fileManifestEntries = [];
     for (const entry of plan.dataEntries) {
       if (entry.buffer) {
@@ -1179,7 +1210,7 @@ class ProjectPackageService {
           sha256
         });
       } else if (entry.filePath) {
-        const stats = entry._hashed || hashDiskFileStats(entry.filePath);
+        const stats = entry._hashed || (yield* hashFileSteps(entry.filePath));
         entry._hashed = stats;
         fileManifestEntries.push({
           archivePath: entry.archivePath,
@@ -1220,7 +1251,7 @@ class ProjectPackageService {
       ...plan.dataEntries
     ];
 
-    const writtenBytes = writeStandardZip(outPath, allZipEntries);
+    const writtenBytes = yield* writeZipSteps(outPath, allZipEntries);
 
     this.storage.recordAudit({
       client: options.client || 'user',
@@ -1375,6 +1406,15 @@ class ProjectPackageService {
   }
 
   importProjectPackage(packagePath, options = {}) {
+    return runIoSync(this._importSteps(packagePath, options));
+  }
+
+  /** Igual a importProjectPackage, sem parar o servidor: extração, hash e cópias rodam no pool de threads. */
+  importProjectPackageAsync(packagePath, options = {}) {
+    return runIoAsync(this._importSteps(packagePath, options));
+  }
+
+  *_importSteps(packagePath, options = {}) {
     const rawPolicy = String(options.conflictPolicy || 'new_project').trim().toLowerCase();
     let conflictPolicy;
     if (rawPolicy === 'new' || rawPolicy === 'new_project') {
@@ -1420,7 +1460,7 @@ class ProjectPackageService {
     const stagingDir = path.join(projectsRoot, stagingId);
     fs.mkdirSync(stagingDir, { recursive: true });
 
-    const fd = fs.openSync(resolvedZip, 'r');
+    const fd = yield ['open', resolvedZip, 'r'];
     try {
       for (const entry of index.entries) {
         if (entry.archivePath === 'manifest.json') continue;
@@ -1432,7 +1472,7 @@ class ProjectPackageService {
           });
         }
 
-        const extracted = extractZipEntryToFile(fd, entry, targetDest);
+        const extracted = yield* extractZipEntrySteps(fd, entry, targetDest);
         const mf = manifestMap.get(entry.archivePath);
         if (mf) {
           if (Number.isFinite(mf.bytes) && extracted.bytes !== mf.bytes) {
@@ -1453,7 +1493,7 @@ class ProjectPackageService {
       try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
       throw err;
     } finally {
-      fs.closeSync(fd);
+      yield ['close', fd];
     }
 
     // Parse staged files & reconstruct references into a clean project
@@ -1623,7 +1663,7 @@ class ProjectPackageService {
       let relinkResult = null;
       if (options.searchMediaDirectory && fs.existsSync(options.searchMediaDirectory)) {
         try {
-          relinkResult = this.migrationService.relinkProjectMedia(this.storage, createdProject.id, {
+          relinkResult = yield* this.migrationService.relinkSteps(this.storage, createdProject.id, {
             searchDirectory: options.searchMediaDirectory,
             allowAmbiguous: false
           });
@@ -1644,7 +1684,7 @@ class ProjectPackageService {
         let framesValid = Boolean(result?.diagnostics?.frames?.length);
         if (result?.diagnostics?.frames) for (const f of result.diagnostics.frames) {
           f.file = path.join(dir, path.basename(f.file || ''));
-          if (!fs.existsSync(f.file) || hashDiskFileStats(f.file).sha256 !== f.hash) framesValid = false;
+          if (!fs.existsSync(f.file) || (yield* hashFileSteps(f.file)).sha256 !== f.hash) framesValid = false;
         }
         const approved = framesValid && verifyReview(createdProject.id, spec, result, creativeEngine);
         if (spec.review?.approved) {
@@ -1652,7 +1692,7 @@ class ProjectPackageService {
           else { spec.review = { ...spec.review, approved: false, invalidatedReason: 'Portable source, assets, runtime or rendered evidence do not match', invalidatedAt: new Date().toISOString() }; evidenceValidation.invalidated.push(spec.id); }
         }
         if (approved) {
-          fs.copyFileSync(path.join(dstPaths.raw, path.basename(spec.renderedMediaName)), path.join(dir, 'composition.webm'));
+          yield ['copy', path.join(dstPaths.raw, path.basename(spec.renderedMediaName)), path.join(dir, 'composition.webm')];
           result.videoPath = path.join(dir, 'composition.webm');
         }
         if (result) atomicWriteJsonSync(path.join(dir, 'result.json'), result);
@@ -1718,6 +1758,7 @@ module.exports = {
   projectPackageService,
   ProjectPackageService,
   writeStandardZip,
+  writeStandardZipAsync,
   readAndValidateZipIndex,
   PACKAGE_FORMAT,
   PACKAGE_SCHEMA_VERSION

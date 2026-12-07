@@ -4,7 +4,7 @@
 /**
  * Medição dos fundamentos de uso frequente (sem rede, workspace isolado).
  *
- *   node scripts/bench/bench-product-fundamentals.js [--out .qa/product-parity/bench] [--media <video>] [--clips 2000]
+ *   node scripts/bench/bench-product-fundamentals.js [--out <pasta>] [--keep] [--media <video>] [--clips 2000]
  *
  * Mede: operações de timeline num projeto longo (1 op, lote, undo), coleta de camadas por quadro
  * (o custo que preview e exportação pagam a cada quadro) e a exportação de um corte típico com a
@@ -17,8 +17,9 @@ const path = require('node:path');
 const argv = process.argv.slice(2);
 const arg = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i >= 0 ? argv[i + 1] : fallback; };
 const ROOT = path.resolve(__dirname, '../..');
-const OUT = path.resolve(arg('out', path.join(ROOT, '.qa/product-parity/bench')));
-const MEDIA = path.resolve(arg('media', path.join(ROOT, '.qa/editorial/inputs/pilot-raw.mp4')));
+const qa = require('../verify/lib/qa');
+const OUT = qa.outDir('bench-product-fundamentals');
+const MEDIA = arg('media') ? path.resolve(arg('media')) : qa.fixture('editorial/pilot-raw.mp4');
 const CLIPS = Number(arg('clips', 2000));
 const EXPORT_SECONDS = Number(arg('export-seconds', 20));
 fs.mkdirSync(OUT, { recursive: true });

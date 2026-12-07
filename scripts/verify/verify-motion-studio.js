@@ -222,8 +222,7 @@ const motionClip = (graph, extra = {}) => ({ id: 'm', trackId: 'v1', type: 'moti
   if (parityDir) await check(`paridade preview × export (${path.relative(ROOT, parityDir)})`, () => parity(parityDir));
 
   const failed = results.filter(r => !r.ok);
-  fs.mkdirSync(path.join(ROOT, '.qa/motion-studio'), { recursive: true });
-  fs.writeFileSync(path.join(ROOT, '.qa/motion-studio/verify-report.json'), JSON.stringify({ at: new Date().toISOString(), results }, null, 2));
+  fs.writeFileSync(path.join(require('./lib/qa').outDir('motion-studio'), 'verify-report.json'), JSON.stringify({ at: new Date().toISOString(), results }, null, 2));
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
   console.log(failed.length ? `\n${failed.length} falha(s)` : `\nmotion studio ok (${results.length} verificações)`);
   process.exit(failed.length ? 1 : 0);

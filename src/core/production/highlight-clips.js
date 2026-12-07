@@ -487,7 +487,25 @@ const burnedNote = b => (b.chopped
 /* ───────────────────────── sugestões ───────────────────────── */
 
 // título a partir da primeira frase: sem a pontuação solta do fim, cortado numa palavra
-const tidyTitle = s => { let t = String(s || '').replace(/\s+/g, ' ').trim().replace(/[\s,;:.…–—-]+$/u, ''); if (t.length > 80) t = `${t.slice(0, 80).replace(/\s+\S*$/, '')}…`; return t || 'Corte'; };
+// título sugerido a partir da primeira frase: longa demais, fecha na última vírgula (ou ponto e vírgula, dois
+// pontos, travessão) que deixa uma ideia inteira; sem pausa assim, corta na palavra e não termina em artigo,
+// preposição ou conjunção ("…atual dos…" vira "…atual…")
+const TITLE_MAX = 64;
+const TITLE_TAIL = /\s+(?:a|o|as|os|um|uma|uns|umas|de|da|do|das|dos|em|na|no|nas|nos|para|pra|por|pelo|pela|com|sem|e|ou|que|se|ao|à|aos|às|mas|como|seu|sua|seus|suas|meu|minha|este|esta|esse|essa|isso|muito|mais)$/iu;
+const tidyTitle = s => {
+  let t = String(s || '').replace(/\s+/g, ' ').trim().replace(/[\s,;:.…–—-]+$/u, '');
+  if (t.length > TITLE_MAX) {
+    const head = t.slice(0, TITLE_MAX + 1);
+    const pause = Math.max(...[...head.matchAll(/[,;:]\s|\s[–—]\s/gu)].map(m => m.index).filter(i => i >= 24));
+    if (Number.isFinite(pause)) t = head.slice(0, pause).trim();
+    else {
+      t = head.replace(/\s+\S*$/, '');
+      for (let k = 0; k < 3 && TITLE_TAIL.test(t); k++) t = t.replace(TITLE_TAIL, '');
+      t = `${t}…`;
+    }
+  }
+  return t || 'Corte';
+};
 const LENGTHS = { short: { minSeconds: 15, maxSeconds: 32, targetSeconds: 24 }, mid: { minSeconds: 20, maxSeconds: 60, targetSeconds: 38 }, long: { minSeconds: 45, maxSeconds: 90, targetSeconds: 65 } };
 
 /**
@@ -973,7 +991,12 @@ const fileSafe = s => String(s || '').normalize('NFC').replace(/[\\/:*?"<>|\u000
 function publishText(cut) {
   const p = cut.publish || {};
   const tags = (p.hashtags || []).map(t => `#${t}`).join(' ');
-  return [p.title || cut.title, '', p.description || cut.hook || '', '', tags].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  const title = p.title || cut.title;
+  // sem descrição escrita, o gancho entra só se disser mais que o título (sugestões usam a mesma primeira frase)
+  const bare = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const hook = String(cut.hook || '').trim().replace(/[\s,;:–—-]+$/u, '');
+  const desc = p.description || (bare(hook) && !bare(title).startsWith(bare(hook)) ? hook : '');
+  return [title, '', desc, '', tags].join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
 function writeSidecar(job, cut) {

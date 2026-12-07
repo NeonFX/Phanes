@@ -94,6 +94,14 @@ function defaultAudioProps(overrides = {}) {
   };
 }
 
+// Nome de exibição de um arquivo guardado no projeto: sem o prefixo que o envio põe ("m-263af14351c7_", "seg-…_",
+// "vo-…_"), e só ele: "m-…_20241207_153012.mp4" (vídeo de celular Samsung) é "20241207_153012.mp4".
+function autoClipLabel(mediaName) {
+  if (!mediaName) return '';
+  const name = String(mediaName);
+  return name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '') || name;
+}
+
 function roundTime(v) {
   return Math.max(0, Math.round((Number(v) || 0) * 1e9) / 1e9);
 }
@@ -188,6 +196,18 @@ class TimelineEngine {
     const str = String(revisionId).trim();
     if (/^\d+$/.test(str)) return `revision-${str}`;
     return safeId(str);
+  }
+
+  /**
+   * Confere a revisão que quem chamou viu, sem editar nada. Para operações que medem por segundos antes de
+   * aplicar (calibrar voz, equilibrar): a revisão vale no começo; o plano é calculado depois sobre a timeline
+   * relida e aplicado na revisão atual, então editar durante a medição não faz a operação inteira se perder.
+   */
+  assertRevision(projectId, expectedRevision) {
+    const expectedNorm = this.normalizeRevisionId(expectedRevision);
+    if (!expectedNorm) return;
+    const current = this.getTimeline(projectId);
+    if (expectedNorm !== current.revision) throw new RevisionConflictError(expectedRevision, current.revision);
   }
 
   getRevisionFilePath(projectId, revisionId) {
@@ -468,6 +488,14 @@ class TimelineEngine {
       if (!Array.isArray(timeline.markers)) timeline.markers = [];
       this.recomputeDuration(timeline);
       this.fixTurnedMedia(id, timeline);
+      // Rótulo automático dos clipes inseridos pelo agente e pelas ferramentas antes era o nome guardado
+      // ("m-263af14351c7_tutorial.mp4"), e o da biblioteca cortava também "20241207_" de vídeos Samsung
+      // ("153012.mp4"); na leitura vira o que a pessoa vê, sem revisão nova. Rótulo dado por alguém não muda.
+      for (const c of timeline.clips) {
+        if (!c.mediaName || !c.label) continue;
+        const plain = autoClipLabel(c.mediaName);
+        if (c.label !== plain && (c.label === c.mediaName || c.label === plain.replace(/^[a-f0-9-]{6,18}_/i, ''))) c.label = plain;
+      }
       return timeline;
     } catch (err) {
       return this._recoverCorruptedTimeline(id, file, err);
@@ -705,6 +733,12 @@ class TimelineEngine {
         if (op.truePeakMax !== undefined && Number.isFinite(Number(op.truePeakMax))) {
           timeline.settings.truePeakMax = Math.min(-0.5, Math.max(-6, Number(op.truePeakMax)));
         }
+        // estilo das legendas geradas sem estilo pedido (o modelo "Vertical com legenda" escolhe a destacada); vazio volta ao da marca
+        if (op.captionPreset !== undefined) {
+          if (!op.captionPreset) delete timeline.settings.captionPreset;
+          else if (compositor.CAPTION_PRESETS.includes(op.captionPreset)) timeline.settings.captionPreset = op.captionPreset;
+          else throw new Error(`Estilo de legenda desconhecido: ${op.captionPreset}`);
+        }
         return `Configurações atualizadas (${timeline.settings.aspectRatio} ${timeline.settings.width}x${timeline.settings.height} @ ${timeline.settings.fps}fps)`;
       }
 
@@ -817,7 +851,7 @@ class TimelineEngine {
           mediaHeight: info?.height || undefined,
           compositionId: op.compositionId || null,
           text: op.text !== undefined ? String(op.text).slice(0, 500) : undefined,
-          label: String(op.label || op.text || op.mediaName || op.file || op.compositionId || 'Clipe').slice(0, 100),
+          label: String(op.label || op.text || info?.displayName || autoClipLabel(mediaName) || op.compositionId || 'Clipe').slice(0, 100),
           start,
           duration,
           inPoint,
@@ -1042,7 +1076,7 @@ class TimelineEngine {
           const before = timeline.clips.length;
           ext.executeExtendedOperation(this, timeline, {
             type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration,
-            preset: compositor.CAPTION_PRESETS.includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : (timeline.brand?.captionPreset || 'caption'),
+            preset: compositor.CAPTION_PRESETS.includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : (timeline.settings?.captionPreset || timeline.brand?.captionPreset || 'caption'),
             style: { ...(op.style || {}), ...(item.style || {}), ...(op.fontFamily ? { fontFamily: op.fontFamily } : {}), ...(op.fontSize ? { fontSize: op.fontSize } : {}), ...(op.primaryColor ? { color: op.primaryColor } : {}) },
             transform: item.transform || op.transform,
             words: item.words,

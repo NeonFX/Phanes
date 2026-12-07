@@ -1,5 +1,5 @@
 // Inspetor: propriedades contextuais do clipe selecionado (com keyframes) ou do projeto.
-import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, selectedClips, clipKind, mediaByName, trackById, sortedTracks, reloadTimeline, refreshMedias, localTime, hasKeyframes, keyframeAt, valueNow, setLocal, animatableOps, toggleKeyframe, fmtTime, fps, select, setPlayhead } from './store.js';
+import { state, C, on, emit, h, toast, api, commit, commitSoon, primaryClip, selectedClips, clipKind, mediaByName, trackById, sortedTracks, reloadTimeline, refreshMedias, localTime, hasKeyframes, keyframeAt, valueNow, setLocal, animatableOps, toggleKeyframe, fmtTime, fmtDur, fps, select, setPlayhead, fmtNum } from './store.js';
 import { icon } from './icons.js';
 import { requestRender, startPick, regionToClip } from './player.js';
 import { pasteKeyframeAtPlayhead } from './timeline.js';
@@ -221,7 +221,7 @@ function speedSection(clip, kind, section = sectionDetails) {
         if (ref) {
           ref.tEl.value = Math.round(pt.t * 100);
           ref.sEl.value = pt.speed;
-          ref.sEl.title = `${pt.speed.toFixed(2)}x`;
+          ref.sEl.title = `${fmtNum(pt.speed, 2)}x`;
         }
       });
       syncCurve = curveEl._syncCurve;
@@ -241,7 +241,7 @@ function speedSection(clip, kind, section = sectionDetails) {
         });
         const sEl = h('input', {
           type: 'range', min: 0.1, max: 8, step: 0.05, value: p.speed, title: `${p.speed}x`,
-          oninput: e => { p.speed = +e.target.value; e.target.title = `${p.speed.toFixed(2)}x`; syncCurve(); send(); }
+          oninput: e => { p.speed = +e.target.value; e.target.title = `${fmtNum(p.speed, 2)}x`; syncCurve(); send(); }
         });
         rowRefs.push({ tEl, sEl });
         children.push(h('div', { class: 'fx-row' },
@@ -391,7 +391,7 @@ function rampCurve(clip, pts, onPointLive) {
   svg.append(path);
   const circles = pts.map((p, i) => {
     const c = mk('circle', { class: 'ramp-pt', 'data-idx': i, cx: xOf(p.t).toFixed(1), cy: yOf(p.speed).toFixed(1), r: 4.5 });
-    c.append(Object.assign(document.createElementNS(SVG_NS, 'title'), { textContent: `${Math.round(p.t * 100)}% · ${p.speed.toFixed(2)}x` }));
+    c.append(Object.assign(document.createElementNS(SVG_NS, 'title'), { textContent: `${Math.round(p.t * 100)}% · ${fmtNum(p.speed, 2)}x` }));
     svg.append(c);
     return c;
   });
@@ -402,7 +402,7 @@ function rampCurve(clip, pts, onPointLive) {
       if (!c) return;
       c.setAttribute('cx', xOf(p.t).toFixed(1));
       c.setAttribute('cy', yOf(p.speed).toFixed(1));
-      if (c.firstChild) c.firstChild.textContent = `${Math.round(p.t * 100)}% · ${p.speed.toFixed(2)}x`;
+      if (c.firstChild) c.firstChild.textContent = `${Math.round(p.t * 100)}% · ${fmtNum(p.speed, 2)}x`;
     });
   };
   syncCurve();
@@ -805,8 +805,8 @@ function projectPanel() {
     section('project', 'Projeto', [
       row2('Proporção', seg([['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5']], st.aspectRatio, v => commit({ type: 'setSettings', aspectRatio: v }, `Formato ${v}`))),
       row2('Resolução', selectEl([['720p', '720p'], ['1080p', '1080p'], ['4k', '4K']], st.resolution || '1080p', v => commit({ type: 'setSettings', resolution: v }, `Resolução ${v}`))),
-      row2('Quadros/s', selectEl(window.CSTimebase.PRESETS.map(v => [v, `${(window.CSTimebase.value(v)).toFixed(v.endsWith('/1001') ? 3 : 0)}`]), window.CSTimebase.ffmpeg(st.fpsRate || st.fps), v => commit({ type: 'setSettings', fps: v }, `${v} fps`))),
-      h('div', { class: 'note', style: { margin: 0 } }, `${st.width}×${st.height} · duração ${fmtTime(tl.duration, fps())} · ${tl.clips.length} clipes`)
+      row2('Quadros/s', selectEl(window.CSTimebase.PRESETS.map(v => [v, fmtNum(window.CSTimebase.value(v), 3)]), window.CSTimebase.ffmpeg(st.fpsRate || st.fps), v => commit({ type: 'setSettings', fps: v }, `${v} fps`))),
+      h('div', { class: 'note', style: { margin: 0 } }, `${st.width}×${st.height} · ${fmtDur(tl.duration)} · ${tl.clips.length} ${tl.clips.length === 1 ? 'clipe' : 'clipes'}`)
     ]),
     section('mix', 'Mixagem das faixas', [
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),

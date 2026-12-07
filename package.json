@@ -11,6 +11,8 @@
     "mcp:stdio": "node src/mcp/stdio.js",
     "acceptance": "node scripts/verify/agent-production-acceptance.js",
     "check": "node scripts/check.js",
+    "qa:fixtures": "node scripts/tools/qa-fixtures.js",
+    "qa:clean": "node scripts/tools/qa-clean.js",
     "desktop:stage": "node scripts/build/stage-runtime.js",
     "desktop:build": "node scripts/build/build-desktop.js",
     "desktop:installer": "node scripts/build/build-desktop.js --installer",

@@ -1,5 +1,5 @@
 // Biblioteca: mídia, áudio, textos, legendas, transições e efeitos.
-import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, mediaUrl, uploadFiles, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
+import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, mediaUrl, uploadFiles, MEDIA_ACCEPT, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
 import { openRelinkModal } from './home.js';
 import { icon } from './icons.js';
 import { openModal, openMenu, field, hint, chip, tile, glyph, moreButton } from './ui.js';
@@ -91,7 +91,7 @@ const draggable = (el, item) => {
 
 function pickFiles(accept) {
   const input = document.getElementById('file-input');
-  input.accept = accept || 'video/*,audio/*,image/*,.json,.lottie';
+  input.accept = accept || `${MEDIA_ACCEPT},.json,.lottie`;
   input.value = '';
   input.onchange = () => doImport(input.files);
   input.click();
@@ -242,7 +242,7 @@ function mediaTab() {
     !isMissing && m.proxy?.status === 'running' ? h('span', { class: 'badge' }, `proxy ${Math.round(m.proxy.progress || 0)}%`) : null,
     h('div', { class: 'nm' }, m.displayName || m.name),
     !isMissing && m.contentChangedAt ? h('span', { class: 'badge', title: `Arquivo substituído (${m.contentChangedAt.slice(0, 16).replace('T', ' ')}): miniaturas, proxy e forma de onda refeitos; análise e transcrição marcadas para nova análise.` }, 'conteúdo novo') : null,
-    !isMissing && m.duplicateOf ? h('span', { class: 'badge', title: `Mesmo conteúdo de ${m.duplicateOf}` }, 'duplicada') : null,
+    !isMissing && m.duplicateOf ? h('span', { class: 'badge', title: `Mesmo conteúdo de ${m.duplicateOfLabel || m.duplicateOf}` }, 'duplicada') : null,
     isMissing ? h('button', { class: 'btn sm relink-btn', title: 'Localizar arquivo movido', onclick: ev => { ev.stopPropagation(); relinkMedia(m); } }, 'Relinkar mídia') : null,
     h('button', { class: 'del', title: 'Remover do projeto', html: icon('trash'), onclick: ev => { ev.stopPropagation(); removeMedia(m); } }),
     !isMissing ? h('button', { class: 'reveal', title: 'Revelar no Explorador', html: desktopIcon('folder', 12), onclick: ev => { ev.stopPropagation(); revealMedia(m); } }) : null,
@@ -250,7 +250,7 @@ function mediaTab() {
     return isMissing ? el : draggable(el, { kind: 'media', media: m });
   }));
   return [
-    head('Mídia do projeto', h('button', { class: 'btn sm primary', onclick: () => pickFiles('video/*,image/*,audio/*,.json,.lottie') }, 'Importar')),
+    head('Mídia do projeto', h('button', { class: 'btn sm primary', onclick: () => pickFiles(`${MEDIA_ACCEPT},.json,.lottie`) }, 'Importar')),
     missingMediaBanner(tabMissing),
     importNote(),
     items.length ? grid : h('div', { class: 'dropzone' }, h('div', { html: icon('media', 26) }), h('div', { style: { marginTop: '6px' } }, 'Importe ou solte vídeos e imagens aqui'))
@@ -278,7 +278,7 @@ function audioTab() {
       h('div', { class: 'nm' }, m.displayName || m.name,
         // mesmos selos dos cartões de vídeo/imagem: áudio substituído também invalida forma de onda, análise e transcrição
         !isMissing && m.contentChangedAt ? h('span', { class: 'tagc warn', style: { marginLeft: '6px' }, title: `Arquivo substituído (${m.contentChangedAt.slice(0, 16).replace('T', ' ')}): forma de onda refeita; análise e transcrição marcadas para nova análise.` }, 'conteúdo novo') : null,
-        !isMissing && m.duplicateOf ? h('span', { class: 'tagc', style: { marginLeft: '6px' }, title: `Mesmo conteúdo de ${m.duplicateOf}` }, 'duplicada') : null),
+        !isMissing && m.duplicateOf ? h('span', { class: 'tagc', style: { marginLeft: '6px' }, title: `Mesmo conteúdo de ${m.duplicateOfLabel || m.duplicateOf}` }, 'duplicada') : null),
       isMissing ? h('span', { class: 'tagc warn' }, 'Ausente') : h('span', { class: 'muted' }, fmtDur(m.duration)),
       isMissing
         ? h('button', { class: 'btn sm', title: 'Relinkar mídia', onclick: () => relinkMedia(m) }, 'Relinkar')
@@ -398,7 +398,9 @@ function capPreview(p) {
 function captionStyles(caps) {
   const counts = {};
   for (const c of caps) { const k = c.style?.preset || 'caption'; counts[k] = (counts[k] || 0) + 1; }
-  const current = caps.length ? Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0] : capOpts.stylePreset;
+  // sem escolha da pessoa, vale o estilo do projeto (o modelo pode definir) e depois o da marca
+  const current = caps.length ? Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0]
+    : capOpts.stylePreset || state.timeline.settings?.captionPreset || state.timeline.brand?.captionPreset || 'caption';
   const pick = key => {
     if (!caps.length) { capOpts.stylePreset = key; return render(); }
     if (key !== current || Object.keys(counts).length > 1) commit({ type: 'styleAllCaptions', preset: key }, `Legendas: ${CAP_NAMES[key] || C.TEXT_PRESETS[key].label}`);
@@ -412,7 +414,8 @@ function captionStyles(caps) {
   }));
 }
 // escolhas do gerador: ficam entre um desenho e outro do painel (antes voltavam ao padrão a cada atualização)
-const capOpts = { language: 'auto', model: 'small', stylePreset: 'caption', onlySelected: false };
+// stylePreset null: o servidor usa o estilo do projeto ou da marca
+const capOpts = { language: 'auto', model: 'small', stylePreset: null, onlySelected: false };
 /** com legendas já na timeline, o gerador fica recolhido atrás de "Refazer da fala" */
 let capRedo = false;
 

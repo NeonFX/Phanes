@@ -47,11 +47,25 @@ function normalizeDeclared(list, duration = Infinity) {
 function ffmpeg() { return getToolCapabilities().ffmpeg?.path || null; }
 
 /** Curva de movimento global e por região (grade 6×3): diferença média entre quadros consecutivos. */
+const curveArgs = file => ['-hide_banner', '-loglevel', 'error', '-i', file, '-vf', `fps=${FPS},scale=${W}:${H}:flags=area,format=gray`, '-f', 'rawvideo', 'pipe:1'];
+const MAX_CURVE = 512 * 1024 * 1024;
 function motionCurve(file) {
   const ff = ffmpeg();
   if (!ff || !fs.existsSync(file)) return null;
-  const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-i', file, '-vf', `fps=${FPS},scale=${W}:${H}:flags=area,format=gray`, '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, maxBuffer: 512 * 1024 * 1024 });
+  const r = spawnSync(ff, curveArgs(file), { windowsHide: true, maxBuffer: MAX_CURVE });
   if (r.status !== 0 || !r.stdout?.length) return null;
+  return curveFrom(r.stdout);
+}
+/** O mesmo, com o FFmpeg fora da thread principal (o render inteiro é decodificado: segundos de servidor parado). */
+async function motionCurveAsync(file) {
+  const ff = ffmpeg();
+  if (!ff || !fs.existsSync(file)) return null;
+  const r = await require('../lib/off-thread-spawn').runTool(ff, curveArgs(file));
+  if (r.status !== 0 || !r.stdout.length || r.stdout.length > MAX_CURVE) return null;
+  return curveFrom(r.stdout);
+}
+function curveFrom(buf) {
+  const r = { stdout: buf };
   const px = W * H, n = Math.floor(r.stdout.length / px), cw = W / GX, chh = H / GY, cells = GX * GY;
   const D = new Float32Array(n), C = new Float32Array(n), Dc = Array.from({ length: cells }, () => new Float32Array(n));
   const acc = new Float64Array(cells);
@@ -124,21 +138,51 @@ function eventsFromCurve({ D, C, Dc, n }, duration) {
 }
 
 /** Mede (com cache) os eventos de movimento de um arquivo renderizado. */
-function measureFile(file, { duration, cacheFile } = {}) {
-  let st; try { st = fs.statSync(file); } catch { return null; }
+function cached(file, cacheFile) {
+  let st; try { st = fs.statSync(file); } catch { return { missing: true }; }
   const key = `${VERSION}:${st.size}:${Math.round(st.mtimeMs)}`;
-  if (cacheFile) { try { const c = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); if (c.key === key) return c.events; } catch {} }
-  const curve = motionCurve(file);
+  if (cacheFile) { try { const c = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); if (c.key === key) return { key, events: c.events }; } catch {} }
+  return { key };
+}
+function remember(file, cacheFile, key, curve, duration) {
   if (!curve) return null;
   const events = eventsFromCurve(curve, Number(duration) || curve.n / FPS);
   if (cacheFile) { try { atomicWriteJsonSync(cacheFile, { key, file: path.basename(file), measuredAt: new Date().toISOString(), events }); } catch {} }
   return events;
+}
+function measureFile(file, { duration, cacheFile } = {}) {
+  const c = cached(file, cacheFile);
+  if (c.missing) return null;
+  if (c.events) return c.events;
+  return remember(file, cacheFile, c.key, motionCurve(file), duration);
+}
+const inflight = new Map();
+/** measureFile com o FFmpeg fora da thread; grava o mesmo cache. Pedidos iguais em andamento são o mesmo. */
+function measureFileAsync(file, { duration, cacheFile } = {}) {
+  const c = cached(file, cacheFile);
+  if (c.missing) return Promise.resolve(null);
+  if (c.events) return Promise.resolve(c.events);
+  const id = `${file}|${c.key}|${cacheFile || ''}`;
+  if (!inflight.has(id)) inflight.set(id, motionCurveAsync(file).then(curve => remember(file, cacheFile, c.key, curve, duration)).finally(() => inflight.delete(id)));
+  return inflight.get(id);
 }
 
 /**
  * Eventos de uma composição: { declared, measured, source }. measured só existe com render aprovado.
  * Não lança se a composição sumiu (o clipe pode apontar para um spec removido).
  */
+/** Mede o render aprovado da composição fora da thread principal, para compositionEvents (síncrono) achar o cache pronto. */
+async function prefetch(pid, compositionId) {
+  let spec = null;
+  try { spec = require('./creative-engine').creativeEngine.get(pid, compositionId); } catch { return null; }
+  if (!spec.renderedMediaName) return null;
+  try {
+    const file = require('../media/media-service').mediaService.resolveMediaFile(pid, spec.renderedMediaName);
+    const { projectDir } = require('./creative-engine');
+    return await measureFileAsync(file, { duration: spec.duration, cacheFile: path.join(projectDir(pid).compositions, compositionId, 'motion-events.json') });
+  } catch { return null; }
+}
+
 function compositionEvents(pid, compositionId, { measure = true } = {}) {
   let spec = null;
   try { spec = require('./creative-engine').creativeEngine.get(pid, compositionId); } catch { return { declared: [], measured: [], source: 'none' }; }
@@ -154,4 +198,4 @@ function compositionEvents(pid, compositionId, { measure = true } = {}) {
   return { declared, measured, source: declared.length ? 'declared' : measured.length ? 'measured' : 'none', duration: spec.duration };
 }
 
-module.exports = { normalizeDeclared, compositionEvents, measureFile, eventsFromCurve, motionCurve, KINDS, ALIASES };
+module.exports = { normalizeDeclared, compositionEvents, prefetch, measureFile, measureFileAsync, eventsFromCurve, motionCurve, motionCurveAsync, KINDS, ALIASES };

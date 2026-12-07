@@ -10,7 +10,7 @@ const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { launch } = require('puppeteer-core');
 
-const out = path.resolve(process.argv[2] || `.qa/multicam-long-${Date.now()}`);
+const out = process.argv[2] && !process.argv[2].startsWith('--') ? path.resolve(process.argv[2]) : require('./lib/qa').outDir('multicam-long');
 const mode = process.argv[3];
 process.env.CREATIVE_STUDIO_STORAGE = path.join(out, 'storage');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(out, 'appdata');

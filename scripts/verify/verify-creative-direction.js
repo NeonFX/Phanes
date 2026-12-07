@@ -3,13 +3,13 @@
 // trechos protegidos (agente x usuário, ripple, undo), plano editorial aberto, pedidos do usuário,
 // versões de trecho (take-save/restore/compare), observação temporal, mundos persistentes com
 // invalidação seletiva por plano e workflow aceitando composição autoral.
-// Projeto descartável em .qa/direction; nenhum projeto real é tocado.
+// Projeto descartável numa pasta temporária (--keep guarda em .qa/runs); nenhum projeto real é tocado.
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
-const OUT = path.join(root, '.qa/direction', `verify-${Date.now()}`);
+const OUT = require('./lib/qa').outDir('creative-direction');
 process.env.CREATIVE_STUDIO_STORAGE = OUT;
 process.env.CREATIVE_STUDIO_DISABLE_SESSION_LOCK = '1';
 const { storage } = require('../../src/core/storage');

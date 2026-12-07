@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Episódio PT-BR pelo MCP público. Usa a mídia de QA descrita em .qa/product-parity/inputs/PROVENANCE.md.
+// Episódio PT-BR pelo MCP público. Usa a fixture product-parity/presenter (procedência em product-parity/PROVENANCE.md).
 // Uso: node scripts/verify/verify-tier-s-journey.js [arquivo de mídia] [diretório de saída novo] [--http]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,9 +15,10 @@ const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/cli
 const ROOT = path.resolve(__dirname, '../..');
 const argv = process.argv.slice(2);
 const useHttp = argv.includes('--http');
-const [mediaArg, outArg] = argv.filter(arg => arg !== '--http');
-const source = path.resolve(mediaArg || path.join(ROOT, '.qa/product-parity/inputs/presenter/presenter-raw.mp4'));
-const out = path.resolve(outArg || path.join(ROOT, '.qa', `tier-s-episode-${Date.now()}`));
+const [mediaArg, outArg] = argv.filter(arg => !arg.startsWith('--'));
+const qa = require('./lib/qa');
+const source = mediaArg ? path.resolve(mediaArg) : qa.fixture('product-parity/presenter/presenter-raw.mp4');
+const out = qa.outDir('tier-s-journey', { out: outArg });
 const report = { fixture: path.basename(source), transport: useHttp ? 'streamable-http' : 'stdio', checks: [], calls: [] };
 const scriptBody = [
   '# Abertura',
@@ -36,8 +37,7 @@ const sha256 = async file => {
 
 async function main() {
   assert.ok(fs.statSync(source).isFile(), 'A mídia de QA precisa existir');
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.mkdirSync(out);
+  fs.mkdirSync(out, { recursive: true });
   report.inputSha256 = await sha256(source);
   const started = Date.now();
   const client = new Client({ name: 'phanes-tier-s-journey', version: '1.0.0' }, { capabilities: {} });

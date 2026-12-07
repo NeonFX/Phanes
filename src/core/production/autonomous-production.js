@@ -618,7 +618,7 @@ class AutonomousProduction {
     const delivery = { id: uid('dlv'), at: now(), by: actor.clientName, revision: tl.revision, timelineDuration: r3(tl.duration), editable: true, notes: str(input.notes, 3000), limitations: (input.limitations || []).map(x => str(x, 600)).slice(0, 30) };
     if (file) {
       if (!fs.existsSync(file)) fail('EXPORT_NOT_FOUND', 'Arquivo exportado não existe');
-      const probe = probe_(file);
+      const probe = await probe_(file);
       if (!probe.video) fail('EXPORT_INVALID', 'O arquivo não tem vídeo legível');
       delivery.file = file; delivery.bytes = fs.statSync(file).size; delivery.sha256 = await sha256File(file); delivery.probe = probe;
       delivery.durationMatches = Math.abs((probe.duration || 0) - tl.duration) <= 0.5;
@@ -658,8 +658,8 @@ class AutonomousProduction {
 
   /* ------------------------------------------------------------ amostras e validação humana (D4) */
   /** Amostras curtas para julgamento humano: bruto, primeira edição, edição revisada, referência. */
-  sample(pid, input = {}, actor = {}) {
-    const run = this.get(pid, input.runId);
+  async sample(pid, input = {}, actor = {}) {
+    let run = this.get(pid, input.runId);
     const KINDS = ['raw', 'first-cut', 'revised', 'reference', 'final'];
     if (!KINDS.includes(input.kind)) fail('INVALID_SAMPLE', `kind: ${KINDS.join(' | ')}`);
     let file = input.file ? String(input.file) : null;
@@ -671,8 +671,8 @@ class AutonomousProduction {
     const d = path.join(dir(pid), 'samples'); fs.mkdirSync(d, { recursive: true });
     const id = uid('smp'), dest = path.join(d, `${id}${path.extname(file) || '.mp4'}`);
     const start = Number(input.start) || 0, end = Number(input.end) || 0;
-    if (input.mediaName && end > start) cutSegment(file, dest, start, end); else fs.copyFileSync(file, dest);
-    const s = { id, kind: input.kind, label: str(input.label, 160) || input.kind, group: str(input.group, 80) || 'default', file: dest, range: end > start ? { start, end } : undefined, at: now(), by: actor.clientName, note: str(input.note, 800), probe: probe_(dest) };
+    if (input.mediaName && end > start) { await cutSegment(file, dest, start, end); run = this.get(pid, run.id); } else fs.copyFileSync(file, dest);
+    const s = { id, kind: input.kind, label: str(input.label, 160) || input.kind, group: str(input.group, 80) || 'default', file: dest, range: end > start ? { start, end } : undefined, at: now(), by: actor.clientName, note: str(input.note, 800), probe: await probe_(dest) };
     run.samples = [...(run.samples || []).filter(x => !(x.group === s.group && x.kind === s.kind && input.replace)), s].slice(-60);
     this.save(run, { by: actor.clientName, change: `amostra ${s.kind}` });
     return { sample: s };
@@ -879,15 +879,14 @@ function similarity(a, b) {
   if (!A.size || !B.size) return 0; let n = 0; for (const w of A) if (B.has(w)) n++; return n / Math.min(A.size, B.size);
 }
 function ffprobePath() { const ff = require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path; const p = path.join(path.dirname(ff), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'); return fs.existsSync(p) ? p : 'ffprobe'; }
-function probe_(file) {
-  const { spawnSync } = require('node:child_process');
-  const r = spawnSync(ffprobePath(), ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate', '-of', 'json', file], { windowsHide: true, encoding: 'utf8' });
-  try { const j = JSON.parse(r.stdout); const v = j.streams.find(s => s.codec_type === 'video'), a = j.streams.find(s => s.codec_type === 'audio'); return { duration: r3(Number(j.format.duration) || 0), video: Boolean(v), audio: Boolean(a), width: v?.width, height: v?.height, fps: v?.r_frame_rate, vcodec: v?.codec_name, acodec: a?.codec_name }; } catch { return { duration: null, video: false, audio: false }; }
+// FFmpeg/FFprobe fora da thread principal: as ferramentas do agente rodam no processo que serve a interface (~1 s por processo no Windows)
+async function probe_(file) {
+  const r = await require('../lib/off-thread-spawn').runTool(ffprobePath(), ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,r_frame_rate', '-of', 'json', file]);
+  try { const j = JSON.parse(r.stdout.toString('utf8')); const v = j.streams.find(s => s.codec_type === 'video'), a = j.streams.find(s => s.codec_type === 'audio'); return { duration: r3(Number(j.format.duration) || 0), video: Boolean(v), audio: Boolean(a), width: v?.width, height: v?.height, fps: v?.r_frame_rate, vcodec: v?.codec_name, acodec: a?.codec_name }; } catch { return { duration: null, video: false, audio: false }; }
 }
-function cutSegment(src, dest, start, end) {
-  const { spawnSync } = require('node:child_process');
+async function cutSegment(src, dest, start, end) {
   const ff = require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path;
-  const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(start), '-i', src, '-t', String(end - start), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '160k', dest], { windowsHide: true });
+  const r = await require('../lib/off-thread-spawn').runTool(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(start), '-i', src, '-t', String(end - start), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-b:a', '160k', dest], { windowsHide: true });
   if (r.status !== 0) fail('FFMPEG_FAILED', String(r.stderr || '').slice(0, 300));
 }
 function sha256File(file) { return new Promise((res, rej) => { const h = crypto.createHash('sha256'); fs.createReadStream(file).on('data', d => h.update(d)).on('end', () => res(h.digest('hex'))).on('error', rej); }); }

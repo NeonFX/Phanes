@@ -14,12 +14,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+// FFmpeg fora da thread principal: a checagem pede até 80 quadros, um processo cada (~1 s no Windows), e com spawnSync
+// o servidor (e a interface) parava esse tempo todo enquanto o agente olhava o enquadramento
+const { runTool } = require('../lib/off-thread-spawn');
 const { atomicWriteJsonSync } = require('../lib/atomic-fs');
 const { uid } = require('../lib/ids');
 const { fail, projectDir, readJson } = require('../creative/creative-engine');
 
 const r3 = v => Math.round(v * 1000) / 1000;
+const breathe = () => new Promise(r => setImmediate(r));
 const AW = 960; // largura de análise
 const ffmpeg = () => require('../../integrations/tool-locator').getToolCapabilities().ffmpeg.path;
 // Uma composição só esconde o vídeo abaixo se for opaca: medido no alfa dos quadros de amostra do render aprovado
@@ -52,18 +55,21 @@ async function compositionOpaque(pid, compositionId) {
 
 const NOT_JUDGED = ['se o enquadramento serve à intenção', 'se o vazio é respiro deliberado', 'o que o texto diz (sem OCR)', 'expressão/gesto do rosto', 'rostos de perfil ou ocultos (o detector pode não ver)'];
 
-function probe(file) {
-  const r = spawnSync(ffmpeg(), ['-hide_banner', '-i', file], { windowsHide: true });
-  const s = String(r.stderr), m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(s), v = /Video:.*?(\d{2,5})x(\d{2,5})/.exec(s);
+const runFfmpeg = args => runTool(ffmpeg(), args);
+async function probe(file) {
+  const s = (await runFfmpeg(['-hide_banner', '-i', file])).stderr, m = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(s), v = /Video:.*?(\d{2,5})x(\d{2,5})/.exec(s);
   return { duration: m ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : null, width: v ? +v[1] : 1920, height: v ? +v[2] : 1080 };
 }
-/** quadros RGB (AW × h) nos instantes pedidos (uma chamada por instante: seek preciso) */
-function framesAt(file, times, { width = AW, srcW, srcH } = {}) {
-  const h = Math.round(width * srcH / srcW / 2) * 2;
-  return times.map(t => {
-    const r = spawnSync(ffmpeg(), ['-hide_banner', '-loglevel', 'error', '-ss', Math.max(0, t).toFixed(3), '-i', file, '-frames:v', '1', '-vf', `scale=${width}:${h}:flags=area,format=rgb24`, '-f', 'rawvideo', 'pipe:1'], { windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    return { t, w: width, h, rgb: r.stdout && r.stdout.length >= width * h * 3 ? r.stdout : null };
-  });
+/** quadros RGB (AW × h) nos instantes pedidos (um processo por instante: seek preciso), quatro de cada vez */
+async function framesAt(file, times, { width = AW, srcW, srcH } = {}) {
+  const h = Math.round(width * srcH / srcW / 2) * 2, out = new Array(times.length);
+  for (let i = 0; i < times.length; i += 4) {
+    await Promise.all(times.slice(i, i + 4).map(async (t, k) => {
+      const r = await runFfmpeg(['-hide_banner', '-loglevel', 'error', '-ss', Math.max(0, t).toFixed(3), '-i', file, '-frames:v', '1', '-vf', `scale=${width}:${h}:flags=area,format=rgb24`, '-f', 'rawvideo', 'pipe:1']);
+      out[i + k] = { t, w: width, h, rgb: r.stdout.length >= width * h * 3 ? r.stdout : null };
+    }));
+  }
+  return out;
 }
 
 /** ocupação, caixa de conteúdo e faixas de texto num quadro RGB */
@@ -142,7 +148,8 @@ async function annotatedSheet(samples, out, cols = 4) {
   const cv = createCanvas(cols * cw + (cols + 1) * pad, rows * ch + (rows + 1) * pad), x = cv.getContext('2d');
   x.fillStyle = '#181818'; x.fillRect(0, 0, cv.width, cv.height);
   const tmp = createCanvas(ok[0].w, ok[0].h), tx = tmp.getContext('2d');
-  ok.forEach((s, i) => {
+  for (const [i, s] of ok.entries()) {
+    await breathe(); // cada quadro custa ~15 ms de conversão e desenho
     const img = tx.createImageData(s.w, s.h); for (let p = 0, q = 0; p < s.w * s.h; p++) { img.data[q++] = s.rgb[3 * p]; img.data[q++] = s.rgb[3 * p + 1]; img.data[q++] = s.rgb[3 * p + 2]; img.data[q++] = 255; }
     tx.putImageData(img, 0, 0);
     const ox = pad + (i % cols) * (cw + pad), oy = pad + Math.floor(i / cols) * (ch + pad);
@@ -156,7 +163,7 @@ async function annotatedSheet(samples, out, cols = 4) {
     x.font = '13px sans-serif'; const tw = x.measureText(label).width;
     x.fillStyle = s.flags?.length ? 'rgba(160,20,20,.85)' : 'rgba(0,0,0,.7)'; x.fillRect(ox + 3, oy + 3, tw + 8, 19);
     x.fillStyle = '#fff'; x.fillText(label, ox + 7, oy + 17);
-  });
+  }
   fs.writeFileSync(out, await cv.encode('jpeg', 85));
   return out;
 }
@@ -187,13 +194,14 @@ class VisualFraming {
       if (!job || job.status !== 'completed' || !job.outputPath) fail('PREVIEW_FAILED', job?.error || 'Preview do trecho não concluiu');
       file = path.join(dirOf(pid), `${uid('frm')}.mp4`); fs.copyFileSync(job.outputPath, file); offset = s; end = e - s;
     }
-    const info = probe(file); end = end ?? info.duration ?? 0;
+    const info = await probe(file); end = end ?? info.duration ?? 0;
     const fps = Math.max(.5, Math.min(4, Number(input.sampleFps) || 2));
     const n = Math.max(2, Math.min(80, Math.floor((end - start) * fps)));
     const times = Array.from({ length: n }, (_, i) => r3(start + (i + .5) * (end - start) / n));
     const t0 = Date.now();
-    const frames = framesAt(file, times, { srcW: info.width, srcH: info.height });
-    for (const f of frames) if (f.rgb) f.analysis = analyzeRGB(f.rgb, f.w, f.h);
+    const frames = await framesAt(file, times, { srcW: info.width, srcH: info.height });
+    // ~35 ms por quadro: devolve a thread entre um e outro (o servidor serve a interface no mesmo processo)
+    for (const f of frames) if (f.rgb) { f.analysis = analyzeRGB(f.rgb, f.w, f.h); await breathe(); }
     const faces = input.faces === false ? { available: false, faces: times.map(() => null), note: 'faces=false' } : await detectFaces(pid, file, times, { width: info.width, height: info.height });
     const th = { emptyOccupancy: Number(input.emptyOccupancy) || .1, tinyText: Number(input.tinyText) || .013, edge: .006 };
     const flags = [];
@@ -301,7 +309,7 @@ class VisualFraming {
     const { mediaService } = require('../media/media-service');
     const mediaName = String(input.mediaName || ''); if (!mediaName) fail('MEDIA_REQUIRED', 'mediaName obrigatório');
     const file = mediaService.resolveMediaFile(pid, mediaName); if (!file || !fs.existsSync(file)) fail('MEDIA_NOT_FOUND', `Mídia não encontrada: ${mediaName}`);
-    const info = probe(file), st = fs.statSync(file);
+    const info = await probe(file), st = fs.statSync(file);
     let times = Array.isArray(input.times) ? input.times.map(Number).filter(Number.isFinite) : null;
     if (!times) { const s = Number(input.start ?? 0), e = Number(input.end ?? Math.min(info.duration || 0, s + 30)), every = Math.max(.5, Number(input.every) || 2); times = []; for (let t = s; t <= e + 1e-6 && times.length < 60; t += every) times.push(r3(t)); }
     times = [...new Set(times.map(r3))].slice(0, 60);
@@ -310,19 +318,20 @@ class VisualFraming {
     const have = new Set(cache.samples.map(s => s.t)), need = times.filter(t => !have.has(t));
     const t0 = Date.now(); let faceNote;
     if (need.length) {
-      const frames = framesAt(file, need, { srcW: info.width, srcH: info.height });
+      const frames = await framesAt(file, need, { srcW: info.width, srcH: info.height });
       const faces = input.faces === false ? { available: false, faces: need.map(() => null) } : await detectFaces(pid, file, need, { width: info.width, height: info.height });
       faceNote = faces.note;
-      frames.forEach((f, i) => {
+      for (const [i, f] of frames.entries()) {
         const a = f.rgb ? analyzeRGB(f.rgb, f.w, f.h) : null, W = info.width, H = info.height, px = b => [Math.round(b[0] * W), Math.round(b[1] * H), Math.round(b[2] * W), Math.round(b[3] * H)];
         cache.samples.push({ t: f.t, faces: faces.faces[i] === null ? null : (faces.faces[i] || []).map(fc => [...px([fc.x, fc.y, fc.w, fc.h]), fc.score]), text: a ? a.text.slice(0, 80).map(b => [...px(b), Math.round(b[3] * H)]) : [], content: a?.content ? px(a.content) : null, occupancy: a?.occupancy ?? null });
-      });
+        await breathe();
+      }
       cache.samples.sort((a, b) => a.t - b.t); atomicWriteJsonSync(cacheFile, cache);
     }
     const samples = cache.samples.filter(s => times.includes(s.t));
     let sheet = null;
     if (input.sheet !== false) {
-      const frames = framesAt(file, samples.map(s => s.t), { srcW: info.width, srcH: info.height });
+      const frames = await framesAt(file, samples.map(s => s.t), { srcW: info.width, srcH: info.height });
       frames.forEach((f, i) => { const s = samples[i], W = info.width, H = info.height; f.faces = (s.faces || []).map(b => ({ x: b[0] / W, y: b[1] / H, w: b[2] / W, h: b[3] / H })); f.analysis = { text: s.text.map(b => [b[0] / W, b[1] / H, b[2] / W, b[3] / H]), content: s.content && [s.content[0] / W, s.content[1] / H, s.content[2] / W, s.content[3] / H], occupancy: s.occupancy }; f.flags = []; });
       sheet = await annotatedSheet(frames, path.join(dirOf(pid), `regions-${key}-${uid('s')}.jpg`), Number(input.cols) || 4);
     }

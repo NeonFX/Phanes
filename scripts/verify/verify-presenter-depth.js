@@ -6,8 +6,8 @@
  *   node scripts/verify/verify-presenter-depth.js a   # talking head 16:9 (texto atrás + fotos + legendas + som)
  *   node scripts/verify/verify-presenter-depth.js b   # promo de software 9:16 (tela em perspectiva, títulos, transições)
  *
- * Usa armazenamento isolado em .qa/presenter-depth/scenario-<x>/ e passa pelas mesmas tools MCP do agente.
- * Entradas (vídeos Pexels + narração TTS local + captura sintética) em .qa/presenter-depth/inputs/ — ver SOURCES.txt.
+ * Usa armazenamento isolado (pasta temporária; --keep guarda em .qa/runs) e passa pelas mesmas tools MCP do agente.
+ * Entradas (vídeos Pexels + narração TTS local + captura sintética) na fixture presenter-depth/ — ver SOURCES.txt.
  * Requer os modelos de visão instalados (presenter_depth action=install-models confirm=true) e o Whisper local.
  * Evidências: evidence.json, stills de preview/export, folha de revisão e o MP4 exportado.
  */
@@ -19,9 +19,9 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
 const SC = (process.argv[2] || 'a').toLowerCase();
 if (!['a', 'b'].includes(SC)) { console.error('Use: a | b'); process.exit(2); }
-const QA = path.join(ROOT, '.qa', 'presenter-depth');
-const IN = path.join(QA, 'inputs');
-const OUT = path.join(QA, `scenario-${SC}`);
+const qa = require('./lib/qa');
+const IN = qa.fixture('presenter-depth');
+const OUT = qa.outDir(`presenter-depth-${SC}`);
 fs.rmSync(path.join(OUT, 'workspace'), { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT, 'evidence'), { recursive: true });
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');

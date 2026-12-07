@@ -24,7 +24,7 @@ process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(OUT, 'empty-legacy');
 process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 process.env.CREATIVE_STUDIO_ADDONS_DIR = path.join(OUT, 'addons');
-const ADDON_CACHE = path.join(ROOT, '.qa', 'addons-cache');
+const qa = require('./lib/qa'), ADDON_CACHE = qa.ADDON_CACHE, PODCAST = qa.fixtureOptional('footage/gravacao-podcast.mp4');
 if (fs.existsSync(path.join(ADDON_CACHE, 'face_detection_yunet_2023mar.onnx'))) process.env.CREATIVE_STUDIO_ADDON_SOURCE = ADDON_CACHE;
 const { storage, timelineEngine: te, mediaService: media } = require('../../src/core');
 const fe = require('../../src/core/export/frame-exporter');
@@ -164,10 +164,10 @@ const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${n
       assert.equal(C.faceBoxesAt({ ...clip, mediaName: 'outro.mp4' }, 1.5), null);
       assert.ok(C.faceBoxesAt(clip, 1.5)?.length === 1);
     });
-    if (process.env.CREATIVE_STUDIO_ADDON_SOURCE && fs.existsSync(path.join(ROOT, '.qa/audit/media/gravacao-podcast.mp4'))) {
+    if (process.env.CREATIVE_STUDIO_ADDON_SOURCE && PODCAST) {
       await check('detecção real (YuNet do cache local): rosto grande e rosto pequeno em movimento', async () => {
         const vid = path.join(src, 'rua.mp4');
-        run(ffmpeg, ['-y', '-v', 'error', '-ss', '3', '-t', '4', '-i', path.join(ROOT, '.qa/audit/media/gravacao-podcast.mp4'), '-filter_complex',
+        run(ffmpeg, ['-y', '-v', 'error', '-ss', '3', '-t', '4', '-i', PODCAST, '-filter_complex',
           '[0:v]scale=1280:720,split[a][b];[b]crop=iw*0.4:ih*0.6:iw*0.3:ih*0.1,scale=150:-2[s];[a][s]overlay=x=40+t*150:y=470[o]', '-map', '[o]', '-an', '-pix_fmt', 'yuv420p', vid]);
         await media.importLocalMedia(p.id, vid, { targetName: 'rua.mp4', proxy: false });
         te.applyOperations(p.id, [{ type: 'addMedia', clipId: 'r', mediaName: 'rua.mp4', trackId: 'v1', start: 3, duration: 4 }], { client: 'test' });
@@ -179,7 +179,7 @@ const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${n
         const big = tracks.find(t => t.keys[0][3] > 0.08), small = tracks.find(t => t.keys[0][3] < 0.05 && Math.abs(t.keys[t.keys.length - 1][1] - t.keys[0][1]) > 0.2);
         assert.ok(big && small, JSON.stringify(tracks.map(t => [t.id, t.score, t.keys[0].slice(1)])));
       });
-    } else console.log('  --  detecção real pulada (sem .qa/addons-cache com o YuNet)');
+    } else console.log('  --  detecção real pulada (precisa do YuNet em .qa/addons-cache e da entrada footage/gravacao-podcast.mp4: npm run qa:fixtures)');
   }
 
   /* ---------------- clipe composto ---------------- */

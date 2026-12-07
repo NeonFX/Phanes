@@ -1,17 +1,17 @@
 'use strict';
 // Prova real da direção autônoma (docs/historico/CREATIVE_STUDIO_AUTONOMOUS_CREATIVE_DIRECTOR.md, item 13).
 // Cliente MCP stdio de verdade (o mesmo caminho de qualquer modelo): nenhum import do core, nenhuma
-// aprovação automática. Cada etapa é um arquivo JSON revisado (.qa/autodirector/proof/steps/*.json)
+// aprovação automática. Cada etapa é um arquivo JSON revisado (.qa/runs/autodirector-proof/steps/*.json)
 // com as chamadas que o agente decidiu fazer DEPOIS de inspecionar a evidência da etapa anterior;
 // o registro completo (argumentos, resultados, tempo, imagens) fica em mcp-calls.jsonl.
 //   node scripts/tools/autodirector-proof.js prepare
 //   node scripts/tools/autodirector-proof.js run steps/03-first-solution.json
-// Workspace isolado em .qa/autodirector/proof/workspace — nenhum projeto real é tocado.
+// Workspace isolado em .qa/runs/autodirector-proof/workspace — nenhum projeto real é tocado.
 const fs = require('node:fs'), path = require('node:path');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
-// PROOF_OUT=<pasta> reutiliza o mesmo cliente para outra prova isolada (ex.: .qa/reference-integration)
-const ROOT = path.resolve(__dirname, '../..'), OUT = process.env.PROOF_OUT ? path.resolve(ROOT, process.env.PROOF_OUT) : path.join(ROOT, '.qa/autodirector/proof');
+// PROOF_OUT=<pasta> reutiliza o mesmo cliente para outra prova isolada (ex.: .qa/runs/reference-integration)
+const ROOT = path.resolve(__dirname, '../..'), OUT = process.env.PROOF_OUT ? path.resolve(ROOT, process.env.PROOF_OUT) : require('../verify/lib/qa').outDir('autodirector-proof', { persistent: true });
 const RESULTS = path.join(OUT, 'results'), stateFile = path.join(OUT, 'state.json');
 const env = { ...process.env, CREATIVE_STUDIO_STORAGE: path.join(OUT, 'workspace'), CREATIVE_STUDIO_APPDATA_DIR: path.join(OUT, 'appdata'), CREATIVE_STUDIO_LEGACY_WORKSPACE: path.join(OUT, 'no-legacy'), CREATIVE_STUDIO_DISABLE_SESSION_LOCK: '1', MCP_CLIENT_NAME: 'autodirector-proof-agent' };
 fs.mkdirSync(RESULTS, { recursive: true });
@@ -42,9 +42,9 @@ async function main() {
   if (command === 'prepare') {
     // derivativo da gravação real autorizada (captura do próprio editor com narração TTS local)
     fs.mkdirSync(path.join(OUT, 'inputs'), { recursive: true });
-    const src = path.join(ROOT, '.qa/editorial/inputs/pilot-raw.mp4'), dst = path.join(OUT, 'inputs/demo-raw.mp4');
+    const src = require('../verify/lib/qa').fixture('editorial/pilot-raw.mp4'), dst = path.join(OUT, 'inputs/demo-raw.mp4');
     fs.copyFileSync(src, dst);
-    fs.writeFileSync(path.join(OUT, 'inputs/provenance.json'), JSON.stringify({ source: '.qa/editorial/inputs/pilot-raw.mp4', material: '81 s screen capture of the Creative Studio editor itself with local Windows TTS narration (no filmed presenter). The stock presenter visible inside the recorded editor UI was previously authorized for QA; no new stock downloads, no benchmark media.', use: 'Autonomous creative director proof (item 13)' }, null, 2));
+    fs.writeFileSync(path.join(OUT, 'inputs/provenance.json'), JSON.stringify({ source: 'fixture editorial/pilot-raw.mp4 (npm run qa:fixtures)', material: '81 s screen capture of the Creative Studio editor itself with local Windows TTS narration (no filmed presenter). The stock presenter visible inside the recorded editor UI was previously authorized for QA; no new stock downloads, no benchmark media.', use: 'Autonomous creative director proof (item 13)' }, null, 2));
     console.log('PREPARED', dst);
     return;
   }

@@ -16,8 +16,10 @@ const {
   atomicWriteJsonSync,
   sweepStaleTempFiles,
   isPidAlive,
-  copyDirRecursiveSync
+  copyDirRecursiveSync,
+  copyDirSteps
 } = require('./lib/atomic-fs');
+const { runIoSync, runIoAsync } = require('./lib/io-steps');
 const {
   isDesktopMode,
   STORAGE_ROOT,
@@ -1364,7 +1366,16 @@ class StorageManager {
     return project;
   }
 
-  duplicateProject(projectId, { title, linkMedia = false } = {}) {
+  duplicateProject(projectId, options = {}) {
+    return runIoSync(this._duplicateSteps(projectId, options));
+  }
+
+  /** Igual a duplicateProject, sem parar o servidor enquanto copia as mídias (pode ser um vídeo de gigabytes). */
+  duplicateProjectAsync(projectId, options = {}) {
+    return runIoAsync(this._duplicateSteps(projectId, options));
+  }
+
+  *_duplicateSteps(projectId, { title, linkMedia = false } = {}) {
     const source = this.getProject(projectId);
     if (!source) {
       const err = new Error(`Projeto não encontrado: ${projectId}`);
@@ -1387,18 +1398,28 @@ class StorageManager {
 
     const srcPaths = this.projectPaths(source.id);
     const dstPaths = this.projectPaths(newId);
+    // a timeline é lida antes da cópia das mídias (que pode levar minutos): o que entrar no projeto durante a
+    // cópia fica fora dos dois, em vez de a timeline da cópia apontar para uma mídia que não foi copiada
+    const srcTimelineFile = path.join(srcPaths.timeline, 'timeline.json');
+    let srcTimelineText = null;
+    try { srcTimelineText = fs.readFileSync(srcTimelineFile, 'utf8'); } catch {}
 
     // linkMedia: mídias e prévias viram hard links (versões de formato não dobram o disco); o resto é cópia
-    for (const key of ['raw', 'legacyMedia', 'proxies', 'analysis', 'compositions', 'luts']) {
-      if (fs.existsSync(srcPaths[key])) {
-        copyDirRecursiveSync(srcPaths[key], dstPaths[key], { link: linkMedia && ['raw', 'legacyMedia', 'proxies'].includes(key) });
+    // a cópia nova só entra na lista no fim; se a cópia dos arquivos falhar no meio (disco cheio), a pasta sai
+    try {
+      for (const key of ['raw', 'legacyMedia', 'proxies', 'analysis', 'compositions', 'luts']) {
+        if (fs.existsSync(srcPaths[key])) {
+          yield* copyDirSteps(srcPaths[key], dstPaths[key], { link: linkMedia && ['raw', 'legacyMedia', 'proxies'].includes(key) });
+        }
       }
+    } catch (err) {
+      try { fs.rmSync(dstPaths.base, { recursive: true, force: true }); } catch {}
+      throw err;
     }
 
-    const srcTimelineFile = path.join(srcPaths.timeline, 'timeline.json');
-    if (fs.existsSync(srcTimelineFile)) {
+    if (srcTimelineText !== null) {
       try {
-        const tl = JSON.parse(fs.readFileSync(srcTimelineFile, 'utf8'));
+        const tl = JSON.parse(srcTimelineText);
         tl.projectId = newId;
         tl.revision = 'revision-1';
         tl.revisionNumber = 1;

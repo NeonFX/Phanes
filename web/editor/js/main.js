@@ -1,5 +1,5 @@
 // Boot do Editor de Vídeo: roteamento (projetos ↔ editor), barra superior e painéis redimensionáveis.
-import { state, on, emit, h, toast, api, select, openProject, loadProject, reloadTimeline, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon } from './store.js';
+import { state, on, emit, h, toast, api, select, openProject, loadProject, reloadTimeline, undo, redo, canUndo, canRedo, flushDebounced, hasPending, whenIdle, desktopIcon, uploadFiles } from './store.js';
 import { icon } from './icons.js';
 import { mountPlayer, pause } from './player.js';
 import { mountMulticam } from './multicam.js';
@@ -18,6 +18,7 @@ import './spectrum.js';
 import * as A from './actions.js';
 import { ensureFonts } from './director.js';
 import { hasIsland, islandHost } from './islands.js';
+import { closeAllModals } from './ui.js';
 import { startRealtime, connectProject } from './realtime.js';
 
 // Camada React (frontend/ → web/editor/app). Carregada antes da montagem; se faltar ou falhar,
@@ -98,7 +99,7 @@ async function renameProject(title) {
   try {
     await api(`/projects/${state.projectId}`, { method: 'PATCH', json: { title } });
     state.project.title = title;
-    document.title = `${title} — Editor de Vídeo`;
+    document.title = `${title} — Phanes`;
   } catch (err) { toast(err.message, true); throw err; }
 }
 async function backToProjects() {
@@ -111,7 +112,7 @@ function openHistory() {
     onRestored: async () => {
       await loadProject(state.projectId, { resetView: false });
       if (els.title && state.project?.title) els.title.value = state.project.title;
-      if (state.project?.title) document.title = `${state.project.title} — Editor de Vídeo`;
+      if (state.project?.title) document.title = `${state.project.title} — Phanes`;
     }
   });
 }
@@ -144,7 +145,7 @@ function reactTopbar() {
 function legacyTopbar() {
   els.title = h('input', { class: 'title', spellcheck: false, title: 'Renomear projeto', onchange: async e => {
     const title = e.target.value.trim() || 'Sem título';
-    try { await api(`/projects/${state.projectId}`, { method: 'PATCH', json: { title } }); state.project.title = title; document.title = `${title} — Editor de Vídeo`; } catch (err) { toast(err.message, true); }
+    try { await api(`/projects/${state.projectId}`, { method: 'PATCH', json: { title } }); state.project.title = title; document.title = `${title} — Phanes`; } catch (err) { toast(err.message, true); }
   }, onkeydown: e => { if (e.key === 'Enter') e.target.blur(); } });
   els.save = h('span', { class: 'save-state' }, h('i'), h('span', {}, 'Salvo'));
   els.undo = h('button', { class: 'ib', title: 'Desfazer (Ctrl+Z)', onclick: undo, html: icon('undo') });
@@ -183,7 +184,7 @@ function legacyTopbar() {
         onRestored: async () => {
           await loadProject(state.projectId, { resetView: false });
           if (els.title && state.project?.title) els.title.value = state.project.title;
-          if (state.project?.title) document.title = `${state.project.title} — Editor de Vídeo`;
+          if (state.project?.title) document.title = `${state.project.title} — Phanes`;
         }
       }),
       html: `${desktopIcon('history', 13)}<span>Histórico</span>`
@@ -323,7 +324,7 @@ async function route() {
     try { await openProject(id); } finally { if (seq === routeSeq) { editorEl.inert = false; editorEl.removeAttribute('aria-busy'); } }
     if (seq !== routeSeq) return; // outra navegação assumiu
     if (els.title) els.title.value = state.project.title;
-    document.title = `${state.project.title} — Editor de Vídeo`;
+    document.title = `${state.project.title} — Phanes`;
     window.dispatchEvent(new Event('resize'));
     await placeDropped(id, seq);
     notifyView();
@@ -337,8 +338,30 @@ async function route() {
 }
 
 startRealtime();
-window.addEventListener('hashchange', route);
+// voltar/avançar (mouse, Alt+←) troca a rota com um diálogo aberto: ele fecha em vez de cobrir a página nova
+window.addEventListener('hashchange', () => { closeAllModals(); route(); });
 window.addEventListener('beforeunload', ev => { if (hasPending()) { flushDebounced(); ev.preventDefault(); ev.returnValue = ''; } });
 window.addEventListener('dragover', ev => ev.preventDefault());
-window.addEventListener('drop', ev => ev.preventDefault());
+// Arquivo solto no editor fora da biblioteca e da timeline (no monitor, nos painéis): antes não acontecia nada, sem
+// aviso. Importa para a biblioteca; com a timeline ainda sem mídia (projeto novo, modelo), entra também na timeline,
+// como soltar nela. Quem trata o próprio drop (biblioteca, timeline, marca) já chamou preventDefault.
+window.addEventListener('drop', async ev => {
+  const handled = ev.defaultPrevented;
+  ev.preventDefault();
+  const files = [...(ev.dataTransfer?.files || [])];
+  if (handled || !files.length || !state.projectId || !location.hash.startsWith('#/project/')) return;
+  const added = await uploadFiles(files, msg => msg && toast(msg));
+  if (!added.length) return;
+  if ((state.timeline?.clips || []).some(c => c.type === 'media')) {
+    toast(added.length === 1 ? 'Está na biblioteca: arraste para a timeline' : `${added.length} arquivos na biblioteca: arraste para a timeline`);
+    return;
+  }
+  let at = 0, trackId = null;
+  for (const a of added) {
+    const media = state.medias.find(m => m.name === a.name);
+    if (!media) continue;
+    const clip = await A.addMedia(media, { trackId, start: at });
+    if (clip) { at = clip.start + clip.duration; trackId = clip.trackId; } // os próximos seguem o primeiro
+  }
+});
 route();

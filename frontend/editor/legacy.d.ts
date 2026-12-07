@@ -31,6 +31,7 @@ declare module 'legacy:store' {
     path?: string;
     contentChangedAt?: string | null;
     duplicateOf?: string | null;
+    duplicateOfLabel?: string | null;
     /** pasta da biblioteca (uma só, sem aninhar) e favorito */
     folder?: string;
     starred?: boolean;
@@ -150,8 +151,15 @@ declare module 'legacy:store' {
   export function refreshMedias(): Promise<MediaItem[]>;
   export function reloadTimeline(force?: boolean): Promise<void>;
   export function uploadFiles(files: FileList | File[], onProgress?: (msg: string | null) => void): Promise<unknown[]>;
+  /** Formatos aceitos na importação (os lidos direto e os que o servidor converte), para o accept do seletor. */
+  export const MEDIA_ACCEPT: string;
+  export const MEDIA_FILE_RE: RegExp;
   export function thumbUrl(name: string): string;
   export function fmtDur(sec: number): string;
+  /** Vírgula decimal com casas fixas: fmtDecimal(1.5, 2) → "1,50". */
+  export function fmtDecimal(v: number, digits?: number): string;
+  /** Vírgula decimal sem zeros sobrando: fmtNum(29.97002997, 3) → "29,97". */
+  export function fmtNum(v: number, maxDigits?: number): string;
   export function mediaUrl(name: string, proxy?: boolean): string;
   export function desktopIcon(name: string, size?: number): string;
   export function desktopOpenExternal(url: string): Promise<void>;

@@ -394,6 +394,10 @@ const S = text => SENT.find(s => s.text === text);
         assert.equal(wh, '720,1280', 'vertical');
         const txt = item.outputPath.replace(/\.mp4$/, '.txt');
         assert.ok(fs.existsSync(txt), '.txt ao lado');
+        // a descrição não repete o título (sugestões usam a primeira frase nos dois) nem termina pendurada numa vírgula
+        const lines = fs.readFileSync(txt, 'utf8').split(/\r?\n/).filter(Boolean);
+        assert.equal(new Set(lines).size, lines.length, `linha repetida no .txt: ${JSON.stringify(lines)}`);
+        assert.ok(!lines.some(l => /[,;:]$/.test(l)), `linha terminando em vírgula no .txt: ${JSON.stringify(lines)}`);
       }
       assert.match(fs.readFileSync(s.items[0].outputPath.replace(/\.mp4$/, '.txt'), 'utf8'), /#live #dicas/);
       assert.equal(seqs.list(pid).active, 'main', 'exportar não troca a sequência aberta');

@@ -4,7 +4,7 @@ const fs = require('node:fs'), path = require('node:path'), assert = require('no
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const root = path.resolve(__dirname, '../..');
-const qa = process.env.PHANES_QA_MCP_DIR || path.join(root, '.qa/open-engine/packaged');
+const qa = process.env.PHANES_QA_MCP_DIR || require('./lib/qa').outDir('packaged-creative');
 const installDir = process.env.CREATIVE_STUDIO_INSTALL_DIR || path.join(root, 'build-runtime');
 // armazenamento novo a cada execução: o pacote exportado não colide com o de uma execução anterior
 const run = path.join(qa, `run-${Date.now()}`);

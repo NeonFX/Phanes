@@ -42,8 +42,14 @@ export function SoundCard() {
       on ? 'Ativar Studio Sound' : 'Desativar Studio Sound');
   };
   const calibrate = async () => {
+    // uma análise por gravação: os pedaços de um mesmo arquivo recebem a mesma cadeia num passo só de desfazer
+    const byMedia = new Map<string, string[]>();
     for (const c of targets) {
-      await api(`/projects/${encodeURIComponent(state.projectId || '')}/audio/calibrate-voice`, { method: 'POST', json: { clipId: c.id, expectedRevision: state.timeline?.revision } });
+      const key = String(c.mediaName || c.id);
+      byMedia.set(key, [...(byMedia.get(key) || []), c.id]);
+    }
+    for (const clipIds of byMedia.values()) {
+      await api(`/projects/${encodeURIComponent(state.projectId || '')}/audio/calibrate-voice`, { method: 'POST', json: { clipIds, expectedRevision: state.timeline?.revision } });
       await reloadTimeline(true);
     }
     toast(n > 1 ? `Studio Sound ajustado em ${n} clipes` : 'Studio Sound ajustado');

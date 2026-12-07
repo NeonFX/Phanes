@@ -9,7 +9,7 @@ const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { launch } = require('puppeteer-core');
 
-const out = path.resolve(process.argv[2] || `.qa/preview-decoding-${Date.now()}`);
+const out = process.argv[2] && !process.argv[2].startsWith('--') ? path.resolve(process.argv[2]) : require('./lib/qa').outDir('preview-decoding');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(out, 'storage');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(out, 'appdata');
 process.env.CREATIVE_STUDIO_LEGACY_WORKSPACE = path.join(out, 'empty-legacy');

@@ -9,7 +9,7 @@
  *
  *   node scripts/bench/study-benchmark-segments.js <video> <outDir> 144-182 384-395 534-555 706-765 [--fps 4]
  *
- * Tudo fica em outDir (use .qa/, que é gitignored). A referência nunca entra no repositório.
+ * Tudo fica em outDir (use .qa/runs/, fora do git). A referência nunca entra no repositório.
  */
 const fs = require('node:fs');
 const path = require('node:path');

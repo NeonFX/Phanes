@@ -111,12 +111,19 @@ const expected = mb => { const h = crypto.createHash('sha256'), b = Buffer.alloc
 
   await check('runExecutable cria o processo fora da thread principal', async () => {
     const src = fs.readFileSync(TOOL_LOCATOR, 'utf8');
-    const start = src.indexOf('function runExecutable(');
-    assert.ok(start >= 0, 'runExecutable existe');
-    const end = src.indexOf('\nfunction ', start + 1);
-    const body = src.slice(start, end > start ? end : undefined).replace(/\/\/.*$/gm, '');
-    assert.match(body, /\bspawnOffThread\(/, 'usa spawnOffThread');
-    assert.doesNotMatch(body, /(^|[^\w.])spawn\(|\bexecFile\(|\bexec\(/, 'não cria o processo na thread que chama (spawn/execFile/exec)');
+    const bodyOf = name => {
+      const start = src.indexOf(`function ${name}(`);
+      assert.ok(start >= 0, `${name} existe`);
+      const end = src.indexOf('\nfunction ', start + 1);
+      return src.slice(start, end > start ? end : undefined).replace(/\/\/.*$/gm, '');
+    };
+    const spawnsHere = /(^|[^\w.])spawn\(|\bexecFile\(|\bexec\(/;
+    // runExecutable só espera a descoberta das ferramentas (na partida) e passa para runExecutableNow, que cria o processo
+    const outer = bodyOf('runExecutable'), inner = bodyOf('runExecutableNow');
+    assert.match(outer, /\brunExecutableNow\(/, 'runExecutable passa para runExecutableNow');
+    assert.doesNotMatch(outer, spawnsHere, 'runExecutable não cria o processo na thread que chama');
+    assert.match(inner, /\bspawnOffThread\(/, 'usa spawnOffThread');
+    assert.doesNotMatch(inner, spawnsHere, 'não cria o processo na thread que chama (spawn/execFile/exec)');
   });
 
   console.log(`\nverify-off-thread-spawn: ${passed} verificações ok`);

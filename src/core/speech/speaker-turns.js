@@ -24,7 +24,8 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 const { fft, median, scanFrames, ffmpegPath } = require('../lib/signal-scan');
 
 const VERSION = 2, RATE = 16000, FRAME = 512, HOP = 320, FPS = RATE / HOP; // 50 quadros/s

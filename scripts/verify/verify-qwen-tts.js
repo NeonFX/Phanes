@@ -3,8 +3,7 @@
 process.env.CREATIVE_STUDIO_TTS_VERIFY_TEXT ||= '0'; // áudio de teste não é fala: sem conferência por transcrição aqui
 // Small directed checks, never used as a substitute for real inference/listening.
 const fs = require('node:fs'), path = require('node:path'), assert = require('node:assert/strict');
-const ROOT = path.resolve(__dirname, '../..'), OUT = path.join(ROOT, '.qa/tts');
-fs.mkdirSync(OUT, { recursive: true });
+const ROOT = path.resolve(__dirname, '../..'), OUT = require('./lib/qa').outDir('qwen-tts');
 process.env.CREATIVE_STUDIO_TTS_HOME ||= path.join(process.env.LOCALAPPDATA, 'CreativeStudio/optional/qwen3-tts');
 process.env.CREATIVE_STUDIO_APPDATA_DIR = path.join(OUT, 'appdata');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
@@ -23,7 +22,8 @@ const report = require('../../src/core/voice/tts-model-manager').read(reportFile
 const save = () => atomicWriteJsonSync(reportFile, report);
 const pause = ms => new Promise(r => setTimeout(r, ms));
 async function preflight() {
-  assert.equal(require('../../src/core/voice/tts-model-manager').MODELS.length, 5);
+  // os cinco checkpoints do Qwen3-TTS (o Chatterbox entra na mesma lista com outro provider)
+  assert.equal(require('../../src/core/voice/tts-model-manager').MODELS.filter(m => m.provider === 'qwen3-tts').length, 5);
   assert.throws(() => config({ modelId: '0.6B-CustomVoice', instructions: 'happy' }), e => e.code === 'TTS_UNSUPPORTED_CONTROL');
   assert.throws(() => config({ modelId: '0.6B-Base' }), e => e.code === 'TTS_INVALID_ID' || e.code === 'TTS_CONSENT_REQUIRED');
   assert.deepEqual(segmentText('Uma frase. Outra frase!'), ['Uma frase.', 'Outra frase!']);

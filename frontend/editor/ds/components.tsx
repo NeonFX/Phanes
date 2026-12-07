@@ -123,7 +123,8 @@ export function NumberField({ value, onChange, onCommit, onStart, onReset, min =
   const [flag, setFlag] = useState<'' | 'clamped' | 'invalid'>('');
   const origin = useRef<number | null>(null);
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
-  const fmt = (v: number) => (Number.isFinite(v) ? String(Number(v.toFixed(precision))) : '');
+  // vírgula decimal, como o resto da interface; finish e as setas já aceitam vírgula ao ler
+  const fmt = (v: number) => (Number.isFinite(v) ? (Number(v.toFixed(precision)) || 0).toLocaleString('pt-BR', { maximumFractionDigits: precision, useGrouping: false }) : '');
   const commit = onCommit || onChange;
   const conflict = draft !== null && origin.current !== null && Math.abs(origin.current - value) > 10 ** -precision / 2;
   useEffect(() => { if (!flag) return; const t = setTimeout(() => setFlag(''), 1400); return () => clearTimeout(t); }, [flag]);

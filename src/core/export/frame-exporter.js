@@ -25,6 +25,7 @@ const compositor = require('../../engine/compositor');
 const { lutService } = require('../color/lut-service');
 const { mediaService } = require('../media/media-service');
 const { getToolCapabilities, killProcessTree } = require('../../integrations/tool-locator');
+const { hdrTransfer, toneMapFilter } = require('../lib/hdr');
 
 let canvasLib = null;
 function loadCanvas() {
@@ -53,10 +54,10 @@ let DECODE_THREADS = Math.max(0, Math.min(16, Number(process.env.CREATIVE_STUDIO
 const READ_AHEAD = Math.max(2, Math.min(16, Number(process.env.CREATIVE_STUDIO_EXPORT_READAHEAD) || 3));
 
 /** Filtro do decodificador: quadros no ritmo da exportação, já no tamanho de tela (usado também pelo caminho direto). */
-function decodeFilter({ fps, width, height, crop = null, lut = null }) {
+function decodeFilter({ fps, width, height, crop = null, lut = null, tone = '' }) {
   return (crop
     ? `fps=${fps},crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}:exact=1,scale=${width}:${height}:flags=bicubic:param0=0.3333:param1=0.3333`
-    : `fps=${fps},scale=${width}:${height}:flags=lanczos`) + (lut ? `,format=rgba,${lut.filter}` : '') + ',setsar=1';
+    : `fps=${fps},scale=${width}:${height}:flags=lanczos`) + (tone ? `,${tone}` : '') + (lut ? `,format=rgba,${lut.filter}` : '') + ',setsar=1';
 }
 
 /* ---------- Decodificação na GPU ----------
@@ -88,7 +89,7 @@ function hwDecodeFor(info, spec = {}) {
   // a GPU gira o quadro com o orient sondado; sem ele (ângulo torto, item antigo) a GPU só decodifica
   const orientKnown = typeof info.orient === 'string';
   if (forced === 'cuda-dl' || forced === 'd3d11-dl') return { mode: forced, orient: '' };
-  if (hw.cuda || forced === 'cuda') return !spec.crop && orientKnown ? { mode: 'cuda', orient: info.orient } : { mode: 'cuda-dl', orient: '' };
+  if (hw.cuda || forced === 'cuda') return !spec.crop && orientKnown && !hdrTransfer(info) ? { mode: 'cuda', orient: info.orient } : { mode: 'cuda-dl', orient: '' };
   return hw.d3d11va ? { mode: 'd3d11-dl', orient: '' } : null;
 }
 
@@ -100,9 +101,9 @@ function hwDecodeFor(info, spec = {}) {
  * Com a GPU o decodificador fica com uma thread (o NVDEC decodifica; as threads de quadro do FFmpeg só guardavam quadros
  * em voo): mesma velocidade e ~180–300 MB a menos por processo num 4K HEVC (560 → 382 MB em 'cuda', 616 → 319 em 'cuda-dl').
  */
-function decodeChain({ fps, width, height, crop = null, lut = null, hw = null }) {
+function decodeChain({ fps, width, height, crop = null, lut = null, hw = null, tone = '' }) {
   const threads = DECODE_THREADS ? [] : ['-threads', '1'];
-  if (hw?.mode === 'cuda') {
+  if (hw?.mode === 'cuda' && !tone) {
     const turned = /^c?clock/.test(hw.orient); // transpose: largura e altura trocam
     const gw = turned ? height : width, gh = turned ? width : height;
     return {
@@ -111,12 +112,12 @@ function decodeChain({ fps, width, height, crop = null, lut = null, hw = null })
         + `scale=${width}:${height}:flags=lanczos${lut ? `,format=rgba,${lut.filter}` : ''},setsar=1`
     };
   }
-  return { pre: hw ? [...threads, '-hwaccel', hw.mode === 'd3d11-dl' ? 'd3d11va' : 'cuda'] : [], vf: decodeFilter({ fps, width, height, crop, lut }) };
+  return { pre: hw ? [...threads, '-hwaccel', hw.mode === 'd3d11-dl' ? 'd3d11va' : 'cuda'] : [], vf: decodeFilter({ fps, width, height, crop, lut, tone }) };
 }
 
 /** Lê quadros RGBA crus de um processo FFmpeg com contrapressão. */
 class RawVideoDecoder {
-  constructor({ file, startSource, fps, width, height, crop = null, lut = null, hw = null }) {
+  constructor({ file, startSource, fps, width, height, crop = null, lut = null, hw = null, tone = '' }) {
     this.file = file;
     this.startSource = Math.max(0, startSource);
     this.fps = fps;
@@ -125,6 +126,7 @@ class RawVideoDecoder {
     this.crop = crop;
     this.lut = lut;
     this.hw = hw;
+    this.tone = tone;
     this.hwFailed = null; // texto do erro quando a GPU falhou e o decodificador seguiu no software
     this.frameSize = width * height * 4;
     this.chunks = [];
@@ -141,7 +143,7 @@ class RawVideoDecoder {
   }
 
   spawn(from) {
-    const { pre, vf } = decodeChain({ fps: this.fps, width: this.width, height: this.height, crop: this.crop, lut: this.lut, hw: this.hw });
+    const { pre, vf } = decodeChain({ fps: this.fps, width: this.width, height: this.height, crop: this.crop, lut: this.lut, hw: this.hw, tone: this.tone });
     const proc = this.proc = spawn(getToolCapabilities().ffmpeg.path, [
       '-hide_banner', '-loglevel', 'error', ...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), ...pre, '-ss', from.toFixed(9),
       // FFmpeg's native VP9 decoder discards alpha. Browser and export must both
@@ -245,7 +247,11 @@ class RawVideoDecoder {
   close() {
     this.ended = true;
     try { this.proc.stdout.destroy(); } catch {}
-    killProcessTree(this.proc);
+    // o decodificador é um FFmpeg só, sem processos filhos: encerrá-lo direto basta. O taskkill /T do
+    // killProcessTree segurava a thread ~190 ms por fechamento (até com o processo já encerrado), a cada
+    // clipe na exportação e a cada miniatura de projeto (medido em 2026-12-07)
+    const p = this.proc;
+    if (p && p.exitCode === null && p.signalCode === null) { try { p.kill('SIGKILL'); } catch { killProcessTree(p); } }
     this.wake();
   }
 }
@@ -341,6 +347,8 @@ class FrameSource {
       if (lut) spec = { ...spec, lut };
       const stab = this.stabFor(clip);
       if (stab) spec = { ...spec, stab };
+      const tone = toneMapFilter(this.infoOf(clip.mediaName));
+      if (tone) spec = { ...spec, tone };
       const hw = this.hwdec ? hwDecodeFor(this.infoOf(clip.mediaName), spec) : null;
       if (hw) spec = { ...spec, hw };
       this.specs.set(clip.id, spec);
@@ -981,10 +989,13 @@ function openEncoder(ffmpegPath, args) {
   return enc;
 }
 
-/** Roda um FFmpeg até o fim (áudio à parte, junção dos trechos). */
+/**
+ * Roda um FFmpeg até o fim (áudio à parte, junção dos trechos). Nasce fora da thread principal: criar o processo
+ * prende quem chama ~1 s no Windows, e a junção no fim de cada exportação parava a interface esse tempo.
+ */
 function runFfmpeg(ffmpegPath, args, procs) {
   return new Promise((resolve, reject) => {
-    const p = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const p = require('../lib/off-thread-spawn').spawnTool(ffmpegPath, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     procs?.add(p);
     let err = '';
     p.stderr.on('data', d => { err = (err + d.toString('utf8')).slice(-3000); });
@@ -1148,7 +1159,7 @@ function planDirect(projectId, timeline, job, media) {
         && info.videoCodec && OPAQUE_CODECS.test(info.videoCodec) && !ALPHA_FILE_RE.test(path.basename(file))
         && Math.abs(mw * height - mh * width) <= 2) {
         const spec = source.decodeSpec(clip);
-        if (spec.width === width && spec.height === height && !spec.region && !spec.crop && !spec.lut && !spec.stab) res = { file, hw: spec.hw || null };
+        if (spec.width === width && spec.height === height && !spec.region && !spec.crop && !spec.lut && !spec.stab) res = { file, hw: spec.hw || null, tone: spec.tone || '' };
       }
     } catch { res = false; }
     ok.set(clip.id, res);
@@ -1174,7 +1185,7 @@ function planDirect(projectId, timeline, job, media) {
     if (!use) continue;
     const prev = out[out.length - 1];
     if (prev && prev.to === from && prev.clipId === first.clip.id) { prev.to = to; continue; }
-    out.push({ from, to, clipId: first.clip.id, file: use.file, hw: use.hw, ss: Math.max(0, compositor.sourceTime(first.clip, first.localT)) });
+    out.push({ from, to, clipId: first.clip.id, file: use.file, hw: use.hw, tone: use.tone, ss: Math.max(0, compositor.sourceTime(first.clip, first.localT)) });
   }
   return out;
 }
@@ -1215,7 +1226,7 @@ function directRuns(ranges, fps) {
  */
 function directArgs(run, { width, height, fps, fpsArg, videoArgs, outPath, hw = true }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-y'];
-  const dec = run.parts.map(p => decodeChain({ fps, width, height, hw: hw ? p.hw : null }));
+  const dec = run.parts.map(p => decodeChain({ fps, width, height, hw: hw ? p.hw : null, tone: p.tone || '' }));
   run.parts.forEach((p, i) => args.push(...(DECODE_THREADS ? ['-threads', String(DECODE_THREADS)] : []), ...dec[i].pre, '-ss', p.ss.toFixed(9), '-i', p.file));
   // tpad segura o último quadro se a mídia acabar antes (o decodificador do caminho normal faz o mesmo)
   const chains = run.parts.map((p, i) => `[${i}:v]${dec[i].vf},format=rgba,tpad=stop_mode=clone:stop=-1,trim=end_frame=${p.to - p.from},setpts=PTS-STARTPTS[v${i}]`);
@@ -1377,7 +1388,7 @@ function mediaTable(projectId, timeline) {
     try { file = mediaService.resolveMediaFile(projectId, name); } catch {}
     try { info = mediaService.lookupMediaSync(projectId, name); } catch {}
     // orient e pixFmt: a decodificação na GPU (hwDecodeFor) gira com a orientação sondada e só pega o que o NVDEC lê
-    out[name] = { file, width: info?.width || null, height: info?.height || null, codedWidth: info?.codedWidth || null, codedHeight: info?.codedHeight || null, rotation: info?.rotation || 0, orient: typeof info?.orient === 'string' ? info.orient : null, pixFmt: info?.pixFmt || null, sar: info?.sar || null, videoCodec: info?.videoCodec || null };
+    out[name] = { file, width: info?.width || null, height: info?.height || null, codedWidth: info?.codedWidth || null, codedHeight: info?.codedHeight || null, rotation: info?.rotation || 0, orient: typeof info?.orient === 'string' ? info.orient : null, pixFmt: info?.pixFmt || null, sar: info?.sar || null, videoCodec: info?.videoCodec || null, colorTransfer: info?.colorTransfer || null, fullRange: Boolean(info?.fullRange) };
   }
   return out;
 }

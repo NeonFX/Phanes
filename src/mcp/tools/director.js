@@ -334,7 +334,8 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
     }
 
     case 'sound_library_list': {
-      const limit = Number.isFinite(+args.limit) && +args.limit > 0 ? Math.min(400, +args.limit) : 120;
+      const limit = Number.isFinite(+args.limit) && +args.limit > 0 ? Math.min(400, Math.floor(+args.limit)) : 120;
+      const offset = Number.isFinite(+args.offset) && +args.offset > 0 ? Math.floor(+args.offset) : 0;
       let items = args.source === 'local' ? [] : soundLibrary.listSounds({ category: args.category, mood: args.mood, source: args.source, query: args.query, maxIntensity: args.maxIntensity });
       // bibliotecas locais autorizadas (ex.: Sonniss importado pelo usuário): mesmo catálogo, com licença e medições
       if (!args.source || args.source === 'local') {
@@ -347,8 +348,11 @@ async function executeDirectorTool(toolName, args = {}, { clientName, transport,
           .map(x => ({ id: x.id, category: x.category, role: x.role, duration: Math.round(x.durationMs) / 1000, hit: Math.round(x.hitMs) / 1000, name: x.name, use: x.context, source: 'local', library: x.libraryName, license: x.rights?.license?.split(' — ')[0], redistribution: x.rights?.redistribution, momentaryMaxLufs: x.analysis?.momentaryMaxLufs, attackMs: x.analysis?.attackMs, tailMs: x.analysis?.tailMs, brightness: x.analysis?.brightness, quality: x.quality }));
         items = [...local, ...items]; // gravações profissionais primeiro
       }
-      items = items.slice(0, limit);
-      return { ok: true, count: items.length, sounds: items, levels: 'O nível é automático: alvo do papel (impact −3, boom/drop −4, whoosh/riser −7, glitch −8, chime −9, pop/ui −10, click −12, typing −14 dB) relativo à voz; use "level" para deslocar.', note: 'source=generated: sintetizado localmente (original). source=pack: gravação CC0 vendorizada (Kenney; crédito opcional). Varie entre ids da mesma categoria para não repetir o mesmo som. Coloque com sound_library_place (syncPeak alinha o pico ao instante) ou no plano: audio [{ library: "<id>", atItem|start, syncPeak }].' };
+      // o catálogo passa de 400 com bibliotecas importadas: em páginas, com o total e de onde seguir
+      const total = items.length;
+      items = items.slice(offset, offset + limit);
+      const nextOffset = offset + items.length < total ? offset + items.length : undefined;
+      return { ok: true, count: items.length, total, offset, nextOffset, sounds: items, levels: 'O nível é automático: alvo do papel (impact −3, boom/drop −4, whoosh/riser −7, glitch −8, chime −9, pop/ui −10, click −12, typing −14 dB) relativo à voz; use "level" para deslocar.', note: 'source=generated: sintetizado localmente (original). source=pack: gravação CC0 vendorizada (Kenney; crédito opcional). Varie entre ids da mesma categoria para não repetir o mesmo som. Coloque com sound_library_place (syncPeak alinha o pico ao instante) ou no plano: audio [{ library: "<id>", atItem|start, syncPeak }].' };
     }
 
     case 'sound_library_place': {

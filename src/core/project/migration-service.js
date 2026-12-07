@@ -3,20 +3,22 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { runIoSync, runIoAsync } = require('../lib/io-steps');
 
 const FULL_HASH_THRESHOLD_BYTES = 64 * 1024 * 1024;
 
-function computeQuickFingerprintSync(filePath) {
-  const stat = fs.statSync(filePath);
+/** Impressão digital: SHA-256 inteiro até 64 MB, acima disso início, meio e fim. Passos de E/S: ../lib/io-steps.js. */
+function* quickFingerprintSteps(filePath) {
+  const stat = yield ['stat', filePath];
   const size = stat.size;
   if (size <= FULL_HASH_THRESHOLD_BYTES) {
     const hash = crypto.createHash('sha256');
-    const fd = fs.openSync(filePath, 'r');
+    const fd = yield ['open', filePath, 'r'];
     try {
       const buf = Buffer.allocUnsafe(Math.min(1024 * 1024, Math.max(1, size)));
       let offset = 0;
       while (offset < size) {
-        const read = fs.readSync(fd, buf, 0, Math.min(buf.length, size - offset), offset);
+        const read = yield ['read', fd, buf, 0, Math.min(buf.length, size - offset), offset];
         if (read <= 0) break;
         hash.update(buf.subarray(0, read));
         offset += read;
@@ -24,12 +26,12 @@ function computeQuickFingerprintSync(filePath) {
       const hex = hash.digest('hex');
       return { sha256: hex, fingerprint: `sha256:${hex}`, bytes: size };
     } finally {
-      fs.closeSync(fd);
+      yield ['close', fd];
     }
   }
 
   const chunk = 4 * 1024 * 1024;
-  const fd = fs.openSync(filePath, 'r');
+  const fd = yield ['open', filePath, 'r'];
   try {
     const hash = crypto.createHash('sha256');
     const sizeBuf = Buffer.allocUnsafe(8);
@@ -38,14 +40,15 @@ function computeQuickFingerprintSync(filePath) {
     const buf = Buffer.allocUnsafe(chunk);
     const positions = [0, Math.floor((size - chunk) / 2), Math.max(0, size - chunk)];
     for (const pos of positions) {
-      const read = fs.readSync(fd, buf, 0, chunk, pos);
+      const read = yield ['read', fd, buf, 0, chunk, pos];
       if (read > 0) hash.update(buf.subarray(0, read));
     }
     return { sha256: null, fingerprint: `sha256p:${hash.digest('hex')}`, bytes: size };
   } finally {
-    fs.closeSync(fd);
+    yield ['close', fd];
   }
 }
+const computeQuickFingerprintSync = filePath => runIoSync(quickFingerprintSteps(filePath));
 
 function safeReadJson(filePath) {
   try {
@@ -487,7 +490,7 @@ class MigrationService {
           if (!missingMap.has(clean)) {
             missingMap.set(clean, {
               name: clean,
-              displayName: idxMeta?.displayName || clip.label || clean.replace(/^(m|seg)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
+              displayName: idxMeta?.displayName || clip.label || clean.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, ''),
               kind: idxMeta?.kind || clip.mediaKind || (clip.type === 'audio' ? 'audio' : 'video'),
               duration: idxMeta?.duration || clip.mediaDuration || clip.duration || 0,
               bytes: idxMeta?.bytes || clip.mediaBytes || 0,
@@ -671,7 +674,17 @@ class MigrationService {
    * Walks searchDirectory and evaluates candidates for each missing media by hash, name+size, and size.
    * Never marks ambiguous name-only matches as autoSelect.
    */
-  scanRelinkCandidates(storage, projectId, { searchDirectory, maxDepth = 5 } = {}) {
+  scanRelinkCandidates(storage, projectId, options = {}) {
+    return runIoSync(this.scanRelinkSteps(storage, projectId, options));
+  }
+
+  /** Igual a scanRelinkCandidates, sem parar o servidor enquanto percorre a pasta (um HD externo inteiro, às vezes). */
+  scanRelinkCandidatesAsync(storage, projectId, options = {}) {
+    return runIoAsync(this.scanRelinkSteps(storage, projectId, options));
+  }
+
+  /** Passos de E/S (src/core/lib/io-steps.js): leitura das pastas, stat e impressão digital pedidos com yield. */
+  *scanRelinkSteps(storage, projectId, { searchDirectory, maxDepth = 5 } = {}) {
     if (!searchDirectory) {
       throw Object.assign(new Error('Informe "searchDirectory" para procurar mídias.'), { statusCode: 400 });
     }
@@ -686,11 +699,11 @@ class MigrationService {
     const bySize = new Map();
     const skipDirs = new Set(['node_modules', '.git', 'proxies', 'temp', '$recycle.bin', 'system volume information']);
 
-    const walk = (cur, depth = 0) => {
+    const walk = function* (cur, depth = 0) {
       if (depth > maxDepth || scannedFiles.length > 10000) return;
       let entries = [];
       try {
-        entries = fs.readdirSync(cur, { withFileTypes: true });
+        entries = yield ['readdir', cur, { withFileTypes: true }];
       } catch {
         return;
       }
@@ -698,11 +711,11 @@ class MigrationService {
         const lower = e.name.toLowerCase();
         if (e.isDirectory()) {
           if (skipDirs.has(lower) || lower.startsWith('.import-staging-')) continue;
-          walk(path.join(cur, e.name), depth + 1);
+          yield* walk(path.join(cur, e.name), depth + 1);
         } else if (e.isFile()) {
           const full = path.join(cur, e.name);
           let st;
-          try { st = fs.statSync(full); } catch { continue; }
+          try { st = yield ['stat', full]; } catch { continue; }
           const rec = { name: e.name, lower, full, bytes: st.size, mtimeMs: st.mtimeMs };
           scannedFiles.push(rec);
           if (!byLowerName.has(lower)) byLowerName.set(lower, []);
@@ -712,13 +725,13 @@ class MigrationService {
         }
       }
     };
-    walk(dir);
+    yield* walk(dir);
 
     const fpCache = new Map();
-    const getFp = filePath => {
+    const getFp = function* (filePath) {
       if (!fpCache.has(filePath)) {
         try {
-          fpCache.set(filePath, computeQuickFingerprintSync(filePath));
+          fpCache.set(filePath, yield* quickFingerprintSteps(filePath));
         } catch {
           fpCache.set(filePath, { sha256: null, fingerprint: null, bytes: 0 });
         }
@@ -726,7 +739,8 @@ class MigrationService {
       return fpCache.get(filePath);
     };
 
-    const items = report.missingItems.map(miss => {
+    const items = [];
+    for (const miss of report.missingItems) {
       const exactLower = path.basename(miss.mediaName).toLowerCase();
       const displayLower = path.basename(miss.displayName || miss.mediaName).toLowerCase();
       const origLower = miss.lastKnownPath ? path.basename(miss.lastKnownPath).toLowerCase() : '';
@@ -757,7 +771,7 @@ class MigrationService {
 
         let candFp = { sha256: null, fingerprint: null };
         if (hasHashExpectation || sizeMatch || sameName) {
-          candFp = getFp(rec.full);
+          candFp = yield* getFp(rec.full);
         }
 
         const hashMatch = Boolean(
@@ -834,14 +848,14 @@ class MigrationService {
       candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
       const best = candidates[0] || null;
 
-      return {
+      items.push({
         ...miss,
         candidates,
         bestCandidate: best,
         autoMatchedPath: best && best.autoSelect ? best.path : null,
         hasAmbiguousOnly: Boolean(best && !best.autoSelect && candidates.some(c => c.ambiguous))
-      };
-    });
+      });
+    }
 
     return {
       ok: true,
@@ -856,7 +870,17 @@ class MigrationService {
    * Relinks missing project media from explicit mappings, a single newPath, or a searchDirectory.
    * Preserves all timeline clip cuts (inPoint, outPoint), keyframes, audio, and graphics.
    */
-  relinkProjectMedia(storage, projectId, {
+  relinkProjectMedia(storage, projectId, options = {}) {
+    return runIoSync(this.relinkSteps(storage, projectId, options));
+  }
+
+  /** Igual a relinkProjectMedia, sem parar o servidor durante a cópia (um vídeo grande vindo de um HD externo). */
+  relinkProjectMediaAsync(storage, projectId, options = {}) {
+    return runIoAsync(this.relinkSteps(storage, projectId, options));
+  }
+
+  /** Passos de E/S (src/core/lib/io-steps.js): a cópia para o projeto é pedida com yield. */
+  *relinkSteps(storage, projectId, {
     assetId,
     mediaName,
     newPath,
@@ -901,7 +925,7 @@ class MigrationService {
       } catch {}
     };
 
-    const copyAndUpdateRefs = (oldMediaName, foundFilePath, explicitAssetId = null) => {
+    const copyAndUpdateRefs = function* (oldMediaName, foundFilePath, explicitAssetId = null) {
       const resolvedSrc = path.resolve(foundFilePath);
       if (!fs.existsSync(resolvedSrc) || !fs.statSync(resolvedSrc).isFile()) {
         throw new Error(`Arquivo de mídia não encontrado para relink: ${foundFilePath}`);
@@ -913,13 +937,21 @@ class MigrationService {
         : path.basename(resolvedSrc);
       const destPath = path.join(paths.raw, targetName);
       if (copyToProject !== false && resolvedSrc.toLowerCase() !== path.resolve(destPath).toLowerCase()) {
-        fs.copyFileSync(resolvedSrc, destPath);
+        // copia ao lado e renomeia: no modo assíncrono a cópia leva segundos, e ninguém pode ler um arquivo pela metade
+        const partial = `${destPath}.${process.pid}.${Date.now()}.relink`;
+        try {
+          yield ['copy', resolvedSrc, partial];
+          fs.renameSync(partial, destPath);
+        } catch (err) {
+          try { fs.rmSync(partial, { force: true }); } catch {}
+          throw err;
+        }
       }
 
       const activePath = copyToProject !== false && fs.existsSync(destPath) ? destPath : resolvedSrc;
       const st = fs.statSync(activePath);
       let fp = { sha256: null, fingerprint: null };
-      try { fp = computeQuickFingerprintSync(activePath); } catch {}
+      try { fp = yield* quickFingerprintSteps(activePath); } catch {}
 
       const prevMeta = mediaIndex[targetName] || (oldMediaName ? mediaIndex[oldMediaName] : null) || {};
       mediaIndex[targetName] = {
@@ -970,7 +1002,7 @@ class MigrationService {
     if (Array.isArray(mappings) && mappings.length > 0) {
       for (const m of mappings) {
         if (!m || !m.newPath) continue;
-        copyAndUpdateRefs(m.mediaName || m.assetId || null, m.newPath, m.assetId || null);
+        yield* copyAndUpdateRefs(m.mediaName || m.assetId || null, m.newPath, m.assetId || null);
       }
     } else if (newPath) {
       let targetMediaName = mediaName || null;
@@ -981,9 +1013,9 @@ class MigrationService {
       if (!targetMediaName && assetId) {
         targetMediaName = assetId;
       }
-      copyAndUpdateRefs(targetMediaName, newPath, assetId || null);
+      yield* copyAndUpdateRefs(targetMediaName, newPath, assetId || null);
     } else if (searchDirectory) {
-      const scan = this.scanRelinkCandidates(storage, projectId, { searchDirectory });
+      const scan = yield* this.scanRelinkSteps(storage, projectId, { searchDirectory });
       const targets = targetRef
         ? scan.items.filter(m => m.mediaName === targetRef || (m.clips || []).some(c => c.clipId === targetRef))
         : scan.items;
@@ -1000,7 +1032,7 @@ class MigrationService {
           });
           continue;
         }
-        copyAndUpdateRefs(miss.mediaName, cand.path);
+        yield* copyAndUpdateRefs(miss.mediaName, cand.path);
       }
     } else {
       throw new Error('Informe "mappings", "newPath" ou "searchDirectory" para relinkar a mídia.');

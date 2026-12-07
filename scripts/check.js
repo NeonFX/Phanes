@@ -60,8 +60,12 @@ function checkSyntax(files) {
 /** [comando, ...argumentos], em ordem. */
 const STEPS = [
   ['node', 'scripts/verify/verify-module-graph.js'],
+  // .qa fora do git: entradas só pelo manifesto (fixture), saídas em pasta temporária (outDir)
+  ['node', 'scripts/verify/verify-qa-layout.js'],
   ['node', '--no-warnings', 'scripts/verify/verify-scrub-frames.js'],
   ['node', 'scripts/verify/verify-editor-modules.js'],
+  // Configurações › Sobre (versão, build, avisos por id) e inventário de licenças do instalador
+  ['node', 'scripts/verify/verify-about.js'],
   ['node', 'scripts/verify/verify-mix-and-readability.js'],
   ['node', 'scripts/verify/verify-sound-grammar.js'],
   ['node', 'scripts/verify/verify-retention.js'],
@@ -74,6 +78,24 @@ const STEPS = [
   ['node', 'scripts/verify/verify-vertical-cuts.js'],
   // FFmpeg criado numa worker: no Windows o spawn trava a thread que chama (~850 ms), o servidor parava a cada trecho
   ['node', 'scripts/verify/verify-off-thread-spawn.js'],
+  // cache da descoberta: um "FFmpeg não encontrado" de uma partida lenta não pode ficar valendo 12 h
+  ['node', 'scripts/verify/verify-tool-cache.js'],
+  // pacote do projeto, duplicar e relinkar: um vídeo de gigabytes copiado ou compactado parava a interface
+  ['node', 'scripts/verify/verify-package-async.js'],
+  // ferramentas pelo caminho do localizador: o FFmpeg do instalado não está no PATH de quem compra
+  ['node', 'scripts/verify/verify-tool-paths.js'],
+  // Verificar em Motores (completa, de um componente, diagnóstico) numa worker: parava o servidor 7–10 s
+  ['node', 'scripts/verify/verify-dependency-check.js'],
+  // nome de exibição da mídia e rótulo automático dos clipes: "20241207_153012.mp4" (Samsung) virava "153012.mp4"
+  ['node', 'scripts/verify/verify-media-names.js'],
+  // blocos do catálogo sem internet: o render recusa a CDN, então bloco usável só carrega script local
+  // (three.min.js vira o three local; raiz com o tamanho de data-width/height, como no HyperFrames)
+  ['node', 'scripts/verify/verify-catalog-offline.js'],
+  // vídeo HDR (HLG do iPhone, PQ) mapeado para SDR no proxy, nas miniaturas e na exportação: saía apagado, metade da cor
+  ['node', 'scripts/verify/verify-hdr.js'],
+  // primeiro uso (modelo → legendas → exportação): gancho visível no quadro 0, progresso legível, prévia inteira,
+  // exportação em Vídeos\Phanes no app instalado
+  ['node', 'scripts/verify/verify-first-use.js'],
   ['node', 'scripts/verify/verify-highlight-clips.js'],
   ['node', 'scripts/verify/verify-burned-captions.js'],
   ['node', 'scripts/verify/verify-parallel-export.js'],

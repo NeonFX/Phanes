@@ -1049,6 +1049,11 @@ if (MAIN) (async () => {
         const clean = (await post({ action: 'get', id: made.id })).body.publication;
         assert.deepStrictEqual([clean.quality.status, clean.quality.passed, clean.quality.loudness], ['done', true, -14.2]);
         assert.ok(!clean.validation.warnings.some(w => w.code === 'QUALITY_ERRORS'));
+        // baixo para rede, mas acima do limite geral (-30): o QA não reclama e a checagem avisa que vai soar baixo no feed
+        report = { passed: true, issues: [], exportAudio: { integratedLufs: -25.8, truePeakDbfs: -6 } };
+        const quiet = (await publishing.checkQuality(made.id, AGENT, { wait: true })).publication.quality;
+        assert.deepStrictEqual([quiet.warnings, quiet.errors, quiet.issues.map(i => i.code)], [1, 0, ['EXPORT_QUIET_FOR_PLATFORM']]);
+        assert.match(quiet.issues[0].message, /-25\.8 LUFS: no YouTube vai soar mais baixo/);
         // o arquivo foi exportado de novo: a checagem antiga não vale mais
         fs.writeFileSync(videoFile, Buffer.concat([videoBytes, Buffer.from('x')]));
         await rejectsCode(publishing.approve(made.id, { fingerprint: made.fingerprint }, HUMAN), 'STALE_APPROVAL');

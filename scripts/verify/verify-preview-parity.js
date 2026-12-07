@@ -4,7 +4,7 @@
 /**
  * Fidelidade de áudio preview × exportação para o tratamento de voz e o limitador do master.
  *
- *   node scripts/verify/verify-preview-parity.js [--voice <wav>] [--out .qa/product-parity/parity]
+ *   node scripts/verify/verify-preview-parity.js [--voice <wav>] [--out <pasta>] [--keep]
  *
  * 1. Deriva a cadeia de tratamento da própria voz (voice-processing.analyze, o caminho do produto).
  * 2. Exportação: aplica os filtros FFmpeg (voice-processing.filters + alimiter do master).
@@ -21,8 +21,9 @@ const { spawnSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '../..');
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : d; };
-const OUT = path.resolve(arg('out', path.join(ROOT, '.qa/product-parity/parity')));
-const VOICE = path.resolve(arg('voice', path.join(ROOT, '.qa/capability-audit/media/narracao-bruta.wav')));
+const qa = require('./lib/qa');
+const OUT = qa.outDir('preview-parity');
+const VOICE = arg('voice') ? path.resolve(arg('voice')) : qa.fixture('speech/narracao-bruta.wav');
 fs.mkdirSync(OUT, { recursive: true });
 
 const { getToolCapabilities } = require('../../src/integrations/tool-locator');

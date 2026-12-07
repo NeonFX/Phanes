@@ -1,7 +1,7 @@
 // Mixer: uma faixa por canal (fader em dB, mudo, solo de escuta e medidor) e o master com pico e loudness.
 // O fader é o volume da faixa (updateTrack.volume): a prévia e a exportação usam o mesmo número. O solo é só escuta.
 // "Equilibrar" chama o balanceamento de áudio (audio_balance), o mesmo que o agente usa pelo MCP.
-import { state, h, on, api, toast, commit, commitSoon, sortedTracks, mediaByName, reloadTimeline, cleanUiErrorMessage } from './store.js';
+import { state, h, on, api, toast, commit, commitSoon, sortedTracks, mediaByName, reloadTimeline, cleanUiErrorMessage, fmtDecimal } from './store.js';
 import { icon } from './icons.js';
 import { openMenu } from './ui.js';
 import { readMeters, isSolo, setSolo, clearSolo, requestRender } from './player.js';
@@ -44,7 +44,7 @@ function posToDb(pos) {
   return MAX_DB;
 }
 const meterPos = db => (Number.isFinite(db) ? Math.max(0, Math.min(1, (db + 60) / 66)) : 0);
-const fmt = db => (Number.isFinite(db) ? `${db > 0.05 ? '+' : db < -0.05 ? '−' : ''}${Math.abs(db).toFixed(1)}` : '−∞');
+const fmt = db => (Number.isFinite(db) ? `${db > 0.05 ? '+' : db < -0.05 ? '−' : ''}${fmtDecimal(Math.abs(db), 1)}` : '−∞');
 
 /* ── quais faixas aparecem: as de áudio e as de vídeo que têm som ── */
 function audibleTracks() {
@@ -125,7 +125,7 @@ function fader(track) {
 function valueEditor(track, valEl) {
   valEl.addEventListener('dblclick', () => {
     const db = toDb(track.volume ?? 1);
-    const input = h('input', { type: 'text', class: 'mx-val-in', value: Number.isFinite(db) ? db.toFixed(1) : '-inf', 'aria-label': 'Volume em dB' });
+    const input = h('input', { type: 'text', class: 'mx-val-in', value: Number.isFinite(db) ? fmtDecimal(db, 1) : '-inf', 'aria-label': 'Volume em dB' });
     const done = ok => {
       if (ok) {
         const raw = input.value.trim().replace(',', '.').replace('−', '-');

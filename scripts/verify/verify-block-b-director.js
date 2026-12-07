@@ -7,8 +7,8 @@ const { once } = require('node:events');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../..');
-const out = path.join(root, '.qa/block-b/director', new Date().toISOString().replace(/[:.]/g, '-'));
-fs.mkdirSync(out, { recursive: true });
+const qa = require('./lib/qa');
+const out = qa.outDir('block-b-director');
 Object.assign(process.env, {
   CREATIVE_STUDIO_STORAGE: path.join(out, 'storage'),
   CREATIVE_STUDIO_APPDATA_DIR: path.join(out, 'appdata'),
@@ -29,16 +29,12 @@ const { launch } = require('puppeteer-core');
 const width = 480, height = 270;
 const report = {};
 const save = () => fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));
-const fixture = name => path.join(root, '.qa', name);
-const film = fixture('cinematic/production/footage/src/mixkit-2028-1080.mp4');
-const dayPlate = fixture('cinematic/production/footage/src/mixkit-1618-1080.mp4');
-const screen = fixture('product-parity/inputs/demo/screen-demo-raw.mp4');
-// verify-presenter-depth.js recria este workspace a cada execução (o id do projeto muda): procura a pasta com o par fala + recorte
-const depth = (() => {
-  const projects = fixture('presenter-depth/scenario-a/workspace/projects');
-  const dirs = fs.existsSync(projects) ? fs.readdirSync(projects).map(id => path.join(projects, id, 'raw')) : [];
-  return dirs.find(dir => ['scenario-a-talk.mp4', 'matte_6715d4331ee4.webm'].every(name => fs.existsSync(path.join(dir, name)))) || path.join(projects, '(sem projeto com scenario-a-talk.mp4)', 'raw');
-})();
+const film = qa.fixture('footage/mixkit-2028-1080.mp4');
+const dayPlate = qa.fixture('footage/mixkit-1618-1080.mp4');
+const screen = qa.fixture('product-parity/demo/screen-demo-raw.mp4');
+// fala do cenário A e o recorte (matte) que o verify-presenter-depth gerou para ela, guardados como entradas
+const depthTalk = qa.fixture('presenter-depth/scenario-a-talk.mp4');
+const depthMatte = qa.fixture('presenter-matte/matte_6715d4331ee4.webm');
 const ffmpeg = () => getToolCapabilities().ffmpeg.path;
 const call = (projectId, action, args = {}, scopes = ['read', 'edit', 'render']) => executeMcpTool('visual_pipeline', { projectId, action, ...args }, { clientName: 'block-b-qa', transport: 'mcp', scopes });
 
@@ -259,8 +255,8 @@ async function main() {
 
   const two = storage.createProject({ title: 'Bloco B · recorte e fundo', format: '16:9', resolution: '1080p', fps: 25 });
   const [presenter, matte, background] = await Promise.all([
-    media(two.id, path.join(depth, 'scenario-a-talk.mp4')),
-    media(two.id, path.join(depth, 'matte_6715d4331ee4.webm')),
+    media(two.id, depthTalk),
+    media(two.id, depthMatte),
     media(two.id, dayPlate)
   ]);
   timelineEngine.applyOperations(two.id, [

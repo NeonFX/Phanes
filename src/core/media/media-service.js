@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+// FFmpeg de análise: o processo nasce fora da thread principal (ver lib/off-thread-spawn)
+const { spawnTool: spawn } = require('../lib/off-thread-spawn');
 const { storage, safeId, cleanFileName, uid, atomicWriteJsonSync, atomicRenameSync, writeFailure, sweepStaleTempFiles } = require('../storage');
-const { getToolCapabilities, runExecutable } = require('../../integrations/tool-locator');
+const { getToolCapabilities, getToolCapabilitiesAsync, quickToolPath, toolCapabilitiesReady, runExecutable } = require('../../integrations/tool-locator');
 
 const SUPPORTED_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif)$/i;
 const VIDEO_EXT_RE = /\.(mp4|mov|mkv|webm|avi|m4v)$/i;
@@ -16,6 +17,8 @@ const IMAGE_EXT_RE = /\.(png|jpg|jpeg|webp|gif)$/i;
 // nome de pasta da biblioteca: texto curto, sem barras (pastas não se aninham)
 const cleanFolder = v => String(v ?? '').replace(/[\\/\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48);
 const BROWSER_VIDEO_CODECS = ['h264', 'vp8', 'vp9', 'av1'];
+// vídeo HDR (HLG do iPhone, PQ): mapeado para SDR BT.709 no proxy, nas miniaturas e na exportação (lib/hdr.js)
+const { hdrTransfer, toneMapFilter } = require('../lib/hdr');
 /** Intervalo médio (s) entre os tempos de quadros-chave dados; um só quadro-chave em 30 s ⇒ 30. */
 function keyframeIntervalOf(times) {
   const t = times.filter(Number.isFinite).sort((a, b) => a - b);
@@ -40,14 +43,16 @@ const ALPHA_MEDIA_RE = /^(creative|matte)_.*\.webm$|-(sem-fundo|lottie)-[a-f0-9]
  * quadrado) fica registrado, ainda sem esticar.
  */
 function geometryOf(vStream, isImage = false) {
-  if (!vStream) return { width: null, height: null, codedWidth: null, codedHeight: null, rotation: 0, orient: '', sar: null };
+  if (!vStream) return { width: null, height: null, codedWidth: null, codedHeight: null, rotation: 0, orient: '', sar: null, colorTransfer: null };
   const cw = vStream.width || null, ch = vStream.height || null;
   const rotation = Number(vStream.side_data_list?.find(s => s.rotation !== undefined)?.rotation ?? vStream.tags?.rotate) || 0;
   const turned = !isImage && Math.abs(rotation) % 180 === 90;
   return {
     width: turned ? ch : cw, height: turned ? cw : ch, codedWidth: cw, codedHeight: ch, rotation,
     orient: isImage ? '' : orientOf(vStream, rotation),
-    sar: /^\d+:\d+$/.test(vStream.sample_aspect_ratio || '') && !/^(1:1|0:1)$/.test(vStream.sample_aspect_ratio) ? vStream.sample_aspect_ratio : null
+    sar: /^\d+:\d+$/.test(vStream.sample_aspect_ratio || '') && !/^(1:1|0:1)$/.test(vStream.sample_aspect_ratio) ? vStream.sample_aspect_ratio : null,
+    // curva de transferência (bt709, arib-std-b67 = HLG, smpte2084 = PQ): HDR é mapeado para SDR (lib/hdr.js)
+    colorTransfer: isImage ? null : vStream.color_transfer || null
   };
 }
 
@@ -101,6 +106,7 @@ function proxyGpuPlan(info) {
   if (process.env.CREATIVE_STUDIO_PROXY_GPU === '0' || process.env.CREATIVE_STUDIO_HWDEC === '0') return null;
   if (!getToolCapabilities().ffmpeg?.hwaccel?.cuda && process.env.CREATIVE_STUDIO_PROXY_GPU !== 'cuda') return null;
   if (!gpuDecodable(info) || !(info.width > 0 && info.height > 0) || info.sar) return null;
+  if (hdrTransfer(info)) return { mode: 'cuda-dl', orient: '' };
   return typeof info.orient === 'string' ? { mode: 'cuda', orient: info.orient } : { mode: 'cuda-dl', orient: '' };
 }
 
@@ -117,7 +123,8 @@ function proxyArgs(filePath, tmp, info, gpu) {
   const tail = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '25', '-g', '15', '-pix_fmt', 'yuv420p',
     '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
     '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', tmp];
-  const swVf = "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p";
+  const tone = toneMapFilter(info);
+  const swVf = tone ? `scale=-2:'min(720,ih)',${tone}` : "scale=-2:'min(720,ih)':out_range=tv:out_color_matrix=bt709,format=yuv420p";
   if (!gpu) return [...head, '-i', filePath, '-vf', swVf, ...tail];
   if (gpu.mode !== 'cuda') return [...head, '-hwaccel', 'cuda', '-i', filePath, '-vf', swVf, ...tail];
   const h = Math.min(720, info.height), w = Math.max(2, Math.round((h * info.width) / (info.height * 2)) * 2);
@@ -133,6 +140,7 @@ function proxyArgs(filePath, tmp, info, gpu) {
 function staleGeometry(e) {
   if (!e || !e.video || e.isImage) return false;
   if (e.codedWidth === undefined) return true;
+  if (e.colorTransfer === undefined && /(10|12)(le|be)$|^p01[026]/.test(e.pixFmt || '')) return true;
   return e.orient === undefined && (Number(e.codedWidth) || 0) * (Number(e.codedHeight) || 0) > GPU_DECODE_MIN_PIXELS;
 }
 
@@ -154,9 +162,10 @@ function filmstripInputBytes(info) {
  * Cada entrada entrega só o primeiro quadro no instante pedido (trim + setpts=0). Sem isso o hstack alinhava as entradas
  * pelo tempo e, conforme as vizinhas, tomava o quadro seguinte (1/60 s depois) de algumas: a tira dependia do grupo.
  */
-async function renderFilmstrip({ source, times, tileW, tileH, batch, out, scratch }) {
+async function renderFilmstrip({ source, times, tileW, tileH, batch, out, scratch, toneInfo = null }) {
   const head = ['-hide_banner', '-loglevel', 'error', '-y'];
-  const tile = (i, full) => `[${i}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${tileW}:${tileH}:force_original_aspect_ratio=increase${full ? ':out_range=pc' : ''},crop=${tileW}:${tileH},setsar=1[t${i}]`;
+  const tone = full => toneMapFilter(toneInfo, { range: full ? 'pc' : 'tv' });
+  const tile = (i, full) => `[${i}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=${tileW}:${tileH}:force_original_aspect_ratio=increase${full && !tone(full) ? ':out_range=pc' : ''},crop=${tileW}:${tileH}${tone(full) ? `,${tone(full)}` : ''},setsar=1[t${i}]`;
   const stack = (n, tag) => (n > 1 ? `${Array.from({ length: n }, (_, i) => `[${tag}${i}]`).join('')}hstack=inputs=${n}[out]` : `[${tag}0]null[out]`);
   const inputs = list => list.flatMap(t => ['-threads', '2', '-ss', t, '-i', source]);
   if (batch >= times.length) {
@@ -323,15 +332,21 @@ class MediaService {
     try { return JSON.parse(fs.readFileSync(path.join(storage.projectPaths(projectId).analysis, 'media-changes.json'), 'utf8')); } catch { return []; }
   }
 
-  async probeFile(filePath) {
-    const caps = getToolCapabilities();
-    if (!caps.ffprobe.available) {
-      return { duration: 0, video: VIDEO_EXT_RE.test(filePath), audio: AUDIO_EXT_RE.test(filePath), width: null, height: null, fps: 30 };
+  /** name: o nome final do arquivo, quando filePath é um .tmp de envio (a extensão diz se é imagem, vídeo ou áudio) */
+  async probeFile(filePath, { name } = {}) {
+    const ref = name || filePath;
+    // o ffprobe sai do caminho (só olhando arquivos), sem esperar a descoberta inteira, que na partida ainda roda na
+    // worker (~8 s numa instalação nova, mais com a máquina ocupada); sem achá-lo assim, espera a descoberta
+    const hasProbe = Boolean(quickToolPath('ffprobe'))
+      || (await getToolCapabilitiesAsync().catch(() => getToolCapabilities())).ffprobe.available;
+    if (!hasProbe) {
+      // sem ffprobe: palpite pela extensão (unprobed), ninguém deve recusar o arquivo por isso
+      return { duration: 0, video: VIDEO_EXT_RE.test(ref), audio: AUDIO_EXT_RE.test(ref), width: null, height: null, fps: 30, unprobed: true };
     }
     try {
       const { stdout } = await runExecutable(
         'ffprobe',
-        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,width,height,sample_aspect_ratio,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:stream_tags=rotate:stream_side_data=rotation,displaymatrix:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
+        ['-v', 'error', '-read_intervals', '%+30', '-show_entries', 'format=duration,bit_rate:stream=index,codec_type,codec_name,pix_fmt,color_range,color_transfer,width,height,sample_aspect_ratio,r_frame_rate,avg_frame_rate,time_base,sample_rate,channels:stream_tags=rotate:stream_side_data=rotation,displaymatrix:packet=stream_index,pts_time,flags', '-of', 'json', filePath],
         { timeout: 25000 }
       );
       const parsed = JSON.parse(stdout);
@@ -343,10 +358,10 @@ class MediaService {
       try { fpsRate = timebase.rate(vStream?.avg_frame_rate !== '0/0' && vStream?.avg_frame_rate || vStream?.r_frame_rate || 30); } catch {}
       const fps = timebase.value(fpsRate);
       // quadros-chave nos primeiros 30 s, na mesma chamada (abrir o ffprobe custa ~1 s no Windows)
-      const keyframeInterval = vStream && !IMAGE_EXT_RE.test(filePath) ? keyframeIntervalOf((parsed.packets || []).filter(pk => pk.stream_index === vStream.index && String(pk.flags || '').includes('K')).map(pk => +pk.pts_time)) : null;
+      const keyframeInterval = vStream && !IMAGE_EXT_RE.test(ref) ? keyframeIntervalOf((parsed.packets || []).filter(pk => pk.stream_index === vStream.index && String(pk.flags || '').includes('K')).map(pk => +pk.pts_time)) : null;
 
       return {
-        ...geometryOf(vStream, IMAGE_EXT_RE.test(filePath)),
+        ...geometryOf(vStream, IMAGE_EXT_RE.test(ref)),
         keyframeInterval,
         duration: Math.round((+parsed.format?.duration || 0) * 1000) / 1000,
         bitRate: +parsed.format?.bit_rate || null,
@@ -354,7 +369,7 @@ class MediaService {
         audio: Boolean(aStream),
         videoCodec: vStream?.codec_name || null,
         // formato dos quadros (yuv420p, yuv420p10le, yuv422p...): a decodificação na GPU só pega o que o NVDEC lê
-        pixFmt: vStream && !IMAGE_EXT_RE.test(filePath) ? vStream.pix_fmt || null : null,
+        pixFmt: vStream && !IMAGE_EXT_RE.test(ref) ? vStream.pix_fmt || null : null,
         // faixa completa (yuvj*/pc): navegadores leem como faixa limitada e escurecem o preview
         fullRange: vStream ? (vStream.color_range === 'pc' || /^yuvj/.test(vStream.pix_fmt || '')) : false,
         audioCodec: aStream?.codec_name || null,
@@ -363,7 +378,8 @@ class MediaService {
         channels: aStream?.channels ? +aStream.channels : null
       };
     } catch {
-      return { duration: 0, video: VIDEO_EXT_RE.test(filePath), audio: AUDIO_EXT_RE.test(filePath), width: null, height: null, fps: 30 };
+      // o ffprobe existe e não leu o arquivo (corrompido, cópia interrompida, extensão trocada)
+      return { duration: 0, video: VIDEO_EXT_RE.test(ref), audio: AUDIO_EXT_RE.test(ref), width: null, height: null, fps: 30, unreadable: true };
     }
   }
 
@@ -384,13 +400,51 @@ class MediaService {
       options = { ...options, targetName: name };
       sourcePath = out;
     }
-    const targetName = cleanFileName(options.targetName || path.basename(sourcePath));
+    // nome da pessoa guardado curto (80; a biblioteca mostra o original), como no envio
+    let targetName = options.targetName ? cleanFileName(options.targetName) : cleanFileName(path.basename(sourcePath), 'arquivo', 80);
+    // Arquivo da pessoa (sem targetName): outro arquivo com o mesmo nome já no projeto (C0001.MP4 de duas câmeras
+    // Sony) era sobrescrito, e os clipes da primeira câmera passavam a mostrar a segunda → ganha nome próprio e a
+    // biblioteca mostra a pasta de origem. O mesmo arquivo importado de novo continua com o nome que já tinha.
+    // formato que o editor não lê direto (HEIC do iPhone, .opus do WhatsApp, .mts de filmadora, .wmv…): convertido uma
+    // vez, como no envio (import-formats.js). Formato que nem a conversão aceita era copiado e sumia da biblioteca
+    // (ela só lista os formatos lidos) → recusado com o motivo.
+    const formats = require('./import-formats');
+    const plan = lottieInfo ? null : formats.importPlan(options.targetName || path.basename(sourcePath));
+    if (!options.targetName && !lottieInfo && !plan && !SUPPORTED_EXT_RE.test(path.basename(sourcePath))) {
+      const err = new Error(`Formato não suportado: "${path.basename(sourcePath)}". O editor lê vídeo (MP4, MOV, MKV, MTS, WMV…), áudio (MP3, WAV, M4A, OPUS…) e imagem (JPG, PNG, HEIC, WebP…).`);
+      err.code = 'UNSUPPORTED_MEDIA';
+      err.status = 415;
+      throw err;
+    }
+    let collided = false, same = null;
+    if (!options.targetName && !lottieInfo) {
+      const resolved = path.resolve(sourcePath).toLowerCase();
+      const own = path.resolve(path.join(paths.raw, targetName)).toLowerCase();
+      same = Object.values(this.loadIndex(id)).find(e => e?.originalPath && e.name && path.resolve(e.originalPath).toLowerCase() === resolved && fs.existsSync(path.join(paths.raw, e.name))) || null;
+      if (same) targetName = same.name;
+      else if (!plan && resolved !== own && fs.existsSync(path.join(paths.raw, targetName))) { targetName = `${uid('m')}_${targetName}`; collided = true; }
+    }
+    // o mesmo arquivo importado de novo, já convertido antes: fica o que está no projeto
+    const reuse = Boolean(plan && same);
+    let convertedTmp = null;
+    if (plan && !reuse) {
+      const made = await formats.convertForImport(sourcePath, targetName, { dir: paths.raw, targetName, signal: options.signal });
+      targetName = made.name;
+      if (!options.targetName && fs.existsSync(path.join(paths.raw, targetName))) { targetName = `${uid('m')}_${targetName}`; collided = true; }
+      convertedTmp = made.tmp; // null em 'rename': o original é copiado com a extensão nova
+    }
     const destPath = path.join(paths.raw, targetName);
-    if (path.resolve(sourcePath) !== path.resolve(destPath)) {
-      // copia com outro nome e só então troca: uma queda no meio da cópia não deixa meia mídia na biblioteca
+    if (convertedTmp) {
+      try { atomicRenameSync(convertedTmp, destPath); } catch (err) {
+        try { fs.unlinkSync(convertedTmp); } catch {}
+        throw writeFailure(err, destPath, { subject: 'a mídia não foi importada', retry: 'importe de novo' });
+      }
+    } else if (!reuse && path.resolve(sourcePath) !== path.resolve(destPath)) {
+      // copia com outro nome e só então troca: uma queda no meio da cópia não deixa meia mídia na biblioteca.
+      // Cópia assíncrona: a síncrona parava o servidor (e a interface) enquanto copiava um vídeo de vários GB.
       const partPath = `${destPath}.${process.pid}.${Date.now()}.tmp`;
       try {
-        fs.copyFileSync(sourcePath, partPath);
+        await fsp.copyFile(sourcePath, partPath);
         atomicRenameSync(partPath, destPath);
       } catch (err) {
         try { fs.unlinkSync(partPath); } catch {}
@@ -399,11 +453,19 @@ class MediaService {
     }
     const list = await this.listMedia(id);
     const index = this.loadIndex(id);
+    // arquivo da pessoa importado pelo caminho (agente, MCP): a biblioteca mostra o nome dele, com acento e espaço
+    const folder = path.basename(path.dirname(path.resolve(sourcePath)));
+    const uploadName = same ? same.uploadName || null
+      : !options.targetName && !lottieInfo && path.basename(sourcePath) !== targetName
+        ? `${path.basename(sourcePath)}${collided && folder ? ` (${folder})` : ''}`.slice(0, 160)
+        : null;
     if (index[targetName]) {
       index[targetName].originalPath = path.resolve(sourcePath);
+      if (uploadName) Object.assign(index[targetName], { uploadName, displayName: uploadName });
       this.saveIndex(id, index);
     }
     const found = list.find(m => m.name === targetName);
+    if (found && uploadName) found.displayName = uploadName;
     // mesmo critério do upload pela interface: mídia que precisa de proxy já começa a gerá-lo em segundo
     // plano (importações por agente/MCP antes nunca geravam e o usuário editava sobre o original)
     let proxy = found?.proxy || null;
@@ -469,7 +531,8 @@ class MediaService {
     return Object.entries(counts).sort((a, b) => a[0].localeCompare(b[0], 'pt-BR', { numeric: true })).map(([name, count]) => ({ name, count }));
   }
 
-  async listMedia(projectId) {
+  /** known: { [nome]: resultado de probeFile } já lido por quem acabou de gravar o arquivo (o envio lê o .tmp): um FFprobe a menos */
+  async listMedia(projectId, { known = null } = {}) {
     const id = safeId(projectId);
     if (!id) throw new Error(`Projeto inválido: ${projectId}`);
     const paths = storage.projectPaths(id);
@@ -512,7 +575,8 @@ class MediaService {
 
         let cached = index[name];
         if (!cached || cached.bytes !== stat.size || cached.mtimeMs !== stat.mtimeMs || (cached.video && !cached.fpsRate)) {
-          const probed = await this.probeFile(fullPath);
+          const given = !cached && known?.[name];
+          const probed = given && !given.unreadable && !given.unprobed ? given : await this.probeFile(fullPath);
           const isImage = IMAGE_EXT_RE.test(name);
           let fp = { sha256: null, fingerprint: null };
           try {
@@ -526,9 +590,11 @@ class MediaService {
           cached = {
             ...(cached || {}),
             name,
-            displayName: (cached?.origin === 'recorded-voiceover' || cached?.stock || cached?.stemOf || cached?.cutoutOf) && cached.displayName
+            // o nome com que a pessoa enviou ("Gravação da reunião.mp4"; o guardado é ASCII) vale primeiro
+            displayName: given?.uploadName || cached?.uploadName || ((cached?.origin === 'recorded-voiceover' || cached?.stock || cached?.stemOf || cached?.cutoutOf) && cached.displayName
               ? cached.displayName
-              : name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '').replace(/^[a-f0-9-]{6,18}_/i, ''),
+              // só o prefixo do envio: um segundo corte de "hex_" fazia "20241207_153012.mp4" (Samsung) virar "153012.mp4"
+              : name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '')),
             bytes: stat.size,
             mtimeMs: stat.mtimeMs,
             sha256: fp.sha256,
@@ -551,10 +617,14 @@ class MediaService {
             dirtyIndex = true;
           } catch {}
         }
+        // nome gravado pela regra antiga ("153012.mp4" para "20241207_153012.mp4"): refeito só quando é exatamente o
+        // que ela gerava, então nomes próprios (narração gravada, banco, stems) não mudam
+        const plainName = name.replace(/^(m|seg|vo)-[a-f0-9]{12}_/i, '');
+        if (!cached.uploadName && cached.displayName !== plainName && cached.displayName === plainName.replace(/^[a-f0-9-]{6,18}_/i, '')) { cached.displayName = plainName; dirtyIndex = true; }
         // sondado antes das dimensões de exibição (celular em pé ficava deitado): só a geometria, uma vez
         if (staleGeometry(cached)) {
           const g = await this.probeGeometry(fullPath);
-          if (g) { Object.assign(cached, g); dirtyIndex = true; }
+          if (g) { const unknownCurve = cached.colorTransfer === undefined; Object.assign(cached, g); dirtyIndex = true; if (unknownCurve) this._dropUntonedDerived(id, name, cached); }
         }
 
         const waveformFile = path.join(paths.proxies, `${name}.waveform.json`);
@@ -577,7 +647,8 @@ class MediaService {
     if (dirtyIndex) this.saveIndex(id, index);
     // nome diferente, conteúdo idêntico (só impressões completas sha256: são exatas)
     const byFp = new Map();
-    for (const it of items) if (it.sha256) { if (byFp.has(it.sha256)) it.duplicateOf = byFp.get(it.sha256); else byFp.set(it.sha256, it.name); }
+    // duplicateOf é o nome guardado (referência para o agente); duplicateOfLabel é o nome que a pessoa reconhece
+    for (const it of items) if (it.sha256) { const first = byFp.get(it.sha256); if (first) { it.duplicateOf = first.name; it.duplicateOfLabel = first.displayName || first.name; } else byFp.set(it.sha256, it); }
     return items;
   }
 
@@ -609,15 +680,16 @@ class MediaService {
     const paths = storage.projectPaths(projectId);
     const outFile = path.join(paths.proxies, `${path.basename(mediaName)}.waveform.json`);
 
-    const caps = getToolCapabilities();
-    if (!caps.ffmpeg.available) throw new Error('FFmpeg não disponível para gerar waveform');
+    // pedida logo depois da importação (o envio e o editor abrindo): sem esperar a descoberta inteira das ferramentas
+    const ffmpegPath = quickToolPath('ffmpeg') || (await getToolCapabilitiesAsync().catch(() => getToolCapabilities())).ffmpeg.path;
+    if (!ffmpegPath) throw new Error('FFmpeg não disponível para gerar waveform');
 
     const sampleRate = 800;
     const windowSize = Math.max(1, Math.floor(sampleRate / samplesPerSecond));
 
     const peaks = await new Promise((resolve, reject) => {
       const proc = spawn(
-        caps.ffmpeg.path,
+        ffmpegPath,
         ['-hide_banner', '-loglevel', 'error', '-i', filePath, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 's16le', 'pipe:1'],
         { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
       );
@@ -820,7 +892,7 @@ class MediaService {
       if (!fs.existsSync(framePath) || options.force) {
         await runExecutable(
           'ffmpeg',
-          ['-hide_banner', '-loglevel', 'error', '-y', '-ss', timestamp.toFixed(3), '-i', filePath, '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '4', framePath],
+          ['-hide_banner', '-loglevel', 'error', '-y', '-ss', timestamp.toFixed(3), '-i', filePath, '-frames:v', '1', '-vf', toneMapFilter(info) ? `scale=640:-2,${toneMapFilter(info)}` : 'scale=640:-2', '-q:v', '4', framePath],
           { timeout: 20000 }
         );
       }
@@ -842,7 +914,8 @@ class MediaService {
 
   async transcribeMedia(projectId, mediaName = null, options = {}) {
     const paths = storage.projectPaths(projectId);
-    const caps = getToolCapabilities();
+    // Python e faster-whisper só a descoberta completa diz; na partida ela roda na worker: espera sem travar
+    const caps = await getToolCapabilitiesAsync().catch(() => getToolCapabilities());
     const medias = await this.listMedia(projectId);
     const targets = mediaName
       ? medias.filter(m => m.name === mediaName || m.displayName === mediaName)
@@ -1070,9 +1143,9 @@ class MediaService {
 
   /** Só a geometria da faixa de vídeo (geometryOf): uma chamada leve do ffprobe, sem ler pacotes. */
   async probeGeometry(filePath) {
-    if (!getToolCapabilities().ffprobe.available) return null;
+    if (!quickToolPath('ffprobe') && !(await getToolCapabilitiesAsync().catch(() => getToolCapabilities())).ffprobe.available) return null;
     try {
-      const { stdout } = await runExecutable('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation,displaymatrix', '-of', 'json', filePath], { timeout: 15000 });
+      const { stdout } = await runExecutable('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,sample_aspect_ratio,color_transfer:stream_tags=rotate:stream_side_data=rotation,displaymatrix', '-of', 'json', filePath], { timeout: 15000 });
       const st = JSON.parse(stdout).streams?.[0];
       return st ? geometryOf(st, IMAGE_EXT_RE.test(filePath)) : null;
     } catch { return null; }
@@ -1129,6 +1202,16 @@ class MediaService {
     return dir;
   }
 
+  /**
+   * Item sondado antes da curva de transferência que se revela HDR: o proxy, a miniatura e a tira foram feitos sem o
+   * mapeamento para SDR (apagados). Saem para serem refeitos na próxima vez que alguém pedir.
+   */
+  _dropUntonedDerived(projectId, mediaName, info) {
+    if (!hdrTransfer(info)) return;
+    const base = path.join(this.thumbsDir(projectId), path.basename(mediaName));
+    for (const f of [this.proxyPath(projectId, mediaName), `${base}.jpg`, `${base}.strip.jpg`, `${base}.strip.json`]) fs.rmSync(f, { force: true });
+  }
+
   /** Miniatura JPG (cacheada) de um vídeo ou imagem. */
   async ensureThumbnail(projectId, mediaName) {
     const filePath = this.resolveMediaFile(projectId, mediaName);
@@ -1137,7 +1220,8 @@ class MediaService {
     const info = this.lookupMediaSync(projectId, mediaName) || (await this.probeFile(filePath));
     const args = ['-hide_banner', '-loglevel', 'error', '-y'];
     if (!IMAGE_EXT_RE.test(mediaName) && info.duration > 1) args.push('-ss', Math.min(2, info.duration * 0.15).toFixed(2));
-    args.push('-i', filePath, '-frames:v', '1', '-vf', 'scale=360:-2', '-q:v', '5', out);
+    const tone = toneMapFilter(info);
+    args.push('-i', filePath, '-frames:v', '1', '-vf', tone ? `scale=360:-2,${tone}` : 'scale=360:-2', '-q:v', '5', out);
     await runExecutable('ffmpeg', args, { timeout: 30000 });
     return out;
   }
@@ -1163,12 +1247,13 @@ class MediaService {
       const interval = info.duration / count;
       const times = Array.from({ length: count }, (_, i) => Math.min(Math.max(0, info.duration - 0.1), (i + 0.5) * interval).toFixed(3));
       const { source, perInput } = await this._filmstripSource(projectId, mediaName, filePath, info);
+      const toneInfo = source === filePath && hdrTransfer(info) ? info : null;
       // Cada entrada é um decodificador inteiro (com -threads 2, ~140 MB num 4K HEVC): as 40 entradas de um clipe 4K
       // de 60 s+ levavam o FFmpeg a ~5,5 GB. Do proxy (720p) cabem todas; do original 4K vão em lotes dentro de um
       // orçamento de memória, cada lote vira um pedaço cru e o último FFmpeg só cola os pedaços (mesmos bytes no JPG).
       const envBatch = Math.floor(Number(process.env.CREATIVE_STUDIO_STRIP_BATCH));
       const batch = envBatch > 0 ? envBatch : Math.max(1, Math.floor(FILMSTRIP_MEMORY_BUDGET / perInput));
-      await renderFilmstrip({ source, times, tileW, tileH, batch, out: imgFile, scratch: base });
+      await renderFilmstrip({ source, times, tileW, tileH, batch, out: imgFile, scratch: base, toneInfo });
       const meta = { mediaName: path.basename(mediaName), count, interval, tileW, tileH, duration: info.duration };
       await fsp.writeFile(metaFile, JSON.stringify(meta), 'utf8');
       return { ...meta, file: imgFile };
@@ -1192,6 +1277,8 @@ class MediaService {
     if (fs.existsSync(proxy)) return fromProxy();
     // o upload pede a filmstrip um instante antes de pôr o proxy na fila
     await new Promise(resolve => setImmediate(resolve));
+    // proxyGpuPlan lê a descoberta das ferramentas: na partida, espera a da worker em vez de refazê-la na thread do servidor
+    if (!toolCapabilitiesReady()) await getToolCapabilitiesAsync().catch(() => null);
     const job = this._proxyJobs?.get(`${projectId}/${mediaName}`);
     const onGpu = job && job.status === 'running' && job.settled && (job.queued ? proxyGpuPlan(info) && Date.now() >= (this._proxyGpuOffUntil || 0) : job.gpu);
     if (!onGpu) return fromOriginal;
@@ -1234,6 +1321,8 @@ class MediaService {
     // vídeo em faixa completa (celular, captura de tela): o navegador decodifica como faixa limitada
     // (preto esmagado, SSIM 0,58 contra a fonte); o proxy é gravado em faixa limitada BT.709
     if (info.fullRange) return true;
+    // HDR: o navegador não converte para SDR (e varia com a tela); o proxy sai mapeado
+    if (hdrTransfer(info)) return true;
     if (info.videoCodec && !BROWSER_VIDEO_CODECS.includes(info.videoCodec)) return true;
     return /\.(avi|mkv)$/i.test(info.name || '');
   }
@@ -1297,6 +1386,17 @@ class MediaService {
   }
 
   _pumpProxies() {
+    // a escolha da GPU (proxyGpuPlan) lê a descoberta das ferramentas, que na partida ainda roda na worker: o proxy do
+    // primeiro vídeo espera por ela sem travar, em vez de refazê-la na thread do servidor (8 s ou mais)
+    // (se a worker falhar, segue como antes: a descoberta síncrona; não fica tentando de novo)
+    if (this._proxyQueue.length && !toolCapabilitiesReady() && !this._proxyCapsFailed) {
+      if (!this._proxyCapsWait) {
+        this._proxyCapsWait = getToolCapabilitiesAsync()
+          .catch(() => { this._proxyCapsFailed = true; })
+          .then(() => { this._proxyCapsWait = null; this._pumpProxies(); });
+      }
+      return;
+    }
     // o pedido prioritário tem uma vaga a mais: não espera as outras câmeras que já estavam codificando
     while (this._proxyQueue.length && (this._proxyRunning || 0) < PROXY_CONCURRENCY + (this._proxyQueue[0].priority ? 1 : 0)) {
       const { key, projectId, mediaName, out, duration, job, settle = () => {} } = this._proxyQueue.shift();
@@ -1470,7 +1570,7 @@ class MediaService {
       if (options.treatVoice) {
         try {
           const vp = require('../voice/voice-processing');
-          voiceTreatment = vp.analyze([destPath]);
+          voiceTreatment = await vp.analyzeAsync([destPath]);
         } catch {}
       }
 

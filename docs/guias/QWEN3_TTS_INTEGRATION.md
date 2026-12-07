@@ -56,7 +56,7 @@ Portuguese é o idioma do SDK para português. Também estão disponíveis os ou
 
 No editor, abrir **Vozes IA → Modelos e runtime opcionais**. Cada instalação informa origem, licença, tamanho e exige confirmação. Não há download na inicialização ou ao gerar áudio.
 
-1. Disponibilizar Python **3.12 x64 completo**, instalado fora da pasta do Studio, ou configurar esse Python nas Dependências. O Python compacto embarcado para Whisper não contém venv/pip e não é modificado. Se o Python completo faltar, a instalação opcional falha com `TTS_PYTHON_REQUIRED`; as demais funções do aplicativo continuam disponíveis.
+1. Ter um Python 3.12 x64 capaz de criar ambientes. Desde 07/12/2026 o Python embarcado leva `venv` e `ensurepip` (2,6 MB) e é o primeiro candidato: quem compra não precisa instalar nada à parte. Ele continua sem ser modificado; o `Lib/sitecustomize.py` dele (`scripts/build/python-sitecustomize.py`) tira os site-packages da transcrição do caminho só dentro de um venv, para o import e o pip do ambiente das vozes verem apenas os pacotes dele. Um Python completo de fora (python.org) configurado nas Dependências também serve. Sem nenhum dos dois (instalação antiga), a instalação opcional falha com `TTS_PYTHON_REQUIRED`; as demais funções do aplicativo continuam disponíveis.
 2. Instalar o runtime opcional. O backend cria um venv separado, instala torch/torchaudio 2.9.1 pelo índice oficial CUDA 12.8 ou CPU e `qwen-tts==0.1.1` pelo PyPI.
 3. Instalar somente o checkpoint desejado. O primeiro alvo recomendado para testar o hardware é 0.6B CustomVoice.
 4. Verificar integridade e gerar uma prévia antes de usar uma narração final.

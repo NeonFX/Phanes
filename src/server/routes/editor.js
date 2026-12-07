@@ -20,7 +20,10 @@ const PROJECT_TEMPLATES = [
   {
     id: 'vertical-captions', name: 'Vertical com legenda', description: 'Vertical com gancho no topo e legenda destacada', format: '9:16', fps: 30, type: 'short',
     operations: [
-      { type: 'addText', preset: 'highlight', text: 'Gancho do vídeo', start: 0, duration: 3, transform: { y: -620 } }
+      // a legenda gerada depois sai destacada (a descrição promete), a menos que a pessoa escolha outro estilo
+      { type: 'setSettings', captionPreset: 'highlight' },
+      // gancho legível já no primeiro quadro: é o que aparece ao abrir o modelo e no início do vídeo no feed
+      { type: 'addText', preset: 'highlight', text: 'Gancho do vídeo', start: 0, duration: 3, transform: { y: -620 }, animation: { in: { type: 'none' }, out: { type: 'fade', duration: 0.15 } } }
     ]
   }
 ];
@@ -135,4 +138,4 @@ async function handle({ req, res, url, pathname }) {
   return NEXT;
 }
 
-module.exports = { handle };
+module.exports = { handle, PROJECT_TEMPLATES };

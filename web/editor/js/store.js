@@ -624,6 +624,13 @@ setInterval(() => {
 
 /* ---------- Upload de arquivos ---------- */
 
+// Formatos aceitos na importação: os que o editor lê direto e os que o servidor converte uma vez (HEIC do iPhone,
+// .opus do WhatsApp, .mts de filmadora, .wmv…; a mesma lista de src/core/media/import-formats.js, conferida pelo
+// verify-import-formats). O "video/*" do seletor do Windows nem sempre inclui .mts e .heic.
+const CONVERTED_EXTS = 'jfif|jpe|pjpeg|pjp|opus|oga|mpga|m4b|m4r|qt|f4v|divx|xvid|heic|heif|hif|avif|tif|tiff|bmp|dib|wma|amr|awb|aif|aiff|aifc|caf|ac3|eac3|ec3|dts|mka|3ga|mp2|weba|spx|wv|ape|tta|au|snd|mts|m2ts|m2t|ts|mpg|mpeg|mpe|m2v|vob|mod|tod|3gp|3g2|wmv|asf|flv|mxf|ogv|dv|dif|rm|rmvb|vro';
+export const MEDIA_FILE_RE = new RegExp(`\\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|ogg|aac|flac|png|jpg|jpeg|webp|gif|${CONVERTED_EXTS})$`, 'i');
+export const MEDIA_ACCEPT = `video/*,audio/*,image/*,.mkv,.mov,${CONVERTED_EXTS.split('|').map(e => `.${e}`).join(',')}`;
+
 export async function uploadFiles(fileList, onProgress) {
   const files = [...fileList].filter(f => !/\.srt$/i.test(f.name));
   const added = [];
@@ -755,13 +762,22 @@ export function desktopIcon(name, size = 16) {
   return `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${DESKTOP_ICONS[name] || ''}</svg>`;
 }
 
+/** Número com vírgula decimal, como no resto da interface ("1,4 MB", não "1.4 MB"). */
+export function fmtDecimal(v, digits = 1) {
+  return Number(v).toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+/** Como fmtDecimal, sem zeros sobrando: "29,97", "30", "1,5" (quadros por segundo, velocidade, valores de keyframe). */
+export function fmtNum(v, maxDigits = 2) {
+  return Number(v).toLocaleString('pt-BR', { maximumFractionDigits: maxDigits, useGrouping: false });
+}
+
 export function fmtBytes(bytes) {
   const n = Number(bytes);
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${fmtDecimal(n / (1024 * 1024), 1)} MB`;
+  return `${fmtDecimal(n / (1024 * 1024 * 1024), 2)} GB`;
 }
 
 export async function copyText(text, successMsg = 'Copiado para a área de transferência') {

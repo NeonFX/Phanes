@@ -2,7 +2,7 @@
 // baseados nos pixels realmente exibidos no canvas de preview (window.CSColorPipeline.computeScopes).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { IconButton } from '../../ds/components';
-import { state, subscribe } from 'legacy:store';
+import { state, subscribe, fmtDecimal } from 'legacy:store';
 import { samplePreviewCanvas } from 'legacy:player';
 
 type ScopeMode = 'all' | 'histogram' | 'waveform' | 'vectorscope';
@@ -281,10 +281,10 @@ export function ScopesWidget() {
                 <span>Luma {Math.round(scopes.stats.meanLuma * 100)}%</span>
                 <span>Sat {Math.round(scopes.stats.meanSaturation * 100)}%</span>
                 <span className={scopes.stats.clippedHighPct > 2 ? 'is-warn' : ''}>
-                  Altas {scopes.stats.clippedHighPct.toFixed(1)}%
+                  Altas {fmtDecimal(scopes.stats.clippedHighPct, 1)}%
                 </span>
                 <span className={scopes.stats.crushedLowPct > 2 ? 'is-warn' : ''}>
-                  Pretos {scopes.stats.crushedLowPct.toFixed(1)}%
+                  Pretos {fmtDecimal(scopes.stats.crushedLowPct, 1)}%
                 </span>
               </div>
             </>

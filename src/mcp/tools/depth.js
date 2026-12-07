@@ -166,6 +166,8 @@ async function executeDepthTool(name, args, context = {}) {
     if (action === 'analyze') { const a = ed.analyze(pid, { brief: args.brief }); return { subject: a.subject, objective: a.objective, terms: a.terms, structure: a.structure, blocks: a.blocks.map(b => ({ id: b.id, type: b.type, start: b.start, end: b.end, importance: b.importance, text: b.text.slice(0, 300) })), sentences: a.sentences.map(s => ({ i: s.i, start: s.start, role: s.role, why: s.why, text: s.text })) }; }
     // sem mode explícito, o brief do projeto (gênero × nível) escolhe a densidade do plano
     const briefMode = (() => { if (args.mode) return args.mode; try { const p = require('../../core/direction/edit-genres').editBrief.profile(pid); if (!p) return undefined; const d = require('../../core/direction/edit-genres').GENRES[p.genre].direction; return p.level === 'polished' || d === 'cinematic' ? 'natural' : d; } catch { return undefined; } })();
+    // a paleta tirada do material pede vários FFmpeg: amostrados fora da thread antes do plano/da direção síncronos
+    if ((action === 'plan' && (args.system || args.overrides || !artDirection.get(pid))) || action === 'set-art') await artDirection.prefetch(pid, { system: args.system, overrides: args.overrides || {} });
     if (action === 'plan') return compact(ed.plan(pid, { mode: briefMode, brief: args.brief, assets: args.assets, art: { system: args.system, overrides: args.overrides } }));
     if (action === 'get') return compact(ed.get(pid));
     if (action === 'edit') return compact(ed.edit(pid, { sceneId: args.sceneId, patch: args.patch || {}, reason: args.reason, by: context.clientName ? `agent:${context.clientName}` : 'agent' }));
