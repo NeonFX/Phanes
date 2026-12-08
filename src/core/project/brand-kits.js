@@ -24,6 +24,8 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const CORNERS = ['top-right', 'top-left', 'bottom-right', 'bottom-left'];
 const POSITIONS = ['bottom', 'middle', 'top'];
 const CAPTION_Y = { bottom: null, middle: 0.16, top: -0.3 };
+const SHORTS_LOOKS = ['viral', 'boxed', 'clean'];
+const AUDIO_EXT = new Set(['.wav', '.mp3', '.aac', '.m4a', '.flac', '.ogg', '.opus']);
 const fail = (code, message, status = 400) => { throw Object.assign(new Error(message), { code, status }); };
 const hex = (v, fb) => (HEX.test(String(v || '')) ? String(v).toLowerCase() : fb);
 const clamp = (v, lo, hi, fb) => (Number.isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : fb);
@@ -43,6 +45,7 @@ function normalize(input = {}, prev = {}) {
   const cap = { ...prev.captions, ...input.captions };
   const tit = { ...prev.titles, ...input.titles };
   const lp = { ...prev.logoPlacement, ...input.logoPlacement };
+  const shorts = { ...prev.shorts, ...input.shorts };
   const colors = {
     primary: hex(c.primary, '#f2b84b'), secondary: hex(c.secondary, '#5b8cff'),
     text: hex(c.text, '#ffffff'), background: hex(c.background, '#101013')
@@ -59,6 +62,18 @@ function normalize(input = {}, prev = {}) {
   return {
     name: String(input.name ?? prev.name ?? 'Minha marca').trim().slice(0, 60) || 'Minha marca',
     colors, fonts,
+    ...(input.shorts || prev.shorts ? { shorts: {
+      address: String(shorts.address || '').trim().replace(/\s+/g, ' ').slice(0, 47),
+      card: shorts.card !== false,
+      ...(shorts.finish === 'editorial' ? { finish: 'editorial' } : {}),
+      look: SHORTS_LOOKS.includes(shorts.look) ? shorts.look : 'viral',
+      musicVolume: clamp(shorts.musicVolume, 0.05, 0.5, 0.24),
+      vocabulary: (Array.isArray(shorts.vocabulary) ? shorts.vocabulary : []).slice(0, 80).map(pair => ({
+        from: String(pair?.from || '').trim().replace(/\s+/g, ' ').slice(0, 48),
+        to: String(pair?.to || '').trim().replace(/\s+/g, ' ').slice(0, 48)
+      })).filter(({ from, to }) => from && to && from.split(' ').length <= 4 && to.split(' ').length <= 4),
+      ...(prev.shorts?.music ? { music: prev.shorts.music } : {})
+    } } : {}),
     captions: {
       preset: cap.preset === 'highlight' ? 'highlight' : 'caption',
       fontFamily: cap.fontFamily ? family(cap.fontFamily, null) : null,
@@ -103,13 +118,14 @@ function save(input = {}) {
   const now = new Date().toISOString();
   let kit = input.id ? d.kits.find(k => k.id === input.id) : null;
   if (input.id && !kit) fail('NOT_FOUND', 'Kit de marca não encontrado.', 404);
+  const creating = !kit;
   if (!kit) {
     if (d.kits.length >= 40) fail('LIMIT', 'Limite de 40 kits de marca.');
     kit = { id: uid('brand'), createdAt: now, logo: null };
     d.kits.push(kit);
   }
   Object.assign(kit, normalize(input, kit), { updatedAt: now });
-  if (input.isDefault === true || !d.defaultId) d.defaultId = kit.id;
+  if (input.isDefault === true || (creating && !d.defaultId && input.isDefault !== false)) d.defaultId = kit.id;
   else if (input.isDefault === false && d.defaultId === kit.id) d.defaultId = null;
   saveDb(d);
   return view(kit, d);
@@ -160,6 +176,59 @@ function clearLogo(id) {
 }
 
 const logoPath = id => { const p = path.join(kitDir(id), 'logo.png'); return fs.existsSync(p) ? p : null; };
+
+/** A trilha do canal fica junto do kit e é copiada para cada projeto que a usa. */
+async function setShortsMusic(id, { name, buffer }) {
+  const kit = get(id);
+  if (!kit.shorts) fail('INVALID_ARGUMENTS', 'Configure o perfil de Shorts antes de escolher a trilha.');
+  const ext = path.extname(String(name || '')).toLowerCase();
+  if (!AUDIO_EXT.has(ext) || !buffer?.length) fail('INVALID_ARGUMENTS', 'Envie uma faixa de áudio MP3, WAV, M4A, AAC, FLAC, OGG ou Opus.');
+  const file = uid('trilha') + ext, dir = kitDir(id), full = path.join(dir, file);
+  const { mediaService } = require('../media/media-service');
+  fs.mkdirSync(dir, { recursive: true });
+  await fs.promises.writeFile(full, buffer);
+  try {
+    const info = await mediaService.probeFile(full, { name: file });
+    if (!info?.audio || info.video || !(info.duration > 0)) fail('INVALID_AUDIO', 'Não consegui ler essa trilha de áudio.');
+    const d = db(), live = d.kits.find(k => k.id === id);
+    if (!live?.shorts) fail('NOT_FOUND', 'Perfil de Shorts não encontrado.', 404);
+    const old = live.shorts.music;
+    const label = String(name).split(/[\\/]/).at(-1).replace(/[\x00-\x1f]/g, '').trim().slice(0, 120);
+    live.shorts.music = { file, name: label || file, duration: info.duration };
+    live.updatedAt = new Date().toISOString();
+    saveDb(d);
+    if (old?.file) try { fs.rmSync(path.join(dir, path.basename(old.file)), { force: true }); } catch {}
+    return view(live, d);
+  } catch (err) {
+    await fs.promises.rm(full, { force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+function clearShortsMusic(id) {
+  const d = db(), kit = d.kits.find(k => k.id === id);
+  if (!kit?.shorts) fail('NOT_FOUND', 'Perfil de Shorts não encontrado.', 404);
+  const file = kit.shorts.music?.file;
+  delete kit.shorts.music;
+  kit.updatedAt = new Date().toISOString();
+  saveDb(d);
+  if (file) try { fs.rmSync(path.join(kitDir(id), path.basename(file)), { force: true }); } catch {}
+  return view(kit, d);
+}
+
+async function shortsMedia(projectId, kit) {
+  const logo = kit.shorts.card ? await importLogo(projectId, kit) : null;
+  if (!kit.shorts.music) return { logo, music: null };
+  const file = path.basename(kit.shorts.music.file);
+  const src = path.join(kitDir(kit.id), file);
+  if (!fs.existsSync(src)) fail('SHORTS_MUSIC_MISSING', 'A trilha do perfil está ausente. Escolha outro arquivo no perfil de Shorts.');
+  const { mediaService } = require('../media/media-service');
+  if (!fs.existsSync(path.join(storage.projectPaths(projectId).raw, file))) {
+    const { media } = await mediaService.importLocalMedia(projectId, src, { targetName: file, proxy: false, displayName: kit.shorts.music.name });
+    return { logo, music: media.name };
+  }
+  return { logo, music: file };
+}
 
 // ------------------------------------------------------------------------------------------------
 // Fontes enviadas (TTF, OTF, WOFF, WOFF2): registradas no canvas da exportação e servidas ao preview
@@ -418,5 +487,5 @@ function summary(timeline) {
 }
 
 module.exports = {
-  brandKits: { list, get, save, remove, setLogo, clearLogo, logoPath, defaultKit, applyToProject, applyDefault, snapshot, fontList, addFont, fontPath, registerFonts, styleFor, graphicTheme, setBrand, followLogo, summary, cleanBrand }
+  brandKits: { list, get, save, remove, setLogo, clearLogo, logoPath, setShortsMusic, clearShortsMusic, shortsMedia, defaultKit, applyToProject, applyDefault, snapshot, fontList, addFont, fontPath, registerFonts, styleFor, graphicTheme, setBrand, followLogo, summary, cleanBrand }
 };

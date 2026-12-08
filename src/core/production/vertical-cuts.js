@@ -36,7 +36,7 @@ function sentencesOf(words) {
   for (let i = 0; i < words.length; i++) {
     const w = words[i], prev = words[i - 1];
     const gap = prev ? w.start - prev.end : 99;
-    if (!cur || gap >= 0.7) { if (cur) out.push(cur); cur = { from: i, to: i, start: w.start, end: w.end, gapBefore: gap }; }
+    if (!cur || gap >= 0.7 || w.startsSentence) { if (cur) out.push(cur); cur = { from: i, to: i, start: w.start, end: w.end, gapBefore: gap }; }
     else { cur.to = i; cur.end = w.end; }
     if (/[.!?…]["”']?$/.test(w.text)) { out.push(cur); cur = null; }
   }
@@ -45,7 +45,7 @@ function sentencesOf(words) {
     const s = out[k];
     s.text = words.slice(s.from, s.to + 1).map(w => w.text).join(' ');
     if (k > 0) s.gapBefore = s.start - out[k - 1].end;
-    s.closed = /[.!?…]["”']?$/.test(words[s.to].text);
+    s.closed = /[.!?…]["”']?$/.test(words[s.to].text) || Boolean(words[s.to + 1]?.startsSentence);
   }
   return out;
 }

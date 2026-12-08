@@ -204,8 +204,11 @@ async function analyze(pid, args, { evidenceProjectId = pid, faceCache = null } 
   const windowX = W / (size.width * cover), windowY = H / (size.height * cover);
   const noEvidence = samples.every(s => !s.primary && !s.fallback && !s.faces.length);
   const spread = samples.filter(s => s.text.length > 2 && Math.max(...s.text.map(t => t.x + t.w)) - Math.min(...s.text.map(t => t.x)) > windowX * 1.25).length;
-  const multiple = mode === 'interview' && samples.filter(s => !s.speaker && s.faces.length > 1 &&
-    Math.max(...s.faces.map(f => f.x + f.w)) - Math.min(...s.faces.map(f => f.x)) > windowX).length > samples.length * .6;
+  const multiple = (mode === 'interview' || mode === 'auto') && samples.filter(s => {
+    if (s.speaker) return false;
+    const visible = s.faces.filter(f => f.score >= .65);
+    return visible.length > 1 && Math.max(...visible.map(f => f.x + f.w)) - Math.min(...visible.map(f => f.x)) > windowX;
+  }).length > samples.length * .45;
   const contain = layout === 'contain' || layout === 'auto' && !region && !track && (noEvidence || multiple || screen && spread > samples.length * .6);
   const zoom = clamp(args.zoom ?? 1, 1, 2);
   const margin = clamp(args.margin ?? .12, .02, .35);

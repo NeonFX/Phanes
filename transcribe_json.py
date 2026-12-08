@@ -11,7 +11,9 @@ Nenhum serviço externo é chamado: o modelo roda localmente (baixado uma única
 import argparse
 import ctypes
 import json
+import math
 import os
+import re
 import subprocess
 import sys
 
@@ -211,6 +213,7 @@ def main():
     last_err = None
     used_device = None
     used_compute = None
+    use_vad = True
 
     for dev, compute in attempts:
         try:
@@ -218,11 +221,13 @@ def main():
             model = WhisperModel(model_source, device=dev, compute_type=compute, **model_kwargs)
             # força uma inferência mínima: erros de DLL da GPU só aparecem na primeira execução
             try:
+                use_vad = True
                 segments, info = model.transcribe(audio, vad_filter=True, **transcribe_kwargs)
                 result = collect(segments, info)
             except Exception as vad_err:
                 if 'onnx' in str(vad_err).lower() or 'silero' in str(vad_err).lower():
                     print(f'VAD indisponivel ({vad_err}); tentando sem vad_filter', flush=True)
+                    use_vad = False
                     segments, info = model.transcribe(audio, vad_filter=False, **transcribe_kwargs)
                     result = collect(segments, info)
                 else:
@@ -244,6 +249,16 @@ def main():
     result['model'] = model_name
     if hotwords:
         result['hotwords'] = hotwords
+    try:
+        def decode_window(window):
+            options = {**transcribe_kwargs, 'language': 'pt', 'condition_on_previous_text': False}
+            segments, info = model.transcribe(window, vad_filter=use_vad, **options)
+            return collect(segments, info, report_progress=False)
+
+        review_acronyms(audio, result, decode_window,
+                        on_start=lambda: print('Revisando siglas em português', flush=True))
+    except Exception as err:
+        print(f'Revisão de siglas interrompida: {err}', flush=True)
     try:
         refine_word_times(audio, result)
     except Exception as err:  # noqa: BLE001 - o ajuste fino nunca derruba a transcrição
@@ -371,7 +386,124 @@ def refine_word_times(audio, result, sr=16000):
     return moved
 
 
-def collect(segments, info):
+def word_token(text):
+    return re.sub(r'^[^\w]+|[^\w]+$', '', text)
+
+
+def acronym_replacement(previous, suspect, following, heard):
+    """Alinha pelas palavras vizinhas antes de aceitar uma nova leitura da sigla."""
+    old_token = word_token(suspect['word'])
+    left = word_token(previous['word']).casefold()
+    right = word_token(following['word']).casefold()
+    if not left or not right:
+        return None
+    best = None
+    best_error = 0.85
+    for index, word in enumerate(heard):
+        left_error = abs(word['start'] - previous['start'])
+        if left_error > 0.45 or word_token(word['word']).casefold() != left:
+            continue
+        for distance, anchor in enumerate(heard[index + 2:index + 5], start=2):
+            right_error = abs(anchor['start'] - following['start'])
+            if right_error > 0.45 or left_error + right_error >= best_error:
+                continue
+            if word_token(anchor['word']).casefold() != right:
+                continue
+            replacement = heard[index + 1:index + distance]
+            first, *rest = replacement
+            token = word_token(first['word'])
+            confidence = first.get('probability', 0)
+            if not re.fullmatch(r'[A-Z]{2,6}', token) or token == old_token or token[:2] != old_token[:2]:
+                continue
+            if rest:
+                if confidence < 0.18 or any(not word_token(w['word']).islower() or
+                                            len(word_token(w['word'])) > 5 or
+                                            w.get('probability', 0) < 0.35 for w in rest):
+                    continue
+            elif confidence < max(0.25, suspect.get('probability', 0) - 0.12):
+                continue
+            if abs(first['start'] - suspect['start']) > 0.45:
+                continue
+            # Conserva a pontuação original e usa o tempo de cada palavra ouvido na segunda leitura.
+            prefix, _, suffix = suspect['word'].partition(old_token)
+            timed = []
+            for part in replacement:
+                start = max(previous['end'], part['start'], timed[-1]['end'] if timed else 0)
+                end = min(following['start'], part['end'])
+                if end - start < 0.015:
+                    break
+                timed.append({**part, 'start': round(start, 3), 'end': round(end, 3),
+                              'word': word_token(part['word'])})
+            if len(timed) != len(replacement):
+                continue
+            timed[0]['word'] = prefix + timed[0]['word']
+            timed[-1]['word'] += suffix
+            best, best_error = timed, left_error + right_error
+    return best
+
+
+def review_acronyms(audio, result, decode, sr=16000, on_start=None):
+    if (result.get('language') or '').split('-', 1)[0] != 'pt':
+        return
+    segments = result['segments']
+    words = [(word, seg_index, word_index)
+             for seg_index, seg in enumerate(segments)
+             for word_index, word in enumerate(seg['words'])]
+    candidates = []
+    for index in range(1, len(words) - 1):
+        word = words[index][0]
+        token = word_token(word['word'])
+        confidence = word.get('probability', 1)
+        if re.fullmatch(r'[A-Z]{3,6}', token) and (len(token) >= 4 or confidence < 0.82):
+            candidates.append((len(token) == 3, confidence, index))
+    if candidates and on_start:
+        on_start()
+
+    windows = []
+    changes = []
+    for _, _, index in sorted(candidates):
+        previous, suspect, following = (words[i][0] for i in (index - 1, index, index + 1))
+        window = next((w for w in windows if w[0] + 0.5 <= previous['start']
+                       and following['end'] <= w[1] - 0.5), None)
+        if window is None:
+            # Limita o custo adicional mesmo em gravações longas.
+            if len(windows) >= 8:
+                continue
+            start = max(0, math.floor((suspect['start'] - 5) * 2) * (sr // 2))
+            end = min(len(audio), start + 12 * sr)
+            if end <= start:
+                continue
+            decoded = decode(audio[start:end])
+            offset = start / sr
+            heard = [{**word, 'start': word['start'] + offset, 'end': word['end'] + offset}
+                     for segment in decoded['segments'] for word in segment['words']]
+            window = (offset, end / sr, heard)
+            windows.append(window)
+        replacement = acronym_replacement(previous, suspect, following, window[2])
+        count = 1
+        # A leitura anterior também pode ter adiantado o fim da sigla para dentro da próxima palavra.
+        if not replacement and index + 2 < len(words) and words[index + 1][1] == words[index][1]:
+            next_token = word_token(following['word'])
+            if (suspect['word'] == word_token(suspect['word']) and following['word'] == next_token
+                    and next_token.islower() and following.get('probability', 1) < 0.4):
+                expanded = acronym_replacement(previous, suspect, words[index + 2][0], window[2])
+                if expanded and len(expanded) == 2 and expanded[1]['word'] == next_token:
+                    replacement, count = expanded, 2
+        if replacement:
+            _, segment_index, word_index = words[index]
+            changes.append((segment_index, word_index, count, replacement))
+
+    touched = set()
+    for segment_index, word_index, count, replacement in sorted(changes, reverse=True):
+        segments[segment_index]['words'][word_index:word_index + count] = replacement
+        touched.add(segment_index)
+    for index in touched:
+        seg = segments[index]
+        seg['text'] = ' '.join(word['word'] for word in seg['words'])
+    result['acronymReview'] = {'windows': len(windows), 'replacements': len(changes)}
+
+
+def collect(segments, info, report_progress=True):
     total = float(getattr(info, 'duration', 0) or 0)
     out = []
     for seg in segments:
@@ -394,7 +526,7 @@ def collect(segments, info):
             if val is not None:
                 entry[key] = round(float(val), 3)
         out.append(entry)
-        if total > 0:
+        if report_progress and total > 0:
             print(f'PROGRESS {min(0.99, float(seg.end) / total):.3f}', flush=True)
     return {'language': getattr(info, 'language', None), 'duration': total, 'segments': out}
 

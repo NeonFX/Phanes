@@ -175,6 +175,16 @@ const motionClip = (graph, extra = {}) => ({ id: 'm', trackId: 'v1', type: 'moti
   });
 
   /* ------------------------------------------------------------------ render */
+  await check('gradiente linear preenche os dois eixos até as bordas do retângulo', () => {
+    const shape = (angle) => ({ id: 'gradiente', type: 'rect', x: W / 2, y: H / 2, w: 960, h: 400,
+      fill: { type: 'linear', angle, stops: [[0, '#ffffff'], [1, '#000000']] } });
+    const vertical = renderTl([motionClip({ nodes: [shape(180)] })], 1);
+    const horizontal = renderTl([motionClip({ nodes: [shape(90)] })], 1);
+    const red = (ctx, x, y) => ctx.getImageData(x, y, 1, 1).data[0];
+    assert.ok(red(vertical, 960, 345) > 245 && red(vertical, 960, 735) < 10);
+    assert.ok(red(horizontal, 485, 540) > 245 && red(horizontal, 1435, 540) < 10);
+  });
+
   await check('bloom: halo fora da forma, alfa correto sobre o fundo', () => {
     const base = { nodes: [{ id: 'orb', type: 'ellipse', x: 960, y: 540, w: 200, h: 200, fill: '#ffd28a' }] };
     const fx = { nodes: [{ ...base.nodes[0], effects: [{ type: 'bloom', amount: 80 }] }] };

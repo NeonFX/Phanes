@@ -13,15 +13,44 @@ const { editorialPreferences } = require('../direction/editorial-preferences');
 const { sentencesOf, createOne, clipsIn, register: registerCut, list: listCuts } = require('./vertical-cuts');
 const compositor = require('../../engine/compositor');
 
-const BEGIN_DEPENDENT = /^(?:e|mas|então|isso|esse|essa|porque|portanto|também|aí|ou seja|por isso|além disso|nesse caso|dessa forma|como eu (?:disse|falei)|and|but|so|this|that|because|also|in other words|in that case|for that reason|as i said)\b/iu;
-const END_OPEN = /\?$|(?:no próximo|a seguir|next time|after the break|vou explicar)\b/iu;
+const BEGIN_DEPENDENT = /^(?:e|mas|porém|pois|então|isso|esse|essa|porque|portanto|também|aí|ou seja|por isso|sendo que|ao mesmo tempo|de maneira parecida|além disso|nesse caso|dessa forma|com (?:essas|esses|outras|outros|várias|vários)|como eu (?:disse|falei)|and|but|so|this|that|because|also|in other words|in that case|for that reason|as i said)\b/iu;
+const END_OPEN = /\?[”"']?$|(?:no próximo|a seguir|next time|after the break|vou explicar|(?:fazer|faço) (?:uma|a) pergunta|vamos ao trecho)\W*$/iu;
+const CONTEXTUAL_OPEN = /^(?:(?:ele|ela|eles|elas|he|she|they|ah|hã|hum|né)\b|é,|bom,|pois é|na verdade|no momento\b|eu acho que sim|como assim|tipo assim|não, mas|sim, mas|para quem não sabe disso|fala galera|olá galera|boa noite|bem[\s-]+vindos|com poucas (?:news|notícias|novidades))/iu;
+const CONTEXTUAL_END = /(?:\b(?:e aí|aí que|porque|então|enfim|né|isso aí|é isso|ele falou|eu falei|vamos ver|daqui a pouco))\W*$/iu;
+const TOPIC_CHANGE = /\b(?:mudando de assunto|passando (?:ao|para o) próximo|(?:já )?vou adiantando (?:aqui|o que)|vamos (?:agora )?para (?:o|a) próxim[oa]|(?:a gente vai|vamos|vou) (?:comentar|falar|mostrar) (?:a seguir|em seguida|daqui a pouco|o que vai acontecer))\b/iu;
+const CHANNEL_PROMOTION = /\b(?:inscrev(?:a-se|am-se|er) (?:no|neste|nesse|em nosso) canal|(?:d[êa]|dar(?:em)?|deix(?:a|e|ar|em|arem)) (?:(?:um|o|uma|a) )?(?:like|curtida)|ativ(?:e|ar) (?:o )?sininho|subscribe to (?:the|my|our|this) channel|(?:give|leave|drop) (?:this video |us )?a like)\b/iu;
+const SHOW_INTRO = /^(?:fala galera|olá galera|boa noite(?: a todos|,|!)|bem[\s-]+vindos|welcome to the (?:show|podcast))\b/iu;
+const LEADING_REACTION = /^(?:(?:cara|mano|meu|pô|porra|caralho|caramba|nossa|olha|wow|man)[,!]\s*)+/iu;
+const CONTEXT_REPLY = /^(?:(?:eu )?(?:ainda )?não (?:fui|vi|fiz|joguei|cheguei|sei|lembro)(?: ainda)?|(?:eu )?(?:também|tampouco) não|(?:i )?(?:haven't|didn't)(?: yet)?)(?=$|[.!?,…](?:\s|$))/iu;
+const RELATIVE_FRAGMENT = /^que (?!horas?\b|dias?\b|tipos?\b|jeito\b|forma\b|lugares?\b)/iu;
+const POINTING_REPLY = /^(?:é|era|foi) (?:isso|aquilo|(?:o|a|os|as) (?:mesm[oa]s?|outr[oa]s?|[uú]ltim[oa]s?))\b/iu;
+const PRIOR_REFERENCE = /^inclusive[, ]|\b(?:é|era|foi) (?:o|a|os|as) (?:dele|dela|deles|delas)\b/iu;
+const TAG_QUESTION = /(?:,\s*|\b)(?:né|não é|não viu|tá ligado|entendeu|sabe|certo|beleza|right|you know)\s*\?[”"']?$/iu;
+const NEW_SUBJECT = /^(?:(?:e|mas|agora|então)[, ]+)?(?:falando (?:em|de)|quanto a|a respeito d[aeo]|(?:tem|teve|houve) (?:mais )?outr[oa]|outro (?:assunto|ponto|caso|exemplo)|(?:essa|esse|aquela|aquele) (?:coisa|história|caso) d[aeo]|eu (?:estava|tava) (?:falando|comentando|dizendo) (?:pra|para|com)|speaking of|as for|another (?:story|case|topic))\b/iu;
+const STORY_SETUP = /(?:^|[,;:]\s*)(?:(?:a história|o caso|tudo|aí|agora) )?(?:come[çc](?:a|ou) (?:um|uma|com)|tem (?:mais )?um (?:outro|novo)|here(?:'s| is) (?:another|a new)|it (?:starts|begins) with)\b/iu;
+const LIST_SETUP_END = /\b(?:(?:tem|existem|há|são|tenho|vou (?:dar|explicar))\s+(?:mais\s+)?|por\s+)(?:[2-9]|dois|duas|três|quatro|cinco|seis|sete|oito|nove)\s+(?:pontos|passos|modos|dicas|motivos|razões|coisas)(?:\s+important(?:e|es))?\W*$/iu;
+const RESULT_SIGNAL = /\b(?:no fim|no final|por isso|com isso|resultado|conclusão|acabou (?:que|assim)|resolveu|funcionou|deu certo|in the end|as a result|that's why)\b/iu;
+const REACTION_ONLY = /^(?:(?:é|foi|isso é|isso foi) (?:muito |bem |realmente )?(?:legal|bom|foda|incrível|insano|absurdo)|(?:eu )?(?:gostei|adorei|amei)(?: muito| demais)?|(?:eu )?não consigo parar de pensar(?: nisso| (?:nesse|no) jogo)?|(?:that's|that is|it was) (?:so |really )?(?:good|great|awesome|insane|amazing))\s*(?:[, ]+(?:cara|mano|né|mesmo))?[.!…]*$/iu;
+const EVIDENCE = /\b(?:\d+|por exemplo|o motivo|a razão|isso acontece porque|em vez de|só precis[ao]|basta|o suficiente|o equivalente|ou seja|for example|instead of|the reason|you only need|in other words)\b/iu;
+const PROMISE_ONLY = /^(?:(?:eles|ele|ela|elas|a gente) (?:fez|fizeram|vai fazer) (?:uma |aquela )coisa (?:aqui|assim)|(?:agora )?(?:vou|vamos) (?:dar uma dica|explicar|mostrar)(?: aí| aqui)?)(?:[,!.…]|$)/iu;
+const ATTRIBUTION_END = /\b(?:fez (?:uma )?análise|publicou (?:a |uma )pesquisa|divulgou (?:o|um) levantamento|ran the numbers)[.!…]*$/iu;
+const PAYOFF_NEXT = /^(?:só que|mas (?:não precisa|só precis[ao])|o (?:detalhe|motivo|problema) é|a diferença é|por exemplo|pra justamente|para justamente|ativ[ae] tod[oa]s|the (?:difference|catch|reason) is|but you only need|for example)\b/iu;
 const GENERIC = new Set('esse essa isso eles elas deles nelas como para pela pelo muito mostra agora vamos quando sobre onde todo tudo então assim podem pode você that this what with there where will would have then they them because about from really which more'.split(' '));
 const activeCreates = new Set();
 const fail = (code, msg, status = 400) => { throw Object.assign(new Error(msg), { code, statusCode: status }); };
 const seconds = x => Math.round(x * 1000) / 1000;
 const terms = text => new Set((text.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || []).filter(w => !GENERIC.has(w)));
+const focusText = text => String(text || '').normalize('NFD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const SPOKEN_FILLER = new Set('ainda agora assim acha achei falou falar entendeu ligado coisa cara mano mesmo gente temos onde disse parece muito tudo toda todos voce caralho porra enfim tipo porque nada starts started just really said talking'.split(' '));
+const storyTerms = text => new Set(focusText(text).split(' ')
+  .filter(word => word.length >= 4 && !SPOKEN_FILLER.has(word) && !GENERIC.has(word))
+  .map(word => word.length >= 5 ? word.replace(/s$/, '') : word));
+const combinedTerms = rows => new Set(rows.flatMap(row => [...row.storyTerms]));
 const common = (a, b) => [...a].filter(w => b.has(w)).length;
-const similarity = (a, b) => common(a, b) / Math.max(1, Math.min(a.size, b.size));
+const sameTopic = (a, b) => {
+  const shared = common(a, b);
+  return shared >= 3 && shared > Math.min(a.size, b.size) * .60;
+};
 const overlaps = (a, b) => a.start < b.end && a.end > b.start;
 const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00`); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 
@@ -81,10 +110,31 @@ function signalContext(pid, timeline) {
   return { visual, clips, prefs, markers: timeline.markers || [], script, retention };
 }
 
-function evaluateWindow(sentences, startIndex, endIndex, target, timeline, context, directionTerms) {
+function evaluateWindow(sentences, startIndex, endIndex, target, timeline, context, directionTerms, focus) {
   const rows = sentences.slice(startIndex, endIndex + 1), first = rows[0], last = rows.at(-1);
-  if (!last.closed || END_OPEN.test(last.text) || BEGIN_DEPENDENT.test(first.text) || first.text.split(/\s+/).length < 4) return null;
+  const openingLine = first.text.replace(LEADING_REACTION, '');
+  const closingLine = last.text.replace(LEADING_REACTION, '');
+  if ((!last.closed && !last.acousticClose) || END_OPEN.test(last.text) || /(?:…|\.{3}|[,;:])\s*$/u.test(last.text) ||
+    REACTION_ONLY.test(closingLine) || PROMISE_ONLY.test(closingLine) || LIST_SETUP_END.test(closingLine) ||
+    (STORY_SETUP.test(closingLine) && !RESULT_SIGNAL.test(closingLine)) ||
+    BEGIN_DEPENDENT.test(openingLine) || CONTEXT_REPLY.test(openingLine) || TOPIC_CHANGE.test(openingLine) ||
+    (RELATIVE_FRAGMENT.test(openingLine) && !/\?[”"']?$/.test(openingLine)) ||
+    SHOW_INTRO.test(openingLine) || openingLine.split(/\s+/).length < 4) return null;
+  if (rows.slice(1).some(row => row.topicBreak)) return null;
   const before = sentences[startIndex - 1], after = sentences[endIndex + 1];
+  if (after && after.gapBefore <= 1 && (PAYOFF_NEXT.test(after.text) || (ATTRIBUTION_END.test(last.text) && /\d/.test(after.text)))) return null;
+  const question = /\?[”"']?$/.test(first.text) && !TAG_QUESTION.test(first.text);
+  const leadTerms = combinedTerms(rows.slice(0, 2));
+  const closingTerms = combinedTerms(rows.slice(-Math.min(3, rows.length - 1)));
+  const anchoredEnding = common(leadTerms, closingTerms) > 0;
+  const closingLink = common(last.storyTerms, combinedTerms(rows.slice(0, -1)));
+  const resultSignal = RESULT_SIGNAL.test(closingLine);
+  const endingAddsDetail = last.storyTerms.size >= 2 && last.storyTerms.size > common(last.storyTerms, first.storyTerms);
+  // Uma pausa pode sinalizar fim de frase em transcrições sem pontuação. Exija ligação ou consequência na fala.
+  if (!last.closed && (!endingAddsDetail || (!closingLink && !resultSignal))) return null;
+  const weakEnd = CONTEXTUAL_END.test(last.text) || !endingAddsDetail || ((!closingLink || !anchoredEnding) && !resultSignal);
+  const openingDependence = CONTEXTUAL_OPEN.test(openingLine) || POINTING_REPLY.test(openingLine) || PRIOR_REFERENCE.test(openingLine) || first.storyTerms.size < 2;
+  const questionResolved = question && !openingDependence && !weakEnd && common(first.storyTerms, last.storyTerms) > 0;
   const start = Math.max(0, first.start - Math.min(.15, Math.max(0, (first.start - (before?.end || 0)) / 2)));
   const end = Math.min(timeline.duration, last.end + Math.min(.25, Math.max(0, ((after?.start || timeline.duration) - last.end) / 2)));
   const span = { start, end };
@@ -97,7 +147,7 @@ function evaluateWindow(sentences, startIndex, endIndex, target, timeline, conte
     lastVideo = Math.max(edge, lastVideo);
   }
   if (covered < .75 * (end - start)) return null;
-  const opening = terms(first.text), ending = terms(last.text);
+  const opening = terms(first.text), ending = terms(rows.slice(-2).map(row => row.text).join(' '));
   const text = rows.map(s => s.text).join(' ');
   const topic = terms(text);
   const n = last.to - first.from + 1;
@@ -119,20 +169,52 @@ function evaluateWindow(sentences, startIndex, endIndex, target, timeline, conte
     for (const turn of source.turns.filter(t => overlaps(t, range))) speakers.add(`${clip.mediaName}:${turn.speaker}`);
   }
   const connection = common(opening, ending) + rows.slice(1).reduce((sum, row, i) => sum + Number(common(terms(rows[i].text), terms(row.text)) > 0), 0);
-  const expansion = Math.min(.6, (rows.length - 1) * .18);
-  const questionResolved = /\?$/.test(first.text) && rows.length >= 3 && last.text.length >= 32;
+  const evidence = rows.slice(1).filter(row => EVIDENCE.test(row.text) && terms(row.text).size >= 3).length;
+  const development = endingAddsDetail && (evidence > 0 || closingLink > 0 || resultSignal || (connection >= 2 && rows.length >= 3));
+  const uncertainOpening = first.lowConfidence > 0.23;
+  const needsEditorialReview = openingDependence || weakEnd || uncertainOpening || !development || !last.closed || (question && !questionResolved);
   const intent = common(terms(`${text} ${markers.join(' ')} ${scenes.join(' ')}`), directionTerms);
-  const score = expansion + (questionResolved ? .3 : 0) + Math.min(.45, connection * .16) + Math.min(.4, intent * .09) +
-    (scenes.length ? .12 : 0) + (markers.length ? .12 : 0) + Math.min(.12, acousticEvents * .025) +
-    Math.max(0, .25 - Math.abs(last.end - first.start - target) / target / 3) - pause * .07;
-  return { ...span, title: first.text.slice(0, 88), hook: first.text.slice(0, 200), payoff: last.text.slice(0, 240),
-    text: text.slice(0, 1000), topic, score, words: n, scenes: [...new Set(scenes)].slice(0, 6), speakers: speakers.size,
-    quality: quality.length ? Math.min(...quality) : null, markers, acousticEvents, connection, questionResolved,
+  const focusBonus = !focus ? 0 : ` ${first.focusOpening} `.includes(` ${focus} `) ? .86 :
+    ` ${focusText(text)} `.includes(` ${focus} `) ? .14 : 0;
+  const score = Math.min(.18, (rows.length - 1) * .06) + (development ? .46 : 0) + Math.min(.28, evidence * .14) +
+    (questionResolved ? .38 : 0) + Math.min(.42, connection * .14) + Math.min(.28, common(leadTerms, last.storyTerms) * .14) + Math.min(.4, intent * .09) +
+    focusBonus + (scenes.length ? .12 : 0) + (markers.length ? .12 : 0) + Math.min(.12, acousticEvents * .025) +
+    Math.max(0, .32 - Math.abs(last.end - first.start - target) / target * .5) - pause * .07 -
+    (openingDependence ? .40 : 0) - (weakEnd ? .32 : 0) - (question && !questionResolved ? .18 : 0) -
+    first.lowConfidence * 1.25 - last.lowConfidence * .6;
+  return { ...span, speech: { start: first.start, end: last.end }, title: first.text.slice(0, 88), hook: first.text.slice(0, 200), payoff: last.text.slice(0, 240),
+    text: text.slice(0, 1000), topic, score, channelPromotion: CHANNEL_PROMOTION.test(text), words: n, scenes: [...new Set(scenes)].slice(0, 6), speakers: speakers.size,
+    quality: quality.length ? Math.min(...quality) : null, markers, acousticEvents, connection, question, questionResolved, openingDependence, weakEnd, uncertainOpening,
+    development, needsEditorialReview, acousticClose: !last.closed,
     contextBefore: before?.text.slice(0, 240) || '', contextAfter: after?.text.slice(0, 240) || '' };
 }
 
 function candidates(words, timeline, context, args) {
   const rows = sentencesOf(words);
+  for (const row of rows) row.storyTerms = storyTerms(row.text);
+  const focus = focusText(args.direction).slice(0, 72);
+  const occurrence = new Map();
+  for (const [index, row] of rows.entries()) {
+    for (const word of terms(row.text)) occurrence.set(word, (occurrence.get(word) || 0) + 1);
+    const next = rows[index + 1];
+    row.acousticClose = next?.gapBefore >= .85;
+    row.topicBreak = TOPIC_CHANGE.test(row.text);
+    const opening = row.text.replace(LEADING_REACTION, '');
+    const topicQuestion = /\?[”"']?$/.test(opening) && !TAG_QUESTION.test(opening) && row.storyTerms.size >= 4;
+    if (!row.topicBreak && index > 0 && (NEW_SUBJECT.test(opening) || topicQuestion)) {
+      const previousTopic = combinedTerms(rows.slice(Math.max(0, index - 3), index));
+      const newTopic = combinedTerms(rows.slice(index, index + 2));
+      const links = common(previousTopic, newTopic);
+      row.topicBreak = previousTopic.size >= 3 && newTopic.size >= 3 && (topicQuestion ? links === 0 : links < 2);
+    }
+    const measured = words.slice(row.from, row.to + 1).filter(w => Number.isFinite(w.probability));
+    row.lowConfidence = measured.length >= 3 ? measured.filter(w => w.probability < .58).length / measured.length : 0;
+    if (focus) {
+      const heard = [];
+      for (let i = row.from; i < words.length && words[i].start < row.start + 4; i++) heard.push(words[i].text);
+      row.focusOpening = focusText(heard.join(' '));
+    }
+  }
   const min = args.minSeconds ?? 18, max = args.maxSeconds ?? 58;
   if (!(min >= 8 && max <= 180 && max > min)) fail('SHORTS_DURATION', 'Duração mínima de 8 s e máxima de 180 s.');
   const target = Math.min(max, Math.max(min, args.targetSeconds ?? 35));
@@ -144,29 +226,36 @@ function candidates(words, timeline, context, args) {
       const d = rows[b].end - rows[a].start;
       if (d > max) break;
       if (d < min) continue;
-      const result = evaluateWindow(rows, a, b, target, timeline, context, direction);
-      if (result && result.score >= .28 && result.end - result.start <= max) scored.push(result);
+      const result = evaluateWindow(rows, a, b, target, timeline, context, direction, focus);
+      if (result && result.score >= (result.channelPromotion ? .12 : .24) && result.end - result.start <= max) scored.push(result);
     }
   }
-  const selected = [];
-  for (const option of scored.sort((a, b) => b.score - a.score || a.start - b.start)) {
+  const selected = [], distinct = Math.max(3, Math.ceil(rows.length * .12));
+  for (const option of scored.sort((a, b) => Number(a.channelPromotion) - Number(b.channelPromotion) ||
+    Number(a.needsEditorialReview) - Number(b.needsEditorialReview) || b.score - a.score || a.start - b.start)) {
     if (selected.length >= (args.count ?? 6)) break;
-    if (selected.some(p => overlaps(p, option) || similarity(p.topic, option.topic) > .60)) continue;
+    option.signature = new Set([...option.topic].filter(word => occurrence.get(word) <= distinct));
+    if (selected.some(p => overlaps(p, option) || sameTopic(p.signature, option.signature))) continue;
     selected.push(option);
   }
   selected.forEach((option, i) => { option.rank = i + 1; });
-  return selected.sort((a, b) => a.start - b.start).map(({ score, topic, connection, questionResolved, quality, ...r }) => ({
+  return selected.sort((a, b) => a.start - b.start).map(({ score, topic, signature, connection, question, questionResolved, quality, openingDependence, weakEnd, uncertainOpening, development, acousticClose, ...r }) => ({
     ...r, id: uid('candidate'), start: seconds(r.start), end: seconds(r.end), duration: seconds(r.end - r.start),
     topics: [...topic].slice(0, 12), reasons: [
-      'Início e desfecho em frases completas.',
+      acousticClose ? 'O ponto de saída coincide com uma pausa depois da fala.' : 'Início e desfecho em frases completas.',
       ...(questionResolved ? ['Abre uma pergunta e termina com uma resposta candidata.'] : []),
       ...(connection ? ['Há vocabulário relacionado ao longo do trecho.'] : []),
       ...(r.scenes.length ? ['Há observações visuais disponíveis para revisão.'] : []),
       ...(r.speakers > 1 ? ['Há turnos de diferentes falantes.'] : []),
       ...(r.markers.length ? ['O trecho coincide com marcadores da timeline.'] : [])
     ],
-    review: [r.contextBefore ? 'Confira se a frase anterior precisa entrar.' : null,
-      !connection ? 'Verifique se o final desenvolve o assunto da abertura.' : null,
+    review: [r.channelPromotion ? 'Inclui pedido de like ou inscrição no canal.' : null,
+      openingDependence ? 'A abertura pode depender da conversa anterior.' : null,
+      weakEnd ? 'Confira se a última frase conclui a ideia.' : null,
+      acousticClose ? 'A pausa sugere um fim, mas a transcrição não marcou o fim da frase.' : null,
+      question && !questionResolved ? 'Confira se a pergunta de abertura foi respondida no trecho.' : null,
+      uncertainOpening ? 'Confira a transcrição das primeiras palavras no áudio.' : null,
+      !development ? 'Confira se o desfecho acrescenta uma explicação, um exemplo ou uma consequência à abertura.' : null,
       !r.scenes.length ? 'Confira o assunto visual e a necessidade de material complementar.' : null,
       quality !== null ? 'Consulte a avaliação técnica das cenas na inteligência de mídia.' : null,
       context.retention?.id ? `Revise o ritmo conforme o perfil editorial ${context.retention.id}.` : null].filter(Boolean)
@@ -185,7 +274,7 @@ async function analyze(pid, args) {
     return { analysis, note: 'Acompanhe com media_intelligence status. Após concluir, analise os Shorts.' };
   }
   const words = args.mediaName
-    ? intelligence.wordsInRange(pid, args.mediaName, 0, timeline.duration).map(w => ({ ...w, text: w.word }))
+    ? intelligence.wordsInRange(pid, args.mediaName, 0, timeline.duration, { confidence: true, boundaries: true }).map(w => ({ ...w, text: w.word }))
     : require('../speech/transcript-editing').words(pid, timeline);
   if (words.length < 20) fail('SHORTS_TRANSCRIPT', 'Há pouca fala transcrita. Use analyzeMedia ou informe trechos com justificativa.');
   const context = signalContext(pid, timeline);
@@ -200,7 +289,7 @@ async function analyze(pid, args) {
 async function suggest(pid, args = {}) {
   if (!args.mediaName) fail('SHORTS_MEDIA', 'Escolha um arquivo de vídeo do projeto.');
   const timeline = await sourceTimeline(pid, timelineEngine.getTimeline(pid), args.mediaName);
-  const words = intelligence.wordsInRange(pid, args.mediaName, 0, timeline.duration).map(w => ({ ...w, text: w.word }));
+  const words = intelligence.wordsInRange(pid, args.mediaName, 0, timeline.duration, { confidence: true, boundaries: true }).map(w => ({ ...w, text: w.word }));
   if (words.length < 20) fail('SHORTS_TRANSCRIPT', 'Há pouca fala transcrita.');
   return candidates(words, timeline, signalContext(pid, timeline), args);
 }

@@ -1,13 +1,12 @@
 'use strict';
 /**
- * Estilo dos cortes (highlight_clips look): a legenda, o título, o movimento da câmera e o som de cada corte.
+ * Estilo dos cortes (highlight_clips look): legenda, título e movimento da câmera.
  *
  *  viral  — 1 a 3 palavras grandes (Inter 900, contorno e sombra dura), a palavra dita em amarelo e as de peso em
- *           verde; o zoom alterna a cada corte seco e a cada frase, e aproxima rápido na palavra de mais ênfase;
- *           trilha animada baixa e poucos efeitos (título e aproximações).
- *  boxed  — o mesmo movimento e som; a palavra dita ganha uma caixa colorida.
- *  clean  — frase inteira em caixa normal, karaokê suave; aproximação lenta em cada trecho; trilha calma, sem efeitos.
- *  plain  — como era antes: legenda do perfil, sem movimento nem trilha (o agente dirige o resto).
+ *           verde; o zoom alterna a cada corte seco e a cada frase, e aproxima rápido na palavra de mais ênfase.
+ *  boxed  — o mesmo movimento, com uma caixa colorida na palavra dita.
+ *  clean  — frase inteira em caixa normal, karaokê suave e aproximação lenta em cada trecho.
+ *  plain  — legenda do perfil, sem movimento.
  *
  * Onde aproximar vem da fala medida (speech-emphasis: salto de volume e de altura, alongamento, pausas, palavras de
  * peso), não de um relógio. O zoom é da câmera do clipe (camera.zoom, em torno do centro da tela), separado do
@@ -16,14 +15,11 @@
 const r3 = v => Math.round(v * 1000) / 1000;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-// efeitos dos visuais com movimento: um "pop" quando o título entra e um swoosh curto em cada aproximação, da
-// biblioteca embutida (som conhecido e medido; impactos físicos e as bibliotecas locais ficam para o sound_design)
-const SWOOSH = { title: ['ui-pop'], punch: ['swipe-short', 'whoosh-soft', 'swipe-short-2', 'whoosh-fast'] };
 const LOOKS = {
-  viral: { label: 'Viral', caption: 'cap-viral', chunk: { words: 3, chars: 16 }, motion: 'punchy', music: 'bed-drive', sfx: SWOOSH, title: 'pill' },
-  boxed: { label: 'Destaque', caption: 'cap-boxed', chunk: { words: 3, chars: 18 }, motion: 'punchy', music: 'bed-drive', sfx: SWOOSH, title: 'pill-accent' },
-  clean: { label: 'Limpo', caption: 'cap-clean', chunk: { words: 6, chars: 30 }, motion: 'gentle', music: 'bed-calm', sfx: false, title: 'soft' },
-  plain: { label: 'Simples', caption: null, chunk: null, motion: null, music: null, sfx: false, title: null }
+  viral: { label: 'Viral', caption: 'cap-viral', chunk: { words: 3, chars: 16 }, motion: 'punchy', title: 'pill' },
+  boxed: { label: 'Destaque', caption: 'cap-boxed', chunk: { words: 3, chars: 18 }, motion: 'punchy', title: 'pill-accent' },
+  clean: { label: 'Limpo', caption: 'cap-clean', chunk: { words: 6, chars: 30 }, motion: 'gentle', title: 'soft' },
+  plain: { label: 'Simples', caption: null, chunk: null, motion: null, title: null }
 };
 const LOOK_IDS = Object.keys(LOOKS);
 
@@ -133,7 +129,7 @@ function pickPunches(emph, from, to, gap = 2.6) {
 /* ───────────────────────── passada depois da montagem ───────────────────────── */
 
 /**
- * Aplica o movimento, a ênfase nas legendas, os efeitos e a trilha aos cortes recém-montados (depois do
+ * Aplica o movimento e a ênfase nas legendas dos cortes recém-montados (depois do
  * enquadramento: o reenquadramento só mexe em clipes sem keyframes). cuts: [{ cutId, start, end }];
  * videoIds: [{ id, cutIndex }] dos trechos de vídeo.
  */
@@ -141,7 +137,7 @@ async function applyLook(pid, { look, cuts, videoIds, who = {}, job = {} }) {
   const L = LOOKS[look];
   if (!L || look === 'plain' || !cuts?.length) return { look, applied: false };
   const { timelineEngine } = require('../timeline/timeline-engine');
-  let tl = timelineEngine.getTimeline(pid);
+  const tl = timelineEngine.getTimeline(pid);
   const report = { look, punches: 0, zoomed: 0, emphasized: 0, sfx: 0, music: 0, notes: [] };
   const from = Math.min(...cuts.map(c => c.start)), to = Math.max(...cuts.map(c => c.end));
   let emph = null;
@@ -152,7 +148,6 @@ async function applyLook(pid, { look, cuts, videoIds, who = {}, job = {} }) {
   job.step = 'Dando movimento aos cortes';
   const byId = new Map(tl.clips.map(c => [c.id, c]));
   const ops = [];
-  const plans = [];
   cuts.forEach((cut, k) => {
     const pieces = videoIds.filter(v => v.cutIndex === k).map(v => byId.get(v.id)).filter(Boolean)
       .map(c => ({ id: c.id, start: c.start, end: c.start + c.duration, contain: Boolean(c.fill) })).sort((a, b) => a.start - b.start);
@@ -165,7 +160,6 @@ async function applyLook(pid, { look, cuts, videoIds, who = {}, job = {} }) {
       report.zoomed++;
     }
     report.punches += punches.length;
-    plans.push({ cut, punches });
   });
   // palavras de peso na legenda (cor de ênfase): as de ênfase clara, no máximo uma por legenda
   const strong = (emph?.words || []).filter(w => w.score >= 0.6);
@@ -182,104 +176,10 @@ async function applyLook(pid, { look, cuts, videoIds, who = {}, job = {} }) {
     }
   }
   if (ops.length) {
-    const r = timelineEngine.applyOperations(pid, ops, { ...who, expectedRevision: tl.revision, tool: 'highlight_clips', summary: `Cortes: movimento e ênfase (${LOOKS[look].label})` });
-    tl = r.timeline;
+    timelineEngine.applyOperations(pid, ops, { ...who, expectedRevision: tl.revision, tool: 'highlight_clips', summary: `Cortes: movimento e ênfase (${LOOKS[look].label})` });
   }
-  // som: efeitos nos momentos (título e aproximações) e trilha baixa por corte
-  try {
-    job.step = 'Pondo som nos cortes';
-    const s = await soundFor(pid, tl, { L, look, plans, who });
-    report.sfx = s.sfx; report.music = s.music;
-    if (s.note) report.notes.push(s.note);
-  } catch (e) { report.notes.push(`som não aplicado: ${String(e.message || e).slice(0, 140)}`); }
   report.applied = true;
   return report;
-}
-
-/** Trilha arredondada para cima em passos de 30 s: poucas versões em disco, reaproveitadas entre montagens. */
-const bedLength = cuts => Math.min(1200, Math.ceil((Math.max(...cuts.map(c => c.end - c.start)) + 1) / 30) * 30);
-
-/**
- * Deixa prontos, sem travar o servidor, os sons e medições que o sound design e a trilha pedem de forma síncrona:
- * gera os sons numa worker thread e mede (FFmpeg assíncrono) os efeitos e a voz da gravação.
- */
-async function warmSound(pid, tl, { L, plans }) {
-  const soundLibrary = require('../audio/sound-library');
-  const levels = require('../audio/audio-levels');
-  const { mediaService } = require('../media/media-service');
-  const sfxIds = new Set(L.sfx ? [...L.sfx.title, ...L.sfx.punch] : []);
-  const want = [...sfxIds].map(id => ({ id }));
-  if (L.music && plans.length) want.push({ id: L.music, duration: bedLength(plans.map(p => p.cut)) });
-  const made = await soundLibrary.materializeAsync(want);
-  const files = made.filter(m => m.file && sfxIds.has(m.id)).map(m => m.file);
-  const voices = [...new Set(tl.clips.filter(c => c.type === 'media' && c.mediaName && plans.some(p => p.cut.cutId === c.cut)).map(c => c.mediaName))]
-    .map(name => { try { return mediaService.resolveMediaFile(pid, name); } catch { return null; } }).filter(Boolean);
-  for (const f of [...files, ...voices]) await levels.measureFileAsync(f);
-}
-
-async function soundFor(pid, tl, { L, look, plans, who }) {
-  const { timelineEngine } = require('../timeline/timeline-engine');
-  const out = { sfx: 0, music: 0 };
-  await warmSound(pid, tl, { L, plans });
-  if (L.sfx) {
-    const events = [];
-    for (const { cut, punches } of plans) {
-      const head = tl.clips.find(c => c.cut === cut.cutId && c.type === 'text' && c.start <= cut.start + 0.05);
-      if (head) events.push({ t: r3(cut.start + 0.06), kind: 'title-reveal', strength: 0.55, clipId: head.id, insert: false, sounds: L.sfx.title, label: 'título do corte' });
-      for (const p of punches) events.push({ t: r3(p.t), kind: 'transition', strength: 0.35, insert: false, sounds: L.sfx.punch, label: `aproximação: ${p.word}` });
-    }
-    if (events.length) {
-      const sd = require('../audio/sound-design-service').soundDesignService;
-      const r = await sd.design(pid, { events, sources: ['builtin'], music: 'keep', replace: false, risers: false, dropouts: false, mode: 'short', maxPerMinute: 30, minSpacing: 0.5 }, { clientName: who.client || who.clientName, transport: who.transport });
-      const placed = r?.placements || [];
-      out.sfx = placed.length;
-      // os efeitos são do corte: andam e saem junto com ele, e não vazam para o vizinho (cada corte vira um arquivo)
-      const tag = new Map(), trims = [];
-      const now = new Map(timelineEngine.getTimeline(pid).clips.map(c => [c.id, c]));
-      for (const p of placed) {
-        const cut = plans.find(x => p.hitAt >= x.cut.start - 0.05 && p.hitAt <= x.cut.end + 0.05)?.cut;
-        const c = cut && now.get(p.clipId);
-        if (!c) continue;
-        if (!tag.has(cut.cutId)) tag.set(cut.cutId, []);
-        tag.get(cut.cutId).push(c.id);
-        const lead = Math.max(0, cut.start - c.start), end = Math.min(c.start + c.duration, cut.end);
-        if (lead > 0.001 || end < c.start + c.duration - 0.001) trims.push({ type: 'trimClip', clipId: c.id, start: r3(c.start + lead), inPoint: r3((Number(c.inPoint) || 0) + lead), duration: r3(Math.max(0.05, end - c.start - lead)) });
-      }
-      if (tag.size) timelineEngine.applyOperations(pid, [...trims, ...[...tag].map(([cutId, clipIds]) => ({ type: 'tagCut', cutId, clipIds }))], { ...who, tool: 'highlight_clips', summary: 'Cortes: efeitos sonoros' });
-    }
-  }
-  if (L.music) {
-    tl = timelineEngine.getTimeline(pid);
-    const soundLibrary = require('../audio/sound-library');
-    const levels = require('../audio/audio-levels');
-    const balance = require('../audio/audio-balance');
-    const { mediaService } = require('../media/media-service');
-    const tracks = new Map(tl.tracks.map(t => [t.id, t]));
-    const isMusic = c => (c.type === 'audio' || tracks.get(c.trackId)?.type === 'audio') && Boolean(c.sfx?.music || tracks.get(c.trackId)?.role === 'music');
-    const todo = plans.map(p => p.cut).filter(cut => !tl.clips.some(c => isMusic(c) && c.start < cut.end - 0.1 && c.start + c.duration > cut.start + 0.1));
-    if (todo.length) {
-      const longest = bedLength(todo);
-      const mat = soundLibrary.materializeSound(L.music, { duration: longest });
-      const mediaName = soundLibrary.projectMediaName(L.music, longest);
-      const media = await mediaService.listMedia(pid);
-      if (!media.some(m => m.name === mediaName)) await mediaService.importLocalMedia(pid, mat.file, { targetName: mediaName });
-      const vref = balance.voiceReference(pid, tl);
-      const volume = levels.musicGain({ analysis: { integratedLufs: mat.loudness?.integratedLufs }, voiceLufs: vref?.lufs ?? -18, under: 17, duckDb: 10 }) ?? 0.2;
-      const ops = [];
-      if (!tracks.has('a2')) ops.push({ type: 'addTrack', trackId: 'a2', kind: 'audio', role: 'music', name: 'Música' });
-      for (const cut of todo) {
-        const id = `${cut.cutId}m`;
-        ops.push({ type: 'addMedia', clipId: id, mediaName, trackId: 'a2', start: r3(cut.start), duration: r3(cut.end - cut.start), inPoint: 0,
-          audio: { volume, fadeIn: 0.25, fadeOut: 0.9 }, label: `Música · ${L.music} (corte)`, pass: 'audio', sfx: { auto: true, music: true, soundId: L.music, mode: 'short', look } });
-        ops.push({ type: 'tagCut', cutId: cut.cutId, clipIds: [id] });
-      }
-      if (vref && !tl.settings?.audioDucking?.enabled) ops.push({ type: 'configureDucking', enabled: true, reductionDb: -10, musicTrackId: 'a2' });
-      timelineEngine.applyOperations(pid, ops, { ...who, tool: 'highlight_clips', summary: 'Cortes: trilha' });
-      out.music = todo.length;
-    }
-    if (todo.length < plans.length) out.note = `${plans.length - todo.length} corte(s) já tinham música: a trilha automática não entrou neles.`;
-  }
-  return out;
 }
 
 module.exports = { LOOKS, LOOK_IDS, lookOf, captionOf, titleOp, zoomPlan, pickPunches, applyLook };

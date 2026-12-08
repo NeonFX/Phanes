@@ -76,9 +76,10 @@
     if (typeof fill === 'string') return colorCss(fill, alphaMul);
     if (fill.type === 'linear') {
       const a = (fin(fill.angle, 90) * Math.PI) / 180, cx = box.x + box.w / 2, cy = box.y + box.h / 2;
-      const half = (Math.abs(Math.cos(a)) * box.w + Math.abs(Math.sin(a)) * box.h) / 2;
       // ângulo CSS: 90° = da esquerda para a direita, 180° = de cima para baixo
-      const dx = Math.sin(a) * half, dy = -Math.cos(a) * half;
+      const directionX = Math.sin(a), directionY = -Math.cos(a);
+      const half = (Math.abs(directionX) * box.w + Math.abs(directionY) * box.h) / 2;
+      const dx = directionX * half, dy = directionY * half;
       const g = c.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
       for (const [p, col] of fill.stops) g.addColorStop(clamp(p, 0, 1), colorCss(col, alphaMul));
       return g;

@@ -103,6 +103,12 @@ async function handle({ req, res, url, pathname }) {
         if (req.method === 'POST') return brandRoute(res, async () => brandKits.setLogo(seg[1], { buffer: await readRawBody(req, 15 * 1024 * 1024) }));
         if (req.method === 'DELETE') return brandRoute(res, () => brandKits.clearLogo(seg[1]));
       }
+      if (seg.length === 3 && seg[2] === 'shorts-music') {
+        if (req.method === 'POST') return brandRoute(res, async () => brandKits.setShortsMusic(seg[1], {
+          name: url.searchParams.get('name'), buffer: await readRawBody(req, 64 * 1024 * 1024)
+        }));
+        if (req.method === 'DELETE') return brandRoute(res, () => brandKits.clearShortsMusic(seg[1]));
+      }
     }
     if (seg[0] === 'fonts') {
       if (seg.length === 1 && req.method === 'GET') return brandRoute(res, () => ({ fonts: brandKits.fontList().map(f => ({ ...f, url: `/api/brand/fonts/${encodeURIComponent(f.file)}` })) }));

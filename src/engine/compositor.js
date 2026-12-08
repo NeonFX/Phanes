@@ -217,7 +217,7 @@
     },
     'cap-clean': {
       label: 'Limpo', caption: true, text: 'Frase inteira, calma',
-      style: { fontFamily: 'Inter', weight: 800, bold: true, fontSize: 60, color: '#ffffff', align: 'center', strokeWidth: 0, shadowColor: '#000000', shadowBlur: 18, shadowOpacity: 0.9, shadowY: 3, maxWidth: 0.82, lineHeight: 1.14, kinetic: { mode: 'karaoke', activeColor: '#ffffff', inactiveOpacity: 0.5, emphasisColor: '#ffd84d' } },
+      style: { fontFamily: 'Inter', weight: 800, bold: true, fontSize: 60, color: '#ffffff', align: 'center', strokeColor: '#151515', strokeWidth: 5, shadowColor: '#000000', shadowBlur: 14, shadowOpacity: 0.9, shadowY: 3, maxWidth: 0.82, lineHeight: 1.14, kinetic: { mode: 'karaoke', activeColor: '#ffffff', inactiveOpacity: 0.87, emphasisColor: '#ffd84d' } },
       pos: { x: 0, y: 0.2 },
       animation: { in: { type: 'fade', duration: 0.1 }, out: { type: 'none', duration: 0 } }
     }
@@ -1025,8 +1025,9 @@
   /* ---------- Quebra de linha das legendas ---------- */
 
   // palavras que não ficam penduradas no fim de uma linha quando existe outra quebra possível
-  const LINE_DANGLERS = new Set('o a os as um uma uns umas de do da dos das em no na nos nas num numa por pelo pela pelos pelas para pra pro com sem e ou que se mas ao aos à às até the of to in on and or for with'.split(' '));
+  const LINE_DANGLERS = new Set('o a os as um uma uns umas de do da dos das dum duma em no na nos nas num numa por pelo pela pelos pelas para pra pro com sem e ou que se mas ao aos à às até sobre entre meu minha meus minhas seu sua seus suas nosso nossa não nem como quando porque the of to in on and or for with'.split(' '));
   const bareWord = w => String(w || '').toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+  const endsWithDangler = w => !/[,.;:!?…]$/.test(w) && LINE_DANGLERS.has(bareWord(w));
 
   /**
    * Onde quebrar as linhas de uma legenda. Mantém o número de linhas da quebra gulosa (a que enche cada
@@ -1054,7 +1055,7 @@
       if (!last) {
         const end = String(texts[b - 1] || '');
         if (/[,.;:!?…]$/.test(end)) c -= unit * 0.03;
-        else if (LINE_DANGLERS.has(bareWord(end))) c += unit * 0.06;
+        else if (endsWithDangler(end)) c += unit * 0.06;
       }
       return c;
     };
@@ -1063,12 +1064,19 @@
       if (linesLeft === 1) return { c: cost(start, n, true), next: null };
       const key = start * 8 + linesLeft;
       if (memo.has(key)) return memo.get(key);
-      let out = { c: Infinity, next: null };
+      let out = { c: Infinity, next: null, natural: false };
       for (let b = start + 1; b <= n - (linesLeft - 1); b++) {
         const head = cost(start, b, false);
         if (head === Infinity) break;
         const tail = best(b, linesLeft - 1);
-        if (head + tail.c < out.c) out = { c: head + tail.c, next: b };
+        if (tail.c === Infinity) continue;
+        let natural = false;
+        if (L === 2 && !endsWithDangler(texts[b - 1])) {
+          const first = lineW(start, b), second = lineW(b, n);
+          natural = Math.min(first, second) >= Math.max(first, second) * 0.55;
+        }
+        const c = head + tail.c;
+        if ((natural && !out.natural) || (natural === out.natural && c < out.c)) out = { c, next: b, natural };
       }
       memo.set(key, out);
       return out;
@@ -1298,6 +1306,10 @@
     const textH = lines.length * size * lh;
     const pad = style.bgColor && num(style.bgOpacity, 0) > 0 ? num(style.bgPadding, 16) : 0;
     return { kinetic: true, lines, words, space, size, lh, textW, textH, pad, bar: 0, w: textW + pad * 2, h: textH + pad * 2 };
+  }
+
+  function layoutClipText(ctx, clip, timeline) {
+    return isKinetic(clip) ? layoutKinetic(ctx, clip, timeline) : layoutText(ctx, clip, timeline);
   }
 
   function drawKinetic(ctx, clip, L, lt) {
@@ -1972,7 +1984,7 @@
       bw = W;
       bh = H;
     } else if (isText) {
-      textLayout = isKinetic(clip) ? layoutKinetic(ctx, clip, timeline) : layoutText(ctx, clip, timeline);
+      textLayout = layoutClipText(ctx, clip, timeline);
       bw = textLayout.w;
       bh = textLayout.h;
     } else {
@@ -2741,7 +2753,7 @@
     VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, transitionOverlay, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATIONS, LOOP_ANIMATIONS, LOOP_ANIMATION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
-    productionDuration, cutRanges, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, viewport, mediaBox, renderFrame,
+    productionDuration, cutRanges, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, layoutClipText, viewport, mediaBox, renderFrame,
     voiceChain, matchChain, duckingSpec, masterLimiter, faceBoxesAt, FACE_STYLES, blurRegionsOf, objectMaskOf, objectMatteClip, objectMatteAt, OBJECT_MASK_MODES, compoundTimeline, allClips
   };
 });

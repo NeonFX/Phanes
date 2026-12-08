@@ -8,6 +8,7 @@
  *  - aparece na mesma altura em boa parte dos quadros (≥ 40%), na parte de baixo (paisagem: centro ≥ 60% da altura);
  *  - é centrada (o meio de cada linha cai no meio do quadro) e não encosta nas duas bordas;
  *  - muda de conteúdo entre quadros (pares bem diferentes ≥ 50%): logotipo, nome fixo e interface parada não mudam;
+ *  - ignora bordas recorrentes no mesmo pixel, como ícones e molduras do HUD de um jogo;
  *  - não é feita de linhas retas longas (borda de painel, faixa de LED, tira de miniaturas).
  * Medido em .qa (2026-12-06): acerta legendas de 1 e 2 linhas em 16:9 e 9:16 e dá "não" em 30 vídeos sem legenda,
  * entre eles 9 gravações de tela, jogo, 4K de celular e cenário com faixa de LED. Perde legenda sobre gravação de
@@ -20,7 +21,7 @@ const path = require('node:path');
 const { storage } = require('../storage');
 const { atomicWriteJsonSync } = require('../lib/atomic-fs');
 
-const VERSION = 1;
+const VERSION = 2;
 const SAMPLES = 24;
 const EDGE = 56;               // diferença de cinza que conta como borda forte (0–255)
 
@@ -87,6 +88,19 @@ function frameBands(e, W, H) {
  */
 function measure(frames, W, H, { landscape = W >= H } = {}) {
   const maps = frames.map(g => edgeMap(g, W, H));
+  if (maps.length >= 8) {
+    // Ícones fixos podem deslocar o centro da legenda ou unir seus números de HUD em outra faixa.
+    const occurrences = new Uint16Array(W * H);
+    for (const edges of maps) {
+      for (let i = 0; i < edges.length; i++) occurrences[i] += edges[i];
+    }
+    const persistent = Math.ceil(maps.length * 0.65);
+    for (let i = 0; i < occurrences.length; i++) {
+      if (occurrences[i] >= persistent) {
+        for (const edges of maps) edges[i] = 0;
+      }
+    }
+  }
   const minCy = landscape ? 0.6 : 0.45;
   const all = [];
   maps.forEach((e, i) => {

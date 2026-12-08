@@ -1072,10 +1072,11 @@ class TimelineEngine {
           const text = String(item.text || '').trim();
           if (!text) continue;
           const start = Math.max(0, roundTime(item.start ?? item.startTime ?? 0));
-          const duration = Math.max(0.2, roundTime(item.duration ?? (item.end ? item.end - (item.start ?? item.startTime ?? 0) : 2.5)));
+          const exactDuration = op.exactDuration === true;
+          const duration = Math.max(exactDuration ? 1 / 240 : 0.2, roundTime(item.duration ?? (item.end ? item.end - (item.start ?? item.startTime ?? 0) : 2.5)));
           const before = timeline.clips.length;
           ext.executeExtendedOperation(this, timeline, {
-            type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration,
+            type: 'addText', asCaption: true, trackId, clipId: safeId(item.id) || undefined, text, start, duration, exactDuration,
             preset: compositor.CAPTION_PRESETS.includes(op.stylePreset || item.stylePreset) ? (op.stylePreset || item.stylePreset) : (timeline.settings?.captionPreset || timeline.brand?.captionPreset || 'caption'),
             style: { ...(op.style || {}), ...(item.style || {}), ...(op.fontFamily ? { fontFamily: op.fontFamily } : {}), ...(op.fontSize ? { fontSize: op.fontSize } : {}), ...(op.primaryColor ? { color: op.primaryColor } : {}) },
             transform: item.transform || op.transform,

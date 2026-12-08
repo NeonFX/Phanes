@@ -14,8 +14,7 @@
  *            com os cortes um seguido do outro (pausas internas encurtadas, legendas, título opcional, volume
  *            normalizado) e reenquadra pelo rosto quando o formato muda. Cada corte é uma faixa nomeada na timeline.
  *            board/schedule põem um cartão por corte no Quadro, com datas no Calendário.
- *            Gravação com legenda já na imagem (burned-captions.js): cover desfoca a faixa dela e põe a nossa
- *            (padrão quando o recorte a corta nas laterais); keep mantém a dela, sem a nossa.
+ *            A detecção de legendas na gravação só sinaliza a faixa. Para desfocar, escolha cover.
  *   suggest  trechos candidatos por uma busca de frases completas (não entende o assunto): a lista do botão Shorts e do
  *            card "Shorts de um vídeo". Pela interface a pessoa escolhe e monta sem a leitura; o agente lê antes.
  *   list     sequências com cortes e o estado da última exportação de cada corte.
@@ -71,7 +70,10 @@ const opensDangling = text => DANGLING.has(strip(text)) && String(text).trim().t
 const OPEN_END = /(?:\?["”']?$|\b(?:no próximo|na próxima|a seguir|vou explicar|já já|depois eu (?:falo|conto|mostro)|mais tarde|next time|after the break|stay tuned)\b)/iu;
 const FORMATS = { '9:16': { reframe: true, words: 3, chars: 18 }, '1:1': { reframe: true, words: 4, chars: 24 }, '16:9': { reframe: false, words: 6, chars: 38 } };
 const PLATFORM = { tiktok: [12, 90], shorts: [12, 60], reels: [12, 90], youtube: [30, 600] };
+const LENGTHS = { short: { minSeconds: 15, maxSeconds: 32, targetSeconds: 24 }, mid: { minSeconds: 20, maxSeconds: 60, targetSeconds: 42 }, long: { minSeconds: 45, maxSeconds: 90, targetSeconds: 65 } };
 const TIGHTEN = { off: null, light: { pause: 1.0, keep: 0.35 }, tight: { pause: 0.55, keep: 0.2 } };
+const CLOSING_BREATH = 0.36;
+const { ENDING_BREATH, normalizeGraphics } = require('./shorts-editorial');
 
 /* ───────────────────────── estado no projeto ───────────────────────── */
 
@@ -110,8 +112,8 @@ async function sourceOf(pid, mediaName) {
 function transcriptOf(pid, src) {
   const intel = require('../vision/media-intelligence-service').mediaIntelligenceService;
   const record = intel.loadRecord(pid, src.mediaName);
-  const words = intel.wordsInRange(pid, src.mediaName, 0, src.duration + 1)
-    .map(w => ({ start: +w.start, end: +w.end, text: String(w.word || '').trim() }))
+  const words = intel.wordsInRange(pid, src.mediaName, 0, src.duration + 1, { boundaries: true })
+    .map(w => ({ start: +w.start, end: +w.end, text: String(w.word || '').trim(), ...(w.startsSentence ? { startsSentence: true } : {}) }))
     .filter(w => w.text && Number.isFinite(w.start) && Number.isFinite(w.end))
     .sort((a, b) => a.start - b.start);
   if (words.length < 20) {
@@ -127,7 +129,7 @@ function sentencesOf(words) {
   for (let i = 0; i < words.length; i++) {
     const w = words[i], prev = words[i - 1];
     const gap = prev ? w.start - prev.end : 99;
-    if (!cur || gap >= 0.9) { if (cur) out.push(cur); cur = { from: i, to: i, start: w.start, end: w.end, gapBefore: gap }; }
+    if (!cur || gap >= 0.9 || w.startsSentence) { if (cur) out.push(cur); cur = { from: i, to: i, start: w.start, end: w.end, gapBefore: gap }; }
     else { cur.to = i; cur.end = w.end; }
     if (TERMINAL.test(w.text) || (cur.to - cur.from >= 45)) { out.push(cur); cur = null; }
   }
@@ -136,7 +138,7 @@ function sentencesOf(words) {
     const s = out[k];
     s.text = words.slice(s.from, s.to + 1).map(w => w.text).join(' ');
     s.gapBefore = k > 0 ? s.start - out[k - 1].end : s.start;
-    s.closed = TERMINAL.test(words[s.to].text);
+    s.closed = TERMINAL.test(words[s.to].text) || Boolean(words[s.to + 1]?.startsSentence);
   }
   return out;
 }
@@ -295,16 +297,60 @@ function wordIndexAt(words, t, side) {
   return ans;
 }
 
+const SNAP_MARGIN = 0.15;
+const wordMidpoint = word => (word.start + word.end) / 2;
+
 /** Ajusta [start, end] às palavras: não corta palavra, deixa um respiro antes e depois. */
 function snap(words, seg, duration) {
-  const a = wordIndexAt(words, +seg.start - 0.15, 'start');
-  const b = wordIndexAt(words, +seg.end + 0.15, 'end');
+  const a = wordIndexAt(words, +seg.start - SNAP_MARGIN, 'start');
+  const b = wordIndexAt(words, +seg.end + SNAP_MARGIN, 'end');
   if (a >= words.length || b < 0 || b < a) return null;
   const prevEnd = a > 0 ? words[a - 1].end : 0;
   const nextStart = b < words.length - 1 ? words[b + 1].start : duration;
-  const start = Math.max(0, Math.max(words[a].start - 0.12, Math.min(words[a].start - 0.02, prevEnd + 0.04)));
-  const end = Math.min(duration, Math.min(words[b].end + 0.28, Math.max(words[b].end + 0.04, nextStart - 0.04)));
+  const start = Math.max(0, Math.min(words[a].start, Math.max(words[a].start - 0.12, prevEnd)));
+  const end = Math.min(duration, words[b].end + Math.min(0.28, Math.max(0, nextStart - words[b].end)));
   return { from: a, to: b, start: r3(start), end: r3(end) };
+}
+
+/** Mantém a primeira e a última palavra escolhidas pelo seletor ao passar pela margem de snap. */
+function suggestedSegment(words, candidate) {
+  const { start, end, speech } = candidate;
+  const first = wordIndexAt(words, speech.start, 'start');
+  const last = wordIndexAt(words, speech.end, 'end');
+  const between = (a, b) => (wordMidpoint(a) + wordMidpoint(b)) / 2;
+  return {
+    start: first > 0 && first < words.length ? r3(Math.max(start, between(words[first - 1], words[first]) + SNAP_MARGIN)) : start,
+    end: last >= 0 && last < words.length - 1 ? r3(Math.min(end, between(words[last], words[last + 1]) - SNAP_MARGIN)) : end
+  };
+}
+
+/** Guarda a última palavra inteira e aproveita a pausa real até a próxima fala. */
+function closingBreath(words, segment, src, blackStart, breath = CLOSING_BREATH) {
+  const spokenEnd = Math.min(src.duration, words[segment.to].end);
+  const next = words[segment.to + 1];
+  // Deixa margem para a seleção do próximo quadro na decodificação.
+  const visualEnd = blackStart > spokenEnd ? Math.max(spokenEnd, blackStart - 0.05) : src.duration;
+  const end = r3(Math.min(visualEnd, spokenEnd + 0.48, next ? Math.max(spokenEnd, next.start - 0.035) : src.duration));
+  const air = Math.max(0, end - spokenEnd);
+  const hold = Math.max(0, breath - air);
+  return {
+    end, hold: hold >= 0.035 ? r3(hold) : 0,
+    fadeOut: r3(Math.min(0.16, Math.max(0, air - 0.025)))
+  };
+}
+
+async function closingBlackStart(pid, src) {
+  const { mediaService } = require('../media/media-service');
+  const { runExecutable } = require('../../integrations/tool-locator');
+  const start = r3(Math.max(0, src.duration - 1.2));
+  try {
+    const file = mediaService.resolveMediaFile(pid, src.mediaName);
+    const { stderr } = await runExecutable('ffmpeg', ['-hide_banner', '-nostats', '-loglevel', 'info', '-ss', String(start), '-i', file,
+      '-map', '0:v:0', '-an', '-vf', 'scale=144:-2,blackdetect=d=0:pix_th=0.14:pic_th=0.98,metadata=mode=print', '-f', 'null', '-'], { timeout: 10000 });
+    // O fim em preto só vale quando o filtro detectou a entrada e não voltou a mostrar imagem.
+    const edge = [...stderr.matchAll(/lavfi\.black_(start|end)=([\d.]+)/g)].at(-1);
+    return edge?.[1] === 'start' && +edge[2] > 0 ? r3(start + +edge[2]) : undefined;
+  } catch { return undefined; }
 }
 
 /** Divide um trecho nas pausas longas: só o que tem fala fica, com um respiro de cada lado. */
@@ -321,7 +367,7 @@ function tightenPieces(words, s, mode) {
     }
   }
   cur.end = s.end; pieces.push(cur);
-  return pieces.filter(p => p.end - p.start > 0.2);
+  return pieces.filter((p, i) => p.end - p.start > (s.closing && i === pieces.length - 1 ? 1 / 240 : 0.2));
 }
 
 function issue(level, code, message) { return { level, code, message }; }
@@ -339,10 +385,15 @@ function checkClip(ctx, src, clip, i, opts) {
     if (+seg.start < -0.5 || +seg.end > src.duration + 0.5) { add('error', 'outside', `Trecho ${k + 1} passa da gravação (${clock(src.duration)}).`); continue; }
     const s = snap(words, seg, src.duration);
     if (!s) { add('error', 'no-speech', `Trecho ${k + 1} (${clock(+seg.start)}–${clock(+seg.end)}) não tem fala.`); continue; }
+    if (k === segs.length - 1) {
+      const breath = opts.editorial ? (normalizeGraphics(clip.graphics)?.ending ? ENDING_BREATH : 0) : CLOSING_BREATH;
+      s.closing = closingBreath(words, s, src, opts.blackStart, breath);
+      s.end = s.closing.end;
+    }
     if (s.end - s.start < 0.8) { add('error', 'too-short', `Trecho ${k + 1} tem menos de 1 s de fala.`); continue; }
     // começo e fim de frase
-    const midStart = s.from > 0 && words[s.from].start - words[s.from - 1].end < 0.35 && !TERMINAL.test(words[s.from - 1].text);
-    const midEnd = s.to < words.length - 1 && words[s.to + 1].start - words[s.to].end < 0.35 && !TERMINAL.test(words[s.to].text);
+    const midStart = s.from > 0 && words[s.from].start - words[s.from - 1].end < 0.35 && !words[s.from].startsSentence && !TERMINAL.test(words[s.from - 1].text);
+    const midEnd = s.to < words.length - 1 && words[s.to + 1].start - words[s.to].end < 0.35 && !words[s.to + 1].startsSentence && !TERMINAL.test(words[s.to].text);
     if (midStart) add(k === 0 ? 'error' : 'warning', 'starts-mid-sentence', `Trecho ${k + 1} começa no meio de uma frase ("…${words.slice(Math.max(0, s.from - 4), s.from).map(w => w.text).join(' ')} | ${words.slice(s.from, s.from + 5).map(w => w.text).join(' ')}…"). Comece na frase.`);
     if (midEnd) add(k === segs.length - 1 ? 'error' : 'warning', 'ends-mid-sentence', `Trecho ${k + 1} termina no meio de uma frase ("…${words.slice(Math.max(0, s.to - 4), s.to + 1).map(w => w.text).join(' ')} | ${words.slice(s.to + 1, s.to + 5).map(w => w.text).join(' ')}…"). Termine no ponto.`);
     let longest = 0;
@@ -367,7 +418,7 @@ function checkClip(ctx, src, clip, i, opts) {
   const tighten = opts.tighten;
   if (!TIGHTEN[tighten]) for (const s of snapped) if (s.longestPause > 1.2) add('warning', 'long-pause', `Pausa de ${s.longestPause.toFixed(1)} s dentro do trecho ${clock(s.start)}: com tighten=off ela fica.`);
   const pieces = snapped.flatMap(s => tightenPieces(words, s, tighten).map(p => ({ ...p, from: s.from, to: s.to })));
-  const total = pieces.reduce((n, p) => n + p.end - p.start, 0);
+  const total = pieces.reduce((n, p) => n + p.end - p.start, 0) + (last.closing?.hold || 0);
   out.duration = r3(total);
   out.segments = snapped.map(s => ({ start: s.start, end: s.end, given: s.given, text: s.text.length > 600 ? `${s.text.slice(0, 597)}…` : s.text }));
   out.pieces = pieces.length;
@@ -376,10 +427,15 @@ function checkClip(ctx, src, clip, i, opts) {
   else if (total < lo) add('warning', 'short', `${total.toFixed(0)} s: abaixo do comum para ${opts.platform} (${lo}–${hi} s).`);
   if (total > Math.max(hi * 3, 180)) add('error', 'too-long', `${total.toFixed(0)} s: isto é um episódio, não um corte.`);
   else if (total > hi) add('warning', 'long', `${total.toFixed(0)} s: acima do ideal para ${opts.platform} (${lo}–${hi} s). Tire o que não serve ao desfecho.`);
+  const band = opts.length;
+  if (band && (out.duration < band.minSeconds || out.duration > band.maxSeconds)) {
+    add('error', 'outside-selected-duration', `Com os ajustes de ritmo, o corte ficou com ${out.duration.toFixed(1)} s. Para a duração escolhida (${band.minSeconds}–${band.maxSeconds} s), ajuste o trecho ou selecione outra faixa.`);
+  }
   const wordCount = snapped.reduce((n, s) => n + s.to - s.from + 1, 0);
   if (total > 0 && wordCount / total < 1.1) add('warning', 'low-speech', `Pouca fala (${(wordCount / total).toFixed(1)} palavras/s): se o momento é visual, confira os quadros antes.`);
   if (snapped.some((s, k) => k > 0 && s.start < snapped[k - 1].start)) add('info', 'reordered', 'Trechos fora da ordem da gravação (gancho antes do contexto): confira se a história ainda se entende.');
   out.source = snapped.map(s => [s.start, s.end]);
+  out._closing = last.closing;
   out._snapped = snapped; out._pieces = pieces;
   return out;
 }
@@ -417,7 +473,7 @@ function normalizeOpts(args = {}) {
   const format = FORMATS[args.format] ? args.format : '9:16';
   const platform = PLATFORM[args.platform] ? args.platform : (format === '16:9' ? 'youtube' : 'tiktok');
   const tighten = args.tighten === false ? 'off' : TIGHTEN[args.tighten] !== undefined ? args.tighten : (format === '16:9' ? 'light' : 'tight');
-  return { format, platform, tighten };
+  return { format, platform, tighten, length: LENGTHS[args.length] };
 }
 
 function existingCuts(pid) {
@@ -427,7 +483,7 @@ function existingCuts(pid) {
     const comp = require('../../engine/compositor');
     for (const s of seqs.list(pid).sequences) {
       let tl; try { tl = seqs.read(pid, s.id); } catch { continue; }
-      for (const c of comp.cutRanges(tl)) if (c.source?.ranges?.length) out.push({ title: c.title, list: c.source.ranges, mediaName: c.source.mediaName, sequence: s.id });
+    for (const c of comp.cutRanges(tl)) if (c.source?.ranges?.length) out.push({ cutId: c.id, title: c.title, list: c.source.ranges, mediaName: c.source.mediaName, sequence: s.id });
     }
   } catch { /* projeto sem sequências */ }
   return out;
@@ -436,7 +492,7 @@ function existingCuts(pid) {
 // a pessoa escolheu na lista de sugestões: os avisos ficam na revisão do corte, sem pedir justificativa
 const BY_PERSON = 'escolhido por você na lista de sugestões';
 
-async function check(pid, args = {}, { requireReading = true, byPerson = false } = {}) {
+async function check(pid, args = {}, { requireReading = true, byPerson = false, profile } = {}) {
   const src = await sourceOf(pid, args.mediaName);
   const ctx = context(pid, src);
   const st = loadState(pid);
@@ -450,7 +506,13 @@ async function check(pid, args = {}, { requireReading = true, byPerson = false }
   if (!clips.length) fail('INVALID_ARGUMENTS', 'Informe clips: [{ title, hook, reason, segments: [{ start, end }] }].');
   if (clips.length > 30) fail('INVALID_ARGUMENTS', 'Até 30 cortes por vez.');
   const opts = normalizeOpts(args);
-  const results = clips.map((c, i) => checkClip(ctx, src, c, i, opts));
+  if (profile === undefined && args.profileId) profile = require('../project/brand-kits').brandKits.get(args.profileId);
+  opts.editorial = opts.format === '9:16' && profile?.shorts?.finish === 'editorial';
+  let results = clips.map((c, i) => checkClip(ctx, src, c, i, opts));
+  if (results.some(r => r._closing?.end >= src.duration - 0.6)) {
+    const blackStart = await closingBlackStart(pid, src);
+    if (blackStart !== undefined) results = clips.map((c, i) => checkClip(ctx, src, c, i, { ...opts, blackStart }));
+  }
   overlapIssues(results, existingCuts(pid).filter(e => !e.mediaName || e.mediaName === src.mediaName));
   results.forEach((r, i) => {
     const clip = byPerson ? { ...clips[i], accept: { ...Object.fromEntries([...ACK].map(k => [k, BY_PERSON])), ...(clips[i].accept || {}) } } : clips[i];
@@ -474,15 +536,12 @@ async function burnedOf(pid, src, format) {
   } catch { return { detected: false }; }
 }
 
-/** Sem escolha: cobre quando o recorte cortaria a legenda da gravação nas laterais; mantém quando ela cabe inteira. */
-const burnedMode = (burned, asked) => (['cover', 'keep'].includes(asked) ? asked : burned.chopped ? 'cover' : 'keep');
-
 /** Faixa medida → clip.regionBlur (a mesma em todos os pedaços da gravação). */
 const coverOf = (mediaName, band) => ({ mediaName, amount: 70, label: 'Legenda da gravação', regions: [{ x: band.x0, y: band.y0, w: r3(band.x1 - band.x0), h: r3(band.y1 - band.y0) }] });
 
 const burnedNote = b => (b.chopped
-  ? 'A gravação já tem legenda na imagem e o recorte corta ela nas laterais: burnedCaptions "cover" desfoca a faixa e põe a nossa (padrão); "keep" mantém a da gravação, sem a nossa.'
-  : 'A gravação já tem legenda na imagem e ela cabe no formato: burnedCaptions "keep" mantém a da gravação, sem a nossa (padrão); "cover" desfoca a faixa e põe a nossa.');
+  ? 'Há possível texto na imagem que o recorte pode aparar nas laterais. Use burnedCaptions "cover" para desfocar essa faixa se desejar.'
+  : 'Há possível texto na imagem. Use burnedCaptions "cover" para desfocar essa faixa se desejar.');
 
 /* ───────────────────────── sugestões ───────────────────────── */
 
@@ -506,8 +565,6 @@ const tidyTitle = s => {
   }
   return t || 'Corte';
 };
-const LENGTHS = { short: { minSeconds: 15, maxSeconds: 32, targetSeconds: 24 }, mid: { minSeconds: 20, maxSeconds: 60, targetSeconds: 38 }, long: { minSeconds: 45, maxSeconds: 90, targetSeconds: 65 } };
-
 /**
  * Trechos candidatos sem ler a transcrição: começo e fim em frase, ideia desenvolvida, pausas curtas (a mesma busca
  * dos Shorts antigos). Cada um já passou pelo check (os que têm erro saem); alreadyCut marca o que já virou corte.
@@ -524,19 +581,24 @@ async function suggest(pid, args = {}) {
     targetSeconds: Number.isFinite(+args.targetSeconds) ? +args.targetSeconds : len.targetSeconds
   };
   const burnedP = burnedOf(pid, src, opts.format); // lê ~24 quadros enquanto a busca roda
-  const found = await require('./multi-shorts').suggest(pid, { ...range, mediaName: src.mediaName, count: clamp(Math.round(+args.count || 6), 1, 12), direction: args.direction });
+  const requested = clamp(Math.round(+args.count || 6), 1, 12);
+  const found = await require('./multi-shorts').suggest(pid, { ...range, mediaName: src.mediaName, count: requested + 4, direction: args.direction });
+  const blackStart = found.some(c => c.end >= src.duration - 0.6) ? await closingBlackStart(pid, src) : undefined;
   const existing = existingCuts(pid).filter(e => !e.mediaName || e.mediaName === src.mediaName);
   const candidates = [];
   found.forEach((c, i) => {
-    const clip = { title: tidyTitle(c.title), hook: c.hook, payoff: c.payoff, reason: (c.reasons || []).join(' '), segments: [{ start: c.start, end: c.end }] };
-    const r = checkClip(ctx, src, clip, i, opts);
+    const clip = { title: tidyTitle(c.title), hook: c.hook, payoff: c.payoff, reason: (c.reasons || []).join(' '), segments: [suggestedSegment(ctx.words, c)] };
+    const r = checkClip(ctx, src, clip, i, { ...opts, length: range, blackStart });
     if (!r.source || r.issues.some(x => x.level === 'error')) return;
     const span = r.source.reduce((n, [a, b]) => n + b - a, 0);
     const done = existing.find(e => overlapSeconds(r.source, e.list) > span * 0.5);
     candidates.push({ id: `s${r3(c.start)}-${r3(c.end)}`, rank: c.rank, title: clip.title, hook: c.hook, payoff: c.payoff, text: c.text,
-      start: r.source[0][0], end: r.source[r.source.length - 1][1], duration: r.duration, segments: r.source.map(([start, end]) => ({ start, end })),
-      reason: clip.reason, review: r.issues.filter(x => x.level === 'warning').map(x => x.message),
-      ...(done ? { alreadyCut: { title: done.title, sequence: done.sequence } } : {}) });
+      start: r.source[0][0], end: r.source[r.source.length - 1][1], duration: r.duration, segments: clip.segments,
+      reason: clip.reason, needsEditorialReview: c.needsEditorialReview,
+      review: [...new Set([...r.issues.filter(x => x.level === 'warning').map(x => x.message),
+        ...(c.review || []).filter(s => !s.startsWith('Consulte a avaliação técnica') && !s.startsWith('Revise o ritmo'))])],
+      ...(c.channelPromotion ? { channelPromotion: true } : {}),
+      ...(done ? { alreadyCut: { cutId: done.cutId, title: done.title, sequence: done.sequence } } : {}) });
   });
   // sequência de cortes no mesmo formato para acrescentar (as sugestões entram no fim dela)
   const seqs = require('../timeline/sequences');
@@ -550,16 +612,17 @@ async function suggest(pid, args = {}) {
   const dues = (loadState(pid).builds || []).flatMap(b => (b.cards || []).map(c => c.due)).filter(Boolean).sort();
   const sources = (await videosOf(pid)).filter(m => m.duration >= 30).sort((a, b) => b.duration - a.duration).slice(0, 12).map(m => ({ mediaName: m.name, displayName: m.displayName || m.name, duration: r3(m.duration) }));
   const burned = await burnedP;
-  return { mediaName: src.mediaName, displayName: src.displayName, duration: r3(src.duration), format: opts.format, platform: opts.platform, candidates, sequence, lastDue: dues.pop() || null, sources,
-    burnedCaptions: burned.detected ? { detected: true, chopped: burned.chopped, mode: burnedMode(burned), note: burnedNote(burned) } : { detected: false },
-    note: 'Sugestões de uma busca por frases completas, que não entende o assunto. Para o agente: leia a transcrição (read) antes de montar; as sugestões servem de ponto de partida.' };
+  const best = candidates.sort((a, b) => a.rank - b.rank).slice(0, requested);
+  return { mediaName: src.mediaName, displayName: src.displayName, duration: r3(src.duration), format: opts.format, platform: opts.platform, candidates: best.sort((a, b) => a.start - b.start), sequence, lastDue: dues.pop() || null, sources,
+    burnedCaptions: burned.detected ? { detected: true, chopped: burned.chopped, mode: 'keep', note: burnedNote(burned) } : { detected: false },
+    note: 'Sugestões ranqueadas por contexto da abertura, continuidade e sinais de desfecho. Os avisos destacam os pontos que precisam de revisão.' };
 }
 
 function publicCheck(res) {
   return {
     mediaName: res.src.mediaName, format: res.opts.format, platform: res.opts.platform, tighten: res.opts.tighten,
     ok: res.results.every(r => r.ok),
-    clips: res.results.map(({ _snapped, _pieces, ...r }) => r),
+    clips: res.results.map(({ _snapped, _pieces, _closing, ...r }) => r),
     note: 'Erros impedem a montagem. Avisos marcados blocking precisam ser corrigidos ou justificados em accept: { código: "por quê" } no próprio corte.'
   };
 }
@@ -568,28 +631,53 @@ function publicCheck(res) {
 
 const jobs = new Map(); // pid → job em andamento ou o último
 
-function captionChunks(words, pieces, place, fmt) {
+function captionChunks(words, pieces, prefix, fmt) {
   const out = [];
   for (const p of pieces) {
-    const inside = [];
-    for (let i = p.from; i <= p.to; i++) { const w = words[i], mid = (w.start + w.end) / 2; if (mid >= p.start && mid <= p.end) inside.push(w); }
+    let inside = [];
+    for (let i = p.from; i <= p.to; i++) {
+      const w = words[i], mid = (w.start + w.end) / 2;
+      if (mid < p.start || mid > p.end) continue;
+      const previous = inside.at(-1);
+      if (previous && /\d$/.test(previous.text) && /^%[.!?…,;:]*$/.test(w.text) && w.start - previous.end <= .45) {
+        inside[inside.length - 1] = { ...previous, text: previous.text + w.text, end: Math.max(previous.end, w.end) };
+      } else inside.push(w);
+    }
+    if (fmt.vocabulary?.length) inside = require('../speech/caption-service').captionService.channelSpelling(inside, fmt.vocabulary);
+    const chunks = [];
     let cur = [];
-    const flush = () => { if (cur.length) out.push({ words: cur, offset: p.at - p.start }); cur = []; };
+    const flush = () => {
+      if (cur.length) chunks.push(cur);
+      cur = [];
+    };
+    const boundary = /[.!?…,;:]["”']?$/;
     for (const w of inside) {
       const prev = cur[cur.length - 1];
-      if (prev && (w.start - prev.end > 0.45 || cur.length >= fmt.words || cur.map(x => x.text).join(' ').length + w.text.length > fmt.chars)) flush();
+      if (prev && (w.startsSentence || w.start - prev.end > 0.45 || cur.length >= fmt.words || cur.map(x => x.text).join(' ').length + 1 + w.text.length > fmt.chars)) flush();
       cur.push(w);
-      if (/[.!?…,;:]["”']?$/.test(w.text)) flush();
+      if (boundary.test(w.text)) flush();
     }
     flush();
+    for (let i = 1; i < chunks.length; i++) {
+      const before = chunks[i - 1], lone = chunks[i][0], last = before.at(-1);
+      if (chunks[i].length === 1 && !lone.startsSentence && boundary.test(lone.text) && before.length >= 3 && !boundary.test(last.text) &&
+          lone.start - last.end <= 0.32 && last.text.length + 1 + lone.text.length <= fmt.chars) {
+        chunks[i].unshift(before.pop());
+      }
+    }
+    for (const group of chunks) out.push({ words: group, offset: p.at - p.start, start: p.at, end: p.at + p.end - p.start });
   }
   const list = out.map(ch => {
-    const s0 = ch.words[0].start + ch.offset, e0 = ch.words[ch.words.length - 1].end + ch.offset + 0.06;
-    return { id: `${place.prefix}c${crypto.randomBytes(4).toString('hex')}`, text: ch.words.map(w => w.text).join(' '), start: r3(Math.max(place.start, s0)), duration: r3(Math.max(0.25, e0 - s0)),
-      words: ch.words.map(w => ({ w: w.text, t: r3(Math.max(0, w.start + ch.offset - s0)), d: r3(Math.max(0.05, w.end - w.start)) })) };
+    const start = r3(Math.max(ch.start, ch.words[0].start + ch.offset));
+    const spokenEnd = ch.words[ch.words.length - 1].end + ch.offset + 0.06;
+    return { id: `${prefix}c${crypto.randomBytes(4).toString('hex')}`, text: ch.words.map(w => w.text).join(' '), start,
+      end: r3(Math.min(ch.end, Math.max(start + 0.25, spokenEnd))),
+      words: ch.words.map(w => ({ w: w.text, t: r3(Math.max(0, w.start + ch.offset - start)), d: r3(Math.max(0.05, w.end - w.start)) })) };
   });
-  for (let i = 0; i < list.length - 1; i++) { const gap = list[i + 1].start - list[i].start; if (list[i].duration > gap) list[i].duration = r3(Math.max(0.2, gap - 0.02)); }
-  return list;
+  return list.flatMap(({ end, ...cue }, i) => {
+    const duration = r3(Math.min(end, list[i + 1]?.start ?? end) - cue.start);
+    return duration >= 1 / 240 ? [{ ...cue, duration }] : [];
+  });
 }
 
 function captionLook(tl, workspaceId, vertical) {
@@ -598,6 +686,14 @@ function captionLook(tl, workspaceId, vertical) {
     if (!tl.brand) { const sp = require('../direction/style-profiles'); cs = sp.captionStyle(sp.resolveProfile(vertical ? 'shorts-vertical' : 'youtube-dynamic', null, workspaceId), { width: tl.settings.width, height: tl.settings.height }); }
   } catch { cs = null; }
   return { preset: tl.brand?.captionPreset || (vertical ? 'cap-pop' : 'caption'), ...(cs ? { style: cs.style, transform: cs.transform } : {}) };
+}
+
+function captionBelowPicture(settings, source) {
+  const { width, height } = settings;
+  const sw = source.width || 1920, sh = source.height || 1080;
+  const bottom = (height + sh * Math.min(width / sw, height / sh)) / 2;
+  const y = Math.min(height * 0.76, bottom + Math.max(height * 0.07, (height - bottom) * 0.3));
+  return y >= bottom + height * 0.05 ? Math.round(y - height / 2) : null;
 }
 
 /** ajustes de áudio que a pessoa já fez na gravação (limpeza, voz) vão junto para os cortes */
@@ -615,13 +711,18 @@ function layoutOps(pid, res, clips, tl, startAt, project) {
   const cutLook = require('./cut-look');
   const lookName = res.opts.look || 'plain';
   const lookCap = cutLook.captionOf(tl, lookName);
-  const fmt = { ...FORMATS[res.opts.format], ...(cutLook.LOOKS[lookName]?.chunk || {}) };
+  const fmt = { ...FORMATS[res.opts.format], ...(cutLook.LOOKS[lookName]?.chunk || {}), vocabulary: res.opts.profile?.shorts.vocabulary };
   const vertical = tl.settings.height > tl.settings.width;
   const vTrack = tl.tracks.find(t => t.type === 'video' && t.role === 'main')?.id || tl.tracks.find(t => t.type === 'video')?.id || 'v1';
   // marca do projeto manda na legenda; senão o estilo do corte; o "simples" usa o perfil do formato
   const look = tl.brand?.captionPreset || !lookCap ? captionLook(tl, project.workspaceId, vertical) : lookCap;
+  const full = res.opts.fullFrame;
+  const { editorial } = res.opts;
+  const below = full ? captionBelowPicture(tl.settings, res.src) : null;
+  const captionTransform = below === null ? look.transform : { ...look.transform, y: below };
   const carry = audioOfSource(pid, res.src.mediaName);
-  const ops = [], cuts = [], videoIds = [];
+  const ops = [], cuts = [], videoIds = [], closingHolds = [];
+  const frame = require('../../engine/timebase').frameTime(1, tl.settings.fpsRate || tl.settings.fps || 30);
   let t = startAt;
   res.results.forEach((r, k) => {
     const clip = clips[k];
@@ -634,22 +735,32 @@ function layoutOps(pid, res, clips, tl, startAt, project) {
       p.at = t;
       const dur = r3(p.end - p.start);
       ops.push({ type: 'addMedia', clipId: id, mediaName: res.src.mediaName, trackId: vTrack, start: r3(t), duration: dur, inPoint: p.start, speed: 1,
-        transform: { fit: 'cover', x: 0, y: 0, scale: 1 },
-        audio: { volume: 1, fadeIn: j === 0 ? 0.04 : 0, fadeOut: j === pieces.length - 1 ? 0.18 : 0 } });
+        transform: { fit: full ? 'contain' : 'cover', x: 0, y: 0, scale: 1 },
+        audio: { volume: 1, fadeIn: j === 0 ? 0.04 : 0, fadeOut: j === pieces.length - 1 ? r._closing?.fadeOut || 0 : 0 } });
       if (carry) ops.push({ type: 'setClip', clipId: id, props: { audio: carry } });
       if (res.opts.cover) ops.push({ type: 'setClip', clipId: id, props: { regionBlur: coverOf(res.src.mediaName, res.opts.cover) } });
       ids.push(id); videoIds.push({ id, cutIndex: k });
       t = r3(t + dur);
     });
+    if (r._closing?.hold && pieces.length) {
+      const p = pieces.at(-1), id = `${prefix}hold`;
+      // Quando a próxima fala já começa, o último quadro dá o respiro sem importar a próxima frase.
+      ops.push({ type: 'addMedia', clipId: id, trackId: vTrack, mediaName: res.src.mediaName, label: 'Respiro final',
+        start: t, duration: r._closing.hold, inPoint: r3(Math.max(p.start, p.end - frame)),
+        freeze: true, transform: { fit: 'cover' }, audio: { muted: true } });
+      closingHolds.push({ id, previous: ids.at(-1) });
+      ids.push(id);
+      t = r3(t + r._closing.hold);
+    }
     if (clip.captions !== false && res.opts.captions !== false) {
-      const list = captionChunks(words, pieces, { prefix, start: cutStart }, fmt);
+      const list = captionChunks(words, pieces, prefix, fmt);
       if (list.length) {
-        ops.push({ type: 'addCaptions', trackId: 'cap1', stylePreset: look.preset, ...(look.style ? { style: look.style } : {}), ...(look.transform ? { transform: look.transform } : {}), captions: list });
+        ops.push({ type: 'addCaptions', trackId: 'cap1', exactDuration: true, stylePreset: look.preset, ...(look.style ? { style: look.style } : {}), ...(captionTransform ? { transform: captionTransform } : {}), captions: list });
         ids.push(...list.map(c => c.id));
       }
     }
     const headline = String(clip.headline || '').trim().slice(0, 90);
-    if (headline) {
+    if (headline && !editorial) {
       const hid = `${prefix}h`;
       ops.push(cutLook.titleOp(tl, lookName, { clipId: hid, text: headline, start: cutStart, duration: t - cutStart }) ||
         { type: 'addText', clipId: hid, text: headline, start: r3(cutStart), duration: r3(t - cutStart), preset: vertical ? 'callout' : 'tag',
@@ -658,11 +769,31 @@ function layoutOps(pid, res, clips, tl, startAt, project) {
     }
     const cutId = `${prefix}`;
     ops.push({ type: 'addCut', cutId, clipIds: ids, title: r.title, hook: clip.hook, reason: clip.reason, payoff: clip.payoff, headline: headline || undefined, look: lookName,
-      publish: clip.publish, createdBy: 'highlight_clips', source: { mediaName: res.src.mediaName, ranges: r.source },
+      ...(editorial ? { finish: 'editorial', graphics: clip.graphics } : {}),
+      publish: clip.publish, createdBy: 'highlight_clips', source: { mediaName: res.src.mediaName, ranges: r.source, profileId: res.opts.profile?.id },
       review: r.issues.filter(i => i.level !== 'info').map(i => ({ code: i.code, level: i.level, message: i.accepted ? `${i.message} — aceito: ${i.accepted}` : i.message })) });
     cuts.push({ cutId, index: k + 1, title: r.title, start: r3(cutStart), end: r3(t) });
   });
-  return { ops, cuts, videoIds, end: t };
+  return { ops, cuts, videoIds, closingHolds, end: t };
+}
+
+function matchClosingFrames(pid, holds, who) {
+  if (!holds.length) return;
+  const { timelineEngine } = require('../timeline/timeline-engine');
+  const { prop } = require('../../engine/compositor');
+  const tl = timelineEngine.getTimeline(pid);
+  const clips = new Map(tl.clips.map(c => [c.id, c]));
+  const ops = [];
+  for (const { id, previous } of holds) {
+    const hold = clips.get(id), clip = clips.get(previous);
+    if (!hold || !clip || Math.abs(hold.start - clip.start - clip.duration) > 0.002) continue;
+    const at = hold.inPoint - clip.inPoint;
+    const transform = { ...clip.transform, x: prop(clip, 'x', at), y: prop(clip, 'y', at), scale: prop(clip, 'scale', at) };
+    ops.push({ type: 'setClip', clipId: id, props: { transform, fill: clip.fill, regionBlur: clip.regionBlur, cameraAnchor: clip.cameraAnchor } });
+    const zoom = prop(clip, 'camera.zoom', at);
+    if (Number.isFinite(zoom) && zoom !== 1) ops.push({ type: 'applyKeyframes', clipId: id, keyframes: { 'camera.zoom': [{ t: 0, v: zoom }] } });
+  }
+  if (ops.length) timelineEngine.applyOperations(pid, ops, { ...who, expectedRevision: tl.revision, tool: 'highlight_clips', summary: 'Cortes: respiro depois da última frase' });
 }
 
 async function reframeAll(pid, videoIds, src, who, job) {
@@ -720,20 +851,16 @@ async function reframeAll(pid, videoIds, src, who, job) {
     }
   }
   const ops = [], report = [];
-  // corte em quadro inteiro: a legenda desce para a faixa de baixo (o fundo desfocado), sem cobrir a imagem,
+  // corte em quadro inteiro: a legenda desce para a faixa de baixo, sem cobrir a imagem,
   // e fica acima da interface do aplicativo (78% da altura)
-  const W = tl0.settings.width, H = tl0.settings.height, sw = Number(src.width) || 1920, sh = Number(src.height) || 1080;
-  const bottom = H / 2 + (sh * Math.min(W / sw, H / sh)) / 2;
-  const capY = Math.min(H * 0.78, bottom + Math.max(H * 0.07, (H - bottom) * 0.3));
-  if (capY >= bottom + H * 0.05) for (const [key, list] of groups) {
+  const capY = captionBelowPicture(tl0.settings, src);
+  if (capY !== null) for (const [key, list] of groups) {
     if (!list.every(p => p.plan?.layout === 'contain')) continue;
-    for (const c of tl0.clips) if (c.cut === key && c.type === 'caption') { ops.push({ type: 'setClip', clipId: c.id, props: { transform: { y: Math.round(capY - H / 2) } } }); }
+    for (const c of tl0.clips) if (c.cut === key && c.type === 'caption') { ops.push({ type: 'setClip', clipId: c.id, props: { transform: { y: capY } } }); }
   }
   for (const p of plans) {
     if (p.plan) {
       ops.push(...p.plan.operations.filter(o => o.type === 'applyKeyframes'));
-      // quadro inteiro (tela, slide) ou recorte com folga: o resto do 9:16 vira o próprio vídeo desfocado, não tarja preta
-      if (p.plan.layout !== 'crop') ops.push({ type: 'setClip', clipId: p.clip.id, props: { fill: true } });
       report.push({ clipId: p.clip.id, layout: p.plan.layout });
     }
     else report.push({ clipId: p.clip.id, error: p.error });
@@ -746,7 +873,7 @@ async function reframeAll(pid, videoIds, src, who, job) {
   const valid = ops.filter(o => same(o.clipId));
   const framed = valid.filter(o => o.type === 'applyKeyframes').length;
   if (valid.length) timelineEngine.applyOperations(pid, valid, { ...who, expectedRevision: now.revision, tool: 'highlight_clips', summary: `Cortes: câmera acompanhando quem fala (${framed} trechos)` });
-  return { applied: framed, skipped: ops.filter(o => o.type === 'applyKeyframes').length - framed, unified, fills: valid.filter(o => o.props?.fill).length, captionsMoved: valid.filter(o => o.props?.transform).length, layouts: report.reduce((m, x) => { const k = x.layout || 'erro'; m[k] = (m[k] || 0) + 1; return m; }, {}), faceNote };
+  return { applied: framed, skipped: ops.filter(o => o.type === 'applyKeyframes').length - framed, unified, fills: 0, captionsMoved: valid.filter(o => o.props?.transform).length, layouts: report.reduce((m, x) => { const k = x.layout || 'erro'; m[k] = (m[k] || 0) + 1; return m; }, {}), faceNote };
 }
 
 /** Rosto mediano (o maior de cada amostra) nos trechos da gravação usados por estes clipes: [x, y, w, h] normalizado. */
@@ -788,28 +915,36 @@ async function runBuild(pid, res, args, who, job) {
   }
   job.step = 'Montando os cortes'; job.progress = 0.1;
   const startAt = args.appendTo ? tl.duration : 0;
-  const lay = layoutOps(pid, { ...res, opts: { ...res.opts, captions: args.captions, look: args.look, cover: args.burned?.mode === 'cover' ? args.burned.band : null } }, clips, tl, startAt, project);
-  const settings = { type: 'setSettings', audioNormalize: true, clippingProtection: true };
-  const applied = timelineEngine.applyOperations(pid, [settings, ...lay.ops], { ...who, expectedRevision: tl.revision, tool: 'highlight_clips', summary: `${lay.cuts.length} corte(s) de "${res.src.displayName}"` });
+  const fullFrame = args.framing === 'full';
+  const lay = layoutOps(pid, { ...res, opts: { ...res.opts, captions: args.captions, look: args.look, profile: args.profile, fullFrame, cover: args.burned?.mode === 'cover' ? args.burned.band : null } }, clips, tl, startAt, project);
+  const settings = [{ type: 'setSettings', audioNormalize: true, clippingProtection: true }];
+  const music = tl.tracks.find(t => t.role === 'music' && !t.locked);
+  if (args.profileAssets?.music && music && !tl.settings.audioDucking?.enabled && !tl.clips.some(c => c.trackId === music.id)) {
+    settings.push({ type: 'configureDucking', enabled: true, musicTrackId: music.id, mode: 'broadband', thresholdDb: -27,
+      reductionDb: -9, minGainDb: -9, attackMs: 55, releaseMs: 360 });
+  }
+  const applied = timelineEngine.applyOperations(pid, [...settings, ...lay.ops], { ...who, expectedRevision: tl.revision, tool: 'highlight_clips', summary: `${lay.cuts.length} corte(s) de "${res.src.displayName}"` });
   job.sequence = seqId; job.cuts = lay.cuts; job.progress = 0.35;
   // reenquadramento quando o formato pede (vídeo deitado em 9:16 ou 1:1)
   let reframe = null;
   const srcRatio = (res.src.width || 16) / (res.src.height || 9), dstRatio = applied.timeline.settings.width / applied.timeline.settings.height;
-  if (FORMATS[res.opts.format].reframe && args.reframe !== false && Math.abs(srcRatio - dstRatio) / dstRatio > 0.15) {
+  if (!fullFrame && FORMATS[res.opts.format].reframe && args.reframe !== false && Math.abs(srcRatio - dstRatio) / dstRatio > 0.15) {
     try { reframe = await reframeAll(pid, lay.videoIds, res.src, who, job); }
     catch (e) { reframe = { applied: 0, error: String(e.message || e).slice(0, 200) }; }
   }
   // estilo: movimento da câmera nas frases e ênfases, palavras de peso na legenda, efeitos e trilha (depois do
   // enquadramento, que só mexe em clipes sem keyframes)
   let look = null;
-  try { job.progress = 0.88; look = await require('./cut-look').applyLook(pid, { look: args.look, cuts: lay.cuts, videoIds: lay.videoIds, who, job }); }
+  try { job.progress = 0.88; look = await require('./cut-look').applyLook(pid, { look: args.look, cuts: lay.cuts, videoIds: fullFrame ? [] : lay.videoIds, who, job }); }
   catch (e) { look = { look: args.look, applied: false, error: String(e.message || e).slice(0, 200) }; }
+  matchClosingFrames(pid, lay.closingHolds, who);
+  if (args.profile) require('./shorts-finish').applyProfile(pid, args.profile, args.profileAssets, lay.cuts, who);
   const cards = args.board === true ? boardCards(pid, res, lay.cuts, args.schedule, who) : null;
   const st = loadState(pid);
   st.builds = [{ id: job.id, sequence: seqId, mediaName: res.src.mediaName, format: res.opts.format, platform: res.opts.platform, cuts: lay.cuts.map(c => c.cutId), ...(cards ? { cards } : {}), at: new Date().toISOString(), by: who.client || null }, ...(st.builds || [])].slice(0, 20);
   saveState(pid, st);
   try { require('../project/change-feed').publish(pid, 'creative', { kind: 'cuts-built', sequence: seqId, count: lay.cuts.length }); } catch { /* opcional */ }
-  return { sequence: seqId, cuts: lay.cuts, reframe, look, ...(cards ? { cards } : {}) };
+  return { sequence: seqId, cuts: lay.cuts, reframe, look, ...(args.profile ? { profile: { id: args.profile.id, name: args.profile.name } } : {}), ...(cards ? { cards } : {}) };
 }
 
 const addDays = (ymd, n) => { const d = new Date(`${ymd}T12:00:00`); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -836,16 +971,18 @@ async function build(pid, args = {}, who = {}) {
   // pela interface quem escolhe é a pessoa (lista de sugestões): sem exigir a leitura, avisos aceitos e anotados
   const cutLook = require('./cut-look');
   if (args.look !== undefined && !cutLook.LOOK_IDS.includes(args.look)) fail('INVALID_ARGUMENTS', `look: ${cutLook.LOOK_IDS.join(', ')}.`);
-  const res = await check(pid, args, { byPerson: who.transport === 'web' });
+  const kits = require('../project/brand-kits').brandKits;
+  const profile = args.profileId ? kits.get(args.profileId) : null;
+  if (profile && !profile.shorts) fail('SHORTS_PROFILE_NOT_CONFIGURED', 'Configure os Shorts desse perfil de canal.');
+  const res = await check(pid, args, { byPerson: who.transport === 'web', profile });
   res.clips = args.clips;
-  args = { ...args, look: cutLook.lookOf(args.look, res.opts.format) };
+  args = { ...args, profile, look: cutLook.lookOf(args.look || profile?.shorts.look, res.opts.format) };
   if (!res.results.every(r => r.ok)) fail('CUTS_NOT_COHESIVE', 'Há cortes com erro de coesão. Corrija (ou justifique os avisos em accept) e mande de novo.', 422, { check: publicCheck(res) });
-  // legenda que já vem na imagem: "cover" desfoca a faixa e põe a nossa; "keep" mantém a da gravação, sem a nossa
   const burned = await burnedOf(pid, res.src, res.opts.format);
   if (burned.detected) {
-    burned.mode = burnedMode(burned, args.burnedCaptions);
-    if (burned.mode === 'keep' && args.captions === undefined) args = { ...args, captions: false };
-    if (burned.mode === 'keep' && args.captions === true) burned.note = 'captions true com a legenda da gravação mantida: os cortes saem com duas legendas.';
+    burned.mode = args.burnedCaptions === 'cover' ? 'cover' : 'keep';
+    if (args.burnedCaptions === 'keep' && args.captions === undefined) args = { ...args, captions: false };
+    if (burned.mode === 'keep' && args.captions === true) burned.note = 'Se já houver legenda na imagem, as duas podem ficar visíveis.';
     args = { ...args, burned };
   } else if (args.burnedCaptions === 'cover') burned.note = 'Não achei legenda na imagem desta gravação: nada foi coberto.';
   // legenda da fala inteira é decisão editorial (editorial_preferences): sem preferência, o agente decide e diz por quê
@@ -855,9 +992,13 @@ async function build(pid, args = {}, who = {}) {
     if (block && args.captions === true) fail(block.code, block.message, 409);
     if (block) args = { ...args, captions: false, captionsSkipped: block.message };
   }
+  if (jobs.get(pid)?.status === 'running') fail('BUILD_BUSY', 'Já há uma montagem de cortes em andamento neste projeto.', 409);
   const job = { id: uid('cutsjob'), pid, status: 'running', step: 'Preparando', progress: 0, startedAt: new Date().toISOString(), count: args.clips.length };
   jobs.set(pid, job);
-  job.promise = runBuild(pid, res, args, who, job).then(out => {
+  job.promise = Promise.resolve().then(async () => {
+    if (profile) args.profileAssets = await kits.shortsMedia(pid, profile);
+    return runBuild(pid, res, args, who, job);
+  }).then(out => {
     Object.assign(job, { status: 'done', step: 'Pronto', progress: 1, result: out, finishedAt: new Date().toISOString() });
   }, err => {
     Object.assign(job, { status: 'failed', step: 'Falhou', error: String(err.message || err).slice(0, 400), code: err.code || null, finishedAt: new Date().toISOString() });
@@ -893,6 +1034,120 @@ function sequenceWithCuts(pid, wanted) {
     if (cuts.length || wanted) return { id, name: list.sequences.find(s => s.id === id)?.name, tl, cuts, active: id === list.active };
   }
   return null;
+}
+
+function selectedCut(pid, args) {
+  const sequence = sequenceWithCuts(pid, args.sequence);
+  const cut = sequence?.cuts.find(c => c.id === args.cutId);
+  if (!cut) fail('CUT_NOT_FOUND', 'Corte não encontrado nessa sequência.', 404);
+  return { sequence, cut };
+}
+
+async function reviewCut(pid, args) {
+  const { sequence, cut } = selectedCut(pid, args);
+  const edits = require('./shorts-review-edits');
+  const endClip = edits.endingClip(sequence.tl, cut);
+  let ending = null;
+  if (endClip) {
+    try {
+      const duration = endClip.mediaDuration || (await sourceOf(pid, endClip.mediaName)).duration;
+      ending = edits.endBounds(endClip, cut, duration);
+    } catch { /* cut stays reviewable if the original is offline */ }
+  }
+  const captions = sequence.tl.clips.filter(c => c.cut === cut.id && c.type === 'caption')
+    .sort((a, b) => a.start - b.start)
+    .map(c => ({ id: c.id, start: r3(c.start - cut.start), duration: c.duration, text: c.text }));
+  const music = edits.musicClips(sequence.tl, cut);
+  return { sequence: sequence.id, active: sequence.active, revision: sequence.tl.revision, cut, captions, ending,
+    reusedFootage: edits.reusedFootage(sequence.tl, cut),
+    music: music.length ? { volume: music[0].audio?.volume ?? 1, muted: music.every(c => c.audio?.muted) } : null };
+}
+
+function editableReview(pid, args) {
+  const selected = selectedCut(pid, args);
+  const { sequence } = selected;
+  if (!sequence.active) fail('SEQUENCE_NOT_ACTIVE', 'Abra a sequência deste corte para editar as legendas.', 409);
+  if (String(args.expectedRevision) !== String(sequence.tl.revision)) fail('REVISION_CONFLICT', 'A sequência mudou. Feche e abra a revisão antes de editar novamente.', 409);
+  return selected;
+}
+
+function applyReview(pid, args, who, ops, summary) {
+  if (ops.length) require('../timeline/timeline-engine').timelineEngine.applyOperations(pid, ops, {
+    ...who, expectedRevision: args.expectedRevision, tool: 'highlight_clips', summary
+  });
+  return reviewCut(pid, args);
+}
+
+function saveReviewCaptions(pid, args, who) {
+  const { sequence, cut } = editableReview(pid, args);
+  const captions = new Map(sequence.tl.clips.filter(c => c.cut === cut.id && c.type === 'caption').map(c => [c.id, c]));
+  const ops = [];
+  for (const edit of args.captionEdits || []) {
+    const cap = captions.get(edit.id), text = String(edit.text || '').trim();
+    if (!cap || !text || text.length > 160) fail('INVALID_ARGUMENTS', 'Informe o texto de uma legenda deste corte (até 160 caracteres).');
+    if (text !== cap.text) ops.push({ type: 'setClip', clipId: cap.id, props: { text, words: require('./shorts-caption-review').editedWords(cap, text) } });
+  }
+  return applyReview(pid, args, who, ops, 'Revisar legendas de um Short');
+}
+
+async function saveEnding(pid, args, who) {
+  const { sequence, cut } = editableReview(pid, args);
+  const edits = require('./shorts-review-edits');
+  const last = edits.endingClip(sequence.tl, cut);
+  if (!last) fail('SHORT_END_UNAVAILABLE', 'Edite o final diretamente na timeline para este corte.', 422);
+  const src = await sourceOf(pid, last.mediaName);
+  const { words } = context(pid, src);
+  const template = sequence.tl.clips.filter(c => c.type === 'caption' && c.cut === cut.id).sort((a, b) => b.start - a.start)[0];
+  let vocabulary;
+  if (cut.source.profileId) {
+    try { vocabulary = require('../project/brand-kits').brandKits.get(cut.source.profileId).shorts?.vocabulary; }
+    catch { /* the timeline keeps its captions after the kit is deleted */ }
+  }
+  const ops = edits.endingOps(sequence.tl, cut, last, { end: args.sourceEnd, duration: src.duration, words,
+    extraCaptions: (start, end) => {
+      if (!template) return [];
+      const format = FORMATS[sequence.tl.settings.aspectRatio] || FORMATS['9:16'];
+      const tuned = require('./cut-look').LOOKS[cut.look]?.chunk;
+      const list = captionChunks(words, [{ from: wordIndexAt(words, start, 'start'), to: wordIndexAt(words, end, 'end'),
+        start, end, at: last.start + start - last.inPoint }], cut.id, { ...format, ...tuned, vocabulary });
+      return list.length ? [{ type: 'addCaptions', trackId: template.trackId, exactDuration: true, style: template.style,
+        transform: template.transform, captions: list }, { type: 'tagCut', cutId: cut.id, clipIds: list.map(c => c.id) }] : [];
+    } });
+  // The media lookup is asynchronous. Recheck both the opened sequence and its revision before committing.
+  editableReview(pid, args);
+  return applyReview(pid, args, who, ops, 'Ajustar o fim de um Short');
+}
+
+function saveReviewAudio(pid, args, who) {
+  const { sequence, cut } = editableReview(pid, args);
+  if (!Number.isFinite(args.musicVolume) || args.musicVolume < 0 || args.musicVolume > 1) fail('INVALID_ARGUMENTS', 'O volume precisa estar entre 0 e 100%.');
+  const clips = require('./shorts-review-edits').musicClips(sequence.tl, cut);
+  const ops = clips.map(c => ({ type: 'setClip', clipId: c.id, props: { audio: { volume: args.musicVolume, muted: args.musicMuted === true } } }));
+  return applyReview(pid, args, who, ops, 'Ajustar a trilha de um Short');
+}
+
+function previewCut(pid, args, who) {
+  const { sequence, cut } = selectedCut(pid, args);
+  if (args.expectedRevision !== undefined && String(args.expectedRevision) !== String(sequence.tl.revision)) {
+    fail('REVISION_CONFLICT', 'A sequência mudou. Abra novamente a revisão para gerar a prévia.', 409);
+  }
+  const { renderService } = require('../export/render-service');
+  const timeline = structuredClone(sequence.tl);
+  if (args.audioPreview === 'source') {
+    const { audioBus } = require('../../engine/compositor');
+    for (const c of timeline.clips) {
+      const track = timeline.tracks.find(t => t.id === c.trackId);
+      if (c.sfx || (c.type === 'audio' && audioBus(track, timeline.settings.audioDucking) !== 'voice')) c.audio = { ...c.audio, muted: true };
+    }
+  }
+  const start = args.previewTail ? Math.max(cut.start, cut.end - 5) : cut.start;
+  const { job, completionPromise } = renderService.enqueueRenderJob(pid, {
+    mode: 'preview', sequence: sequence.id, sequenceTimeline: timeline,
+    range: { start, end: cut.end }, resolution: '720p', quality: 'draft', encoder: 'libx264',
+    client: who.client, transport: who.transport
+  });
+  completionPromise.catch(() => {});
+  return { jobId: job.id, revision: sequence.tl.revision };
 }
 
 function exportInfo(pid, cutId) {
@@ -932,7 +1187,7 @@ async function cutCaptionsOps(pid, tl, mediaName, clips, cutId) {
   const cutLook = require('./cut-look');
   const lookName = (tl.cuts || []).find(c => c.id === cutId)?.look || 'plain';
   const fmt = { ...FORMATS[H > W ? '9:16' : H === W ? '1:1' : '16:9'], ...(cutLook.LOOKS[lookName]?.chunk || {}) };
-  const pieces = clips.filter(c => (Number(c.speed) || 1) === 1).sort((a, b) => a.start - b.start).map(c => {
+  const pieces = clips.filter(c => !c.freeze && (Number(c.speed) || 1) === 1).sort((a, b) => a.start - b.start).map(c => {
     const start = Number(c.inPoint) || 0, end = start + c.duration;
     const from = Math.max(0, words.findIndex(w => w.end >= start));
     let to = words.length - 1;
@@ -940,11 +1195,11 @@ async function cutCaptionsOps(pid, tl, mediaName, clips, cutId) {
     return { start, end, at: c.start, from, to };
   });
   if (!pieces.length) return null;
-  const list = captionChunks(words, pieces, { prefix: `hc${crypto.randomBytes(3).toString('hex')}`, start: pieces[0].at }, fmt);
+  const list = captionChunks(words, pieces, `hc${crypto.randomBytes(3).toString('hex')}`, fmt);
   if (!list.length) return null;
   const lookCap = cutLook.captionOf(tl, lookName);
   const look = tl.brand?.captionPreset || !lookCap ? captionLook(tl, storage.getProject(pid)?.workspaceId, H > W) : lookCap;
-  return [{ type: 'addCaptions', trackId: 'cap1', stylePreset: look.preset, ...(look.style ? { style: look.style } : {}), ...(look.transform ? { transform: look.transform } : {}), captions: list },
+  return [{ type: 'addCaptions', trackId: 'cap1', exactDuration: true, stylePreset: look.preset, ...(look.style ? { style: look.style } : {}), ...(look.transform ? { transform: look.transform } : {}), captions: list },
     { type: 'tagCut', cutId, clipIds: list.map(c => c.id) }];
 }
 
@@ -1102,8 +1357,10 @@ async function prepare(pid, args = {}, who = {}) {
     // transcrição sem palavras no índice (análise interrompida no fim): roda de novo, que completa o índice
   }
   const { getDesktopSettings } = require('../lib/desktop-settings');
-  const r = await intel.startAnalysis(pid, { mediaNames: [src.mediaName], transcribe: true, localFilesOnly: true, language: args.language || 'auto',
-    whisperModel: args.whisperModel || getDesktopSettings().whisperDefaultModel, client: who.client, force: Boolean(args.force) });
+  const previous = args.force ? record?.transcript : null;
+  const r = await intel.startAnalysis(pid, { mediaNames: [src.mediaName], transcribe: true, localFilesOnly: true,
+    language: args.language || previous?.requestedLanguage || 'auto',
+    whisperModel: args.whisperModel || previous?.model || getDesktopSettings().whisperDefaultModel, client: who.client, force: Boolean(args.force) });
   return { mediaName: src.mediaName, duration: r3(src.duration), transcript: 'começou', analysis: r.job, next: 'Uma live longa leva alguns minutos. Chame action=prepare de novo para ver se terminou.' };
 }
 
@@ -1115,10 +1372,15 @@ async function run(pid, args = {}, who = {}) {
     case 'suggest': return suggest(pid, args);
     case 'read': return read(pid, args, who);
     case 'map': return map(pid, args);
-    case 'check': return publicCheck(await check(pid, args));
+    case 'check': return publicCheck(await check(pid, args, { byPerson: who.transport === 'web' }));
     case 'build': return build(pid, args, who);
     case 'status': return status(pid);
     case 'list': return list(pid, args);
+    case 'review': return reviewCut(pid, args);
+    case 'review-captions': return saveReviewCaptions(pid, args, who);
+    case 'review-ending': return saveEnding(pid, args, who);
+    case 'review-audio': return saveReviewAudio(pid, args, who);
+    case 'preview': return previewCut(pid, args, who);
     case 'update': return update(pid, args, who);
     case 'export': return exportCuts(pid, args, who);
     case 'export-status': return exportStatus(pid, args);
@@ -1127,4 +1389,4 @@ async function run(pid, args = {}, who = {}) {
   }
 }
 
-module.exports = { run, prepare, read, map, check, suggest, build, status, list, update, exportCuts, exportStatus, exportCancel, publishText, sentencesOf, pagesOf, snap, tightenPieces, isFiller, opensDangling, VERSION };
+module.exports = { run, prepare, read, map, check, suggest, build, status, list, update, exportCuts, exportStatus, exportCancel, publishText, sentencesOf, pagesOf, snap, tightenPieces, captionChunks, isFiller, opensDangling, VERSION };

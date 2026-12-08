@@ -1271,7 +1271,7 @@ function executeExtendedOperation(engine, timeline, op) {
         text,
         label: text.replace(/\s+/g, ' ').slice(0, 48) || 'Texto',
         start: round(op.start ?? 0),
-        duration: Math.max(0.1, round(op.duration ?? 4)),
+        duration: Math.max(isCaption && op.exactDuration === true ? 1 / 240 : 0.1, round(op.duration ?? 4)),
         inPoint: 0,
         speed: 1,
         transform: { scale: 1, x: Math.round(preset.pos.x * W), y: Math.round((isCaption && op.brand !== false && timeline.brand?.captionY != null ? timeline.brand.captionY : preset.pos.y) * H), rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0, fit: 'contain' },

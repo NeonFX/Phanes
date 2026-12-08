@@ -105,6 +105,18 @@ try {
     const frame = compositor.collectLayers(tl2, 0.5, { ctx });
     const k1 = tl2.clips.find(c => c.id === 'k1');
     assert.ok(k1.words.length === 7 && frame, 'legenda cinética montada');
+
+    const text = 'Mais de 80% das pessoas assistem';
+    te.applyOperations(pid, [{ type: 'addCaptions', replaceExisting: true, stylePreset: 'cap-pop', captions: [
+      { id: 'pop', text, start: 0, duration: 2, words: text.split(' ').map((w, i) => ({ w, t: i * 0.25, d: 0.25 })) }
+    ] }], { client: 'teste' });
+    const tl3 = te.getTimeline(pid);
+    const layout = compositor.layoutClipText(ctx, tl3.clips.find(c => c.id === 'pop'), tl3);
+    assert.equal(layout.kinetic, true);
+    assert.equal(layout.lines.length, 2);
+    assert.ok(layout.lines.some(l => l.words.map(w => w.text).join(' ').includes('DAS PESSOAS')));
+    const [a, b] = layout.lines.map(l => l.width);
+    assert.ok(Math.min(a, b) / Math.max(a, b) >= 0.55);
   });
 
   check('limite por legenda acompanha o estilo e o formato (no máximo duas linhas)', () => {

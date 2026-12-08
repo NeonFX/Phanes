@@ -502,7 +502,7 @@ class MediaIntelligenceService {
     const model = ['base', 'small', 'medium', 'large-v3'].includes(opts.whisperModel) ? opts.whisperModel : 'small';
     const run = async () => {
       if (signal?.aborted) throw abortError();
-      const result = await captionService.transcribeFile(projectId, mediaName, { language, model, signal, localFilesOnly: opts.localFilesOnly,
+      const result = await captionService.transcribeFile(projectId, mediaName, { language, model, signal, localFilesOnly: opts.localFilesOnly, force: opts.force,
         onProgress: p => { if (p !== null) onProgress?.(p); } });
       return { result, file: `${path.basename(mediaName)}.whisper.${model}.${language}.json`, model, language };
     };
@@ -1539,16 +1539,21 @@ class MediaIntelligenceService {
   }
 
   /** Palavras (com tempos) de um intervalo da mídia — base das legendas geradas a partir de um plano. */
-  wordsInRange(projectId, mediaName, start, end) {
+  wordsInRange(projectId, mediaName, start, end, { confidence = false, boundaries = false } = {}) {
     const record = this.loadRecord(projectId, mediaName);
     if (!record?.transcript?.file) return [];
     const out = [];
     for (const s of this.loadTranscript(projectId, record)?.segments || []) {
-      for (const w of s.words || []) {
+      for (const [i, w] of (s.words || []).entries()) {
         const mid = (w.start + w.end) / 2;
         if (mid < start || mid > end) continue;
         if (!(record.utterances || []).some(u => mid >= u.start - 0.02 && mid <= u.end + 0.02)) continue; // ignora alucinações descartadas
-        out.push({ start: w.start, end: w.end, word: w.word });
+        const text = String(w.word || '').trim();
+        const startsSentence = boundaries && i === 0 && /^\p{Lu}(?:\p{Ll}|\W|$)/u.test(text) &&
+          !/^(?:e|ou|que|de|para|como|porque|sendo)[,.]?$/iu.test(text);
+        out.push({ start: w.start, end: w.end, word: w.word,
+          ...(confidence && Number.isFinite(w.probability) ? { probability: w.probability } : {}),
+          ...(startsSentence ? { startsSentence: true } : {}) });
       }
     }
     return out;

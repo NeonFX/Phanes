@@ -103,13 +103,13 @@ const FINISHING_TOOL_DEFINITIONS = [{
     'Você decide o que vira corte, lendo o vídeo inteiro: read devolve a transcrição em páginas (frases com tempo, pausas, troca de falante, ▲ fala alta); a cada página lida mande o resumo da anterior (summary) e os momentos que podem virar corte (moments: start, end, idea). build só monta com todas as páginas lidas e resumidas. map mostra os resumos e momentos juntos. ' +
     'Um corte bom fecha sozinho: começa numa frase que prende sem depender do que veio antes, desenvolve uma ideia e termina no desfecho (resposta, punchline, conclusão), não na promessa. segments aceita vários trechos em ordem de exibição (gancho antes do contexto, tirar a digressão do meio). ' +
     'check confere sem montar: ajusta os limites às palavras e acusa erro (começa ou termina no meio da frase, sem fala, curto demais) e aviso (abre com "isso", "aí", "mas"; termina em pergunta; gancho lento; repete outro corte; duração fora da plataforma). Aviso blocking se corrige ou se justifica em accept { código: motivo }. ' +
-    'build cria a sequência no formato (9:16 padrão), encurta as pausas (tighten), põe legendas palavra a palavra (decisão editorial: captions=true e captionReason quando editorial_preferences pede), título no topo opcional (headline), reenquadra pelo rosto quando o formato muda e aplica o visual (look: legenda, aproximações nas ênfases da fala, trilha e efeitos); cada corte vira uma faixa nomeada na timeline, que segue as edições do usuário. Leva de segundos a alguns minutos: status acompanha. ' +
-    'Gravação com legenda já na imagem: prepare, map, suggest e build avisam (burnedCaptions). board põe um cartão por corte no Quadro (schedule: datas no Calendário). suggest lista trechos candidatos por uma busca de frases completas, que não entende o assunto: ponto de partida, não substitui a leitura. ' +
+    'build cria a sequência no formato (9:16 padrão), encurta as pausas (tighten), põe legendas palavra a palavra (decisão editorial: captions=true e captionReason quando editorial_preferences pede), oferece título no topo (headline), reenquadra pelo rosto quando o formato muda e aplica o visual (look: legenda e aproximações nas ênfases da fala). O áudio vem da gravação. Cada corte é nomeado na timeline e acompanha as edições do usuário. Use status para acompanhar a montagem. ' +
+    'Gravação com legenda já na imagem: prepare, map, suggest e build avisam (burnedCaptions). board põe um cartão por corte no Quadro (schedule: datas no Calendário). suggest ranqueia trechos por abertura, continuidade e sinais de desfecho, com avisos de revisão. ' +
     'Depois olhe os quadros (render action=frame) e ajuste com as ferramentas de sempre na sequência aberta. export enfileira um arquivo por corte (um de cada vez), com um .txt de título, descrição e hashtags (publish) ao lado; export-status acompanha; export-cancel para. list mostra as sequências com cortes; update muda os dados de um corte. prepare transcreve a gravação se faltar. Nada é publicado.',
   inputSchema: {
     type: 'object', required: ['action', 'projectId'], additionalProperties: false,
     properties: {
-      action: { type: 'string', enum: ['prepare', 'read', 'map', 'suggest', 'check', 'build', 'status', 'list', 'update', 'export', 'export-status', 'export-cancel'] },
+      action: { type: 'string', enum: ['prepare', 'read', 'map', 'suggest', 'check', 'build', 'status', 'list', 'review', 'review-captions', 'review-ending', 'review-audio', 'preview', 'update', 'export', 'export-status', 'export-cancel'] },
       projectId: S,
       mediaName: { ...S, description: 'o vídeo longo (padrão: o vídeo mais longo do projeto com fala transcrita)' },
       page: { type: 'integer', minimum: 1, description: 'read: página da transcrição (1, 2, …)' },
@@ -127,6 +127,13 @@ const FINISHING_TOOL_DEFINITIONS = [{
             payoff: { ...S, maxLength: 400 },
             segments: { type: 'array', minItems: 1, maxItems: 12, description: 'trechos da gravação em ordem de exibição; segundos ou "mm:ss.s"', items: { type: 'object', required: ['start', 'end'], properties: { start: { type: ['number', 'string'] }, end: { type: ['number', 'string'] } } } },
             headline: { ...S, maxLength: 90, description: 'título curto no topo do vídeo durante o corte (opcional)' },
+            graphics: { type: 'object', additionalProperties: false, description: 'Conteúdo editável para o acabamento gráfico de um perfil de canal 9:16', properties: {
+              lead: { ...S, maxLength: 42 }, support: { ...S, maxLength: 58 },
+              moment: { type: 'object', additionalProperties: false, required: ['at','title'], properties: {
+                at: { type: 'number', minimum: 0, maximum: 180 }, title: { ...S, maxLength: 47 }, detail: { ...S, maxLength: 61 } } },
+              ending: { type: 'object', additionalProperties: false, description: 'Placa final opcional. Omita para fechar com os últimos quadros da gravação.', required: ['title'], properties: {
+                title: { ...S, maxLength: 50 }, detail: { ...S, maxLength: 66 }, value: { type: 'number', minimum: 0 }, total: { type: 'number', exclusiveMinimum: 0 } } }
+            } },
             captions: { ...B, description: 'false tira as legendas só deste corte' },
             publish: { type: 'object', additionalProperties: false, properties: { title: { ...S, maxLength: 150 }, description: { ...S, maxLength: 2200 }, hashtags: { type: 'array', maxItems: 30, items: S } } },
             accept: { type: 'object', description: 'justificativa por código de aviso: { "dangling-start": "o isso é o jogo que está na tela" }', additionalProperties: { type: 'string', maxLength: 300 } }
@@ -139,11 +146,14 @@ const FINISHING_TOOL_DEFINITIONS = [{
       captions: { ...B, description: 'build: legendas palavra a palavra (padrão sim quando as preferências permitem)' },
       captionReason: S,
       reframe: { ...B, description: 'build: false mantém o quadro centralizado' },
-      burnedCaptions: { type: 'string', enum: ['cover', 'keep'], description: 'build/update, quando a gravação já tem legenda na imagem: cover desfoca a faixa dela e põe a nossa; keep mantém a dela, sem a nossa. Padrão: cover se o recorte a corta nas laterais, senão keep' },
-      look: { type: 'string', enum: ['viral', 'boxed', 'clean', 'plain'], description: 'build: visual dos cortes. viral (padrão no 9:16 e 1:1): legenda grossa em caixa alta com a palavra falada destacada, aproximações nas ênfases da fala, trilha e efeitos; boxed: a palavra falada ganha uma caixa colorida; clean (padrão em 16:9): legenda sóbria, avanço lento, trilha calma, sem efeitos; plain: nada disso, você dirige. A legenda da marca (brand kit) prevalece' },
+      framing: { type: 'string', enum: ['auto', 'full'], description: 'build: full preserva o quadro inteiro e os elementos nas bordas' },
+      burnedCaptions: { type: 'string', enum: ['cover', 'keep'], description: 'build/update: a faixa detectada só é desfocada com cover explícito. No build, omita para manter a imagem original e respeitar captions. Use keep explícito para manter só a legenda da gravação (no build, captions=true também inclui a gerada). No update, keep remove a faixa de desfoque e a legenda gerada do corte.' },
+      look: { type: 'string', enum: ['viral', 'boxed', 'clean', 'plain'], description: 'build: visual dos cortes. Viral (padrão em 9:16 e 1:1): legenda em caixa alta com destaque por palavra e aproximações nas ênfases. Destaque (boxed): caixa colorida na palavra falada. Limpo (clean, padrão em 16:9): legenda sóbria e avanço lento. Simples (plain): visual dirigido pelo editor. A legenda da marca prevalece.' },
       resolution: { type: 'string', enum: ['720p', '1080p', '4k'] },
       sequenceName: { ...S, maxLength: 60 },
-      length: { type: 'string', enum: ['short', 'mid', 'long'], description: 'suggest: duração dos trechos (15–32 s, 20–60 s, 45–90 s; padrão mid)' },
+      profileId: { ...S, description: 'build: kit de marca com perfil de Shorts, card do canal e trilha opcional' },
+      length: { type: 'string', enum: ['short', 'mid', 'long'], description: 'Faixa de duração montada (15–32 s, 20–60 s, 45–90 s). suggest usa mid por padrão. check/build respeitam a faixa quando informada.' },
+      direction: { ...S, maxLength: 72, description: 'suggest: assunto ou expressão que deve ter prioridade, como GTA 6' },
       count: { type: 'integer', minimum: 1, maximum: 12, description: 'suggest: quantos trechos (padrão 6)' },
       board: { ...B, description: 'build: um cartão no Quadro por corte' },
       schedule: { type: 'object', additionalProperties: false, description: 'build com board: datas no Calendário a partir de start, a cada everyDays', properties: { start: { ...S, description: 'AAAA-MM-DD' }, everyDays: { type: 'integer', minimum: 1, maximum: 30 } } },
@@ -151,6 +161,14 @@ const FINISHING_TOOL_DEFINITIONS = [{
       wait: { type: 'number', minimum: 0, maximum: 110, description: 'build: segundos esperando a montagem terminar (padrão 50)' },
       sequence: { ...S, description: 'list/export/update: a sequência dos cortes (padrão: a última montada)' },
       cutId: S, cutIds: { type: 'array', maxItems: 60, items: S, description: 'export: só estes cortes (padrão todos)' },
+      captionEdits: { type: 'array', maxItems: 600, description: 'review-captions: textos da resposta de review, com expectedRevision', items: {
+        type: 'object', required: ['id', 'text'], additionalProperties: false, properties: { id: S, text: { ...S, minLength: 1, maxLength: 160 } }
+      } },
+      sourceEnd: { type: 'number', minimum: 0, description: 'review-ending: tempo absoluto na mídia dentro de ending.min/max, com expectedRevision' },
+      musicVolume: { type: 'number', minimum: 0, maximum: 1, description: 'review-audio: volume das trilhas do corte, com expectedRevision' },
+      musicMuted: { ...B, description: 'review-audio: silencia as trilhas do corte' },
+      audioPreview: { type: 'string', enum: ['mix', 'source'], description: 'preview: áudio mixado ou sem trilhas e efeitos adicionais' },
+      previewTail: { ...B, description: 'preview: renderiza somente os últimos 5 s do corte' },
       title: { ...S, maxLength: 120 }, hook: { ...S, maxLength: 400 }, reason: { ...S, maxLength: 1200 }, notes: { ...S, maxLength: 1200 }, color: S,
       publish: { type: 'object', properties: { title: S, description: S, hashtags: { type: 'array', items: S } } },
       expectedRevision: S,

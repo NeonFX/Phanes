@@ -4,6 +4,7 @@
 // exporta. Aqui quem escolhe é a pessoa; o agente lê a transcrição inteira antes de montar.
 import { h, put, api, apiUrl, toast, cleanUiErrorMessage, desktopOpenFile, desktopOpenPath, state, openSequence } from './store.js';
 import { openModal, hint, iconEl, chip } from './ui.js';
+import { openSourceReview, openCutReview, openChannelProfile } from './shorts-review.js';
 
 const call = (action, args = {}) => api('/finishing', { json: { tool: 'highlight_clips', action, ...args } });
 const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
@@ -12,12 +13,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const LENGTHS = [['short', 'Curtos'], ['mid', 'Médios'], ['long', 'Longos']];
 const CADENCE = [[1, 'Todo dia'], [2, 'Dia sim, dia não'], [3, 'A cada 3 dias'], [7, 'Toda semana'], [0, 'Sem data']];
-const HELP = 'Trechos que começam e terminam em frases completas. Os escolhidos viram cortes 9:16 neste projeto, um seguido do outro na sequência de cortes, com a câmera acompanhando quem fala, pausas encurtadas, legendas e o estilo escolhido (legenda, aproximações nas ênfases da fala, trilha). Ajuste na timeline e exporte cada corte como um arquivo. Nada é publicado.';
+const HELP = 'Ajuste o trecho da gravação, escolha a identidade do canal e revise a prévia com legendas antes de exportar cada Short.';
 // estilo dos cortes: o próprio rótulo é desenhado na legenda de cada um; movimento e som ficam no title
 const LOOKS = [
-  ['viral', 'Viral', 'Legenda grossa, a palavra falada em destaque; aproximações nas ênfases da fala; trilha e efeitos'],
-  ['boxed', 'Destaque', 'A palavra falada ganha uma caixa colorida; aproximações nas ênfases da fala; trilha e efeitos'],
-  ['clean', 'Limpo', 'Legenda sóbria, avanço lento da câmera, trilha calma, sem efeitos']
+  ['viral', 'Viral', 'Legenda em negrito, destaque por palavra e aproximações nas ênfases da fala'],
+  ['boxed', 'Destaque', 'A palavra falada ganha uma caixa colorida, com aproximações nas ênfases da fala'],
+  ['clean', 'Limpo', 'Legenda sóbria e avanço lento da câmera']
 ];
 const ACTIVE = new Set(['queued', 'running']);
 
@@ -44,8 +45,13 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   let data = null, error = null, loading = false, closed = false, transcribing = null;
   // pick → build (montando) → built; exportar acontece em built
   let phase = 'pick', job = null, built = null, polling = false, startTouched = false;
-  let burned = null; // legenda que já vem no vídeo: 'cover' | 'keep' (padrão do servidor, por vídeo)
+  let blurSourceText = false;
+  let preservePace = false;
+  let fullFrame = false;
+  let focus = '';
   const sel = new Set(), titles = new Map(), madeBy = new Map(); // candidato → { cutId, due }
+  const reviewed = new Map();
+  let kits = [], profileId = lsGet('cs.vcuts.profile', '');
   const batches = new Map(); // lote de exportação → estado
   const plan = { start: tomorrow(), every: Number(lsGet('cs.vcuts.every', '1')), captions: lsGet('cs.vcuts.captions', '1') !== '0', board: lsGet('cs.vcuts.board', '1') !== '0' };
   if (!CADENCE.some(c => c[0] === plan.every)) plan.every = 1;
@@ -59,8 +65,12 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   const candidates = () => data?.candidates || [];
   const free = () => candidates().filter(c => !c.alreadyCut);
   const chosen = () => free().filter(c => sel.has(c.id));
+  const asClip = (c, segments = reviewed.get(c.id)?.segments || c.segments) => ({
+    title: (titles.get(c.id) ?? c.title).trim() || c.title, ...(c.hook ? { hook: c.hook } : {}),
+    ...(c.payoff ? { payoff: c.payoff } : {}), ...(c.reason ? { reason: c.reason } : {}), segments
+  });
   const dueOf = k => (plan.board && plan.every ? addDays(plan.start, k * plan.every) : null);
-  const locked = () => phase !== 'pick';
+  const locked = () => phase !== 'pick' || Boolean(transcribing);
   const expOf = cutId => { let out = null; for (const b of batches.values()) { const it = (b.items || []).find(i => i.cutId === cutId); if (it) out = it; } return out; };
   const exportItems = () => [...madeBy.values()].map(m => expOf(m.cutId)).filter(Boolean);
   const exporting = () => exportItems().some(i => ACTIVE.has(i.status));
@@ -74,6 +84,26 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   }));
   const segBtn = ([id, label]) => h('button', { type: 'button', class: `seg-btn${len === id ? ' on' : ''}`, 'aria-pressed': String(len === id), disabled: locked(),
     onclick: () => { if (len === id || locked()) return; len = id; lsSet('cs.vcuts.len', id); load(); } }, label);
+
+  function selectProfile(id) {
+    profileId = id;
+    lsSet('cs.vcuts.profile', id);
+    look = kits.find(k => k.id === id)?.shorts?.look || lsGet('cs.vcuts.look', '') || null;
+    paint();
+  }
+
+  function profilePicker() {
+    const profiles = kits.filter(k => k.shorts);
+    return h('div', { class: 'vc-profile-pick' },
+      h('select', { class: 'field', 'aria-label': 'Perfil de canal', onchange: e => selectProfile(e.target.value) },
+        h('option', { value: '', selected: !profiles.some(k => k.id === profileId) }, 'Sem perfil de canal'),
+        profiles.map(k => h('option', { value: k.id, selected: k.id === profileId }, k.name))),
+      h('button', { type: 'button', class: 'btn ghost sm', onclick: () => openChannelProfile({ kits, selected: profileId,
+        onSaved: kit => {
+          kits = [...kits.filter(k => k.id !== kit.id), kit];
+          selectProfile(kit.id);
+        } }) }, profileId ? 'Editar perfil' : 'Criar perfil'));
+  }
 
   function side(c) {
     const made = madeBy.get(c.id);
@@ -89,25 +119,46 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
 
   function row(c, total) {
     const made = madeBy.get(c.id);
+    const existing = made ? { cutId: made.cutId, sequence: built.sequence } : c.alreadyCut;
+    const ranges = reviewed.get(c.id);
+    const label = ranges?.checked || c;
     const on = phase === 'pick' ? sel.has(c.id) && !c.alreadyCut : Boolean(made) || sel.has(c.id);
     const k = chosen().findIndex(x => x.id === c.id);
     const due = made ? made.due : phase === 'pick' && on && k >= 0 ? dueOf(k) : null;
     const poster = h('img', { class: 'vc-poster', alt: '', loading: 'lazy', draggable: false,
-      src: apiUrl(`/vertical-cuts/poster?project=${encodeURIComponent(projectId)}&media=${encodeURIComponent(data.mediaName)}&t=${(c.start + Math.min(2.5, c.duration * 0.15)).toFixed(2)}`) });
+      src: apiUrl(`/vertical-cuts/poster?project=${encodeURIComponent(projectId)}&media=${encodeURIComponent(data.mediaName)}&t=${(label.start + Math.min(2.5, label.duration * 0.15)).toFixed(2)}`) });
     poster.addEventListener('error', () => poster.classList.add('is-off'));
     const pick = h('input', { type: 'checkbox', class: 'vc-pick', checked: on, disabled: locked() || Boolean(c.alreadyCut), 'aria-label': `Incluir o trecho ${clock(c.start)}–${clock(c.end)}`,
       onchange: e => { e.target.checked ? sel.add(c.id) : sel.delete(c.id); paint(); } });
     const name = h('input', { class: 'vc-title', value: titles.get(c.id) ?? c.title, maxlength: 120, spellcheck: false, disabled: locked() || Boolean(c.alreadyCut), 'aria-label': 'Título do corte',
       oninput: e => titles.set(c.id, e.target.value) });
-    const pos = h('span', { class: 'vc-pos', 'aria-hidden': 'true' }, h('i', { style: { left: `${(c.start / total) * 100}%`, width: `${Math.max(1.2, ((c.end - c.start) / total) * 100)}%` } }));
-    const warn = c.review?.length && !c.alreadyCut && !made ? h('span', { class: 'vc-warn', title: c.review.join('\n') }, iconEl('alert', 12)) : null;
+    const pos = h('span', { class: 'vc-pos', 'aria-hidden': 'true' }, h('i', { style: { left: `${(label.start / total) * 100}%`, width: `${Math.max(1.2, ((label.end - label.start) / total) * 100)}%` } }));
+    const warnings = ranges?.checked.warnings || c.review;
+    const warn = warnings?.length && !c.alreadyCut && !made ? h('span', { class: 'vc-warn', role: 'img', 'aria-label': warnings.join(' '), title: warnings.join('\n') }, iconEl('alert', 12)) : null;
     return h('div', { class: `vc-row${on ? ' on' : ''}${c.alreadyCut || made ? ' made' : ''}`, dataset: { id: c.id } },
-      h('label', { class: 'vc-media' }, pick, poster, h('span', { class: 'vc-dur mono' }, `${Math.round(c.duration)}s`)),
+      h('label', { class: 'vc-media' }, pick, poster, h('span', { class: 'vc-dur mono' }, `${Math.round(made?.duration || label.duration)}s`)),
       h('div', { class: 'vc-main' },
         name,
-        h('div', { class: 'vc-meta' }, h('span', { class: 'mono' }, `${clock(c.start)}–${clock(c.end)}`), pos, warn,
+        h('div', { class: 'vc-meta' }, h('span', { class: 'mono' }, `${clock(label.start)}–${clock(label.end)}`), pos, warn,
           c.alreadyCut ? chip('Feito', 'ok', { title: `Já é o corte “${c.alreadyCut.title}”` }) : due ? h('span', { class: 'vc-due' }, iconEl('calendar', 12), shortDay(due)) : null),
-        h('p', { class: 'vc-text', title: c.text }, c.text || c.hook)),
+        h('p', { class: 'vc-text', title: made?.captionText || label.text }, made?.captionText || ranges?.checked.text || c.hook || label.text),
+        !existing && !ranges && c.payoff ? h('p', { class: 'vc-text', title: c.payoff }, h('strong', {}, 'Desfecho · '), c.payoff) : null,
+        existing?.cutId ? h('button', { type: 'button', class: 'btn ghost sm vc-review-link', onclick: () => openCutReview({
+          projectId, ...existing, title: titles.get(c.id) || c.title, call,
+          onSaved: (caps, cut) => { if (made) { made.captionText = caps.map(cap => cap.text).join(' ').slice(0, 600); made.duration = cut.duration; paint(); } }
+        }) }, 'Revisar Short') : locked() ? null : h('button', { type: 'button', class: 'btn ghost sm vc-review-link',
+          onclick: () => openSourceReview({ projectId, mediaName: data.mediaName, duration: data.duration,
+            segments: ranges?.segments || c.segments,
+            check: segments => call('check', { projectId, mediaName: data.mediaName, format: data.format, length: len,
+              ...(kits.some(k => k.id === profileId && k.shorts) ? { profileId } : {}),
+              ...(preservePace ? { tighten: 'off' } : {}), clips: [asClip(c, segments)] }),
+            onSave: (segments, result) => {
+              reviewed.set(c.id, { segments, checked: { start: result.segments[0].start, end: result.segments.at(-1).end,
+                text: result.segments.map(s => s.text).join(' '), duration: result.duration,
+                warnings: result.issues.filter(i => i.level === 'warning').map(i => i.message) } });
+              paint();
+            }
+          }) }, 'Ajustar trecho')),
       side(c));
   }
 
@@ -118,7 +169,7 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     const top = h('div', { class: 'vc-top' },
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Duração' }, LENGTHS.map(segBtn)),
       data && !error ? lookPick() : null,
-      sources.length > 1 && phase === 'pick' ? h('select', { class: 'field vc-source', 'aria-label': 'Vídeo', disabled: loading,
+      sources.length > 1 && phase === 'pick' ? h('select', { class: 'field vc-source', 'aria-label': 'Vídeo', disabled: loading || locked(),
         onchange: e => { media = e.target.value; load(); } }, sources.map(s => h('option', { value: s.mediaName, selected: s.mediaName === data.mediaName }, `${s.displayName} · ${clock(s.duration)}`))) : null,
       h('span', { class: 'sp' }),
       free().length && phase === 'pick' ? h('span', { class: 'vc-count' }, `${chosen().length} de ${free().length}`) : null);
@@ -127,25 +178,32 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     else if (transcribing) rows = h('div', { class: 'pn-empty' }, h('span', { class: 'spin' }), h('b', {}, 'Transcrevendo a fala…'), transcribing);
     else if (error) rows = h('div', { class: 'pn-empty' }, h('b', {}, error.title), error.message, error.transcribe ? h('button', { type: 'button', class: 'btn primary sm', onclick: () => transcribe() }, 'Transcrever agora') : null);
     else if (!list.length) rows = h('div', { class: 'pn-empty' }, h('b', {}, 'Nenhum trecho fecha sozinho'), 'Tente outra duração.');
-    else rows = h('div', { class: `vc-list${loading ? ' is-busy' : ''}` }, list.map(c => row(c, data.duration || 1)));
-    const options = list.length && !error && phase === 'pick' ? h('div', { class: 'vc-plan' },
+    else rows = h('div', { class: `vc-list${loading ? ' is-busy' : ''}` },
+      [...list].sort((a, b) => (a.rank || 99) - (b.rank || 99)).map(c => row(c, data.duration || 1)));
+    const options = list.length && !error && !locked() ? h('div', { class: 'vc-plan' },
       h('div', { class: 'vc-when' }, iconEl('calendar', 14),
         h('input', { type: 'date', class: 'field', value: plan.start, min: dayKey(new Date()), disabled: !plan.every || !plan.board, 'aria-label': 'Primeiro dia', onchange: e => { if (e.target.value) { plan.start = e.target.value; startTouched = true; } paint(); } }),
         h('select', { class: 'field', 'aria-label': 'Frequência', disabled: !plan.board, onchange: e => { plan.every = Number(e.target.value); lsSet('cs.vcuts.every', String(plan.every)); paint(); } },
           CADENCE.map(([v, l]) => h('option', { value: v, selected: plan.every === v }, l)))),
       h('span', { class: 'sp' }),
-      data.burnedCaptions?.detected ? burnedPick() : toggle('captions', 'Legendas'), toggle('board', 'Data no Calendário')) : null;
-    put(body, top, rows, options);
+      h('label', { class: 'pb-check', title: 'Mantém pausas, reações e áudio do jogo entre as falas' },
+        h('input', { type: 'checkbox', checked: preservePace, onchange: e => { preservePace = e.target.checked; } }), 'Preservar ritmo original'),
+      h('label', { class: 'pb-check', title: 'Mantém as pessoas dos dois lados ou a interface do jogo visível' },
+        h('input', { type: 'checkbox', checked: fullFrame, onchange: e => { fullFrame = e.target.checked; } }), 'Manter quadro inteiro'),
+      toggle('captions', 'Legendas'),
+      data.burnedCaptions?.detected ? h('label', { class: 'pb-check', title: 'Desfoca a região em que o Phanes detectou possível texto na gravação' },
+        h('input', { type: 'checkbox', checked: blurSourceText, onchange: e => { blurSourceText = e.target.checked; } }), 'Desfocar faixa do vídeo') : null,
+      toggle('board', 'Data no Calendário')) : null;
+    const searchFocus = data && !error && !locked() ? h('div', { class: 'vc-review-field-row' },
+      h('input', { type: 'search', class: 'field', maxlength: 72, value: focus, 'aria-label': 'Assunto dos cortes',
+        placeholder: 'Assunto dos cortes', disabled: loading, oninput: e => { focus = e.target.value; },
+        onkeydown: e => { if (e.key === 'Enter' && !loading) { e.preventDefault(); load(); } } }),
+      h('button', { type: 'button', class: 'btn ghost sm', onclick: load, disabled: loading }, 'Buscar por assunto')) : null;
+    put(body, top, searchFocus, data && !error && !locked() ? profilePicker() : null, rows, options);
     paintFooter();
   }
   const toggle = (key, label) => h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: plan[key], disabled: locked(),
     onchange: e => { plan[key] = e.target.checked; lsSet(`cs.vcuts.${key}`, e.target.checked ? '1' : '0'); paint(); } }), h('span', {}, label));
-  // o vídeo já tem legenda na imagem: nova (cobre a dele e põe a nossa) ou a do vídeo (sem a nossa); nunca as duas
-  const BURNED = [['cover', 'Nova', 'Desfoca a legenda do vídeo e põe a nossa por cima'], ['keep', 'A do vídeo', 'Mantém a legenda que já está no vídeo, sem a nossa']];
-  const burnedPick = () => h('div', { class: 'vc-burned', title: data.burnedCaptions.chopped ? 'O vídeo já tem legenda, e o formato vertical corta as laterais dela' : 'O vídeo já tem legenda na imagem' },
-    iconEl('captions', 14),
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Legenda' }, BURNED.map(([id, label, tip]) => h('button', { type: 'button', class: `seg-btn${burned === id ? ' on' : ''}`, 'aria-pressed': String(burned === id), title: tip, disabled: locked(),
-      onclick: () => { burned = id; paint(); } }, label))));
 
   function paintFooter() {
     if (closed) return;
@@ -178,25 +236,27 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     let info = null;
     if (n) {
       const first = dueOf(0), last = dueOf(n - 1);
-      info = h('span', { class: 'vc-sum' }, first ? (n > 1 ? `${shortDay(first)} → ${shortDay(last)}` : shortDay(first)) : `${Math.round(list.reduce((a, c) => a + c.duration, 0))} s no total`);
+      info = h('span', { class: 'vc-sum' }, first ? (n > 1 ? `${shortDay(first)} → ${shortDay(last)}` : shortDay(first)) : `${Math.round(list.reduce((a, c) => a + (reviewed.get(c.id)?.checked.duration || c.duration), 0))} s no total`);
     }
     const dest = data?.sequence ? `Entram no fim de “${data.sequence.name}”, depois dos ${plural(data.sequence.cuts, 'corte', 'cortes')} que já estão lá` : 'Entram numa sequência nova de cortes, neste projeto';
-    put(footer, info, h('span', { class: 'sp' }), btn('Cancelar', 'ghost', () => dlg.close()),
-      h('button', { type: 'button', class: 'btn primary', disabled: !n || loading, title: dest, onclick: create }, iconEl('vertical', 14), n > 1 ? `Criar ${n} cortes` : 'Criar corte'));
+    put(footer, info, h('span', { class: 'sp' }),
+      data && !error && !loading && !locked() ? btn('Refazer transcrição', 'ghost', () => transcribe(true)) : null,
+      btn('Cancelar', 'ghost', () => dlg.close()),
+      h('button', { type: 'button', class: 'btn primary', disabled: !n || loading || locked(), title: dest, onclick: create }, iconEl('vertical', 14), n > 1 ? `Criar ${n} cortes` : 'Criar corte'));
   }
 
   async function load() {
     loading = true; error = null; paint();
     try {
-      const p = await call('suggest', { projectId, length: len, count: 6, ...(media ? { mediaName: media } : {}) });
+      const p = await call('suggest', { projectId, length: len, count: 6, ...(focus.trim() ? { direction: focus.trim() } : {}), ...(media ? { mediaName: media } : {}) });
       if (closed) return;
-      if (p.mediaName !== data?.mediaName) burned = p.burnedCaptions?.detected ? p.burnedCaptions.mode : null;
+      if (p.mediaName !== data?.mediaName || !p.burnedCaptions?.detected) blurSourceText = false;
       data = p; media = p.mediaName;
       // a série continua depois do último corte já agendado (não empilha no mesmo dia)
       if (!startTouched) plan.start = p.lastDue && addDays(p.lastDue, 1) > tomorrow() ? addDays(p.lastDue, 1) : tomorrow();
-      sel.clear(); titles.clear();
-      // pré-seleciona os três mais fortes (a pessoa ajusta)
-      [...p.candidates].filter(c => !c.alreadyCut).sort((a, b) => (a.rank || 99) - (b.rank || 99)).slice(0, 3).forEach(c => sel.add(c.id));
+      sel.clear(); titles.clear(); reviewed.clear();
+      // Pedidos de like ou inscrição continuam disponíveis para quem escolher o trecho.
+      p.candidates.filter(c => !c.alreadyCut && !c.channelPromotion && !c.needsEditorialReview).sort((a, b) => (a.rank || 99) - (b.rank || 99)).slice(0, 3).forEach(c => sel.add(c.id));
     } catch (err) {
       data = null;
       error = noSpeech(err) ? { title: 'Sem fala transcrita', message: 'Os cortes saem da fala do vídeo.', transcribe: true }
@@ -208,7 +268,7 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   }
 
   /** Transcreve o vídeo longo e volta a procurar os trechos quando a fala estiver pronta. */
-  async function transcribe() {
+  async function transcribe(refresh = false) {
     if (transcribing || closed) return;
     transcribing = 'Isso leva cerca de um terço da duração do vídeo.'; error = null; paint();
     const stop = e => { transcribing = null; error = e; paint(); };
@@ -216,35 +276,42 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
     const started = Date.now();
     while (!closed && Date.now() - started < 30 * 60 * 1000) {
       let r;
-      try { r = await call('prepare', { projectId, ...(media ? { mediaName: media } : {}) }); }
+      try { r = await call('prepare', { projectId, ...(media ? { mediaName: media } : {}), ...(refresh ? { force: true } : {}) }); }
       catch (err) { return stop({ title: 'Não deu para transcrever', message: cleanUiErrorMessage(err) }); }
       if (closed) return;
       if (r.transcript === 'pronta') { transcribing = null; return load(); }
       // começou de novo depois de uma análise que terminou: a gravação não tem fala para cortar
-      if (r.transcript === 'começou' && ++starts > 1) return stop({ title: 'Não encontrei fala', message: 'Os cortes saem da fala; esta gravação não tem fala transcrita.' });
+      if (r.transcript === 'começou') {
+        refresh = false;
+        if (++starts > 1) return stop({ title: 'Não encontrei fala', message: 'Os cortes saem da fala; esta gravação não tem fala transcrita.' });
+      }
       if (r.analysis?.status === 'failed') return stop({ title: 'Não deu para transcrever', message: r.analysis.error || 'A transcrição falhou.' });
       const pct = Number(r.analysis?.progress);
       if (Number.isFinite(pct) && pct > 0) transcribing = `${Math.round(pct <= 1 ? pct * 100 : pct)}% · isso leva cerca de um terço da duração do vídeo.`;
       paint();
       await sleep(4000);
     }
+    if (!closed) stop({ title: 'A transcrição ainda está em andamento', message: 'Volte ao painel de Shorts para acompanhar.' });
   }
 
   async function create() {
     const list = chosen();
-    if (!list.length || phase !== 'pick' || !data) return;
+    if (!list.length || locked() || !data) return;
     phase = 'build'; job = { step: 'Preparando', progress: 0 };
     paint();
-    const clips = list.map(c => ({ title: (titles.get(c.id) ?? c.title).trim() || c.title, ...(c.hook ? { hook: c.hook } : {}), ...(c.payoff ? { payoff: c.payoff } : {}), ...(c.reason ? { reason: c.reason } : {}), segments: c.segments }));
+    const clips = list.map(c => asClip(c));
     try {
-      const caps = burned ? { burnedCaptions: burned, captions: burned === 'cover' } : { captions: plan.captions };
-      job = await call('build', { projectId, mediaName: data.mediaName, format: data.format, clips, ...caps, look: lookNow(), board: plan.board,
+      const profile = kits.find(k => k.id === profileId && k.shorts);
+      job = await call('build', { projectId, mediaName: data.mediaName, format: data.format, length: len, clips, captions: plan.captions,
+        ...(blurSourceText && data.burnedCaptions?.detected ? { burnedCaptions: 'cover' } : {}),
+        ...(profile ? { profileId: profile.id } : {}), ...(preservePace ? { tighten: 'off' } : {}),
+        ...(fullFrame ? { framing: 'full' } : {}), look: lookNow(), board: plan.board,
         ...(plan.board && plan.every ? { schedule: { start: plan.start, everyDays: plan.every } } : {}), ...(data.sequence ? { appendTo: data.sequence.id } : {}), wait: 2 });
       // fechar o diálogo não para a montagem: continua acompanhando e avisa no fim
       while (job.status === 'running') { await sleep(1000); job = await call('status', { projectId }); paint(); }
       if (job.status !== 'done') throw Object.assign(new Error(job.error || 'Não deu para montar os cortes.'), { code: job.code });
       built = job.result;
-      list.forEach((c, k) => { const cut = built.cuts?.[k]; if (cut) madeBy.set(c.id, { cutId: cut.cutId, due: built.cards?.[k]?.due || null }); });
+      list.forEach((c, k) => { const cut = built.cuts?.[k]; if (cut) madeBy.set(c.id, { cutId: cut.cutId, duration: cut.end - cut.start, due: built.cards?.[k]?.due || null }); });
       phase = 'built';
       if (closed) toast(`${plural(madeBy.size, 'corte criado', 'cortes criados')} · ${built.cards ? 'no Calendário' : 'na sequência de cortes'}`);
     } catch (err) {
@@ -287,5 +354,6 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
   }
 
   load();
+  api('/brand/kits').then(r => { kits = r.kits || []; if (kits.some(k => k.id === profileId && k.shorts)) selectProfile(profileId); else paint(); }).catch(() => {});
   return dlg;
 }

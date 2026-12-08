@@ -29,6 +29,7 @@ const WHISPER_MISSING = 'O reconhecimento de fala (Faster-Whisper) não está pr
 function workerMessage(line, shown) {
   if (/^Carregando faster-whisper/i.test(line)) return `Preparando a transcrição de ${shown}`;
   if (/^CUDA indispon|^Falha em cuda/i.test(line)) return `Placa de vídeo indisponível: transcrevendo ${shown} pelo processador (mais lento)`;
+  if (line === 'Revisando siglas em português') return `Conferindo siglas em ${shown}`;
   return null;
 }
 /** Chave de comparação de nomes: sem caixa, sem acento, sem pontuação, um espaço entre palavras. */
@@ -155,7 +156,7 @@ class CaptionService {
    *  - engano que o usuário já corrigiu antes ("Fano" → "Phanes"), quando o reconhecedor o escreve como nome.
    * A pontuação colada e o tempo das palavras são mantidos.
    */
-  applyVocabularySpelling(result, terms, aliases = {}) {
+  applyVocabularySpelling(result, terms, aliases = {}, { literalAliases = false } = {}) {
     const whole = new Map(terms.map(t => [vocabKey(t), t]));
     const glued = new Map(terms.filter(t => !/\s/.test(t)).map(t => [vocabKey(t), t]));
     const heard = new Map(Object.entries(aliases || {}).filter(([, to]) => whole.has(vocabKey(to))));
@@ -172,7 +173,8 @@ class CaptionService {
           const cores = parts.map(p => p[2]);
           const spaced = vocabKey(cores.join(' '));
           const names = cores.every(c => /^\p{Lu}/u.test(c));
-          const term = whole.get(spaced) || (n > 1 ? glued.get(spaced.replace(/ /g, '')) : null) || (names ? heard.get(spaced) : null);
+          const linked = !literalAliases || words.slice(i + 1, i + n).every((w, k) => !w.startsSentence && w.start - words[i + k].end < 0.5);
+          const term = linked && (whole.get(spaced) || (n > 1 ? glued.get(spaced.replace(/ /g, '')) : null) || (names || literalAliases ? heard.get(spaced) : null));
           if (!term || term === cores.join(' ')) continue;
           const out = term.split(' ');
           const lead = parts[0][1], trail = parts[n - 1][3];
@@ -180,7 +182,8 @@ class CaptionService {
           else {
             // número de palavras diferente: o trecho vira as palavras do nome, dividindo o mesmo intervalo
             const a = words[i].start, b = words[i + n - 1].end, each = (b - a) / out.length;
-            words.splice(i, n, ...out.map((t, k) => ({ ...words[i], word: (k ? '' : lead) + t + (k === out.length - 1 ? trail : ''), start: Math.round((a + each * k) * 1000) / 1000, end: Math.round((a + each * (k + 1)) * 1000) / 1000 })));
+            words.splice(i, n, ...out.map((t, k) => ({ ...words[i], ...(k && words[i].startsSentence ? { startsSentence: false } : {}),
+              word: (k ? '' : lead) + t + (k === out.length - 1 ? trail : ''), start: Math.round((a + each * k) * 1000) / 1000, end: Math.round((a + each * (k + 1)) * 1000) / 1000 })));
           }
           changed = true; i += out.length - 1;
           break;
@@ -189,6 +192,15 @@ class CaptionService {
       if (changed) seg.text = words.map(w => w.word).join(' ').replace(/\s+([,.!?;:%])/g, '$1');
     }
     return result;
+  }
+
+  channelSpelling(words, vocabulary) {
+    if (!vocabulary?.length) return words;
+    const aliases = Object.fromEntries(vocabulary.map(({ from, to }) => [vocabKey(from), to]));
+    const terms = [...new Set(Object.values(aliases))];
+    const result = { segments: [{ words: words.map(w => ({ ...w, word: w.text })) }] };
+    this.applyVocabularySpelling(result, terms, aliases, { literalAliases: true });
+    return result.segments[0].words.map(({ word, ...w }) => ({ ...w, text: word }));
   }
 
   whisperStatus() {
@@ -206,7 +218,7 @@ class CaptionService {
   }
 
   /** Transcreve uma mídia (com cache em analysis/<nome>.whisper.json). */
-  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress, localFilesOnly, reuseExisting = false } = {}) {
+  async transcribeFile(projectId, mediaName, { language = 'auto', model, signal, onProgress, localFilesOnly, reuseExisting = false, force = false } = {}) {
     // a legenda automática começa logo depois da primeira importação, quando a descoberta das ferramentas pode estar
     // rodando na worker: espera sem travar, senão whisperStatus (síncrona) refaria a descoberta na thread do servidor
     await getToolCapabilitiesAsync().catch(() => null);
@@ -220,10 +232,13 @@ class CaptionService {
     const filePath = mediaService.resolveMediaFile(projectId, mediaName);
     const outFile = path.join(paths.analysis, `${path.basename(mediaName)}.whisper.${selectedModel}.${language}.json`);
     if (fs.existsSync(outFile)) {
-      try { return await this.ensureWordTiming(projectId, filePath, outFile, JSON.parse(await fsp.readFile(outFile, 'utf8')), signal); } catch {}
+      try {
+        const saved = JSON.parse(await fsp.readFile(outFile, 'utf8'));
+        if (!force || saved.corrections?.length) return await this.ensureWordTiming(projectId, filePath, outFile, saved, signal);
+      } catch {}
     }
     // sem modelo escolhido: a fala já transcrita (pela análise automática da importação, com outro modelo) serve
-    if (reuseExisting) {
+    if (reuseExisting && !force) {
       const base = `${path.basename(mediaName)}.whisper.`;
       let names = []; try { names = fs.readdirSync(paths.analysis); } catch {}
       const other = names.filter(n => n.startsWith(base) && (language === 'auto' || n.endsWith(`.${language}.json`) || n.endsWith('.auto.json')) && n.endsWith('.json'))
@@ -280,6 +295,9 @@ class CaptionService {
       if (terms.length) {
         try { await fsp.writeFile(tmp, JSON.stringify(this.applyVocabularySpelling(JSON.parse(await fsp.readFile(tmp, 'utf8')), terms, getDesktopSettings().whisperAliases))); } catch { /* a transcrição segue como veio */ }
       }
+      // Uma correção feita no editor enquanto o modelo rodava continua valendo.
+      const current = force ? await fsp.readFile(outFile, 'utf8').then(JSON.parse).catch(() => null) : null;
+      if (current?.corrections?.length) return current;
       await fsp.rename(tmp, outFile);
     } finally {
       release?.();

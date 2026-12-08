@@ -45,7 +45,8 @@ function normSource(s) {
     .filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a)
     .map(([a, b]) => [round(a), round(b)]);
   const mediaName = str(s.mediaName, 200);
-  return mediaName || ranges.length ? { ...(mediaName ? { mediaName } : {}), ranges } : null;
+  const profileId = safeId(s.profileId);
+  return mediaName || ranges.length ? { ...(mediaName ? { mediaName } : {}), ranges, ...(profileId ? { profileId } : {}) } : null;
 }
 
 function normReview(list) {
@@ -72,6 +73,11 @@ function patchMeta(cut, op) {
   if (op.headline !== undefined) { const v = str(op.headline, 120); if (v && op.headline !== null) cut.headline = v; else delete cut.headline; }
   // estilo com que o corte foi montado (highlight_clips look): legenda, movimento e som
   if (op.look !== undefined) { const v = str(op.look, 20); if (v && op.look !== null) cut.look = v; else delete cut.look; }
+  if (op.finish !== undefined) { if (op.finish === 'editorial') cut.finish = op.finish; else delete cut.finish; }
+  if (op.graphics !== undefined) {
+    const value = require('../production/shorts-editorial').normalizeGraphics(op.graphics);
+    if (value) cut.graphics = value; else delete cut.graphics;
+  }
 }
 
 function cutsOf(timeline) {

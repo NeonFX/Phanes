@@ -13,8 +13,8 @@
  * corte, limpeza de voz da gravação, câmera seguindo o rosto (detector simulado, UMA leitura para todos os
  * trechos) e a sequência principal intacta; legenda exige decisão; escopos; exportação de um arquivo por corte
  * com a sequência fechada, duração de cada arquivo, .txt de publicação ao lado, um aviso pelo lote na tela inicial.
- * Fundo desfocado (clip.fill): a tarja do vídeo contido vira o próprio quadro desfocado; corte em quadro inteiro
- * leva o fundo e a legenda na faixa de baixo.
+ * Fundo desfocado (clip.fill): a faixa do vídeo contido pode usar o próprio quadro desfocado por escolha do usuário;
+ * a geração em quadro inteiro mantém o fundo do projeto e a legenda na faixa de baixo.
  * Visual (look): viral é o padrão no 9:16 (legenda grossa com a palavra falada, aproximações no ritmo da fala, trilha e
  * efeitos presos a cada corte, abaixando sob a voz); clean no quadro inteiro (sóbrio, sem efeitos); plain não mexe; nome
  * desconhecido é recusado.
@@ -51,8 +51,7 @@ const call = (args, ctx = agent) => executeMcpTool('highlight_clips', args, ctx)
 const ff = args => { const r = spawnSync(ffmpeg, ['-v', 'error', '-y', ...args], { windowsHide: true, encoding: 'utf8' }); if (r.status) throw new Error(r.stderr); };
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
 const apply = (pid, ops) => te.applyOperations(pid, ops, { client: 'teste', expectedRevision: te.getTimeline(pid).revision });
-// trechos da gravação (os cortes também levam trilha e efeitos, que têm mídia própria)
-const isSrc = c => c.mediaName === 'live.mp4' && c.type !== 'audio';
+const isSrc = c => c.mediaName === 'live.mp4' && c.type !== 'audio' && !c.freeze;
 const rangeOf = (pid, id) => comp.cutRanges(te.getTimeline(pid)).find(c => c.id === id);
 
 // ---------- fala sintética de uma "live" ----------
@@ -87,7 +86,7 @@ const filler = n => { for (let i = 0; i < n; i++) say(FILL[k++ % FILL.length]); 
 filler(8);
 say(MARK.why1); say(MARK.why2); say(MARK.payoff, 1.4); say(MARK.hook);
 filler(10);
-say(MARK.pauseA, 1.6); say(MARK.pauseB); say(MARK.pauseC);
+say(MARK.pauseA, 1.6); say(MARK.pauseB); say(MARK.pauseC, 0);
 filler(10);
 say(MARK.dangling); say(MARK.dangling2); say(MARK.dangling3);
 filler(6);
@@ -98,8 +97,9 @@ const S = text => SENT.find(s => s.text === text);
 
 (async () => {
   try {
-    const DUR = Math.ceil(SPEECH_END + 2);
+    const DUR = +(SPEECH_END + 0.32).toFixed(3);
     ff(['-f', 'lavfi', '-i', `testsrc2=s=640x360:r=10:d=${DUR}`, '-f', 'lavfi', '-i', `aevalsrc='0.2*sin(2*PI*220*t)':s=48000:d=${DUR}`,
+      '-vf', `drawbox=color=black:t=fill:enable='gte(t,${(SPEECH_END + 0.05).toFixed(3)})'`,
       '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', path.join(OUT, 'live.mp4')]);
     const p = storage.createProject({ title: 'Live de sábado', format: '16:9', resolution: '1080p', fps: 30 }), pid = p.id;
     await media.importLocalMedia(pid, path.join(OUT, 'live.mp4'), { targetName: 'live.mp4' });
@@ -208,6 +208,11 @@ const S = text => SENT.find(s => s.text === text);
     await check('hesitação e abertura: "eh" e "é…" soltos contam, o verbo "é" no meio da frase não; "É assim" não é conectivo', async () => {
       const hcm = require('../../src/core/production/highlight-clips');
       const ws = (...list) => list.map(([text, start, end]) => ({ text, start, end }));
+      const withoutPunctuation = ws(['É', 0, 0.2], ['assim', 0.2, 0.6], ['Fiquei', 0.6, 0.95], ['horas', 1, 1.4]);
+      withoutPunctuation[2].startsSentence = true;
+      for (const divide of [hcm.sentencesOf, require('../../src/core/production/vertical-cuts').sentencesOf]) {
+        assert.deepEqual(divide(withoutPunctuation).map(s => [s.text, s.closed]), [['É assim', true], ['Fiquei horas', false]]);
+      }
       const talk = ws(['O', 0, 0.1], ['difícil', 0.1, 0.4], ['é', 0.4, 0.5], ['transformar', 0.5, 1]);
       assert.equal(hcm.isFiller(talk, 2), false, 'verbo é');
       const hes = ws(['é…', 0, 0.3], ['eh', 0.4, 0.6], ['então', 0.6, 0.9], ['vamos', 1.5, 1.8]);
@@ -242,6 +247,15 @@ const S = text => SENT.find(s => s.text === text);
     });
 
     /* ───────── montagem ───────── */
+    await check('o respiro descarta o preto no fim da gravação e preserva a última palavra', async () => {
+      const r = await call({ action: 'check', projectId: pid, tighten: 'off', clips: [{ title: 'Fim da gravação', reason: 'Conclusão completa.',
+        segments: [{ start: SENT.at(-2).start, end: SPEECH_END }], accept: { 'open-end': 'Este teste isola o quadro final.' } }] });
+      assert.ok(r.ok, JSON.stringify(r.clips[0].issues));
+      const [start, end] = r.clips[0].source[0];
+      assert.ok(end >= SPEECH_END && end <= SPEECH_END + 0.15, `limite antes do preto: ${end}`);
+      near(r.clips[0].duration, SPEECH_END - start + 0.36, 0.02, 'a última palavra ainda recebe o respiro inteiro');
+    });
+
     const calls = [];
     const realAvail = depth.presenterDepthService.availability.bind(depth.presenterDepthService), realRun = depth.presenterDepthService.runWorker.bind(depth.presenterDepthService);
     depth.presenterDepthService.availability = () => ({ ...realAvail(), face: true, browser: true, runtime: { available: true } });
@@ -299,7 +313,7 @@ const S = text => SENT.find(s => s.text === text);
       assert.ok(built.result.reframe.unified >= 1 && !built.result.reframe.layouts.contain, `um enquadramento por corte: ${JSON.stringify(built.result.reframe)}`);
       assert.ok(vids.every(c => !c.fill), 'recorte no rosto cobre o 9:16: sem fundo desfocado');
       assert.equal(tl.settings.audioNormalize, true);
-      // visual de corte (padrão "viral" no 9:16): legenda forte, aproximações no ritmo da fala, trilha e efeitos presos a cada corte
+      // Viral mantém as aproximações e as legendas cinéticas com o áudio da gravação.
       const lk = built.result.look;
       assert.equal(lk?.look, 'viral', JSON.stringify(lk));
       const capStyle = x => [x.style.kinetic?.mode, x.style.weight, Boolean(x.style.uppercase)].join('/');
@@ -307,15 +321,23 @@ const S = text => SENT.find(s => s.text === text);
       assert.ok(vids.every(c => c.cameraAnchor === 'view' && c.keyframes?.['camera.zoom']?.length >= 2), `todo trecho tem movimento: ${JSON.stringify(vids.map(c => [c.cameraAnchor, c.keyframes?.['camera.zoom']?.length]))}`);
       const zs = vids.flatMap(c => c.keyframes['camera.zoom'].map(k => k.v));
       assert.ok(Math.max(...zs) > 1.05 && Math.min(...zs) >= 1 && Math.max(...zs) <= 1.26, `aproximação de verdade, sem passar do limite: ${Math.min(...zs)}..${Math.max(...zs)}`);
-      for (const c of cuts) {
-        const music = tl.clips.filter(x => x.cut === c.id && x.sfx?.music);
-        assert.equal(music.length, 1, `uma trilha no corte ${c.index}`);
-        near(music[0].start, c.start, 0.01, 'trilha começa com o corte'); near(music[0].start + music[0].duration, c.end, 0.02, 'e termina com ele');
-        assert.ok(music[0].audio.volume > 0 && music[0].audio.volume < 0.6 && music[0].audio.fadeOut > 0, `trilha baixa e com saída: ${JSON.stringify(music[0].audio)}`);
-        for (const x of tl.clips.filter(x => x.cut === c.id && x.sfx && !x.sfx.music)) assert.ok(x.start >= c.start - 0.001 && x.start + x.duration <= c.end + 0.001, `efeito dentro do corte ${c.index}`);
-      }
-      assert.ok(lk.sfx >= 1 && tl.clips.filter(x => x.sfx && !x.sfx.music).every(x => x.cut), `efeitos marcados no corte: ${JSON.stringify(lk)}`);
-      assert.ok(tl.settings.audioDucking?.enabled, 'trilha abaixa sob a voz');
+      assert.equal(lk.music, 0); assert.equal(lk.sfx, 0);
+      assert.ok(!tl.clips.some(c => c.sfx || c.type === 'audio'));
+      assert.ok(!tl.settings.audioDucking?.enabled);
+      const close = cuts[1], held = tl.clips.find(c => c.cut === close.id && c.freeze);
+      const spoken = vids.filter(c => c.cut === close.id).at(-1);
+      const lastWordEnd = S(MARK.pauseC).end;
+      assert.ok(held?.audio.muted && held.duration >= 0.32, 'mantém o último quadro sem repetir o som');
+      near(held.start, spoken.start + spoken.duration, 0.002, 'o quadro começa junto ao fim da gravação');
+      assert.ok(spoken.inPoint + spoken.duration >= lastWordEnd && spoken.inPoint + spoken.duration < lastWordEnd + 0.05,
+        'a última palavra sai inteira sem o início da próxima');
+      assert.equal(spoken.audio.fadeOut, 0, 'sem fade em cima da última palavra');
+      const heldAt = held.inPoint - spoken.inPoint;
+      near(held.transform.x, comp.prop(spoken, 'x', heldAt), 0.01, 'conserva o enquadramento no quadro final');
+      near(comp.prop(held, 'camera.zoom', 0), comp.prop(spoken, 'camera.zoom', heldAt), 0.001, 'conserva a aproximação final');
+      const natural = vids.filter(c => c.cut === cuts[0].id).at(-1);
+      assert.ok(natural.audio.fadeOut > 0 && natural.inPoint + natural.duration - natural.audio.fadeOut > S(MARK.payoff).end);
+      assert.ok(vids.filter(c => c !== natural && c.cut === cuts[0].id).every(c => !c.audio.fadeOut), 'ritmo e áudio do miolo');
       // principal intacta
       assert.equal(seqs.read(pid, 'main').revision, mainRev);
       assert.equal(seqs.read(pid, 'main').clips.length, 1);
@@ -427,30 +449,50 @@ const S = text => SENT.find(s => s.text === text);
       assert.match(probe, /24\/1/, '24 fps');
     });
 
-    await check('corte em quadro inteiro (tela, slide): fundo desfocado em cada pedaço e legenda na faixa de baixo, fora da imagem', async () => {
+    await check('quadro inteiro escolhido ou detectado: fundo do projeto e legenda abaixo da imagem', async () => {
       const reframe = require(path.join(ROOT, 'src/core/vision/continuous-reframe'));
       const orig = reframe.analyze;
       reframe.analyze = (p, a, o) => orig(p, { ...a, layout: 'contain' }, o);
       try {
         const b = await call({ action: 'build', projectId: pid, clips: [{ ...pauses, accept: { overlap: 'Teste do enquadramento, não vai ao ar.' } }], captions: true, captionReason: 'Sem som no feed.', look: 'clean', wait: 110 });
         assert.equal(b.status, 'done', JSON.stringify(b).slice(0, 400));
-        assert.ok(b.result.reframe.fills >= 2 && b.result.reframe.captionsMoved >= 2, JSON.stringify(b.result.reframe));
+        assert.ok(b.result.reframe.layouts.contain >= 2 && b.result.reframe.captionsMoved >= 2, JSON.stringify(b.result.reframe));
         const tl = seqs.read(pid, b.result.sequence);
         const vids = tl.clips.filter(isSrc), caps2 = tl.clips.filter(c => c.type === 'caption');
-        assert.ok(vids.every(c => c.fill?.blur > 0), 'cada pedaço com fundo desfocado');
-        // visual "limpo": legenda sóbria, só um avanço lento da câmera, trilha calma, sem efeitos
+        assert.ok(vids.length >= 2 && vids.every(c => !c.fill), 'reenquadramento em quadro inteiro sem desfoque');
+        // Visual Limpo usa legenda sóbria e um avanço lento da câmera.
         assert.ok(caps2.every(c => c.style.kinetic?.mode === 'karaoke' && c.style.weight === 800 && !c.style.uppercase), `legenda do visual limpo: ${JSON.stringify(caps2[0].style)}`);
         const zs = vids.flatMap(c => c.keyframes?.['camera.zoom'] || []).map(k => k.v);
         assert.ok(zs.length && Math.max(...zs) <= 1.051 && vids.every(c => c.keyframes['camera.zoom'].length === 2), `avanço lento: ${zs}`);
         const cutId = b.result.cuts[0].cutId || b.result.cuts[0].id;
-        assert.equal(tl.clips.filter(c => c.cut === cutId && c.sfx?.music && c.sfx.soundId === 'bed-calm').length, 1, 'trilha calma');
-        assert.ok(!tl.clips.some(c => c.cut === cutId && c.sfx && !c.sfx.music), 'sem efeitos no limpo');
+        assert.ok(!tl.clips.some(c => c.cut === cutId && (c.sfx || c.type === 'audio')), 'só o áudio da gravação');
         // 640×360 contido em 1080×1920: a imagem termina em y 1264; a legenda centra em ~1461 (y +501), abaixo de 78% da altura
         assert.ok(caps2.length >= 2 && caps2.every(c => c.transform.y > 1264 + 60 - 960 && c.transform.y + 960 <= 1920 * 0.78 + 1), `legenda na faixa de baixo: ${caps2.map(c => c.transform.y)}`);
       } finally { reframe.analyze = orig; }
+      const manual = await call({ action: 'build', projectId: pid, clips: [{ ...pauses, accept: { overlap: 'Teste do quadro inteiro escolhido.' } }],
+        framing: 'full', captions: false, wait: 110 });
+      assert.equal(manual.status, 'done', JSON.stringify(manual).slice(0, 400));
+      const videos = seqs.read(pid, manual.result.sequence).clips.filter(isSrc);
+      assert.ok(videos.length && videos.every(c => c.transform.fit === 'contain' && !c.fill), 'escolher quadro inteiro só altera o enquadramento');
     });
 
     let shortsProject = null;
+    await check('legenda Viral termina antes da próxima, mesmo quando a fala tem intervalos abaixo de 200 ms', () => {
+      const { captionChunks } = require('../../src/core/production/highlight-clips');
+      const words = [
+        { text: 'Veja.', start: 20.02, end: 20.09 },
+        { text: 'Aqui.', start: 20.11, end: 20.15 },
+        { text: 'Agora.', start: 20.19, end: 20.27 }
+      ];
+      const cues = captionChunks(words, [{ start: 20, end: 20.31, at: 4, from: 0, to: 2 }], 'test', { words: 3, chars: 16 });
+      assert.deepEqual(cues.map(c => [c.text, c.start, c.duration]), [
+        ['Veja.', 4.02, 0.09], ['Aqui.', 4.11, 0.08], ['Agora.', 4.19, 0.12]
+      ]);
+      assert.ok(cues.every((c, i) => c.start + c.duration <= (cues[i + 1]?.start ?? 4.31) + 1e-8));
+      const percent = captionChunks([{ text: '100', start: 0, end: .44 }, { text: '%.', start: .45, end: .74 }],
+        [{ start: 0, end: 1, at: 5, from: 0, to: 1 }], 'percent', { words: 1, chars: 16 });
+      assert.deepEqual(percent.map(c => [c.text, c.words[0].d]), [['100%.', .74]]);
+    });
     await check('Shorts pela interface: suggest passa no check e marca o já cortado; a pessoa monta sem ler (o agente não), no fim da mesma sequência, com cartões e datas no Quadro', async () => {
       const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
       // trechos sugeridos no projeto já lido: todos passam no check do agente, sem erro
@@ -460,7 +502,9 @@ const S = text => SENT.find(s => s.text === text);
       const asClip = c => ({ title: c.title, hook: c.hook, payoff: c.payoff, reason: c.reason, segments: c.segments });
       const ck = await call({ action: 'check', projectId: pid, clips: sg0.candidates.map(asClip) }, { ...agent, scopes: ['read'] });
       assert.ok(ck.clips.every(c => !c.issues.some(x => x.level === 'error')), JSON.stringify(ck.clips.map(c => c.issues)));
-      assert.ok(sg0.candidates.every(c => c.duration > 5 && c.duration <= 62 && c.segments.length >= 1 && c.start < c.end), 'duração já com as pausas encurtadas');
+      assert.ok(sg0.candidates.every(c => c.duration >= 20 && c.duration <= 60 && c.segments.length >= 1 && c.start < c.end), 'faixa respeitada já com as pausas encurtadas');
+      const shortInMedium = await call({ action: 'check', projectId: pid, length: 'mid', clips: [pauses] }, web);
+      assert.ok(shortInMedium.clips[0].issues.some(issue => issue.code === 'outside-selected-duration' && issue.level === 'error'));
       // projeto novo, "Shorts de um vídeo": transcrito, nada lido
       const sp = storage.createProject({ title: 'Shorts de sábado', format: '16:9', resolution: '1080p', fps: 30 }).id;
       SPOKEN.add(sp); shortsProject = sp;
@@ -471,13 +515,16 @@ const S = text => SENT.find(s => s.text === text);
       const [c1, c2, c3] = sg.candidates;
       assert.ok(c3, 'três trechos');
       await assert.rejects(call({ action: 'build', projectId: sp, clips: [asClip(c1)], captions: false }), err => err.code === 'READ_TRANSCRIPT_FIRST', 'o agente lê antes');
-      const b = await call({ action: 'build', projectId: sp, mediaName: sg.mediaName, format: sg.format, clips: [asClip(c1), { ...asClip(c2), title: 'Título que a pessoa escreveu' }], captions: true,
+      const b = await call({ action: 'build', projectId: sp, mediaName: sg.mediaName, format: sg.format, length: 'mid', clips: [asClip(c1), { ...asClip(c2), title: 'Título que a pessoa escreveu' }], captions: true,
         board: true, schedule: { start: '2031-03-10', everyDays: 2 }, wait: 110 }, web);
       assert.equal(b.status, 'done', JSON.stringify(b).slice(0, 500));
       const seqId = b.result.sequence;
       assert.equal(seqs.list(sp).active, seqId, 'a sequência dos cortes fica aberta');
       let cuts = comp.cutRanges(seqs.read(sp, seqId));
       assert.deepEqual(cuts.map(c => c.title), [c1.title, 'Título que a pessoa escreveu']);
+      apply(sp, [{ type: 'addMedia', clipId: 'som-manual', trackId: 'a2', mediaName: 'live.mp4',
+        start: cuts[0].start, duration: 1, audio: { volume: 0.2 } },
+      { type: 'tagCut', cutId: cuts[0].id, clipIds: ['som-manual'] }]);
       assert.ok(cuts.every(c => !(c.review || []).some(x => x.level === 'warning') || c.review.some(x => /escolhido por você/.test(x.message))), 'aviso anotado, não bloqueado');
       // um cartão por corte, ligado ao projeto, com as datas a cada 2 dias
       assert.deepEqual(b.result.cards.map(c => c.due), ['2031-03-10', '2031-03-12']);
@@ -499,7 +546,7 @@ const S = text => SENT.find(s => s.text === text);
       // "sem estilo": nem movimento, nem trilha, nem efeito no corte novo (o agente dirige)
       const t3 = seqs.read(sp, seqId), id3 = comp.cutRanges(t3)[2].id;
       assert.ok(t3.clips.filter(c => c.cut === id3).every(c => !c.sfx && !c.keyframes?.['camera.zoom'] && !c.cameraAnchor), 'sem estilo não mexe');
-      assert.ok(t3.clips.some(c => c.cut !== id3 && c.sfx?.music), 'os cortes anteriores mantêm a trilha');
+      assert.ok(t3.clips.some(c => c.cut !== id3 && c.id === 'som-manual' && c.audio.volume === 0.2), 'o corte anterior mantém o áudio manual');
       assert.equal(b2.result.sequence, seqId); assert.equal(b2.result.cards, undefined, 'sem board, sem cartão');
       cuts = comp.cutRanges(seqs.read(sp, seqId));
       assert.equal(cuts.length, 3); near(cuts[2].start, end, 0.01, 'no fim da sequência');
@@ -510,7 +557,82 @@ const S = text => SENT.find(s => s.text === text);
       assert.equal(wh, '216,384');
     });
 
-    await check('legenda já na imagem: suggest e map avisam; no 9:16 a montagem cobre a faixa e põe a nossa; keep mantém a do vídeo sem a nossa; update troca a faixa e a nossa legenda', async () => {
+    await check('Shorts prioriza conteúdo e sinaliza o trecho que pede inscrição ou like', async () => {
+      const sp = storage.createProject({ title: 'Dicas de jogo', format: '16:9' }).id;
+      await media.importLocalMedia(sp, path.join(OUT, 'live.mp4'), { targetName: 'live.mp4', proxy: false });
+      const transcript = [];
+      for (const [start, sentences] of [
+        [2, ['O começo da transmissão tem alguns avisos importantes para quem chegou agora.',
+          'Se estiver gostando do vídeo, deixe um like e se inscreva no canal para ajudar.',
+          'A inscrição ajuda a receber nossos próximos vídeos toda semana.']],
+        [55, ['A escopeta perde alcance em corredores compridos e ganha força a curta distância.',
+          'O caminho pelas escadas encurta a distância até o adversário e protege a sua posição.',
+          'Use as escadas para se aproximar, dispare de perto e recue rapidamente.']]
+      ]) {
+        let at = start;
+        for (const line of sentences) {
+          for (const word of line.split(/\s+/)) {
+            transcript.push({ word, start: at, end: at + 0.48 });
+            at += 0.52;
+          }
+          at += 0.5;
+        }
+      }
+      const before = mi.wordsInRange;
+      mi.wordsInRange = (id, name, a, b) => id === sp ? transcript.filter(w => w.end > a && w.start < b) : before.call(mi, id, name, a, b);
+      try {
+        const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
+        const sg = await call({ action: 'suggest', projectId: sp, length: 'mid' }, web);
+        const editorial = sg.candidates.find(c => c.start > 50);
+        const promotion = sg.candidates.find(c => c.start < 40);
+        assert.ok(editorial && promotion, JSON.stringify(sg.candidates));
+        assert.ok(!editorial.channelPromotion && editorial.rank < promotion.rank);
+        assert.equal(promotion.channelPromotion, true);
+        assert.ok(promotion.review.some(note => /inscrição no canal/.test(note)));
+      } finally { mi.wordsInRange = before; }
+    });
+
+    await check('Shorts abre com contexto e encerra a história antes da mudança de assunto', async () => {
+      const projectId = storage.createProject({ title: 'Conversa com mudança de assunto', format: '16:9' }).id;
+      await media.importLocalMedia(projectId, path.join(OUT, 'live.mp4'), { targetName: 'live.mp4', proxy: false });
+      const lines = [
+        'Caramba, eu não fui ainda, não viu?',
+        'A história do farol começa quando a lanterna se apaga durante a tempestade.',
+        'O faroleiro desce até o depósito, recupera a bateria reserva e liga a lanterna novamente.',
+        'No fim, a luz do farol volta a funcionar e o barco encontra a entrada do porto.',
+        'E essa história do campeonato no deserto, vocês ouviram?',
+        'Cara, é fantástico, porque assim, começa um piloto desconhecido.',
+        'A história da corrida tem dois pontos.'
+      ];
+      let at = 5;
+      const transcript = [];
+      for (const line of lines) {
+        for (const word of line.split(/\s+/)) {
+          const shortLead = word === 'E' && line.includes('campeonato');
+          transcript.push({ word, start: at, end: at + (shortLead ? .07 : .46), probability: .95 });
+          at += shortLead ? .09 : .51;
+        }
+        if (!line.endsWith('porto.')) at += .35;
+      }
+      const before = mi.wordsInRange;
+      mi.wordsInRange = (id, name, start, end) => id === projectId ? transcript.filter(w => w.end > start && w.start < end) : before.call(mi, id, name, start, end);
+      try {
+        const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
+        const report = await call({ action: 'suggest', projectId, length: 'short' }, web);
+        const first = report.candidates.find(candidate => candidate.rank === 1);
+        assert.ok(first, JSON.stringify(report.candidates));
+        assert.match(first.hook, /^A história do farol/);
+        assert.match(first.text, /recupera a bateria reserva/);
+        assert.match(first.payoff, /barco encontra a entrada do porto/);
+        assert.doesNotMatch(first.text, /campeonato|piloto/);
+        assert.equal(first.needsEditorialReview, false);
+        const fit = await call({ action: 'check', projectId, length: 'short', clips: [{ title: first.title, reason: first.reason, segments: first.segments }] }, web);
+        assert.ok(fit.ok, JSON.stringify(fit.clips));
+        assert.match(fit.clips[0].closing, /entrada do porto\.$/, 'a margem do snap mantém o início da próxima fala fora');
+      } finally { mi.wordsInRange = before; }
+    });
+
+    await check('texto na imagem: detecção avisa e somente cover explícito aplica o desfoque', async () => {
       // camada de legenda (10 frases que trocam a cada 3 s) em loop por cima da mesma gravação
       const font = fs.existsSync('C:/Windows/Fonts/arial.ttf') ? { cwd: 'C:/Windows/Fonts', file: 'arial.ttf' } : { cwd: path.join(ROOT, 'src/assets/fonts'), file: 'Inter-700.woff2' };
       const lines = ['Hoje a gente fala de som na live', 'e de por que ninguém fica até o fim', 'o primeiro minuto decide quase tudo', 'comece pelo assunto mais forte', 'deixe o microfone perto da boca',
@@ -527,7 +649,7 @@ const S = text => SENT.find(s => s.text === text);
       await media.importLocalMedia(bp, burned, { targetName: 'live.mp4' });
       const sg = await call({ action: 'suggest', projectId: bp, length: 'mid' }, web);
       assert.equal(sg.burnedCaptions.detected, true, JSON.stringify(sg.burnedCaptions));
-      assert.equal(sg.burnedCaptions.chopped, true); assert.equal(sg.burnedCaptions.mode, 'cover');
+      assert.equal(sg.burnedCaptions.chopped, true); assert.equal(sg.burnedCaptions.mode, 'keep');
       const mp = await call({ action: 'map', projectId: bp }, { ...agent, scopes: ['read'] });
       assert.ok(mp.burnedCaptions?.detected && /cover/.test(mp.burnedCaptions.note), JSON.stringify(mp.burnedCaptions));
       const asClip = c => ({ title: c.title, hook: c.hook, payoff: c.payoff, reason: c.reason, segments: c.segments });
@@ -535,12 +657,18 @@ const S = text => SENT.find(s => s.text === text);
       // padrão no 9:16: cobre a da gravação e põe a nossa
       const b = await call({ action: 'build', projectId: bp, clips: [asClip(c1)], captions: true, wait: 110 }, web);
       assert.equal(b.status, 'done', JSON.stringify(b).slice(0, 500));
-      assert.deepEqual(b.burnedCaptions, { detected: true, chopped: true, mode: 'cover', captions: true });
+      assert.equal(b.burnedCaptions.mode, 'keep'); assert.equal(b.burnedCaptions.captions, true);
       let tl = seqs.read(bp, b.result.sequence);
       const cutA = b.result.cuts[0].cutId;
       const vids = id => tl.clips.filter(c => c.cut === id && c.mediaName === 'live.mp4' && c.type !== 'audio');
-      assert.ok(vids(cutA).length && vids(cutA).every(c => c.regionBlur?.enabled && c.regionBlur.mediaName === 'live.mp4' && c.regionBlur.regions[0].y > 0.7), JSON.stringify(vids(cutA).map(c => c.regionBlur)));
-      assert.ok(tl.clips.some(c => c.cut === cutA && c.type === 'caption'), 'a nossa legenda por cima');
+      assert.ok(vids(cutA).length && vids(cutA).every(c => !c.regionBlur), 'detectar a faixa não aplica desfoque');
+      assert.ok(tl.clips.some(c => c.cut === cutA && c.type === 'caption'), 'as legendas geradas seguem a opção captions');
+      const covered = await call({ action: 'build', projectId: bp, clips: [asClip(c1)], burnedCaptions: 'cover', captions: false, wait: 110 }, web);
+      assert.equal(covered.status, 'done', JSON.stringify(covered).slice(0, 500));
+      tl = seqs.read(bp, covered.result.sequence);
+      const cutCovered = covered.result.cuts[0].cutId;
+      assert.ok(vids(cutCovered).length && vids(cutCovered).every(c => c.regionBlur?.enabled && c.regionBlur.mediaName === 'live.mp4' && c.regionBlur.regions[0].y > 0.7));
+      assert.ok(!tl.clips.some(c => c.cut === cutCovered && c.type === 'caption'), 'desfoque e legendas opcionais são independentes');
       // keep: a do vídeo fica, sem a nossa (sem pedir captions)
       const b2 = await call({ action: 'build', projectId: bp, clips: [asClip(c2)], burnedCaptions: 'keep', appendTo: b.result.sequence, wait: 110 }, web);
       assert.equal(b2.status, 'done', JSON.stringify(b2).slice(0, 500));
@@ -557,13 +685,126 @@ const S = text => SENT.find(s => s.text === text);
       assert.ok(capsB.length >= 3, 'cobrir depois põe a nossa legenda no corte');
       const rgB = comp.cutRanges(tl).find(c => c.id === cutB);
       assert.ok(capsB.every(c => c.start >= rgB.start - 0.01 && c.start + c.duration <= rgB.end + 0.3), 'a nossa legenda dentro do corte');
-      await call({ action: 'update', projectId: bp, cutId: cutA, burnedCaptions: 'keep' }, web);
+      await call({ action: 'update', projectId: bp, cutId: cutB, burnedCaptions: 'keep' }, web);
       tl = seqs.read(bp, b.result.sequence);
-      assert.ok(vids(cutA).every(c => !c.regionBlur), 'descoberto depois');
-      assert.ok(!tl.clips.some(c => c.cut === cutA && c.type === 'caption'), 'manter tira a nossa: não ficam duas');
+      assert.ok(vids(cutB).every(c => !c.regionBlur), 'descoberto depois');
+      assert.ok(!tl.clips.some(c => c.cut === cutB && c.type === 'caption'), 'manter tira a nossa: não ficam duas');
       // gravação sem legenda: cover pedido não cobre nada e avisa
       const plainCut = comp.cutRanges(seqs.read(shortsProject, seqs.list(shortsProject).active))[0].id;
       await assert.rejects(call({ action: 'update', projectId: shortsProject, cutId: plainCut, burnedCaptions: 'cover' }, web), err => err.code === 'NO_BURNED_CAPTIONS');
+    });
+
+    await check('perfil reutiliza marca, termos e trilha; revisão preserva legendas e desloca apenas o que vem após o fim ajustado', async () => {
+      const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
+      const { brandKits } = require('../../src/core/project/brand-kits');
+      const { createCanvas } = require('@napi-rs/canvas');
+      const fill = createCanvas(48, 48);
+      fill.getContext('2d').fillRect(0, 0, 48, 48);
+      const song = path.join(OUT, 'trilha.wav');
+      ff(['-f', 'lavfi', '-i', 'sine=frequency=880:duration=1', song]);
+      const kit = brandKits.save({ name: 'Canal Local', isDefault: false, logoOnVideos: false,
+        shorts: { address: '@canallocal', look: 'clean', musicVolume: 0.2, vocabulary: [{ from: 'microfone barato', to: 'microfone acessível' }] } });
+      await brandKits.setLogo(kit.id, { buffer: await fill.encode('png') });
+      const saved = await brandKits.setShortsMusic(kit.id, { name: 'Trilha do Canal.wav', buffer: fs.readFileSync(song) });
+      assert.equal(saved.shorts.music.name, 'Trilha do Canal.wav');
+      assert.equal(brandKits.list().defaultId, null);
+      assert.equal(brandKits.save({ id: kit.id, colors: { text: '#ffefdd' } }).shorts.music.file, saved.shorts.music.file);
+      const run = async title => {
+        const id = storage.createProject({ title, format: '9:16' }).id;
+        SPOKEN.add(id);
+        await media.importLocalMedia(id, path.join(OUT, 'live.mp4'), { targetName: 'live.mp4' });
+        const built = await call({ action: 'build', projectId: id, clips: [pauses, dangling], profileId: kit.id, captions: true, reframe: false, wait: 110 }, web);
+        assert.equal(built.status, 'done', JSON.stringify(built));
+        const cutId = built.result.cuts[0].cutId, sequence = built.result.sequence;
+        const result = await call({ action: 'review', projectId: id, sequence, cutId }, web);
+        const tl = te.getTimeline(id);
+        const card = tl.clips.find(c => c.type === 'motion' && c.cut === cutId);
+        const song = tl.clips.find(c => c.trackId === 'a2' && c.cut === cutId);
+        assert.ok(result.active && result.captions.length);
+        assert.match(result.captions.map(c => c.text).join(' '), /microfone acessível/);
+        assert.ok(card?.graph.nodes.some(n => n.type === 'image' && n.mediaName));
+        assert.ok(card.graph.nodes.some(n => n.text === '@canallocal'));
+        assert.equal(built.result.look.look, 'clean');
+        assert.ok(song?.audio.loop && song.audio.volume === 0.2);
+        assert.ok(await media.listMedia(id).then(items => items.some(item => item.name === song.mediaName)));
+        return { projectId: id, cutId, sequence, result, song };
+      };
+      const a = await run('Primeiro projeto'), b = await run('Outro projeto');
+      assert.equal(a.song.mediaName, b.song.mediaName);
+      const { projectId, cutId, sequence, result } = a;
+      const action = { action: 'review-captions', projectId, cutId, sequence, expectedRevision: result.revision };
+      const first = result.captions[0];
+      await assert.rejects(call({ ...action, captionEdits: [{ id: first.id, text: 'Revisado' }, { id: 'outro-corte', text: 'Invasão' }] }, web),
+        err => err.code === 'INVALID_ARGUMENTS');
+      assert.equal(te.getTimeline(projectId).revision, result.revision);
+      const revised = await call({ ...action, captionEdits: [{ id: first.id, text: 'Revisado' }] }, web);
+      assert.deepEqual(revised.captions[0], { ...first, text: 'Revisado' });
+      assert.deepEqual(te.getTimeline(projectId).clips.find(c => c.id === first.id).words.map(w => w.w), ['Revisado']);
+      await assert.rejects(call({ ...action, captionEdits: [{ id: first.id, text: 'Antigo' }] }, web), err => err.code === 'REVISION_CONFLICT');
+      const before = comp.cutRanges(te.getTimeline(projectId));
+      const resized = await call({ action: 'review-ending', projectId, cutId, sequence, expectedRevision: revised.revision,
+        sourceEnd: Math.min(revised.ending.sourceEnd + 1, revised.ending.max) }, web);
+      assert.ok(resized.ending.sourceEnd > revised.ending.sourceEnd);
+      assert.deepEqual(resized.captions[0], revised.captions[0]);
+      const after = comp.cutRanges(te.getTimeline(projectId));
+      near(after[1].start - before[1].start, after[0].end - before[0].end, 0.004, 'o corte seguinte anda com seus clipes');
+      near(after[1].duration, before[1].duration, 0.004, 'o próximo corte mantém a duração');
+      const mixed = await call({ action: 'review-audio', projectId, cutId, sequence, expectedRevision: resized.revision, musicVolume: 0.12 }, web);
+      assert.equal(mixed.music.volume, 0.12);
+      assert.ok(te.getTimeline(projectId).settings.audioDucking.enabled);
+      assert.equal(te.getTimeline(projectId).clips.find(c => c.cut === after[1].id && c.trackId === 'a2').audio.volume, 0.2);
+    });
+
+    await check('edição gráfica monta abertura, destaque e desfecho e acompanha o novo fim do Short', async () => {
+      const web = { clientName: 'web-ui', transport: 'web', scopes: ['read', 'edit', 'render'] };
+      const { brandKits } = require('../../src/core/project/brand-kits');
+      const kit = brandKits.save({ name: 'Canal · Edição gráfica QA', isDefault: false, shorts: { finish: 'editorial', look: 'clean' } });
+      const projectId = storage.createProject({ title: 'Gráficos no Short', format: '9:16' }).id;
+      SPOKEN.add(projectId);
+      await media.importLocalMedia(projectId, path.join(OUT, 'live.mp4'), { targetName: 'live.mp4' });
+      const graphics = { lead: 'MICROFONE', support: 'Perto da boca', moment: { title: '10 centímetros', at: 3, detail: 'Uma distância curta' },
+        ending: { title: 'Melhor áudio', detail: 'A distância faz diferença', value: 2, total: 4 } };
+      const built = await call({ action: 'build', projectId, clips: [{ ...pauses, graphics, headline: 'Som da voz' }], profileId: kit.id,
+        captions: true, reframe: false, wait: 110 }, web);
+      assert.equal(built.status, 'done', JSON.stringify(built));
+      const selection = { projectId, sequence: built.result.sequence, cutId: built.result.cuts[0].cutId };
+      const before = await call({ action: 'review', ...selection }, web);
+      const layers = te.getTimeline(projectId).clips.filter(c => c.cut === selection.cutId && c.type === 'motion');
+      assert.equal(layers.length, 4, 'identidade, abertura, destaque e desfecho');
+      assert.match(JSON.stringify(layers), /Melhor áudio|MELHOR ÁUDIO/);
+      assert.ok(before.cut.duration - before.captions.at(-1).start - before.captions.at(-1).duration > .7);
+      const next = await call({ action: 'review-ending', ...selection, expectedRevision: before.revision, sourceEnd: before.ending.sourceEnd + .8 }, web);
+      const end = te.getTimeline(projectId).clips.find(c => c.id === `${selection.cutId}-editorial-ending`);
+      near(end.start + end.duration, next.cut.end, .004, 'o desfecho acompanha a nova posição');
+      assert.deepEqual(next.captions[0], before.captions[0]);
+
+      const natural = await call({ action: 'build', projectId, clips: [{ ...pauses, headline: 'Som da voz' }], profileId: kit.id,
+        captions: true, reframe: false, wait: 110 }, web);
+      assert.equal(natural.status, 'done', JSON.stringify(natural).slice(0, 500));
+      const naturalSelection = { projectId, sequence: natural.result.sequence, cutId: natural.result.cuts[0].cutId };
+      const naturalBefore = await call({ action: 'review', ...naturalSelection }, web);
+      const naturalClips = () => te.getTimeline(projectId).clips.filter(c => c.cut === naturalSelection.cutId);
+      assert.ok(naturalClips().some(c => c.id.endsWith('-editorial-opening')), 'mantém o gráfico de abertura');
+      assert.ok(naturalClips().every(c => !c.freeze && !c.id.endsWith('-editorial-ending')), 'desfecho em vídeo, sem placa ou quadro parado');
+      const sourceEnd = Math.min(naturalBefore.ending.max, naturalBefore.ending.sourceEnd + .4);
+      const naturalAfter = await call({ action: 'review-ending', ...naturalSelection, expectedRevision: naturalBefore.revision, sourceEnd }, web);
+      assert.ok(naturalAfter.ending.sourceEnd > naturalBefore.ending.sourceEnd);
+      assert.ok(naturalClips().every(c => !c.freeze), 'revisar o ponto de saída mantém o final em movimento');
+    });
+
+    await check('revisão sinaliza os mesmos quadros reaproveitados em momentos diferentes', () => {
+      const { reusedFootage } = require('../../src/core/production/shorts-review-edits');
+      const base = { cut: 'qa', type: 'media', mediaKind: 'video', mediaName: 'game.mp4', duration: 3, speed: 1 };
+      const cut = { id: 'qa', start: 10 };
+      const clips = [
+        { ...base, start: 10, inPoint: 36 },
+        { ...base, start: 10, inPoint: 36, trackId: 'v2' },
+        { ...base, start: 13, inPoint: 39 },
+        { ...base, start: 16, inPoint: 36.1 },
+        { ...base, start: 19, inPoint: 36, mediaName: 'other.mp4' },
+        { ...base, start: 22, inPoint: 36.4, freeze: true }
+      ];
+      assert.deepEqual(reusedFootage({ clips }, cut), [{ first: 0, repeat: 6 }]);
     });
 
     depth.presenterDepthService.runWorker = realRun; depth.presenterDepthService.availability = realAvail;

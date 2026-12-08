@@ -110,8 +110,8 @@ function measureCtx() {
   return ctx;
 }
 function linesOf(clip, timeline) {
-  const L = compositor.layoutText(measureCtx(), clip, timeline);
-  return L.lines.map(l => ({ text: l.text, width: l.width }));
+  const L = compositor.layoutClipText(measureCtx(), clip, timeline);
+  return L.lines.map(l => ({ text: l.text ?? l.words.map(w => w.text).join(' '), width: l.width }));
 }
 
 /* ---------- métricas de uma lista de legendas ---------- */

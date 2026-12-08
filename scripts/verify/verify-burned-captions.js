@@ -44,12 +44,15 @@ function ff(args) {
 }
 const esc = s => s.replace(/'/g, '');
 /** testsrc2 com texto: `lines` trocam a cada 3 s (legenda) ou ficam fixas (uma só, sem tempo). */
-function video(name, { w = 960, h = 540, dur = 30, y = 0.84, lines = LINES, changing = true, size = 0.052 } = {}) {
+function video(name, { w = 960, h = 540, dur = 30, y = 0.84, lines = LINES, changing = true, size = 0.052, overlays = [], background = null, audio = false } = {}) {
   const file = path.join(OUT, name);
   const fs2 = Math.round(h * size);
   const draw = (text, a, b) => `drawtext=fontfile=${FONT}:text='${esc(text)}':fontsize=${fs2}:fontcolor=white:borderw=3:bordercolor=black:x=(w-tw)/2:y=h*${y}${changing ? `:enable='between(t,${a},${b})'` : ''}`;
-  const vf = !lines ? 'null' : changing ? lines.map((t, i) => draw(t, i * 3, i * 3 + 3)).join(',') : draw(lines[0]);
-  ff(['-f', 'lavfi', '-i', `testsrc2=s=${w}x${h}:r=6:d=${dur}`, '-vf', vf, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '12', '-pix_fmt', 'yuv420p', file]);
+  const captions = !lines ? [] : changing ? lines.map((t, i) => draw(t, i * 3, i * 3 + 3)) : [draw(lines[0])];
+  const vf = [...overlays, ...captions].join(',') || 'null';
+  const source = background ? `color=c=${background}:` : 'testsrc2=';
+  const sound = audio ? ['-f', 'lavfi', '-i', `sine=frequency=220:sample_rate=48000:duration=${dur}`] : [];
+  ff(['-f', 'lavfi', '-i', `${source}s=${w}x${h}:r=6:d=${dur}`, ...sound, '-vf', vf, '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '12', '-pix_fmt', 'yuv420p', file]);
   return file;
 }
 
@@ -120,6 +123,16 @@ const check = async (name, fn) => { const t0 = Date.now(); await fn(); passed++;
     assert.ok(r.detected, JSON.stringify(r));
     assert.ok(r.band.y0 < 0.66 && r.band.y1 > 0.66, JSON.stringify(r.band));
     assert.equal(burnedCaptions.chopped(r, { width: 540, height: 960 }, '9:16'), false);
+  });
+
+  await check('HUD persistente à esquerda não desloca a detecção da legenda no pé', async () => {
+    const hud = [
+      `drawtext=fontfile=${FONT}:text='HUD':fontsize=42:fontcolor=white:borderw=3:bordercolor=black:x=w*0.075:y=h*0.925`,
+      `drawtext=fontfile=${FONT}:text='125        ENERGIA        08':fontsize=33:fontcolor=white:borderw=3:bordercolor=black:x=(w-tw)/2:y=h*0.72`
+    ];
+    const withHud = video('hud.mp4', { y: 0.916, size: 0.059, background: '0x38414b', lines: LINES, overlays: hud });
+    const r = await measureFile(withHud, 960, 540, 30);
+    assert.ok(r.detected && r.band.y0 > 0.86 && r.band.y0 <= 0.925 && r.band.y1 >= 0.964, JSON.stringify(r));
   });
 
   const p = storage.createProject({ title: 'legenda gravada' });
