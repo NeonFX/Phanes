@@ -5,7 +5,7 @@
      Uso: node scripts/build/installer-assets/render.cjs -->
 <meta charset="utf-8">
 <script>
-const NIGHT = [14, 13, 11];          // #0E0D0B — mesmo tom de C_BG no installer.nsi
+const NIGHT = [21, 17, 14];          // #15110E — mesmo tom de C_BG no installer.nsi
 const GOLD = [238, 184, 121], HOT = [255, 236, 204], IVORY = '#ecdcbf', GOLD_CSS = '#eeb879';
 const BAYER = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
 let plate = null;
@@ -70,31 +70,41 @@ function glow(c, x, y, r, a) {
 
 function spaced(g, text, x, y, spacing) { g.letterSpacing = spacing + 'px'; g.fillText(text, x, y); g.letterSpacing = '0px'; }
 
-// Páginas de boas-vindas e conclusão: arte à esquerda, coluna de texto lisa à direita (os rótulos do NSIS ficam
-// sobre ela com o mesmo fundo). Base 579×362 px a 100% (Segoe UI 9).
+// A arte e o título são estáticos. Os textos, botões e a barra de progresso são controles do NSIS.
 window.renderPage = ({ w, h, s, eyebrow, title }) => {
   const c = night(w, h);
-  const artCx = 146 * s, artCy = 181 * s;
+  const artCx = 463 * s, artCy = 181 * s;
   glow(c, artCx, artCy, 210 * s, .16);
-  // a coluna de texto precisa ser lisa: limpa o brilho a partir de onde os rótulos começam
   const g = c.getContext('2d');
-  const clear = g.createLinearGradient(222 * s, 0, 282 * s, 0);
-  clear.addColorStop(0, `rgba(${NIGHT},0)`); clear.addColorStop(1, `rgb(${NIGHT})`);
-  g.fillStyle = clear; g.fillRect(222 * s, 0, 60 * s, h); g.fillStyle = `rgb(${NIGHT})`; g.fillRect(282 * s, 0, w, h);
-  const lum = plateLayer(w, h, { cx: artCx, cy: artCy, size: 470 * s, fadeFrom: 196 * s, fadeTo: 272 * s, vfade: .05 });
+  const clear = g.createLinearGradient(293 * s, 0, 354 * s, 0);
+  clear.addColorStop(0, `rgb(${NIGHT})`); clear.addColorStop(1, `rgba(${NIGHT},0)`);
+  g.fillStyle = `rgb(${NIGHT})`; g.fillRect(0, 0, 294 * s, h);
+  g.fillStyle = clear; g.fillRect(293 * s, 0, 61 * s, h);
+  const lum = plateLayer(w, h, { cx: artCx, cy: artCy, size: 405 * s, fadeFrom: 289 * s, fadeTo: 366 * s, fadeDir: -1, vfade: .09 });
   ditherOnto(c, lum, s >= 1.4 ? 2 : 1, .92);
-  // fio vertical dourado separando arte e texto
-  const rule = g.createLinearGradient(0, 40 * s, 0, h - 40 * s);
-  rule.addColorStop(0, 'rgba(238,184,121,0)'); rule.addColorStop(.5, 'rgba(238,184,121,.22)'); rule.addColorStop(1, 'rgba(238,184,121,0)');
-  g.fillStyle = rule; g.fillRect(Math.round(276 * s), 40 * s, Math.max(1, Math.round(s)), h - 80 * s);
-  // títulos
-  const x = 298 * s;
-  g.textBaseline = 'alphabetic'; g.fillStyle = GOLD_CSS; g.font = `400 ${10.5 * s}px "EB Garamond"`;
-  spaced(g, eyebrow, x, 50 * s, 3.2 * s);
-  let size = 31; g.font = `400 ${size * s}px "EB Garamond"`;
-  while (g.measureText(title).width > 258 * s && size > 22) { size -= .5; g.font = `400 ${size * s}px "EB Garamond"`; }
-  g.fillStyle = IVORY; g.fillText(title, x - 1 * s, 88 * s);
-  g.fillStyle = GOLD_CSS; g.fillRect(x, 104 * s, 30 * s, Math.max(1, Math.round(s)));
+  const x = 34 * s;
+  g.textBaseline = 'alphabetic'; g.fillStyle = GOLD_CSS; g.font = `700 ${10 * s}px Inter`;
+  spaced(g, eyebrow, x, 42 * s, 1.4 * s);
+  g.font = `400 ${41 * s}px "EB Garamond"`;
+  g.fillStyle = IVORY; g.fillText(title[0], x, 85 * s);
+  g.fillStyle = '#f4c98d'; g.fillText(title[1], x, 123 * s);
+  return pixels(c);
+};
+
+window.renderAction = ({ w, h, s, text, accent }) => {
+  const c = night(w, h), g = c.getContext('2d');
+  g.fillStyle = accent ? '#efbc7e' : '#292017'; g.beginPath(); g.roundRect(0, 0, w, h, 6 * s); g.fill();
+  if (!accent) {
+    g.lineWidth = s;
+    g.strokeStyle = '#66503b';
+    g.beginPath(); g.roundRect(s / 2, s / 2, w - s, h - s, 5.5 * s); g.stroke();
+  }
+  g.fillStyle = accent ? '#25180d' : IVORY; g.textBaseline = 'middle'; g.font = `700 ${12 * s}px Inter`;
+  g.textAlign = accent ? 'left' : 'center';
+  g.fillText(text, accent ? 12 * s : w / 2, h / 2 + s);
+  if (accent) {
+    g.font = `400 ${17 * s}px "EB Garamond"`; g.fillText('→', w - 24 * s, h / 2);
+  }
   return pixels(c);
 };
 

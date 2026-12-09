@@ -34,14 +34,15 @@ SetFont "Segoe UI" 9
 !define WEBVIEW2_BOOTSTRAPPER_URL "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
 ; Paleta (noite e ouro do aplicativo; C_BG é o mesmo tom liso da coluna de texto da arte)
-!define C_BG "0E0D0B"
-!define C_FIELD "17150F"
+!define C_BG "15110E"
+!define C_FIELD "1C1712"
+!define C_EDGE "66503B"
 !define C_TEXT "E6DCCB"
 !define C_MUTED "A39A8A"
 !define C_ACCENT "EEB879"
 !define C_RULE "3A2F21"
 ; COLORREF (0x00BBGGRR) para a barra de título do Windows 11
-!define CR_BG 0x000B0D0E
+!define CR_BG 0x000E1115
 !define CR_TEXT 0x00CBDCE6
 !define CR_RULE 0x00212F3A
 
@@ -49,16 +50,23 @@ SetFont "Segoe UI" 9
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "WordFunc.nsh"
 
 Name "${PRODUCT_NAME}"
 !ifdef PREVIEW_ONLY
   ; Build de pré-visualização: mesmas telas, sem empacotar o runtime (apenas para revisar o visual).
   OutFile "..\..\dist\Phanes Setup (preview).exe"
+  InstallDir "$TEMP\PhanesInstallerPreview"
 !else
   OutFile "..\..\dist\Phanes Setup.exe"
+  InstallDir "$LOCALAPPDATA\Programs\Phanes"
+  InstallDirRegKey HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation"
 !endif
-InstallDir "$LOCALAPPDATA\Programs\Phanes"
-InstallDirRegKey HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation"
+!ifdef PHANES_UI_TEST
+  !ifndef PREVIEW_ONLY
+    !error "PHANES_UI_TEST só pode ser usado no executável de prévia isolado."
+  !endif
+!endif
 RequestExecutionLevel user
 ShowInstDetails hide
 ShowUnInstDetails hide
@@ -97,27 +105,24 @@ VIAddVersionKey "LegalCopyright" "© ${PRODUCT_PUBLISHER}"
 
 !define MUI_ABORTWARNING
 !define MUI_ABORTWARNING_TEXT "Deseja cancelar a instalação do ${PRODUCT_NAME}?"
+!define MUI_CUSTOMFUNCTION_ABORT GuardInstallerClose
 
 ; --- Textos (os títulos das páginas de boas-vindas e conclusão estão desenhados na arte) ---
-!define MUI_WELCOMEPAGE_TITLE "Bem-vindo ao ${PRODUCT_NAME}"
-!define MUI_WELCOMEPAGE_TEXT "O que traz à luz: edição de vídeo profissional e produção por agentes.$\r$\n$\r$\nInstala a versão ${PRODUCT_VERSION} só para o seu usuário, com editor, FFmpeg e servidor MCP incluídos. Não precisa de administrador.$\r$\n$\r$\nSeus projetos e configurações existentes são preservados."
-!define MUI_DIRECTORYPAGE_TEXT_TOP "O ${PRODUCT_NAME} será instalado nesta pasta. Para usar outro local, clique em Procurar."
-!define MUI_FINISHPAGE_TITLE "O ${PRODUCT_NAME} está pronto"
-!define MUI_FINISHPAGE_TEXT "Os atalhos estão no Menu Iniciar e na Área de Trabalho.$\r$\n$\r$\nNa primeira execução, o ${PRODUCT_NAME} guia a escolha de pastas, a transcrição e a integração MCP."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${PRODUCT_EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "Abrir o ${PRODUCT_NAME} agora"
+!define MUI_WELCOMEPAGE_TITLE "Instalar o ${PRODUCT_NAME}"
+!define MUI_WELCOMEPAGE_TEXT "Versão ${PRODUCT_VERSION}. Instalação para este usuário.$\r$\nSeus projetos e configurações são preservados."
+!define MUI_FINISHPAGE_TITLE "Instalação do ${PRODUCT_NAME}"
+!define MUI_FINISHPAGE_TEXT "O Phanes está pronto para abrir."
 
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW WelcomeShow
+!define MUI_PAGE_CUSTOMFUNCTION_DESTROYED FreePrimaryImage
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_HEADER_TEXT "Local de instalação"
-!define MUI_PAGE_HEADER_SUBTEXT "Escolha onde o ${PRODUCT_NAME} será instalado."
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW DarkenPage
-!insertmacro MUI_PAGE_DIRECTORY
 !define MUI_PAGE_HEADER_TEXT "Instalando"
-!define MUI_PAGE_HEADER_SUBTEXT "Trazendo o ${PRODUCT_NAME} à luz no seu computador."
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW DarkenPage
+!define MUI_PAGE_HEADER_SUBTEXT "Copiando os arquivos do ${PRODUCT_NAME}."
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ProgressShow
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE FreeProgressImage
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
+!define MUI_PAGE_CUSTOMFUNCTION_DESTROYED FreePrimaryImage
 !insertmacro MUI_PAGE_FINISH
 
 !define MUI_PAGE_HEADER_TEXT "Desinstalar o ${PRODUCT_NAME}"
@@ -136,7 +141,16 @@ VIAddVersionKey "LegalCopyright" "© ${PRODUCT_PUBLISHER}"
   File "/oname=$PLUGINSDIR\ph-header.bmp" "installer-assets\header-${PCT}.bmp"
   !if "${UN}" == ""
     File "/oname=$PLUGINSDIR\ph-welcome.bmp" "installer-assets\welcome-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-progress.bmp" "installer-assets\progress-${PCT}.bmp"
     File "/oname=$PLUGINSDIR\ph-finish.bmp" "installer-assets\finish-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-webview.bmp" "installer-assets\webview-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-install-action.bmp" "installer-assets\action-install-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-open-action.bmp" "installer-assets\action-open-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-folder-action.bmp" "installer-assets\action-folder-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-details-action.bmp" "installer-assets\action-details-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-close-action.bmp" "installer-assets\action-close-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-prepare-action.bmp" "installer-assets\action-prepare-${PCT}.bmp"
+    File "/oname=$PLUGINSDIR\ph-retry-action.bmp" "installer-assets\action-retry-${PCT}.bmp"
   !endif
 !macroend
 
@@ -268,7 +282,7 @@ Function ${UN}DarkenPage
       ; sem tema a barra aceita as cores: ouro sobre o campo escuro
       System::Call 'uxtheme::SetWindowTheme(p R1, w " ", w " ")'
       SendMessage $R1 0x0409 0 0x0079B8EE ; PBM_SETBARCOLOR (COLORREF de EEB879)
-      SendMessage $R1 0x2001 0 0x000F1517 ; PBM_SETBKCOLOR (COLORREF de 17150F)
+      SendMessage $R1 0x2001 0 0x00232D3B ; PBM_SETBKCOLOR (COLORREF de 3B2D23)
     ${ElseIf} $R2 == "Edit"
       SetCtlColors $R1 ${C_TEXT} ${C_FIELD}
       StrCpy $0 $R1
@@ -296,8 +310,7 @@ FunctionEnd
 !insertmacro DARK_THEME_FUNCTIONS ""
 !insertmacro DARK_THEME_FUNCTIONS "un."
 
-; Páginas de boas-vindas e conclusão: a arte cobre a página inteira, atrás dos rótulos, e o texto fica na coluna
-; lisa da direita (mesmo fundo C_BG). Medidas na base 579×362 da arte, convertidas para o tamanho real da página.
+; Medidas na base 579×362 da arte, convertidas para o tamanho real da página.
 ; $R8/$R9 = largura/altura da página.
 !macro PH_FULL_PAGE PAGE IMAGE BITMAPVAR FILE
   System::Call '*(i,i,i,i) p .r1'
@@ -314,7 +327,7 @@ FunctionEnd
   StrCpy ${BITMAPVAR} $2
 !macroend
 
-; Posiciona um controle na coluna de texto: x/y/largura/altura na base da arte.
+; Posiciona um controle: x/y/largura/altura na base da arte.
 !macro PH_PLACE CTRL X Y W H
   !insertmacro PH_SCALE $1 $R8 ${X} 579
   !insertmacro PH_SCALE $2 $R9 ${Y} 362
@@ -323,109 +336,63 @@ FunctionEnd
   System::Call 'user32::SetWindowPos(p ${CTRL}, p 0, i r1, i r2, i r3, i r4, i 0x14)'
 !macroend
 
-Function WelcomeShow
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  Push $R8
-  Push $R9
-  !insertmacro PH_FULL_PAGE $mui.WelcomePage $mui.WelcomePage.Image $mui.WelcomePage.Image.Bitmap "$PLUGINSDIR\ph-welcome.bmp"
-  ShowWindow $mui.WelcomePage.Title ${SW_HIDE}
-  !insertmacro PH_PLACE $mui.WelcomePage.Text 298 124 256 214
-  Pop $R9
-  Pop $R8
-  Pop $4
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
-FunctionEnd
-
-Function FinishShow
-  Push $0
-  Push $1
-  Push $2
-  Push $3
-  Push $4
-  Push $R8
-  Push $R9
-  !insertmacro PH_FULL_PAGE $mui.FinishPage $mui.FinishPage.Image $mui.FinishPage.Image.Bitmap "$PLUGINSDIR\ph-finish.bmp"
-  ShowWindow $mui.FinishPage.Title ${SW_HIDE}
-  !insertmacro PH_PLACE $mui.FinishPage.Text 298 124 256 120
-  !insertmacro PH_PLACE $mui.FinishPage.Run 298 262 256 22
-  ; a caixa de seleção temática ignora a cor do texto; sem tema ela usa a paleta (texto claro)
-  System::Call 'uxtheme::SetWindowTheme(p $mui.FinishPage.Run, w " ", w " ")'
-  SetCtlColors $mui.FinishPage.Run ${C_TEXT} ${C_BG}
-  Pop $R9
-  Pop $R8
-  Pop $4
-  Pop $3
-  Pop $2
-  Pop $1
-  Pop $0
-FunctionEnd
-
 Var WebView2Version
 Var QaInstall
+Var WebView2Attempted
+Var WebView2Busy
 
-Function CheckWebView2
-  StrCpy $WebView2Version ""
+!include "installer-pages.nsh"
 
-  ; 1. HKLM 32-bit / WOW6432Node (where Evergreen WebView2 normally registers)
-  SetRegView 32
-  ReadRegStr $WebView2Version HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_CLIENT_GUID}" "pv"
+!macro PH_PROBE_WEBVIEW HIVE BASE
+  ReadRegStr $WebView2Version ${HIVE} "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_CLIENT_GUID}" "pv"
   ${If} $WebView2Version != ""
-  ${AndIf} $WebView2Version != "0.0.0.0"
-    SetRegView 64
-    Return
-  ${EndIf}
-
-  ; 2. HKLM 64-bit
-  SetRegView 64
-  ReadRegStr $WebView2Version HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_CLIENT_GUID}" "pv"
-  ${If} $WebView2Version != ""
-  ${AndIf} $WebView2Version != "0.0.0.0"
-    Return
-  ${EndIf}
-
-  ; 3. HKCU per-user WebView2
-  ReadRegStr $WebView2Version HKCU "Software\Microsoft\EdgeUpdate\Clients\${WEBVIEW2_CLIENT_GUID}" "pv"
-  ${If} $WebView2Version == "0.0.0.0"
-    StrCpy $WebView2Version ""
-  ${EndIf}
-FunctionEnd
-
-Function EnsureWebView2
-  Call CheckWebView2
-  ${If} $WebView2Version != ""
-    DetailPrint "Microsoft Edge WebView2 Runtime detectado (v$WebView2Version)."
-    Return
-  ${EndIf}
-
-  DetailPrint "Microsoft Edge WebView2 Runtime não encontrado; tentando instalador oficial..."
-  ${IfNot} ${Silent}
-    MessageBox MB_YESNO|MB_ICONINFORMATION "O Microsoft Edge WebView2 Runtime é necessário para a interface do ${PRODUCT_NAME}.$\r$\n$\r$\nDeseja baixar e instalar o WebView2 Runtime agora?" IDYES download_wv2
-    DetailPrint "Instalação do WebView2 ignorada pelo usuário."
-    Return
-  ${EndIf}
-
-download_wv2:
-  NSISdl::download "${WEBVIEW2_BOOTSTRAPPER_URL}" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-  Pop $0
-  ${If} $0 == "success"
-    DetailPrint "Executando MicrosoftEdgeWebview2Setup.exe..."
-    nsExec::ExecToLog '"$TEMP\MicrosoftEdgeWebview2Setup.exe" /silent /install'
-    Pop $1
-    Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-    DetailPrint "Instalador do WebView2 finalizou com código $1."
-  ${Else}
-    DetailPrint "Aviso: não foi possível baixar o WebView2 Runtime ($0). Baixe manualmente em https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
-    ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Não foi possível baixar o Microsoft Edge WebView2 Runtime ($0).$\r$\nInstale-o manualmente em: https://developer.microsoft.com/en-us/microsoft-edge/webview2/"
+    ${VersionCompare} $WebView2Version "0.0.0.0" $0
+    ${If} $0 == 1
+    ${AndIf} ${FileExists} "${BASE}\Microsoft\EdgeWebView\Application\$WebView2Version\msedgewebview2.exe"
+      SetRegView 64
+      Return
     ${EndIf}
   ${EndIf}
+!macroend
+
+Function CheckWebView2
+  !ifdef PHANES_UI_TEST
+    ; Estados reproduzíveis sem alterar o Registro ou baixar um componente na máquina de QA.
+    StrCpy $WebView2Version ""
+    ${If} ${FileExists} "$INSTDIR\qa-webview2-ready"
+      StrCpy $WebView2Version "1.0.0.0"
+    ${EndIf}
+  !else
+    ; Um registro antigo sem o executável Evergreen não libera o botão Abrir.
+    SetRegView 32
+    !insertmacro PH_PROBE_WEBVIEW HKLM "$PROGRAMFILES32"
+    !insertmacro PH_PROBE_WEBVIEW HKCU "$LOCALAPPDATA"
+    SetRegView 64
+    !insertmacro PH_PROBE_WEBVIEW HKLM "$PROGRAMFILES64"
+    !insertmacro PH_PROBE_WEBVIEW HKCU "$LOCALAPPDATA"
+    StrCpy $WebView2Version ""
+  !endif
+FunctionEnd
+
+Function InstallWebView2
+  StrCpy $WebView2Attempted "1"
+  ${If} $QaInstall == "1"
+    Return
+  ${EndIf}
+  InitPluginsDir
+  ; O mesmo passo baixa por HTTPS e confere a assinatura antes de entregar o EXE para execução.
+  System::Call 'kernel32::SetEnvironmentVariableW(w "PHANES_WEBVIEW2_SETUP", w "$PLUGINSDIR\MicrosoftEdgeWebView2Setup.exe")'
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Invoke-WebRequest -UseBasicParsing -Uri $\'${WEBVIEW2_BOOTSTRAPPER_URL}$\' -OutFile $$env:PHANES_WEBVIEW2_SETUP -TimeoutSec 45 -ErrorAction Stop; $$sig=Get-AuthenticodeSignature -LiteralPath $$env:PHANES_WEBVIEW2_SETUP; if ($$sig.Status -ne $\'Valid$\' -or $$sig.SignerCertificate.Subject -notmatch $\'(^|,\s*)CN=Microsoft Corporation(,|$$)$\') { exit 1 }"'
+  Pop $0
+  System::Call 'kernel32::SetEnvironmentVariableW(w "PHANES_WEBVIEW2_SETUP", p 0)'
+  ${If} $0 == 0
+    nsExec::ExecToLog '"$PLUGINSDIR\MicrosoftEdgeWebView2Setup.exe" /silent /install'
+    Pop $0
+    DetailPrint "Instalador do WebView2 finalizou com código $0."
+  ${Else}
+    DetailPrint "Não foi possível baixar ou verificar a assinatura do instalador do WebView2."
+  ${EndIf}
+  Delete "$PLUGINSDIR\MicrosoftEdgeWebView2Setup.exe"
 FunctionEnd
 
 !macro STOP_APP IMAGE
@@ -474,15 +441,41 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $QaInstall "1"
   ${EndIf}
+  !ifdef PREVIEW_ONLY
+    StrCpy $QaInstall "1"
+  !endif
 FunctionEnd
 
 Section "Phanes" SecMain
   SectionIn RO
 
+  Call CheckInstallFolder
+  ${If} $0 != ""
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$0"
+    Abort
+  ${EndIf}
+
+  ${If} $QaInstall != "1"
+  ${AndIf} ${Silent}
+    Call CheckWebView2
+    ${If} $WebView2Version == ""
+      Call InstallWebView2
+      Call CheckWebView2
+      ${If} $WebView2Version == ""
+        SetErrorLevel 10
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   ${If} $QaInstall != "1"
     Call StopRunningInstances
-    Call EnsureWebView2
   ${EndIf}
+
+  !ifdef PREVIEW_ONLY
+    CreateDirectory "$INSTDIR"
+    DetailPrint "Cópia simulada na prévia do instalador."
+    Goto registration_done
+  !endif
 
   ; Remove previous runtime directory cleanly on upgrade so stale files are not left behind
   ${If} ${FileExists} "$INSTDIR\runtime\*.*"
@@ -539,6 +532,22 @@ Section "Phanes" SecMain
   WriteRegDWORD HKCU "${PRODUCT_UNINST_KEY}" "EstimatedSize" $0
   registration_done:
 SectionEnd
+
+Function CheckInstallFolder
+  StrCpy $0 ""
+  ${GetRoot} "$INSTDIR" $1
+  ${If} $1 == ""
+  ${OrIf} $INSTDIR == "$1"
+  ${OrIf} $INSTDIR == "$1\"
+    StrCpy $0 "Escolha uma pasta de instalação dentro de uma unidade."
+    Return
+  ${EndIf}
+  ${DriveSpace} "$1" "/D=F /S=K" $2
+  SectionGetSize ${SecMain} $3
+  ${If} $2 < $3
+    StrCpy $0 "Não há espaço suficiente na unidade. Escolha outra pasta de instalação."
+  ${EndIf}
+FunctionEnd
 
 Function un.onInit
   SetRegView 64

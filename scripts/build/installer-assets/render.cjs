@@ -24,8 +24,19 @@ const BROWSERS = [
   '/usr/bin/google-chrome', '/usr/bin/chromium'
 ];
 const PAGES = {
-  welcome: { eyebrow: 'ΦΑΝΗΣ · ΠΡΩΤΟΓΟΝΟΣ', title: 'Bem-vindo ao Phanes' },
-  finish: { eyebrow: 'INSTALAÇÃO CONCLUÍDA', title: 'O Phanes está pronto' }
+  welcome: { eyebrow: 'WINDOWS X64', title: ['Instalar o', 'Phanes'] },
+  progress: { eyebrow: 'INSTALAÇÃO', title: ['Instalando', 'Phanes'] },
+  finish: { eyebrow: 'INSTALAÇÃO CONCLUÍDA', title: ['Phanes', 'pronto'] },
+  webview: { eyebrow: 'INSTALAÇÃO', title: ['Falta o', 'WebView2'] }
+};
+const ACTIONS = {
+  install: { text: 'Instalar Phanes', width: 154, height: 36, accent: true },
+  open: { text: 'Abrir Phanes', width: 154, height: 36, accent: true },
+  folder: { text: 'Alterar', width: 51, height: 23 },
+  details: { text: 'Mostrar detalhes', width: 109, height: 21 },
+  close: { text: 'Fechar', width: 66, height: 29 },
+  prepare: { text: 'Instalar WebView2', width: 139, height: 26 },
+  retry: { text: 'Tentar novamente', width: 139, height: 26 }
 };
 
 // BMP 24 bits, de baixo para cima, linhas alinhadas a 4 bytes (o que o NSIS/LoadImage espera).
@@ -79,13 +90,19 @@ function ico(entries) {
     const { luminance } = await page.evaluate(() => window.renderPlates());
     await page.goto('file:///' + path.join(HERE, 'art.html').replace(/\\/g, '/'));
     const font = f => fs.readFileSync(path.join(FONTS, f)).toString('base64');
-    await page.evaluate((lum, fonts) => window.setup(lum, fonts), luminance, [['EB Garamond', 400, font('EBGaramond-400.woff2')]]);
+    await page.evaluate((lum, fonts) => window.setup(lum, fonts), luminance,
+      [['EB Garamond', 400, font('EBGaramond-400.woff2')], ['Inter', 700, font('Inter-700.woff2')]]);
 
     for (const pct of SCALES) {
       const s = pct / 100;
       for (const [name, text] of Object.entries(PAGES)) {
         const px = await page.evaluate(o => window.renderPage(o), { w: Math.round(PAGE[0] * s), h: Math.round(PAGE[1] * s), s, ...text });
         if (previewDir) write(path.join(previewDir, `${name}-${pct}.png`), png(px)); else write(path.join(HERE, `${name}-${pct}.bmp`), bmp(px));
+      }
+      for (const [name, { text, width, height, accent }] of Object.entries(ACTIONS)) {
+        const px = await page.evaluate(o => window.renderAction(o), { w: Math.round(width * s), h: Math.round(height * s), s, text, accent });
+        if (previewDir) write(path.join(previewDir, `action-${name}-${pct}.png`), png(px));
+        else write(path.join(HERE, `action-${name}-${pct}.bmp`), bmp(px));
       }
       const hd = await page.evaluate(o => window.renderHeader(o), { w: Math.round(HEADER[0] * s), h: Math.round(HEADER[1] * s), s });
       if (previewDir) write(path.join(previewDir, `header-${pct}.png`), png(hd)); else write(path.join(HERE, `header-${pct}.bmp`), bmp(hd));
