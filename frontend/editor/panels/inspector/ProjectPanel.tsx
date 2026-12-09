@@ -133,16 +133,16 @@ export function ProjectPanel({ revision }: { revision: string }) {
             </details>
           </>
         )}
-        <ToggleRow label={`Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`} checked={Boolean(st.audioNormalize)} onChange={v => void commit({ type: 'setSettings', audioNormalize: v }, 'Normalizar loudness')} />
+        <ToggleRow label={`Normalizar loudness na exportação (${st.loudnessTarget ?? -14} LUFS)`} checked={Boolean(st.audioNormalize)} onChange={v => void commit({ type: 'setSettings', audioNormalize: v }, 'Normalizar loudness')} />
         <ToggleRow label="Proteção contra clipping (limiter)" checked={st.clippingProtection !== false} onChange={v => void commit({ type: 'setSettings', clippingProtection: v }, 'Proteção contra clipping')} />
         <div className="cs-mix-quick">
           <Select aria-label="Perfil de mixagem" value={mixPreset}
             onChange={e => setMixPreset(e.target.value as 'shorts' | 'youtube' | 'podcast' | 'cinematic')}
             options={[
-              { value: 'shorts', label: 'Shorts (−16)' },
-              { value: 'youtube', label: 'YouTube (−17)' },
-              { value: 'podcast', label: 'Podcast (−18)' },
-              { value: 'cinematic', label: 'Cinema (−20)' }
+              { value: 'shorts', label: 'Shorts · voz −16' },
+              { value: 'youtube', label: 'YouTube · voz −17' },
+              { value: 'podcast', label: 'Podcast · voz −18' },
+              { value: 'cinematic', label: 'Cinema · voz −20' }
             ]} />
           <AsyncButton size="sm" variant="primary" icon="sparkles" disabled={!tl.clips.length} onRun={balanceMix}>
             Balancear mix

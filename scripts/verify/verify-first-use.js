@@ -28,13 +28,23 @@ process.env.CREATIVE_STUDIO_AUTO_VERSIONS = '0';
 
 const { storage, timelineEngine } = require(path.join(ROOT, 'src/core'));
 const { mediaService } = require(path.join(ROOT, 'src/core/media/media-service'));
-const { captionService, workerMessage } = require(path.join(ROOT, 'src/core/speech/caption-service'));
+const { captionService, CaptionService, workerMessage } = require(path.join(ROOT, 'src/core/speech/caption-service'));
 const { PROJECT_TEMPLATES } = require(path.join(ROOT, 'src/server/routes/editor'));
 const compositor = require(path.join(ROOT, 'src/engine/compositor'));
+const sequences = require(path.join(ROOT, 'src/core/timeline/sequences'));
 
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed++; console.log(`  ok  ${name}`); };
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+const endOfSpeech = { language: 'pt', segments: [{ words: [{ word: 'Pronto.', start: 3.92, end: 3.99 }] }] };
+const captionsOf = timeline => timeline.clips.filter(c => c.type === 'caption');
+function projectWithSpeech(title, other = false) {
+  const { id } = storage.createProject({ title, format: '9:16' });
+  const speech = (clipId, start) => ({ type: 'addMedia', clipId, mediaName: `${clipId}.mp4`, trackId: 'v1', start, inPoint: 0, duration: 4 });
+  timelineEngine.applyOperations(id, other ? [speech('fala', 0), speech('outro', 5)] : [speech('fala', 0)]);
+  return id;
+}
 
 (async () => {
   await check('modelo "Vertical com legenda": o gancho aparece inteiro no quadro 0', async () => {
@@ -83,6 +93,61 @@ const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
       assert.ok(!/\.venv\\\\Scripts|pip install faster-whisper/.test(read(rel)), `${rel} manda instalar pelo pip`);
     }
     assert.match(read('src/core/speech/caption-service.js'), /Configurações › Sistema, use Reparar/);
+  });
+
+  await check('legenda no fim da fala não aumenta a duração do vídeo nem do SRT', async () => {
+    const project = projectWithSpeech('Última palavra rente ao fim');
+    const service = new CaptionService();
+    service.transcribeFile = async () => endOfSpeech;
+    const { timeline } = await service.generateCaptions(project);
+    const [caption] = captionsOf(timeline);
+    assert.equal(timeline.duration, 4);
+    assert.equal(caption.text, 'Pronto.');
+    assert.ok(caption.start + caption.duration <= 4 + 1e-9);
+    assert.ok(caption.duration < 0.2, 'o fim curto não se estende para cumprir o mínimo de um clipe manual');
+    assert.match(service.exportSrt(project), /--> 00:00:04,000/);
+  });
+
+  await check('gerar só para a seleção preserva legendas dos outros clipes', async () => {
+    const project = projectWithSpeech('Só um trecho da timeline', true);
+    timelineEngine.applyOperations(project, [{ type: 'addCaptions', captions: [
+      { id: 'refazer', text: 'Primeiro trecho', start: 1, duration: 1 },
+      { id: 'revisada', text: 'Segundo trecho revisado à mão', start: 5.2, duration: 2 }
+    ] }]);
+    const service = new CaptionService();
+    service.transcribeFile = async () => endOfSpeech;
+    const { timeline } = await service.generateCaptions(project, { clipIds: ['fala'] });
+    assert.deepEqual(captionsOf(timeline).map(c => c.text), ['Pronto.', 'Segundo trecho revisado à mão']);
+    await assert.rejects(service.generateCaptions(project, { clipIds: [] }), /Selecione pelo menos um clipe/);
+    assert.equal(timelineEngine.getTimeline(project).revision, timeline.revision, 'seleção vazia não altera a timeline');
+  });
+
+  await check('transcrição concluída protege a sequência, a revisão e o cancelamento', async () => {
+    const service = new CaptionService();
+    async function checkInterrupted(title, interrupt, expected, signal) {
+      const project = projectWithSpeech(title);
+      let finish;
+      service.transcribeFile = () => new Promise(resolve => { finish = resolve; });
+      const pending = service.generateCaptions(project, {}, { signal });
+      interrupt(project);
+      const before = timelineEngine.getTimeline(project);
+      finish(endOfSpeech);
+      await assert.rejects(pending, expected);
+      const after = timelineEngine.getTimeline(project);
+      assert.equal(after.revision, before.revision);
+      assert.equal(captionsOf(after).length, 0);
+    }
+    await checkInterrupted('Duas sequências com a mesma revisão', project => {
+      const revision = timelineEngine.getTimeline(project).revision;
+      sequences.create(project, { name: 'Outro vídeo' });
+      const changed = timelineEngine.applyOperations(project, [{ type: 'addText', text: 'Outro vídeo', start: 0, duration: 5 }]);
+      assert.equal(changed.revision, revision, 'números de revisão podem coincidir entre sequências');
+    }, { code: 'SEQUENCE_CHANGED' });
+    await checkInterrupted('Timeline editada durante a transcrição', project => {
+      timelineEngine.applyOperations(project, [{ type: 'moveClip', clipId: 'fala', start: 1 }]);
+    }, { code: 'REVISION_CONFLICT' });
+    const abort = new AbortController();
+    await checkInterrupted('Transcrição cancelada', () => abort.abort(), { name: 'AbortError' }, abort.signal);
   });
 
   await check('exportação: contagem de quadros com separador de milhar, como ao lado', async () => {

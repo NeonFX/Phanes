@@ -133,6 +133,12 @@ async function executeEditorTool(toolName, args = {}, { clientName, transport } 
       const { timeline, ...rest } = captionService.importSrt(args.projectId, args.srt || '', { ...args, ...meta });
       return { ...rest, duration: timeline?.duration };
     }
+    case 'captions_translate': {
+      const translator = require('../../core/speech/caption-translate');
+      // sem translations é a leitura; com elas, a aplicação (ou o SRT)
+      if (!Array.isArray(args.translations)) return translator.readForTranslation(args.projectId, { trackId: args.trackId });
+      return translator.applyTranslation(args.projectId, { ...args, ...meta });
+    }
     case 'captions_export_srt':
     {
       const out = captionService.exportSubtitles(args.projectId, { source: args.source, format: args.format });

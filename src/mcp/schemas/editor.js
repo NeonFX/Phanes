@@ -127,6 +127,13 @@ const EDITOR_TOOL_DEFINITIONS = [
     srt: { type: 'string', description: 'Conteúdo textual do arquivo (.srt, .vtt ou .ass)' }, format: { type: 'string', enum: ['srt', 'vtt', 'ass'], description: 'Só para forçar; sem ele, detecta pelo conteúdo' }, replaceExisting: { type: 'boolean' }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal', 'cap-karaoke', 'cap-pop', 'cap-box', 'cap-reveal', 'cap-heat', 'cap-news', 'cap-outline', 'cap-viral', 'cap-boxed', 'cap-clean'] }
   }, ['srt']),
   def('captions_export_srt', 'Exporta as legendas em SRT (padrão), VTT ou ASS (format); o texto vem em srt para SRT e em text para qualquer formato. source=auto (padrão): legendas visíveis quando existem; sem legendas na tela, a transcrição da fala editada (transcrição não precisa virar legenda visível para gerar SRT). captions | transcript forçam a origem.', { source: { type: 'string', enum: ['auto', 'captions', 'transcript'] }, format: { type: 'string', enum: ['srt', 'vtt', 'ass'] } }),
+  def('captions_translate', 'Tradução de legendas feita por você, o agente: o Phanes não traduz, só entrega e aplica. Sem translations: devolve as legendas da faixa (clipId, tempo, texto, comfortChars). Com translations=[{clipId,text}] para TODAS as legendas, targetLang e mode: replace troca o texto (desfazível), newTrack cria outra faixa e mantém a original, srt só devolve o arquivo. Devolve fastReading: legendas rápidas demais para ler. Antes de traduzir leia studio action=guide topic=traducao.', {
+    trackId: { type: 'string' },
+    targetLang: { type: 'string', description: 'en, es, pt-BR, ja…' },
+    mode: { type: 'string', enum: ['replace', 'newTrack', 'srt'] },
+    translations: { type: 'array', items: { type: 'object', required: ['clipId', 'text'], properties: { clipId: { type: 'string' }, text: { type: 'string' } } } },
+    stack: { type: 'boolean' }, expectedRevision: REV
+  }),
   def('captions_generate', 'Cria legendas VISÍVEIS da fala inteira (Faster-Whisper local). Transcrição não é legenda: só use quando o usuário pediu legendas (editorial_preferences captions=full) ou quando você decidiu que este vídeo pede legenda — nesse caso informe reason. Bloqueado com captions=none/selective.', { reason: { type: 'string', description: 'Justificativa editorial (obrigatória em direção livre)' },
     language: { type: 'string', description: 'auto, pt, en, es…' }, model: { type: 'string', enum: ['base', 'small', 'medium'] },
     clipIds: { type: 'array', items: { type: 'string' } }, stylePreset: { type: 'string', enum: ['caption', 'highlight', 'minimal', 'cap-karaoke', 'cap-pop', 'cap-box', 'cap-reveal', 'cap-heat', 'cap-news', 'cap-outline', 'cap-viral', 'cap-boxed', 'cap-clean'] },

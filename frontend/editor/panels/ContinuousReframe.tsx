@@ -10,7 +10,7 @@ type Plan = {
 type Pair = { _images: { mimeType: string; data: string }[] };
 type Track = { id: string; label?: string; mediaName: string };
 
-export function ContinuousReframe({ projectId, close }: { projectId: string; close: () => void }) {
+export function ContinuousReframe({ projectId, close, compact = false }: { projectId: string; close?: () => void; compact?: boolean }) {
   const clip = useEditorState(['selection', 'timeline'], () => primaryClip());
   const revision = useEditorState(['timeline'], s => s.timeline?.revision);
   const projectFormat = useEditorState(['timeline'], s => s.timeline?.settings.aspectRatio || '16:9');
@@ -73,12 +73,12 @@ export function ContinuousReframe({ projectId, close }: { projectId: string; clo
     setPlayhead(time);
     window.csLayout?.toggle('inspector', true);
     toast('Reenquadramento aplicado. Ajuste os keyframes no Inspetor.');
-    close();
+    close?.();
   }
-  if (!clip?.mediaName || clip.mediaKind !== 'video' || clip.type === 'audio') return <p>Selecione um clipe de vídeo na timeline para reenquadrar.</p>;
+  if (!clip?.mediaName || clip.mediaKind !== 'video' || clip.type === 'audio') return <p className={compact ? 'cs-note' : undefined}>Selecione um clipe de vídeo na timeline para reenquadrar.</p>;
   const stale = plan && plan.revision !== revision;
-  return <div className="cs-advanced">
-    <strong>{clip.label || clip.mediaName}</strong>
+  return <div className={`cs-advanced${compact ? ' is-compact' : ''}`}>
+    {!compact && <strong>{clip.label || clip.mediaName}</strong>}
     <div className="cs-advanced__fields">
       <label>Proporção<Select options={['9:16', '16:9', '1:1', '4:5'].map(value => ({ value, label: value }))} value={format} disabled={busy} onChange={e => setFormat(e.target.value)} /></label>
       <label>Conteúdo<Select options={[

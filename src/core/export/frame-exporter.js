@@ -910,6 +910,36 @@ function resolveVideoEncoder(requestedEncoder, caps, width, height) {
     : 'libx264';
 }
 
+function resolveHevcEncoder(requestedEncoder, caps, width, height) {
+  const req = String(requestedEncoder || 'auto').toLowerCase();
+  const nvencReady = Boolean(caps.ffmpeg?.encoders?.hevc_nvenc && caps.ffmpeg?.encoders?.h264_nvenc_functional !== false);
+  const fitsNvenc = width <= 8192 && height <= 8192;
+
+  if (req === 'hevc_nvenc' || req === 'h264_nvenc' || req === 'nvenc' || req === 'gpu') {
+    if (!nvencReady) {
+      throw Object.assign(
+        new Error('O codificador HEVC da GPU (NVENC) não está disponível nesta máquina. Escolha o codificador "Automático" ou "CPU".'),
+        { statusCode: 400, code: 'ENCODER_UNAVAILABLE', details: caps.ffmpeg?.encoders?.nvencError || null }
+      );
+    }
+    if (!fitsNvenc) {
+      throw Object.assign(
+        new Error('O encoder GPU (hevc_nvenc) suporta resoluções até 8192×8192. Selecione "CPU" ou reduza a resolução.'),
+        { statusCode: 400, code: 'ENCODER_UNSUPPORTED_RESOLUTION' }
+      );
+    }
+    return 'hevc_nvenc';
+  }
+
+  if (req === 'libx265' || req === 'libx264' || req === 'cpu') {
+    return 'libx265';
+  }
+
+  return caps.ffmpeg?.preferredVideoEncoder === 'h264_nvenc' && nvencReady && fitsNvenc
+    ? 'hevc_nvenc'
+    : 'libx265';
+}
+
 function removeFileWithRetries(filePath) {
   if (!filePath) return;
   for (let i = 0; i < 6; i++) {
@@ -926,6 +956,20 @@ function videoEncoderArgs(opts, caps, width, height) {
   if (opts.prores) return { encoder: 'prores_ks', args: ['-c:v', 'prores_ks', '-profile:v', '3', '-vendor', 'apl0'], mov: true };
   const quality = normalizeQuality(opts.quality);
   const vBitrate = parseVideoBitrate(opts.videoBitrate);
+  if (opts.hevc) {
+    const encoder = resolveHevcEncoder(opts.encoder, caps, width, height);
+    let args;
+    if (encoder === 'hevc_nvenc') {
+      const nvPreset = { draft: 'p4', standard: 'p5', high: 'p5', max: 'p6' }[quality];
+      if (vBitrate) args = ['-c:v', 'hevc_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize, '-tag:v', 'hvc1'];
+      else args = ['-c:v', 'hevc_nvenc', '-preset', nvPreset, '-rc', 'vbr', '-cq', { draft: '29', standard: '25', high: '21', max: '17' }[quality], '-b:v', '0', '-tag:v', 'hvc1'];
+    } else {
+      const x265Preset = { draft: 'veryfast', standard: 'fast', high: 'medium', max: 'slow' }[quality];
+      if (vBitrate) args = ['-c:v', 'libx265', '-preset', x265Preset, '-b:v', vBitrate.value, '-maxrate', vBitrate.maxrate, '-bufsize', vBitrate.bufsize, '-x265-params', 'log-level=error', '-tag:v', 'hvc1'];
+      else args = ['-c:v', 'libx265', '-preset', x265Preset, '-crf', { draft: '30', standard: '26', high: '22', max: '18' }[quality], '-x265-params', 'log-level=error', '-tag:v', 'hvc1'];
+    }
+    return { encoder, args, hevc: true };
+  }
   const encoder = resolveVideoEncoder(opts.encoder, caps, width, height);
   let args;
   if (encoder === 'h264_nvenc') {
@@ -1311,23 +1355,24 @@ async function exportTimelineToFile(projectId, timeline, outPath, opts = {}) {
     // por 12 h) dava como funcional pode sumir depois (driver atualizado ou caído, GPU ocupada, sessões do codificador
     // esgotadas). Refaz no libx264 e registra o motivo.
     if (gpuEncoderFailed(video, opts.encoder, err)) {
-      opts.log?.(`Codificador da GPU (h264_nvenc) falhou (${raw.replace(/\s+/g, ' ').slice(0, 240)}); refazendo no libx264 (CPU).`);
-      const cpu = videoEncoderArgs({ ...opts, encoder: 'libx264' }, caps, width, height);
+      const cpuTarget = video.hevc ? 'libx265' : 'libx264';
+      opts.log?.(`Codificador da GPU (${video.encoder}) falhou (${raw.replace(/\s+/g, ' ').slice(0, 240)}); refazendo no ${cpuTarget} (CPU).`);
+      const cpu = videoEncoderArgs({ ...opts, encoder: cpuTarget }, caps, width, height);
       const res = await run({ ...job, video: cpu });
-      return { ...res, encoderFallback: { from: 'h264_nvenc', to: cpu.encoder, reason: raw.slice(0, 400) } };
+      return { ...res, encoderFallback: { from: video.encoder, to: cpu.encoder, reason: raw.slice(0, 400) } };
     }
-    // h264_nvenc escolhido à mão: a pessoa lê o que fazer; o texto do FFmpeg fica no registro e em err.details
-    opts.log?.(`Codificador da GPU (h264_nvenc) falhou: ${raw.replace(/\s+/g, ' ').slice(0, 900)}`);
+    // NVENC escolhido à mão: a pessoa lê o que fazer; o texto do FFmpeg fica no registro e em err.details
+    opts.log?.(`Codificador da GPU (${video.encoder}) falhou: ${raw.replace(/\s+/g, ' ').slice(0, 900)}`);
     throw Object.assign(new Error(GPU_ENCODER_FAILED_MESSAGE), { code: 'GPU_ENCODER_FAILED', details: raw.slice(0, 2000), cause: err });
   }
 }
 
-const GPU_ENCODER_FAILED_MESSAGE = 'O codificador da GPU (NVENC) falhou ao exportar este vídeo. Escolha o codificador "Automático" ou "CPU x264" e exporte de novo. Os detalhes técnicos ficam no registro da exportação.';
+const GPU_ENCODER_FAILED_MESSAGE = 'O codificador da GPU (NVENC) falhou ao exportar este vídeo. Escolha o codificador "Automático" ou "CPU" e exporte de novo. Os detalhes técnicos ficam no registro da exportação.';
 // o que só o lado do codificador diz (a decodificação na GPU que falha fala de cuda/hwaccel, não disto)
 const NVENC_OPEN_RE = /nvenc|OpenEncodeSession|InitializeEncoder|nvEncodeAPI|incompatible client key|(opening|open) encoder/i;
 /** O erro é do NVENC (não abriu, perdeu a GPU, sem sessão ou memória)? */
 function nvencFailed(video, err) {
-  return video?.encoder === 'h264_nvenc' && /nvenc|cuda|cuInit|OpenEncodeSession|InitializeEncoder|incompatible client key|capable device|nvEncodeAPI|nvcuda|(opening|open) encoder|out of memory/i.test(String(err?.message || err));
+  return (video?.encoder === 'h264_nvenc' || video?.encoder === 'hevc_nvenc') && /nvenc|cuda|cuInit|OpenEncodeSession|InitializeEncoder|incompatible client key|capable device|nvEncodeAPI|nvcuda|(opening|open) encoder|out of memory/i.test(String(err?.message || err));
 }
 /** Falha do NVENC numa exportação em modo Automático (o recuo para o libx264 vale só nela). */
 function gpuEncoderFailed(video, requested, err) {
@@ -1351,7 +1396,8 @@ async function exportSequential(projectId, timeline, outPath, job) {
     args.push('-map', '0:v', '-an', ...colorArgs, ...video.args, '-r', fpsArg, '-movflags', '+faststart', '-t', total.toFixed(3), '-f', format, outPath);
   }
   const encoderLabel = video.alpha ? 'prores_ks 4444 com alfa' : video.mov ? 'prores_ks 422 HQ' : video.encoder;
-  opts.log?.(`Codificador: ${encoderLabel} (${video.encoder === 'h264_nvenc' ? 'GPU' : 'CPU'}) · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
+  const isGpuEnc = video.encoder === 'h264_nvenc' || video.encoder === 'hevc_nvenc';
+  opts.log?.(`Codificador: ${encoderLabel} (${isGpuEnc ? 'GPU' : 'CPU'}) · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros · áudio=${audioLabel}`);
   opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: 1 });
   if (signal?.aborted) throw new Error('Exportação cancelada');
   const enc = openEncoder(caps.ffmpeg.path, args);
@@ -1467,7 +1513,8 @@ async function exportParallel(projectId, timeline, outPath, job) {
     segs.forEach((s, k) => { s.k = k; s.file = path.join(dir, `seg-${k}.mp4`); s.rendered = 0; });
     const directFrames = runs.reduce((s, r) => s + (r.to - r.from), 0);
     const composed = segs.filter(s => !s.run).length;
-    opts.log?.(`Codificador: ${video.encoder === 'h264_nvenc' ? 'h264_nvenc (GPU)' : 'libx264 (CPU)'} · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros em ${segs.length} trechos${runs.length ? ` (${directFrames} quadros direto no FFmpeg em ${runs.length}, ${composed} compostos)` : ' paralelos'} · áudio=${audioLabel}`);
+    const isGpuEnc = video.encoder === 'h264_nvenc' || video.encoder === 'hevc_nvenc';
+    opts.log?.(`Codificador: ${video.encoder} (${isGpuEnc ? 'GPU' : 'CPU'}) · ${width}x${height} @ ${fps}fps · ${totalFrames} quadros em ${segs.length} trechos${runs.length ? ` (${directFrames} quadros direto no FFmpeg em ${runs.length}, ${composed} compostos)` : ' paralelos'} · áudio=${audioLabel}`);
     opts.onStart?.({ totalFrames, encoder: video.encoder, width, height, fps, duration: total, workers: Math.min(workers, segs.length) });
     const report = progressReporter(opts, totalFrames, started, video.encoder);
     const tick = () => {
@@ -1493,7 +1540,7 @@ async function exportParallel(projectId, timeline, outPath, job) {
         try { await once(); if (onGpu) gpu.direct++; }
         catch (err) {
           // a decodificação na GPU falhou (não o codificador): o mesmo trecho direto no software antes de compor
-          if (signal?.aborted || !onGpu || (video.encoder === 'h264_nvenc' && NVENC_OPEN_RE.test(String(err?.message || err)))) throw err;
+          if (signal?.aborted || !onGpu || (isGpuEnc && NVENC_OPEN_RE.test(String(err?.message || err)))) throw err;
           gpuFailed(err?.message || err);
           opts.log?.(`Decodificação na GPU falhou no trecho direto ${seg.k + 1} (${String(err?.message || err).replace(/\s+/g, ' ').slice(0, 200)}); refazendo esse trecho no software.`);
           await once();
@@ -1530,7 +1577,7 @@ async function exportParallel(projectId, timeline, outPath, job) {
     fs.writeFileSync(list, segs.map(s => `file '${path.basename(s.file)}'\nduration ${((s.to - s.from) / fps).toFixed(6)}`).join('\n') + '\n');
     opts.onStage?.('merge', 0);
     await runFfmpeg(caps.ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list,
-      ...(audioFile ? ['-i', audioFile, '-map', '0:v', '-map', '1:a'] : ['-map', '0:v']), '-c', 'copy', '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath], procs);
+      ...(audioFile ? ['-i', audioFile, '-map', '0:v', '-map', '1:a'] : ['-map', '0:v']), '-c', 'copy', ...(video.hevc ? ['-tag:v', 'hvc1'] : []), '-movflags', '+faststart', '-t', total.toFixed(3), '-f', 'mp4', outPath], procs);
     timings.merge = (Date.now() - started) / 1000;
     opts.log?.(`Trechos prontos em ${timings.segments.toFixed(1)} s (primeiro quadro em ${(timings.firstFrame ?? 0).toFixed(1)} s)${timings.audio !== null ? ` · áudio em ${timings.audio.toFixed(1)} s` : ''} · junção em ${timings.merge.toFixed(1)} s`);
     if (signal?.aborted) throw new Error('Exportação cancelada');

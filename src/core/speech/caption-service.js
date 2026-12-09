@@ -207,13 +207,15 @@ class CaptionService {
     const caps = getToolCapabilities();
     const list = whisperModelManager.listModels();
     const readyModels = list.models.filter(m => m.status === 'ready').map(m => m.id);
+    const gpu = require('./whisper-cuda').inspectWhisperGpu();
     return {
       available: Boolean(caps.python.available && caps.python.fasterWhisper),
       python: caps.python.path || null,
       defaultModel: list.defaultModel,
       modelsDir: resolveWhisperModelsDir(),
       modelsReady: readyModels,
-      device: caps.python.recommendedDevice || 'cpu'
+      device: gpu.effectiveDevice || caps.python.recommendedDevice || 'cpu',
+      gpu
     };
   }
 
@@ -231,10 +233,14 @@ class CaptionService {
     const paths = storage.projectPaths(projectId);
     const filePath = mediaService.resolveMediaFile(projectId, mediaName);
     const outFile = path.join(paths.analysis, `${path.basename(mediaName)}.whisper.${selectedModel}.${language}.json`);
+    const syncIntel = (filePathOnDisk, data) => {
+      try { require('../vision/media-intelligence-service').mediaIntelligenceService.syncTranscriptFile(projectId, mediaName, filePathOnDisk, data); } catch {}
+      return data;
+    };
     if (fs.existsSync(outFile)) {
       try {
         const saved = JSON.parse(await fsp.readFile(outFile, 'utf8'));
-        if (!force || saved.corrections?.length) return await this.ensureWordTiming(projectId, filePath, outFile, saved, signal);
+        if (!force || saved.corrections?.length) return syncIntel(outFile, await this.ensureWordTiming(projectId, filePath, outFile, saved, signal));
       } catch {}
     }
     // sem modelo escolhido: a fala já transcrita (pela análise automática da importação, com outro modelo) serve
@@ -243,7 +249,7 @@ class CaptionService {
       let names = []; try { names = fs.readdirSync(paths.analysis); } catch {}
       const other = names.filter(n => n.startsWith(base) && (language === 'auto' || n.endsWith(`.${language}.json`) || n.endsWith('.auto.json')) && n.endsWith('.json'))
         .map(n => path.join(paths.analysis, n)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
-      if (other) { try { return await this.ensureWordTiming(projectId, filePath, other, JSON.parse(await fsp.readFile(other, 'utf8')), signal); } catch {} }
+      if (other) { try { return syncIntel(other, await this.ensureWordTiming(projectId, filePath, other, JSON.parse(await fsp.readFile(other, 'utf8')), signal)); } catch {} }
     }
     const script = path.resolve(__dirname, '..', '..', '..', 'transcribe_json.py');
     const tmp = `${outFile}.${uid('whisper')}.tmp`;
@@ -260,24 +266,30 @@ class CaptionService {
     let release;
     const shown = shownName(projectId, mediaName);
     let transcribing = false;
-    const requestedDevice = process.env.CREATIVE_STUDIO_WHISPER_DEVICE || 'auto';
-    if (requestedDevice !== 'cpu') {
-      try { release = require('../gpu-lease').acquire('whisper'); }
+    const requestedDevice = process.env.CREATIVE_STUDIO_WHISPER_DEVICE || getDesktopSettings().whisperDevice || 'auto';
+    if (requestedDevice === 'cpu') {
+      pyArgs.push('--device', 'cpu');
+    } else {
+      try {
+        release = require('../gpu-lease').acquire('whisper');
+        if (requestedDevice === 'cuda') pyArgs.push('--device', 'cuda');
+      }
       catch (error) {
         if (error.code !== 'GPU_BUSY') throw error;
         pyArgs.push('--device', 'cpu');
       }
     }
     try {
+      const cudaEnv = require('./whisper-cuda').buildCudaEnv({
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
+        CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg',
+        CREATIVE_STUDIO_WHISPER_MODELS_DIR: resolveWhisperModelsDir()
+      });
       await runExecutable(status.python, pyArgs, {
         timeout: 2 * 60 * 60 * 1000,
         signal,
-        env: {
-          PYTHONIOENCODING: 'utf-8',
-          PYTHONUTF8: '1',
-          CREATIVE_STUDIO_FFMPEG: getToolCapabilities().ffmpeg.path || 'ffmpeg',
-          CREATIVE_STUDIO_WHISPER_MODELS_DIR: resolveWhisperModelsDir()
-        },
+        env: cudaEnv,
         onStdoutLine: line => {
           if (!onProgress) return;
           const t = line.trim();
@@ -303,7 +315,7 @@ class CaptionService {
       release?.();
       await fsp.rm(tmp, { force: true }).catch(() => {});
     }
-    return JSON.parse(await fsp.readFile(outFile, 'utf8'));
+    return syncIntel(outFile, JSON.parse(await fsp.readFile(outFile, 'utf8')));
   }
 
   /**
@@ -364,7 +376,7 @@ class CaptionService {
       }
       const presetKey = compositor.CAPTION_PRESETS.includes(options.stylePreset) ? options.stylePreset : (timeline.settings?.captionPreset || timeline.brand?.captionPreset || 'caption');
       const style = { ...require('../timeline/timeline-ops-ext').presetStyle(timeline, presetKey), ...(options.style || {}) };
-      const lines = text => compositor.layoutText(this.measureCtx, { type: 'caption', text, style }, timeline).lines.length;
+      const lines = (text, words) => compositor.layoutClipText(this.measureCtx, { type: 'caption', text, words, style }, timeline).lines.length;
       // largura média de um caractere neste estilo, medida num texto corrido
       const sample = 'A legenda precisa aparecer junto com a fala e quebrar no lugar certo';
       const wide = compositor.layoutText(this.measureCtx, { type: 'text', text: sample, style: { ...style, maxWidth: 1 } }, { settings: { width: 100000 } });
@@ -379,7 +391,7 @@ class CaptionService {
   fitChunks(words, limit, depth = 0) {
     const out = [];
     for (const c of segmenter.segmentWords(words, { maxChars: limit.maxChars })) {
-      if (limit.lines && depth < 3 && c.words.length > 1 && limit.lines(c.text) > 2) out.push(...this.fitChunks(c.words, { ...limit, maxChars: Math.max(8, Math.floor(c.text.length * 0.72)) }, depth + 1));
+      if (limit.lines && depth < 3 && c.words.length > 1 && limit.lines(c.text, c.words) > 2) out.push(...this.fitChunks(c.words, { ...limit, maxChars: Math.max(8, Math.floor(c.text.length * 0.72)) }, depth + 1));
       else out.push(c);
     }
     return out;
@@ -390,7 +402,7 @@ class CaptionService {
     const trackMap = new Map(timeline.tracks.map(t => [t.id, t]));
     let clips = timeline.clips.filter(c => c.mediaName && c.mediaKind !== 'image' && c.type !== 'text' && c.type !== 'caption' && !c.freeze);
     if (options.clipId) clips = clips.filter(c => c.id === options.clipId);
-    else if (Array.isArray(options.clipIds) && options.clipIds.length) clips = clips.filter(c => options.clipIds.includes(c.id));
+    else if (Array.isArray(options.clipIds)) clips = clips.filter(c => options.clipIds.includes(c.id));
     else if (options.trackId) clips = clips.filter(c => c.trackId === options.trackId);
     else {
       clips = clips.filter(c => {
@@ -405,7 +417,13 @@ class CaptionService {
   }
 
   async generateCaptions(projectId, options = {}, hooks = {}) {
+    timelineEngine.assertSequence(projectId, options.sequence);
+    timelineEngine.assertRevision(projectId, options.expectedRevision);
+    const sequence = storage.projectPaths(projectId).sequence;
     const timeline = timelineEngine.getTimeline(projectId);
+    if (!options.clipId && Array.isArray(options.clipIds) && !options.clipIds.length) {
+      throw new Error('Selecione pelo menos um clipe com fala para gerar legendas.');
+    }
     const targets = this.resolveTargets(timeline, options);
     if (!targets.length) throw new Error('Nenhum clipe com áudio de fala encontrado na timeline para gerar legendas');
     const medias = [...new Set(targets.map(c => c.mediaName))];
@@ -423,34 +441,49 @@ class CaptionService {
       transcripts.set(medias[i], tr);
     }
 
+    hooks.signal?.throwIfAborted();
     const limit = this.captionLimit(timeline, options);
+    const selectedOnly = Boolean(options.clipId) || Array.isArray(options.clipIds);
+    const contentEnd = compositor.productionDuration({ ...timeline, clips: timeline.clips.filter(c => c.type !== 'caption') }).duration;
     const items = [];
     for (const clip of targets) {
+      if (clip.start >= contentEnd) continue;
       const tr = transcripts.get(clip.mediaName);
       const srcIn = clip.inPoint;
-      const srcOut = clip.inPoint + compositor.sourceSpan(clip);
+      const srcOut = srcIn + compositor.sourceOffset(clip, Math.min(clip.duration, contentEnd - clip.start));
       const toTimeline = t => clip.start + compositor.localTimeForSource(clip, Math.min(srcOut, Math.max(srcIn, t)));
+      const bounds = selectedOnly
+        ? { minStart: clip.start, maxEnd: Math.min(contentEnd, clip.start + clip.duration) }
+        : { maxEnd: contentEnd };
       const segments = tr.segments || [];
       // a fala do trecho usado, palavra a palavra (a legenda não depende de onde o reconhecedor cortou os segmentos)
       const words = segments.flatMap(s => s.words || []).filter(w => (w.start + w.end) / 2 >= srcIn && (w.start + w.end) / 2 <= srcOut);
       for (const c of this.fitChunks(words, limit)) {
         const start = toTimeline(c.start);
-        items.push({ text: c.text, start, end: toTimeline(c.end), words: c.words.map(w => ({ w: w.word, t: Math.max(0, toTimeline(w.start) - start), d: Math.max(0.001, toTimeline(w.end) - toTimeline(w.start)) })) });
+        items.push({ ...bounds, text: c.text, start, end: toTimeline(c.end), words: c.words.map(w => ({ w: w.word, t: Math.max(0, toTimeline(w.start) - start), d: Math.max(0.001, toTimeline(w.end) - toTimeline(w.start)) })) });
       }
       // segmentos sem tempo por palavra (transcrições antigas): entram pelo texto do segmento
       for (const s of segments) {
         if ((s.words || []).length || s.end <= srcIn + 0.05 || s.start >= srcOut - 0.05) continue;
-        items.push({ text: s.text, start: toTimeline(s.start), end: toTimeline(s.end) });
+        items.push({ ...bounds, text: s.text, start: toTimeline(s.start), end: toTimeline(s.end) });
       }
     }
     const captions = segmenter.timeCaptions(items.filter(c => c.end - c.start > 0.001 || c.words?.length));
     if (!captions.length) throw new Error('A transcrição não encontrou fala nos trechos usados na timeline');
 
-    const result = timelineEngine.applyOperations(
-      projectId,
-      [{ type: 'addCaptions', trackId: options.trackId && timeline.tracks.find(t => t.id === options.trackId)?.type === 'caption' ? options.trackId : 'cap1', replaceExisting: options.replaceExisting !== false, stylePreset: options.stylePreset || undefined, style: options.style, captions }],
-      { client: options.client || 'web-ui', transport: options.transport, tool: 'captions_generate', summary: `${captions.length} legendas geradas com Faster-Whisper` }
-    );
+    const trackId = timeline.tracks.find(t => t.id === options.trackId)?.type === 'caption' ? options.trackId : 'cap1';
+    const replaceExisting = options.replaceExisting !== false;
+    const operations = [];
+    if (selectedOnly && replaceExisting) {
+      const clipIds = timeline.clips.filter(c => c.type === 'caption' && c.trackId === trackId &&
+        targets.some(t => c.start < round(t.start + t.duration) && round(c.start + c.duration) > t.start)).map(c => c.id);
+      if (clipIds.length) operations.push({ type: 'deleteClips', clipIds });
+    }
+    operations.push({ type: 'addCaptions', trackId, replaceExisting: replaceExisting && !selectedOnly, exactDuration: true, stylePreset: options.stylePreset, style: options.style, captions });
+    const result = timelineEngine.applyOperations(projectId, operations, {
+      sequence, expectedRevision: timeline.revision, client: options.client || 'web-ui', transport: options.transport,
+      tool: 'captions_generate', summary: `${captions.length} legendas geradas com Faster-Whisper`
+    });
     return { ok: true, generated: captions.length, language: [...transcripts.values()][0]?.language || null, revision: result.revision, timeline: result.timeline };
   }
 

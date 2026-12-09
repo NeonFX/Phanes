@@ -486,12 +486,14 @@ export async function cleanImage(c, opts) {
   }
 }
 /** Liga ou desliga os quadros intermediários calculados na câmera lenta. */
-export async function smoothSlow(c = primaryClip()) {
+export async function smoothSlow(c = primaryClip(), on = undefined, extra = {}) {
   if (!c?.mediaName) return false;
+  const want = typeof on === 'boolean' ? on : !c.smoothFrom;
+  const mode = extra?.mode === 'blend' ? 'blend' : 'optical';
   try {
-    const r = await runDerive(c, 'smooth', 'smooth-slow', { on: !c.smoothFrom });
+    const r = await runDerive(c, 'smooth', 'smooth-slow', { on: want, mode });
     if (!r) return false;
-    toast(r.smooth ? 'Câmera lenta com movimento suave' : 'O clipe voltou aos quadros originais');
+    toast(r.smooth ? (r.mode === 'blend' ? 'Câmera lenta com mesclagem de quadros' : 'Câmera lenta com fluxo óptico') : 'O clipe voltou aos quadros originais');
     return true;
   } catch (err) {
     toast(err.message || 'Não deu para suavizar o movimento', true);

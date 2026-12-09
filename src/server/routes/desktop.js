@@ -23,11 +23,22 @@ const {
   openPathInExplorer,
   pickPathNativeDialog
 } = require('../desktop-shell');
-const { buildMcpIntegrationInfo, performMcpSelfTest } = require('../mcp-info');
+const { buildMcpIntegrationInfo, performMcpSelfTest, installMcpClient, uninstallMcpClient } = require('../mcp-info');
 
 async function handle({ req, res, pathname, options, serverInstance, resolveReqPort }) {
   if (pathname === '/api/mcp/integration-info' && req.method === 'GET') {
     return sendJson(res, 200, buildMcpIntegrationInfo(resolveReqPort(req)));
+  }
+
+  if (pathname === '/api/mcp/install-client' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const result = installMcpClient(body.clientId || body.client, resolveReqPort(req));
+    return sendJson(res, 200, result);
+  }
+
+  if (pathname === '/api/mcp/uninstall-client' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    return sendJson(res, 200, uninstallMcpClient(body.clientId || body.client, resolveReqPort(req)));
   }
 
   if (pathname === '/api/mcp/test-connection' && req.method === 'POST') {

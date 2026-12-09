@@ -229,7 +229,28 @@ async function handle({ req, res, url, pathname, resolveReqPort }) {
   }
 
   if (pathname === '/api/whisper/models' && req.method === 'GET') {
-    return sendJson(res, 200, whisperModelManager.listModels());
+    const models = whisperModelManager.listModels();
+    const gpu = require('../../core/speech/whisper-cuda').inspectWhisperGpu();
+    return sendJson(res, 200, { ...models, gpu });
+  }
+
+  if (pathname === '/api/whisper/gpu' && req.method === 'GET') {
+    return sendJson(res, 200, require('../../core/speech/whisper-cuda').inspectWhisperGpu());
+  }
+  if (pathname === '/api/whisper/gpu/mode' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    return sendJson(res, 200, require('../../core/speech/whisper-cuda').setWhisperDevicePreference(body.device || body.mode));
+  }
+  if (pathname === '/api/whisper/gpu/install' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const resCuda = require('../../core/speech/whisper-cuda').installWhisperCuda({ confirm: body.confirm !== false });
+    return sendJson(res, resCuda.started ? 202 : 200, resCuda);
+  }
+  if (pathname === '/api/whisper/gpu/cancel' && req.method === 'POST') {
+    return sendJson(res, 200, require('../../core/speech/whisper-cuda').cancelWhisperCuda());
+  }
+  if (pathname === '/api/whisper/gpu' && req.method === 'DELETE') {
+    return sendJson(res, 200, await require('../../core/speech/whisper-cuda').removeWhisperCuda({ confirm: true }));
   }
 
   // recursos opcionais (modelos grandes instalados e removidos pela pessoa)

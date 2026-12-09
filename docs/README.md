@@ -65,4 +65,5 @@ Os dois `.json` desta pasta são inventários de licença e origem: `CREATIVE_RE
 | [PHANES_AUDITORIA_PRODUTO_E_MERCADO_2026-12-01.md](historico/PHANES_AUDITORIA_PRODUTO_E_MERCADO_2026-12-01.md) | Auditoria de produto e mercado (01/12) |
 | [PHANES_PLANO_TIER_S.md](historico/PHANES_PLANO_TIER_S.md) | Plano para chegar a Tier S (01/12) |
 | [PHANES_PRONTIDAO_VENDA_2026-12-07.md](historico/PHANES_PRONTIDAO_VENDA_2026-12-07.md) | Prontidão para venda: mercado, distribuição, correções (07/12) |
+| [PHANES_AUDITORIA_PRONTIDAO_FUNCIONAL_2026-12-07.md](historico/PHANES_AUDITORIA_PRONTIDAO_FUNCIONAL_2026-12-07.md) | Prontidão por feature, bloqueios externos e critérios de aceite (07/12) |
 | [CREATIVE_STUDIO_ADVANCED_CREATION.md](historico/CREATIVE_STUDIO_ADVANCED_CREATION.md) | Bloco C: criação avançada |

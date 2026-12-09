@@ -109,7 +109,7 @@ async function sourceOf(pid, mediaName) {
   return { mediaName: media.name, displayName: media.displayName || media.name, duration: media.duration, width: media.width, height: media.height, audio: media.audio !== false };
 }
 
-function transcriptOf(pid, src) {
+function transcriptOf(pid, src, { byPerson = false } = {}) {
   const intel = require('../vision/media-intelligence-service').mediaIntelligenceService;
   const record = intel.loadRecord(pid, src.mediaName);
   const words = intel.wordsInRange(pid, src.mediaName, 0, src.duration + 1, { boundaries: true })
@@ -117,7 +117,10 @@ function transcriptOf(pid, src) {
     .filter(w => w.text && Number.isFinite(w.start) && Number.isFinite(w.end))
     .sort((a, b) => a.start - b.start);
   if (words.length < 20) {
-    fail('NO_TRANSCRIPT', `"${src.displayName}" ainda não tem fala transcrita. Rode highlight_clips action=prepare e acompanhe até terminar.`, 409, { mediaName: src.mediaName });
+    const msg = byPerson
+      ? `"${src.displayName}" ainda não tem fala transcrita. Clique em "Transcrever agora" para preparar os cortes.`
+      : `"${src.displayName}" ainda não tem fala transcrita. Rode highlight_clips action=prepare e acompanhe até terminar.`;
+    fail('NO_TRANSCRIPT', msg, 409, { mediaName: src.mediaName });
   }
   const { mediaService } = require('../media/media-service');
   const key = crypto.createHash('sha1').update(`${mediaService.fingerprintOf(pid, src.mediaName)}|${record?.transcript?.file}|${words.length}|${words[words.length - 1].end}`).digest('hex').slice(0, 16);
@@ -172,8 +175,8 @@ function pagesOf(sentences) {
   return pages.map((p, i) => ({ ...p, page: i + 1 }));
 }
 
-function context(pid, src) {
-  const t = transcriptOf(pid, src);
+function context(pid, src, opts = {}) {
+  const t = transcriptOf(pid, src, opts);
   const sentences = sentencesOf(t.words);
   const pages = pagesOf(sentences);
   let turns = [];
@@ -570,9 +573,9 @@ const tidyTitle = s => {
  * dos Shorts antigos). Cada um já passou pelo check (os que têm erro saem); alreadyCut marca o que já virou corte.
  * É o ponto de partida da pessoa (botão Shorts); a busca não entende o assunto, então o agente lê antes de montar.
  */
-async function suggest(pid, args = {}) {
+async function suggest(pid, args = {}, { byPerson = false } = {}) {
   const src = await sourceOf(pid, args.mediaName);
-  const ctx = context(pid, src);
+  const ctx = context(pid, src, { byPerson });
   const opts = normalizeOpts(args);
   const len = LENGTHS[args.length] || LENGTHS.mid;
   const range = {
@@ -1369,7 +1372,7 @@ async function prepare(pid, args = {}, who = {}) {
 async function run(pid, args = {}, who = {}) {
   switch (args.action) {
     case 'prepare': return prepare(pid, args, who);
-    case 'suggest': return suggest(pid, args);
+    case 'suggest': return suggest(pid, args, { byPerson: who.transport === 'web' });
     case 'read': return read(pid, args, who);
     case 'map': return map(pid, args);
     case 'check': return publicCheck(await check(pid, args, { byPerson: who.transport === 'web' }));

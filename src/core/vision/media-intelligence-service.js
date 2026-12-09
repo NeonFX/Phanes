@@ -132,7 +132,7 @@ class MediaIntelligenceService {
 
   /* ---------------------------------------------------------------- registros */
 
-  loadRecord(projectId, mediaName) {
+  _loadRecordRaw(projectId, mediaName) {
     const file = this.recordPath(projectId, mediaName);
     let stat;
     try { stat = fs.statSync(file); } catch { return null; }
@@ -142,6 +142,112 @@ class MediaIntelligenceService {
     if (!record || record.schema !== SCHEMA) return null;
     record.analysisVersion = record.analysisVersion || `${record.schema}.${record.segmentVersion || SEGMENT_VERSION}`;
     this.recordCache.set(file, { mtimeMs: stat.mtimeMs, record });
+    return record;
+  }
+
+  /** Procura um arquivo .whisper.*.json já salvo em analysis/ para a mídia (ex.: gerado pela aba Legendas). */
+  findWhisperFile(projectId, mediaName) {
+    if (!projectId || !mediaName) return null;
+    const dir = storage.projectPaths(projectId).analysis;
+    const base = `${path.basename(mediaName)}.whisper.`;
+    try {
+      const files = fs.readdirSync(dir)
+        .filter(n => n.startsWith(base) && n.endsWith('.json') && !n.includes('.tmp'))
+        .map(n => ({ n, mtimeMs: fs.statSync(path.join(dir, n)).mtimeMs }))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      return files[0]?.n || null;
+    } catch { return null; }
+  }
+
+  /**
+   * Sincroniza uma transcrição .whisper.*.json (gerada por Legendas ou análise) no índice de inteligência da mídia,
+   * para que Fala → Transcrição, Shorts e busca vejam a mesma fala sem transcrever duas vezes.
+   */
+  syncTranscriptFile(projectId, mediaName, fileName, transcriptData = null) {
+    if (!projectId || !mediaName || !fileName) return null;
+    const tf = path.basename(fileName);
+    const fullPath = path.join(storage.projectPaths(projectId).analysis, tf);
+    const data = transcriptData || readJson(fullPath);
+    if (!data || !Array.isArray(data.segments)) return null;
+    const m = /\.whisper\.([^.]+)\.([^.]+)\.json$/i.exec(tf);
+    const model = m?.[1] || 'small';
+    const requestedLanguage = m?.[2] || 'auto';
+    const segs = data.segments || [];
+    const probs = [];
+    for (const s of segs) for (const w of s.words || []) if (Number.isFinite(w.probability)) probs.push(w.probability);
+    const built = this.buildUtterances(data);
+    const existing = this._loadRecordRaw(projectId, mediaName);
+    let info = existing?.info;
+    let fp = existing?.fingerprint;
+    if (!info || !fp) {
+      let mediaInfo = null;
+      try { mediaInfo = mediaService.lookupMediaSync(projectId, mediaName); } catch {}
+      let filePath = null;
+      try { filePath = mediaService.resolveMediaFile(projectId, mediaName); } catch {}
+      if (!fp && filePath && fs.existsSync(filePath)) { try { fp = this.fingerprint(filePath); } catch {} }
+      info = info || {
+        duration: Number(mediaInfo?.duration) || (segs.length ? Math.max(...segs.map(s => Number(s.end) || 0)) : 0),
+        width: mediaInfo?.width || null,
+        height: mediaInfo?.height || null,
+        fps: mediaInfo?.fps || null,
+        hasVideo: mediaInfo ? mediaInfo.kind === 'video' : !/\.(wav|mp3|m4a|aac|ogg|flac)$/i.test(mediaName),
+        hasAudio: mediaInfo ? mediaInfo.audio !== false : true,
+        orientation: mediaInfo?.width && mediaInfo?.height ? (mediaInfo.height > mediaInfo.width ? 'vertical' : mediaInfo.width === mediaInfo.height ? 'square' : 'horizontal') : null
+      };
+    }
+    const record = existing ? { ...existing } : {
+      schema: SCHEMA,
+      segmentVersion: SEGMENT_VERSION,
+      analysisVersion: ANALYSIS_VERSION,
+      projectId,
+      mediaName,
+      fingerprint: fp || { bytes: 0, mtimeMs: 0, hash: '' },
+      info,
+      steps: {},
+      visual: null,
+      audio: null,
+      segments: [],
+      frames: []
+    };
+    record.transcript = {
+      available: true,
+      source: 'faster-whisper',
+      file: tf,
+      model,
+      requestedLanguage,
+      language: data.language || null,
+      segmentCount: segs.length,
+      wordCount: segs.reduce((n, s) => n + (s.words?.length || String(s.text || '').split(/\s+/).filter(Boolean).length), 0),
+      wordTimestamps: segs.some(s => s.words?.length),
+      confidence: probs.length ? r3(probs.reduce((a, b) => a + b, 0) / probs.length) : null
+    };
+    record.utterances = built.utterances;
+    record.steps = { ...(record.steps || {}), transcript: { status: 'done', at: new Date().toISOString() } };
+    this.saveRecord(projectId, record);
+    this.wordCache = null;
+    return record;
+  }
+
+  loadRecord(projectId, mediaName) {
+    const record = this._loadRecordRaw(projectId, mediaName);
+    if (record?.transcript?.available && record.transcript.file) return record;
+    // Se já existe um .whisper.*.json (ex.: gerado pela aba Legendas), adota automaticamente no índice.
+    // loadRecord é chamado em laço (busca, biblioteca, Shorts): a procura sem resultado fica guardada até a
+    // pasta de análise mudar (a data da pasta muda quando um arquivo entra ou sai), para não listar o disco a cada vez.
+    const key = `${projectId}\n${mediaName}`;
+    let dirStamp = 0;
+    try { dirStamp = fs.statSync(storage.projectPaths(projectId).analysis).mtimeMs; } catch { return record; }
+    this.noWhisperFile = this.noWhisperFile || new Map();
+    if (this.noWhisperFile.get(key) === dirStamp) return record;
+    const wf = this.findWhisperFile(projectId, mediaName);
+    if (wf) {
+      try {
+        const synced = this.syncTranscriptFile(projectId, mediaName, wf);
+        if (synced) return synced;
+      } catch {}
+    }
+    if (this.noWhisperFile.size > 4000) this.noWhisperFile.clear();
+    this.noWhisperFile.set(key, dirStamp);
     return record;
   }
 
@@ -863,7 +969,7 @@ class MediaIntelligenceService {
     const langChanged = opts.language && record.transcript?.requestedLanguage && opts.language !== record.transcript.requestedLanguage;
     if (wantTranscript && (tStatus !== 'done' || langChanged) && !(tStatus === 'unavailable' && !this.whisperAvailable())) {
       if (!this.whisperAvailable()) {
-        record.transcript = { available: false, reason: 'Faster-Whisper não instalado (opcional). Instale com: .venv\\Scripts\\python -m pip install faster-whisper' };
+        record.transcript = { available: false, reason: 'O reconhecimento de fala (Faster-Whisper) não está pronto neste computador. Em Configurações › Sistema, use Reparar.' };
         record.steps.transcript = { status: 'unavailable', at: new Date().toISOString() };
         this.saveRecord(projectId, record);
       } else if ((record.audio?.activeRatio ?? 1) < 0.02) {

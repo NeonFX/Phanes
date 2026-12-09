@@ -533,8 +533,10 @@ function projectsPage({ openEditor }) {
 
 const CLIENTS = [
   ['claudeDesktop', 'Claude Desktop', 'Configurações › Desenvolvedor › Editar configuração: cole dentro de claude_desktop_config.json e reinicie o Claude.'],
-  ['claudeCode', 'Claude Code', 'Cole o comando no terminal, na pasta onde você usa o Claude Code.'],
+  ['cursor', 'Cursor', 'Cole em ~/.cursor/mcp.json e recarregue os servidores MCP nas configurações do Cursor.'],
   ['codex', 'Codex', 'Cole em ~/.codex/config.toml e reinicie o Codex.'],
+  ['claudeCode', 'Claude Code', 'Cole o comando no terminal, ou use a configuração automática em ~/.claude.json.'],
+  ['antigravity', 'Antigravity', 'Cole em ~/.gemini/antigravity/mcp_config.json e recarregue os servidores MCP.'],
   ['genericStdio', 'Outro (stdio)', 'Para qualquer cliente MCP que inicia o servidor por comando.'],
   ['genericHttp', 'HTTP', 'Para clientes que conectam por URL (Streamable HTTP), com o Phanes aberto.']
 ];
@@ -545,6 +547,7 @@ const ASKS = [
   ['Revisar como editor', 'Revise o vídeo aberto no Phanes como um editor: rode o check-up, corrija o que for objetivo e me liste o resto.'],
   ['Cortes do vídeo', 'Do vídeo longo aberto no Phanes, leia a transcrição inteira e monte cortes verticais com legenda que fechem sozinhos, prontos para exportar.'],
   ['Som profissional', 'No vídeo aberto no Phanes, trate a voz, coloque trilha e efeitos nos momentos certos e deixe a voz sempre na frente.'],
+  ['Traduzir legendas', 'Traduza as legendas do vídeo aberto no Phanes para [idioma]. Leia o vídeo inteiro antes e traduza pelo sentido e pelo tom de quem fala, não ao pé da letra.'],
   ['Preparar publicação', 'Prepare a publicação do vídeo exportado no Phanes (título, descrição e capítulos) para eu aprovar.']
 ];
 const OP_AREA = [[/^(timeline|clip|track)/, 'Timeline'], [/^(captions|subtitle)/, 'Legendas'], [/^(audio|sound|voice|music)/, 'Som'], [/^(render|export|vertical)/, 'Exportação'], [/^(publish)/, 'Publicação'],
@@ -554,13 +557,60 @@ const humanOp = s => String(s || '').replace(/\s*\((?:[a-z]+-)+[a-z0-9]{6,}\)/gi
 const snippetOf = raw => raw == null ? '' : typeof raw === 'string' ? raw : typeof raw.toml === 'string' && raw.toml.trim() ? raw.toml : JSON.stringify(raw, null, 2);
 
 function agentView({ compact = false } = {}) {
-  let client = lsGet('cs-agent-client', 'claudeDesktop'), test = null, testing = false, loaded = false, titles = new Map();
+  let client = lsGet('cs-agent-client', 'claudeDesktop'), test = null, testing = false, installingId = null, manualOpen = false, loaded = false, titles = new Map();
   const body = h('div', { class: 'pg-body' });
+
+  const configureClient = target => {
+    openConfirmModal({
+      title: `Conectar no ${target.label}?`,
+      message: `O Phanes vai adicionar o servidor "phanes" ao arquivo de configuração do ${target.label}, preservando todos os seus outros servidores MCP.`,
+      detail: `Arquivo: ${target.configPath} · ${target.fileExists ? 'Um backup (.bak) será criado automaticamente antes de gravar.' : 'Um arquivo novo será criado (se já existir, um backup .bak é salvo automaticamente).'}`,
+      confirmLabel: target.configured && !target.upToDate ? 'Atualizar configuração' : 'Configurar automaticamente',
+      onConfirm: async () => {
+        installingId = target.id; render();
+        try {
+          const res = await api('/mcp/install-client', { method: 'POST', json: { clientId: target.id } });
+          if (res?.info) state.desktop.mcp = res.info;
+          else await refreshMcpInfo().catch(() => {});
+          toast(res.alreadyUpToDate
+            ? `${target.label} já está configurado com o caminho atual.`
+            : `${target.label} configurado. ${res.restartHint || ''}${res.backupPath ? ` Cópia do arquivo anterior: ${res.backupPath}` : ''}`);
+        } catch (err) {
+          fail(err);
+        } finally {
+          installingId = null; render();
+        }
+      }
+    });
+  };
+
+  const disconnectClient = target => {
+    openConfirmModal({
+      title: `Desconectar do ${target.label}?`,
+      message: `O servidor "phanes" sai da configuração do ${target.label}. Os outros servidores MCP ficam como estão.`,
+      detail: `Arquivo: ${target.configPath} · A versão atual fica guardada em .bak.`,
+      confirmLabel: 'Desconectar',
+      onConfirm: async () => {
+        installingId = target.id; render();
+        try {
+          const res = await api('/mcp/uninstall-client', { method: 'POST', json: { clientId: target.id } });
+          if (res?.info) state.desktop.mcp = res.info;
+          else await refreshMcpInfo().catch(() => {});
+          toast(res.removed ? `Phanes desconectado do ${target.label}. ${res.restartHint || ''}` : `O ${target.label} já não tinha o Phanes configurado.`);
+        } catch (err) {
+          fail(err);
+        } finally {
+          installingId = null; render();
+        }
+      }
+    });
+  };
 
   const render = () => {
     if (!loaded) return put(body, skeleton(3));
     const info = state.desktop.mcp || {};
     const clients = info.clients || {};
+    const targets = Array.isArray(info.installTargets) ? info.installTargets : [];
     const sessions = info.activeSessions || [];
     const ops = (info.recentOperations || []).filter(op => op.agent === true || (op.agent == null && (op.transport === 'stdio' || op.transport === 'streamable-http'))).slice(0, 12);
     const url = info.httpUrl || `${location.origin}/mcp`;
@@ -569,7 +619,38 @@ function agentView({ compact = false } = {}) {
     const [, clientLabel, clientTip] = CLIENTS.find(([key]) => key === client) || CLIENTS[0];
     const code = snippetOf(clients[client]);
 
-    put(body, 
+    const autoConnectBlock = targets.length ? h('div', { class: 'mcp-clients-grid' }, targets.map(t => {
+      const status = t.parseError ? ['JSON inválido', 'danger']
+        : t.upToDate ? ['Configurado', 'ok']
+        : t.configured ? ['Atualizar', 'warn']
+        : t.detected ? ['Detectado', 'accent']
+        : ['Não encontrado', ''];
+      const actLabel = installingId === t.id ? 'Configurando…'
+        : t.upToDate ? 'Reconfigurar'
+        : t.configured ? 'Atualizar'
+        : `Conectar no ${t.label}`;
+      return h('div', { class: `mcp-client-card${t.upToDate ? ' is-ready' : t.detected ? ' is-detected' : ''}` },
+        h('div', { class: 'mcp-client-head' },
+          h('b', {}, t.label),
+          chipEl(status[0], status[1])),
+        h('span', { class: 'mcp-client-path mono', title: t.configPath }, t.configPath.replace(/^.*([\\/][^\\/]+[\\/][^\\/]+)$/, '…$1')),
+        h('div', { class: 'mcp-client-foot' },
+          // arquivo com erro de sintaxe: gravar por cima apagaria o que a pessoa tem lá; ela corrige ou usa a configuração manual
+          btn(actLabel, () => configureClient(t), { cls: t.upToDate ? 'sm ghost' : (t.detected || t.configured ? 'sm primary' : 'sm'), disabled: Boolean(installingId) || Boolean(t.parseError),
+            title: t.parseError ? 'O arquivo de configuração tem um erro de sintaxe. Corrija o arquivo ou use a configuração manual abaixo.' : undefined }),
+          t.configured && !t.parseError ? btn('Desconectar', () => disconnectClient(t), { cls: 'sm ghost', disabled: Boolean(installingId), title: `Tira o Phanes da configuração do ${t.label}` }) : null));
+    })) : null;
+
+    const manualBlock = h('details', { class: 'pg-more cr-manual-mcp', open: manualOpen || !targets.length, ontoggle: e => { manualOpen = e.target.open; } },
+      h('summary', {}, 'Configuração manual (JSON / TOML / CLI / HTTP)'),
+      h('div', { class: 'cr-manual-mcp-body' },
+        pillBar(available.map(([id, label]) => ({ id, label })), client, id => { client = id; lsSet('cs-agent-client', id); render(); }),
+        h('p', { class: 'muted', style: { margin: '2px 0 6px', fontSize: '11.5px' } }, clientTip),
+        h('div', { class: 'code-card' }, h('pre', {}, code),
+          btn('Copiar', () => copyText(code, `${clientLabel}: copiado`), { cls: 'sm', dic: 'copy' })),
+        compact ? null : h('div', { class: 'kv-row' }, h('span', {}, 'Endereço HTTP'), h('code', { class: 'mono' }, url), h('button', { type: 'button', class: 'ib', title: 'Copiar endereço', 'aria-label': 'Copiar endereço', onclick: () => copyText(url, 'Endereço copiado') }, dIcon('copy', 13)))));
+
+    put(body,
       h('div', { class: 'stat-card' },
         h('span', { class: `stat-dot${sessions.length ? ' ok' : ''}` }),
         h('div', { class: 'grow' },
@@ -581,14 +662,12 @@ function agentView({ compact = false } = {}) {
           try { test = await api('/mcp/test-connection', { json: {} }); } catch (err) { test = { ok: false, error: cleanUiErrorMessage(err) }; }
           testing = false; render();
         }, { disabled: testing })),
-      section('Conectar', hint(clientTip, clientLabel),
-        pillBar(available.map(([id, label]) => ({ id, label })), client, id => { client = id; lsSet('cs-agent-client', id); render(); }),
-        h('div', { class: 'code-card' }, h('pre', {}, code),
-          btn('Copiar', () => copyText(code, `${clientLabel}: copiado`), { cls: compact ? 'sm' : 'primary sm', dic: 'copy' })),
-        compact ? null : h('div', { class: 'kv-row' }, h('span', {}, 'Endereço'), h('code', { class: 'mono' }, url), h('button', { type: 'button', class: 'ib', title: 'Copiar endereço', 'aria-label': 'Copiar endereço', onclick: () => copyText(url, 'Endereço copiado') }, dIcon('copy', 13)))),
+      section('Conectar em 1 clique', hint('Escolha o aplicativo de IA que você usa neste computador. O Phanes grava a configuração com backup automático, mantendo seus outros servidores MCP intactos.', 'Conectar agente'),
+        autoConnectBlock,
+        manualBlock),
       compact ? null : section('Atividade', ops.length ? btn(null, load, { cls: 'ghost icon sm', dic: 'refresh', title: 'Atualizar' }) : null,
         ops.length ? activity(ops) : emptyLine('Nada ainda. O que o agente fizer aparece aqui.')));
-    if (!compact) body.insertBefore(asks(), body.children[1] || null);
+    if (!compact) body.insertBefore(asks(), body.children[2] || null);
   };
   /** Frases prontas para colar no agente conectado. */
   const asks = () => section('O que pedir', null,
@@ -649,7 +728,7 @@ function modelsView({ compact = false } = {}) {
   const installing = () => voice?.installation?.status === 'running';
   const poll = () => {
     clearTimeout(timer);
-    const whisperBusy = (state.desktop.whisper?.models || []).some(m => m.status === 'downloading');
+    const whisperBusy = (state.desktop.whisper?.models || []).some(m => m.status === 'downloading') || state.desktop.whisper?.gpu?.installState?.status === 'installing';
     if (!body.isConnected || !(whisperBusy || installing())) return;
     timer = setTimeout(async () => {
       try { await Promise.all([whisperBusy ? refreshWhisperModels() : null, installing() ? loadVoice() : null]); } catch {}
@@ -737,13 +816,73 @@ function modelsView({ compact = false } = {}) {
   };
 
   // Nomes e termos: o campo existe uma vez só (a tela se redesenha durante downloads e não pode apagar o que está sendo digitado)
-  const vocabInput = h('input', { type: 'text', class: 'field', placeholder: 'Ex.: Phanes, CapCut, Cauã Migotto', 'aria-label': 'Nomes e termos', spellcheck: false,
+  const vocabInput = h('input', { type: 'text', class: 'field', placeholder: 'Ex.: Phanes, CapCut, DaVinci', 'aria-label': 'Nomes e termos', spellcheck: false,
     onchange: async e => { try { const saved = await saveDesktopSettings({ whisperVocabulary: e.target.value }); e.target.value = saved.whisperVocabulary || ''; toast('Nomes e termos salvos'); } catch (err) { fail(err); } } });
   const vocabRow = () => {
     if (document.activeElement !== vocabInput) vocabInput.value = state.desktop.settings?.whisperVocabulary || '';
     return h('div', { class: 'vocab-row' },
       h('div', { class: 'path-row' }, h('span', {}, 'Nomes e termos'), vocabInput),
       h('p', {}, 'Nomes de pessoas, marcas e produtos que você fala, separados por vírgula. A transcrição passa a escrevê-los assim. O que você corrige na transcrição entra aqui sozinho.'));
+  };
+
+  const cudaCard = gpu => {
+    if (!gpu) return null;
+    const inst = gpu.installState || {};
+    const busy = inst.status === 'installing';
+    const ready = Boolean(gpu.canUseCuda);
+    const pref = gpu.devicePreference || 'auto';
+    const dotCls = ready ? ' ok' : busy ? ' busy' : inst.status === 'failed' ? ' err' : gpu.gpuDetected ? ' warn' : '';
+    const badge = ready ? chipEl('GPU pronta', 'ok')
+      : busy ? chipEl('Instalando…', 'accent')
+      : gpu.gpuDetected ? chipEl('GPU detectada', 'warn')
+      : chipEl('CPU', '');
+    const setMode = mode => call('/whisper/gpu/mode', { method: 'POST', json: { device: mode } }, `Transcrição: modo ${mode === 'auto' ? 'Automático' : mode === 'cuda' ? 'GPU (CUDA)' : 'CPU'}`);
+    const askInstallCuda = () => openConfirmModal({
+      title: 'Instalar aceleração NVIDIA CUDA?',
+      message: `Download de aproximadamente ${fmtBytes(gpu.estimatedBytes || 780 * 1024 * 1024)} (cuBLAS + cuDNN 12) para acelerar o Faster-Whisper em até 10× na sua GPU NVIDIA.`,
+      detail: 'Fica isolado na pasta do Phanes (não altera drivers do Windows) e pode ser removido com 1 clique depois.',
+      confirmLabel: 'Baixar e instalar',
+      onConfirm: () => call('/whisper/gpu/install', { method: 'POST', json: { confirm: true } }, 'Instalando pacote CUDA…')
+    });
+    const askRemoveCuda = () => openConfirmModal({
+      title: 'Remover pacote CUDA opcional?',
+      message: `Libera ${fmtBytes(gpu.managedBytes || 0)}. A transcrição volta a rodar no processador (CPU).`,
+      danger: true,
+      confirmLabel: 'Remover',
+      onConfirm: () => call('/whisper/gpu', { method: 'DELETE' }, 'Pacote CUDA removido')
+    });
+    const modeBtn = (id, label, disabled = false) => h('button', {
+      type: 'button',
+      class: `btn sm${pref === id ? ' primary' : ' ghost'}`,
+      disabled: busy || disabled,
+      'aria-pressed': String(pref === id),
+      onclick: () => setMode(id)
+    }, label);
+
+    return h('div', { class: 'row-list', dataset: { whisperGpu: '' } },
+      h('div', { class: `row-item${ready ? ' on' : ''}` },
+        h('span', { class: `stat-dot${dotCls}` }),
+        h('div', { class: 'grow' },
+          h('b', {}, 'Aceleração por GPU (NVIDIA CUDA)', badge),
+          busy ? h('div', { class: 'progress' }, h('i', { style: { width: `${Math.max(4, Number(inst.percent) || 10)}%` } })) : null,
+          h('span', {}, busy
+            ? (inst.step || 'Instalando bibliotecas CUDA…')
+            : inst.status === 'failed' && inst.error
+              ? `Falha na instalação: ${inst.error}`
+              : gpu.detail)),
+        busy ? btn('Cancelar', () => call('/whisper/gpu/cancel', { method: 'POST', json: {} }, 'Instalação CUDA cancelada'), { cls: 'sm' })
+          : (gpu.gpuDetected && !gpu.cudaRuntimeReady && gpu.supportedPlatform)
+            ? btn(inst.status === 'failed' ? 'Tentar de novo' : 'Instalar CUDA', askInstallCuda, { cls: 'sm primary', ic: 'download' })
+            : null,
+        gpu.managedInstalled && !busy
+          ? moreBtn('CUDA', [{ label: 'Remover pacote CUDA…', icon: 'trash', action: askRemoveCuda }])
+          : null),
+      gpu.gpuDetected ? h('div', { class: 'row-item sub' },
+        h('div', { class: 'grow' }, h('span', {}, 'Dispositivo usado na transcrição (com recuo automático para CPU se a GPU estiver ocupada)')),
+        h('div', { class: 'row', style: { gap: '4px' } },
+          modeBtn('auto', 'Automático'),
+          modeBtn('cuda', 'GPU', !gpu.cudaRuntimeReady),
+          modeBtn('cpu', 'CPU'))) : null);
   };
 
   const render = () => {
@@ -771,6 +910,7 @@ function modelsView({ compact = false } = {}) {
               { label: 'Excluir do computador…', icon: 'trash', action: () => openConfirmModal({ title: 'Excluir ' + name + '?', message: 'Os arquivos do modelo saem do computador. Você pode baixar de novo depois.', danger: true, confirmLabel: 'Excluir', onConfirm: async () => { await api('/whisper/models/' + encodeURIComponent(m.id), { method: 'DELETE' }); await refreshWhisperModels(); render(); } }) }
             ]) : null);
         })) : emptyLine('Nenhum modelo disponível.', btn('Atualizar', load, { cls: 'sm' })),
+        cudaCard(data.gpu),
         vocabRow()),
       compact ? null : addonsSection(),
       voiceSection());
@@ -919,7 +1059,13 @@ function systemView({ onOnboarding } = {}) {
     if (!loaded) return put(body, skeleton(5));
     const manifest = state.desktop.dependencies || [];
     const ready = manifest.filter(d => DEP_OK.has(d.status)).length;
+    const required = manifest.filter(d => !d.optional);
+    const requiredReady = required.filter(d => DEP_OK.has(d.status)).length;
+    const optionalMissing = manifest.filter(d => d.optional && !DEP_OK.has(d.status)).length;
     const attention = systemAttention(manifest);
+    const statusSub = !attention && optionalMissing > 0
+      ? `${requiredReady} essenciais prontos · ${optionalMissing} ${optionalMissing === 1 ? 'opcional' : 'opcionais'} não instalado${optionalMissing === 1 ? '' : 's'}`
+      : `${ready} de ${manifest.length} componentes prontos`;
     const paths = state.desktop.storage?.paths || {};
     const diagLines = [];
     if (diag) {
@@ -940,7 +1086,7 @@ function systemView({ onOnboarding } = {}) {
       h('div', { class: 'stat-card' },
         h('span', { class: `stat-dot${attention ? ' warn' : ' ok'}` }),
         h('div', { class: 'grow' }, h('b', {}, attention ? `${attention} componente${attention > 1 ? 's' : ''} precisa${attention > 1 ? 'm' : ''} de atenção` : 'Tudo funcionando'),
-          h('span', {}, `${ready} de ${manifest.length} componentes prontos`)),
+          h('span', {}, statusSub)),
         btn(working === 'verify' ? 'Verificando…' : 'Verificar', () => run('verify', () => api('/system/dependencies/verify', { json: {} }), 'Verificação concluída'), { disabled: Boolean(working), dic: 'refresh' }),
         btn(working === 'diag' ? 'Analisando…' : 'Diagnóstico', async () => { const res = await run('diag', () => api('/system/dependencies/diagnose', { json: {} }).catch(err => ({ ok: false, error: cleanUiErrorMessage(err) }))); if (res) { diag = res; render(); } }, { disabled: Boolean(working) })),
       diag ? h('div', { class: `pn-banner${diag.ok === false ? ' warn' : ''}` }, h('div', { class: 'grow' }, diagLines.map(line => h('div', {}, line))),
@@ -1170,18 +1316,33 @@ function buildShell(openEditor) {
   paintTheme();
   const version = h('span', { class: 'shell-ver', title: 'Edição Protogonos, “o primogênito”: outro nome de Phanes nos hinos órficos' }, 'v—');
   api('/health').then(r => { if (r?.version) version.textContent = `v${r.version}`; }).catch(() => {});
+  let railCollapsed = lsGet('ph.shell.collapsed', '0') === '1';
+  const collapseBtn = h('button', { type: 'button', class: 'shell-collapse', html: icon('sidebar', 14), onclick: () => {
+    railCollapsed = !railCollapsed;
+    lsSet('ph.shell.collapsed', railCollapsed ? '1' : '0');
+    applyRail();
+  } });
   const el = h('div', { class: 'shell' },
     h('div', { class: 'shell-backdrop', 'aria-hidden': 'true' }),
     h('aside', { class: 'shell-rail' },
       h('div', { class: 'shell-brand', title: 'Phanes, “o que traz à luz”: na cosmogonia órfica, o primogênito nascido do ovo cósmico.' },
         h('span', { class: 'shell-mark', html: icon('phanes', 17) }),
-        h('span', { class: 'shell-word' }, h('b', {}, 'Phanes'), h('span', { lang: 'grc' }, 'ΦΑΝΗΣ'))),
+        h('span', { class: 'shell-word' }, h('b', {}, 'Phanes'), h('span', { lang: 'grc' }, 'ΦΑΝΗΣ')),
+        collapseBtn),
       nav,
       h('span', { class: 'sp' }),
       h('div', { class: 'shell-status' }, stAgent.el, stSystem.el),
       h('button', { type: 'button', class: 'shell-link', title: 'Primeiros passos', onclick: () => openOnboardingWizard() }, h('span', { class: 'shell-ic', html: icon('help', 17) }), h('span', { class: 'shell-lbl' }, 'Primeiros passos')),
       h('div', { class: 'shell-foot' }, themeBtn, h('span', { class: 'sp' }), version)),
     main);
+  const applyRail = () => {
+    el.classList.toggle('is-collapsed', railCollapsed);
+    const lbl = railCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral';
+    collapseBtn.title = lbl;
+    collapseBtn.setAttribute('aria-label', lbl);
+    collapseBtn.setAttribute('aria-expanded', String(!railCollapsed));
+  };
+  applyRail();
 
   let current = null;
   // Publicação: o ponto acende quando há proposta de um agente esperando aprovação ou conta para reconectar

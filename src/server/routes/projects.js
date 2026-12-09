@@ -186,7 +186,14 @@ async function handle({ req, res, url, pathname }) {
         try {
           const integrity = migrationService.getProjectIntegrityReport(storage, projectId);
           if ((integrity?.missingInTimelineCount || 0) === 0) {
-            const still = await renderService.renderStill(projectId, Math.min(1, (tl.duration || 0) / 2), {
+            const trackType = new Map((tl.tracks || []).map(t => [t.id, t.type]));
+            const firstVisual = tl.clips
+              .filter(c => !c.disabled && trackType.get(c.trackId) !== 'audio' && c.type !== 'audio')
+              .sort((a, b) => (a.start || 0) - (b.start || 0))[0];
+            const sampleTime = firstVisual
+              ? (Number(firstVisual.start) || 0) + Math.min(1, (Number(firstVisual.duration) || 0) * 0.25)
+              : Math.min(1, (tl.duration || 0) / 2);
+            const still = await renderService.renderStill(projectId, sampleTime, {
               width: 480,
               format: 'jpeg'
             });
@@ -201,6 +208,16 @@ async function handle({ req, res, url, pathname }) {
       if (fs.existsSync(posterPath)) {
         return await streamFileWithRange(req, res, posterPath, 'project-poster.jpg');
       }
+      // Projeto com mídia importada mas ainda sem clipes na timeline: reaproveita a primeira miniatura gerada.
+      try {
+        if (fs.existsSync(thumbsDir)) {
+          const fallbackThumb = fs.readdirSync(thumbsDir)
+            .find(f => /\.(jpe?g|png|webp)$/i.test(f) && !f.endsWith('.strip.jpg') && f !== 'project-poster.jpg');
+          if (fallbackThumb) {
+            return await streamFileWithRange(req, res, path.join(thumbsDir, fallbackThumb), fallbackThumb);
+          }
+        }
+      } catch {}
       return sendError(res, 404, 'Miniatura indisponível');
     }
 
@@ -574,6 +591,19 @@ async function handle({ req, res, url, pathname }) {
       if (sub2 === 'status' && req.method === 'GET') {
         return sendJson(res, 200, captionService.whisperStatus());
       }
+      if (sub2 === 'preflight' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        timelineEngine.assertSequence(projectId, body.sequence);
+        timelineEngine.assertRevision(projectId, body.expectedRevision);
+        const clips = captionService.resolveTargets(timelineEngine.getTimeline(projectId), body);
+        const { burnedCaptions } = require('../../core/vision/burned-captions');
+        for (const name of new Set(clips.map(clip => clip.mediaName))) {
+          if (!mediaService.lookupMediaSync(projectId, name)?.video) continue;
+          const result = await burnedCaptions.detect(projectId, name).catch(() => null);
+          if (result?.detected) return sendJson(res, 200, { detected: true });
+        }
+        return sendJson(res, 200, { detected: false });
+      }
       if (sub2 === 'import' && req.method === 'POST') {
         const body = await readJsonBody(req, 8 * 1024 * 1024);
         const result = captionService.importSrt(projectId, body.text || body.srt || '', { ...body, client: 'web-ui', transport: 'rest-api' });
@@ -596,6 +626,14 @@ async function handle({ req, res, url, pathname }) {
       if (sub2 === 'jobs' && sub3 && req.method === 'DELETE') {
         return sendJson(res, 200, { job: captionService.cancelJob(sub3) });
       }
+    }
+
+    // Comentários com tempo ("0:32 troca a música") viram marcadores na timeline
+    if (sub1 === 'markers' && sub2 === 'import-comments' && req.method === 'POST') {
+      const body = await readJsonBody(req, 1024 * 1024);
+      return sendJson(res, 200, require('../../core/review/comment-markers').importComments(projectId, body.text, {
+        expectedRevision: body.expectedRevision, client: body.client || 'web-ui', transport: 'rest-api'
+      }));
     }
 
     if (sub1 === 'tracking' && sub2 === 'paths' && req.method === 'GET') {
@@ -844,7 +882,9 @@ async function handle({ req, res, url, pathname }) {
     if (sub1 === 'clips' && (sub2 === 'clean-image' || sub2 === 'smooth-slow') && req.method === 'POST') {
       const body = await readJsonBody(req);
       const derive = require('../../core/media/clip-derive');
-      const opts = sub2 === 'clean-image' ? { denoise: body.denoise, deflicker: body.deflicker === true, deband: body.deband === true } : { on: typeof body.on === 'boolean' ? body.on : undefined };
+      const opts = sub2 === 'clean-image'
+        ? { denoise: body.denoise, deflicker: body.deflicker === true, deband: body.deband === true }
+        : { on: typeof body.on === 'boolean' ? body.on : undefined, mode: body.mode === 'blend' ? 'blend' : 'optical' };
       return sendJson(res, 202, derive.start(projectId, String(body.clipId || ''), sub2 === 'clean-image' ? 'clean' : 'smooth', opts, { client: 'web-ui' }));
     }
     if (sub1 === 'clips' && sub2 === 'derive') {

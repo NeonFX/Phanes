@@ -7,6 +7,12 @@ import { mountGuides } from './safe-guides.js';
 import { buildVoiceNodes, configureLimiter, configureDuckingFilter, computeDuckingFrame } from './audio-chain.js';
 import { cleanSource, audioBypassed } from './clean-audio.js';
 import { lutFrame, setLutReadyHandler, releaseLutResources } from './lut-gl.js';
+import { gpuColorPass, gpuChromaKey, gpuOpticalPass, getGpuStats, releaseGpuFxResources } from './gpu-fx.js';
+
+// A prévia por GPU (gpu-fx.js) ainda não dá a mesma imagem da exportação, que roda na CPU: a interpolação da cor
+// difere nos pretos, e posterizar, pixelar, letterbox e espelho têm outra conta. Fica desligada; só liga para
+// desenvolvimento com localStorage 'phanes.gpuPreview' = '1'. Ligar por padrão exige um verificador de paridade.
+const GPU_PREVIEW = (() => { try { return localStorage.getItem('phanes.gpuPreview') === '1'; } catch { return false; } })();
 import { stabSource } from './stabilize.js';
 import * as MS from './motion-studio.js';
 import { ScrubFrames } from './scrub-frames.js';
@@ -96,6 +102,8 @@ const env = {
     if (!v) fetchLutAsync(id);
     return null;
   },
+  // experimental (ver GPU_PREVIEW): sem estes ganchos o compositor usa a mesma conta da exportação
+  ...(GPU_PREVIEW ? { gpuColorPass, gpuChromaKey, gpuOpticalPass } : {}),
   // LUT de cor (color.lut) entra aqui, no quadro de origem, como no decodificador da exportação
   getFrame: clip => env.bypassColorClipId === clip.id ? rawFrame(clip) : lutFrame(clip, rawFrame(clip)),
   getDims: clip => (clip.mediaWidth && clip.mediaHeight ? { width: clip.mediaWidth, height: clip.mediaHeight } : null)
@@ -550,6 +558,7 @@ function releaseProjectMedia() {
   images.clear();
   lutCache.clear();
   releaseLutResources();
+  releaseGpuFxResources();
   const zero = c => { if (c) { c.width = 0; c.height = 0; } };
   for (const k of Object.keys(scratch)) { zero(scratch[k]); delete scratch[k]; }
   for (const store of [env.__compounds, env.__compoundScratch]) if (store) { for (const c of store.values()) zero(c); store.clear(); }
@@ -1269,6 +1278,18 @@ function tick() {
   }
   if (state.playing && state.quality === 'auto' && playbackScale < 1) env.qualityReport.reduced = true;
   const missing = env.qualityReport.lutPending && [...lutCache.values()].includes('error');
+  if (GPU_PREVIEW) {
+    // só no modo experimental: contadores no canvas para quem está medindo a paridade
+    const gpu = getGpuStats();
+    const gpuTotal = (gpu.colorPasses || 0) + (gpu.opticalPasses || 0) + (gpu.chromaPasses || 0);
+    if (canvas.dataset.gpu !== gpu.backend) canvas.dataset.gpu = gpu.backend;
+    if (canvas.dataset.gpuPasses !== String(gpuTotal)) {
+      canvas.dataset.gpuPasses = String(gpuTotal);
+      canvas.dataset.gpuColor = String(gpu.colorPasses || 0);
+      canvas.dataset.gpuFx = String(gpu.opticalPasses || 0);
+      canvas.dataset.gpuError = gpu.lastError ? String(gpu.lastError) : '';
+    }
+  }
   const status = unavailable ? 'Mídia indisponível' : noPictureName ? noPictureStatus(noPictureName) : missing ? 'LUT indisponível' : env.qualityReport.lutPending ? 'Carregando LUT' : env.qualityReport.reduced ? 'Prévia otimizada' : '';
   if (qualityStatus.textContent !== status) qualityStatus.textContent = status;
   drawOverlay();
@@ -2094,8 +2115,9 @@ export function samplePreviewCanvas(maxW = 256) {
 }
 
 export function getPreviewQualityInfo() {
-  return { interactive: Boolean(env.interactive), reduced: Boolean(env.qualityReport?.reduced) };
+  return { interactive: Boolean(env.interactive), reduced: Boolean(env.qualityReport?.reduced), ...(GPU_PREVIEW ? { gpu: getGpuStats() } : {}) };
 }
+if (GPU_PREVIEW && typeof window !== 'undefined') window.__phanesGpuStats = getGpuStats;
 
 /* ---------- Montagem ---------- */
 

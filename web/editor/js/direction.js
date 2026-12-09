@@ -41,13 +41,13 @@ async function load() {
 async function showAudition(id) {
   const proposal = await call('visual_pipeline', { action: 'direction-get', auditionId: id });
   const image = proposal._images?.[0];
-  const comment = h('textarea', { rows: 2, placeholder: 'Registre o que viu na comparação', 'aria-label': 'Observação visual' });
+  const comment = h('textarea', { rows: 2, placeholder: 'Observação opcional sobre esta comparação', 'aria-label': 'Observação visual' });
   const result = h('p', { class: 'pn-meta', role: 'status' });
   const review = decision => async () => {
-    if (!comment.value.trim()) { comment.focus(); result.textContent = 'Descreva o que viu antes de decidir.'; return; }
+    const observation = comment.value.trim() || (decision === 'accept' ? 'Proposta aprovada na interface.' : 'Proposta descartada na interface.');
     try {
       await whenIdle();
-      const saved = await call('visual_pipeline', { action: 'direction-review', auditionId: id, decision, observation: comment.value });
+      const saved = await call('visual_pipeline', { action: 'direction-review', auditionId: id, decision, observation });
       actions.remove();
       comment.readOnly = true;
       result.textContent = saved.status === 'accepted' ? 'Proposta aplicada à timeline.' : 'Proposta descartada.';

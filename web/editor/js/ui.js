@@ -125,7 +125,8 @@ export const help = (text, summary = 'Saiba mais') => h('details', { class: 'pn-
 let popEl = null;
 function closePop() { popEl?.remove(); popEl = null; }
 export function hint(content, label = 'Como funciona') {
-  return h('button', { type: 'button', class: 'pn-hint', 'aria-label': label, title: label, 'aria-haspopup': 'dialog', html: icon('help', 14), onclick: e => {
+  const aria = label === 'Como funciona' || /^ajuda\b/i.test(label) ? label : `Ajuda: ${label}`;
+  return h('button', { type: 'button', class: 'pn-hint', 'aria-label': aria, title: aria, 'aria-haspopup': 'dialog', html: icon('help', 14), onclick: e => {
     if (popEl) return closePop();
     const btn = e.currentTarget;
     const el = h('div', { class: 'pn-pop', role: 'dialog', 'aria-label': label }, h('b', {}, label), h('div', {}, typeof content === 'function' ? content() : content));

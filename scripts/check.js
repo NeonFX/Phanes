@@ -147,6 +147,12 @@ const STEPS = [
   ['node', 'scripts/verify/verify-agent-review.js'],
   ['node', 'scripts/verify/verify-mcp-surface.js'],
   ['node', 'scripts/verify/verify-brand-templates.js'],
+  // conectar o agente em 1 clique: grava só no perfil de teste, preserva o que já existe no arquivo do cliente
+  ['node', 'scripts/verify/verify-mcp-install.js'],
+  // tradução de legendas é do agente: o Phanes só entrega e aplica (sem tradutor embutido, sem rede)
+  ['node', 'scripts/verify/verify-caption-translate.js'],
+  // comentários com tempo colados viram marcadores; o pacote de revisão para terceiros foi removido
+  ['node', 'scripts/verify/verify-comment-markers.js'],
 ];
 
 async function main() {

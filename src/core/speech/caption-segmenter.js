@@ -133,6 +133,7 @@ function readingTime(text) {
 /**
  * Acerta entrada e saída das legendas já no tempo da timeline.
  * items: [{ text, start, end (fim da última palavra), words?: [{ w, t, d }] (t relativo a start) }], em ordem.
+ * minStart e maxEnd opcionais limitam a legenda ao intervalo disponível na edição.
  * opts: lead (s antes da voz, padrão 0,04), linger (s depois da fala, padrão 0,2), chainGap (intervalo
  * menor que isto é fechado, padrão 0,3). Devolve [{ text, start, duration, words }].
  */
@@ -142,18 +143,21 @@ function timeCaptions(items, opts = {}) {
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
     const floor = i ? Math.min(c.start, list[i - 1].spoken) : 0;
-    const s = Math.max(0, floor, c.start - lead);
+    const s = Math.max(c.minStart ?? 0, floor, c.start - lead);
     c.shift = c.start - s; c.start = s;
   }
   return list.map((c, i) => {
     const next = list[i + 1];
     let end = Math.max(c.spoken + linger, c.start + readingTime(c.text));
     if (next) { if (end > next.start || next.start - end < chainGap) end = next.start; }
-    end = Math.max(end, c.start + 1 / 240);
+    end = Math.min(c.maxEnd ?? Infinity, Math.max(end, c.start + 1 / 240));
+    const start = r3(c.start);
+    const duration = Math.min(r3(end - start), (c.maxEnd ?? Infinity) - start);
+    if (duration < 1 / 240) return null;
     const words = Array.isArray(c.words) && c.words.length ? c.words.map(w => ({ ...w, t: r3(w.t + c.shift) })) : c.words;
-    const { spoken, shift, end: _end, ...rest } = c;
-    return { ...rest, start: r3(c.start), duration: r3(end - c.start), words };
-  });
+    const { spoken, shift, end: _end, minStart, maxEnd, ...rest } = c;
+    return { ...rest, start, duration, words };
+  }).filter(Boolean);
 }
 
 module.exports = { tidyWords, segmentWords, timeCaptions, readingTime, DANGLERS };

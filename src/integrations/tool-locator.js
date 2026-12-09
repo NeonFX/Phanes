@@ -684,11 +684,17 @@ function inspectPythonBinary(pyResolution) {
   const scriptPath = path.join(getRepoRoot(), 'transcribe_json.py');
   let probe = null;
   if (isExistingFile(scriptPath)) {
+    const managedCuda = path.join(getAppDataDir(), 'addons', 'whisper-cuda');
+    const extraEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', CREATIVE_STUDIO_APPDATA_DIR: getAppDataDir() };
+    if (fs.existsSync(managedCuda)) {
+      extraEnv.CREATIVE_STUDIO_CUDA_DLL_DIRS = managedCuda;
+      extraEnv.PATH = `${managedCuda}${path.delimiter}${extraEnv.PATH || ''}`;
+    }
     const r = spawnSync(pyPath, [scriptPath, '--check-only'], {
       encoding: 'utf8',
       timeout: 20000,
       windowsHide: true,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      env: extraEnv
     });
     if (r.stdout) {
       try {

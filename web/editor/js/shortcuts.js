@@ -146,7 +146,7 @@ export function openShortcuts() {
   };
   draw();
   const m = openModal({
-    title: 'Atalhos de teclado', body: [h('div', { class: 'note', style: { margin: 0 } }, 'Clique em um atalho para redefinir. Ctrl+roda do mouse dá zoom na timeline; Alt desativa o snapping durante o arraste; Alt+clique no clipe cria keyframes.'), grid],
+    title: 'Atalhos de teclado', body: [h('div', { class: 'note', style: { margin: 0 } }, 'Clique em um atalho para redefinir. Ctrl+roda do mouse dá zoom na timeline; Alt desativa o snapping durante o arraste; Alt+clique no clipe selecionado (ou Shift+K) cria keyframes; no envelope de volume, Ctrl+clique cria um ponto.'), grid],
     footer: [h('button', { class: 'btn', onclick: () => { custom = {}; try { localStorage.removeItem(KEY); } catch {} draw(); } }, 'Restaurar padrão'), h('button', { class: 'btn primary', onclick: () => m.close() }, 'Concluir')],
     onClose: () => { recording = null; }
   });

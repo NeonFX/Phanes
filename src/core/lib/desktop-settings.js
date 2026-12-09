@@ -53,6 +53,7 @@ function defaultDesktopSettings() {
     cacheDir: dirs.cacheDir,
     exportsDir: defaultExportsDir(),
     whisperDefaultModel: 'small',
+    whisperDevice: 'auto',
     whisperVocabulary: '',
     whisperAliases: {},
     blenderPath: '',
@@ -273,6 +274,10 @@ function saveDesktopSettings(patch = {}) {
 
   if (patch.whisperDefaultModel !== undefined) {
     next.whisperDefaultModel = String(patch.whisperDefaultModel || 'small').trim() || 'small';
+  }
+  if (patch.whisperDevice !== undefined) {
+    const dev = String(patch.whisperDevice || 'auto').trim().toLowerCase();
+    next.whisperDevice = ['auto', 'cuda', 'cpu'].includes(dev) ? dev : 'auto';
   }
   if (patch.whisperVocabulary !== undefined) {
     // nomes e termos que o usuário fala (separados por vírgula ou linha): sem repetição, até 60 termos

@@ -161,6 +161,37 @@
         "server.js"
       ],
       "port": 4241
+    },
+    {
+      "name": "phanes-venda",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "--env-file=.qa/venda-20261207/qa.env",
+        "server.js"
+      ],
+      "port": 4240
+    },
+    {
+      "name": "phanes-venda-trace",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-r",
+        "./.qa/venda-20261207/spawn-trace.cjs",
+        "--env-file=.qa/venda-20261207/qa.env",
+        "server.js"
+      ],
+      "port": 4240
+    },
+    {
+      "name": "phanes-venda-prof",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-r",
+        "./.qa/venda-20261207/lag-prof.cjs",
+        "--env-file=.qa/venda-20261207/qa.env",
+        "server.js"
+      ],
+      "port": 4240
     }
   ]
 }

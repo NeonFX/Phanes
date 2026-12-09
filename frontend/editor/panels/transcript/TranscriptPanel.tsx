@@ -303,10 +303,17 @@ export function TranscriptPanel() {
         ) : !missing.length ? (
           <EmptyState icon="captions" title="A fala está sem som">Ative o som do clipe ou da faixa para editar pelo texto.</EmptyState>
         ) : (
-          <EmptyState icon="captions" title="Edite pelo texto"
-            action={<Button variant="primary" size="sm" loading={busy === 'transcribe'} onClick={() => void transcribe(missing)}>Transcrever {missing.length > 1 ? `${missing.length} gravações` : 'a gravação'}</Button>}>
-            Transcreva a fala e corte o vídeo apagando palavras.
-          </EmptyState>
+          (() => {
+            const captionCount = (state.timeline?.clips || []).filter(c => c.type === 'caption').length;
+            return (
+              <EmptyState icon="captions" title={captionCount ? 'Transcrição por palavra ausente' : 'Edite pelo texto'}
+                action={<Button variant="primary" size="sm" loading={busy === 'transcribe'} onClick={() => void transcribe(missing)}>Transcrever {missing.length > 1 ? `${missing.length} gravações` : 'a gravação'}</Button>}>
+                {captionCount
+                  ? `${captionCount === 1 ? 'A legenda da timeline não guarda' : `As ${captionCount} legendas da timeline não guardam`} o tempo de cada palavra. Transcreva uma vez para cortar pelo texto.`
+                  : 'Transcreva a fala e corte o vídeo apagando palavras.'}
+              </EmptyState>
+            );
+          })()
         )}
       </div>
     );

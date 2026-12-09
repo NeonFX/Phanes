@@ -352,8 +352,8 @@ class RenderService {
     const videoBitrate = /^\d+(?:\.\d+)?[kKmM]?$/.test(rawVideoBitrate) ? rawVideoBitrate : null;
 
     const reqEncoder = String(options.encoder || 'auto').trim().toLowerCase();
-    const encoder = ['auto', 'h264_nvenc', 'libx264'].includes(reqEncoder) ? reqEncoder : 'auto';
-    if (encoder === 'h264_nvenc' && format !== 'prores') {
+    const encoder = ['auto', 'h264_nvenc', 'hevc_nvenc', 'libx264', 'libx265', 'cpu', 'gpu'].includes(reqEncoder) ? reqEncoder : 'auto';
+    if ((encoder === 'h264_nvenc' || encoder === 'hevc_nvenc' || encoder === 'gpu') && format !== 'prores' && format !== 'alpha') {
       const caps = getToolCapabilities();
       if (!caps.ffmpeg?.available) {
         throw Object.assign(new Error('FFmpeg não encontrado no sistema local.'), {
@@ -654,7 +654,7 @@ class RenderService {
         await fsp.mkdir(paths.legacyOutputs, { recursive: true });
       }
 
-      // HEVC e GIF passam por uma conversão final. ProRes recebe os quadros compostos diretamente.
+      // Apenas o GIF passa por uma conversão final (paleta de cores). H.264, HEVC e ProRes recebem os quadros diretamente.
       const masterPath = fmt.transcode ? path.join(outDir, `.${baseNoExt}.${job.id}.master.part.mp4`) : tempOutPath;
       const renderShare = fmt.transcode ? 0.8 : 1;
       const saveJob = () => { job.updatedAt = new Date().toISOString(); this._syncJobToState(job); storage.saveStateSync(); };
@@ -707,6 +707,7 @@ class RenderService {
           encoder: job.requestedEncoder || 'auto',
           alpha: Boolean(fmt.alpha),
           prores: job.format === 'prores',
+          hevc: job.format === 'hevc',
           includeAudio: fmt.kind === 'gif' ? false : job.includeAudio !== false,
           audioNormalize: job.audioNormalize,
           clippingProtection: job.clippingProtection,

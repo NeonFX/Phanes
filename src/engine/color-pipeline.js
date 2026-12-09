@@ -1150,6 +1150,7 @@
     normalizeColor,
     isColorIdentity,
     evaluatePixel,
+    colorConfigKey,
     getBakedCompositeLut,
     applyColorToImageData,
     listBuiltInLooks,

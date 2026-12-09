@@ -3,7 +3,7 @@ import { Badge, Button, IconButton, Section, Toggle } from '../../ds/components'
 import { api, commit, state, toast, type Clip } from 'legacy:store';
 import { setColorCompare } from 'legacy:player';
 import { Actions, AnimRow, NumRow, Row, Seg, SelectRow, ToggleRow } from './controls';
-import { liveRender, send } from './edit';
+import { batchKey, batchSummary, inSection, isMixedNum, isMixedVal, liveRender, send, targetsOf } from './edit';
 import { ScopesWidget } from './ScopesWidget';
 import { ColorMatchRow } from './ColorMatch';
 import { ColorCurves } from './ColorCurves';
@@ -36,7 +36,9 @@ const WHEEL_LABELS: Record<string, string> = {
   gain: 'Gain (Realces)'
 };
 
-export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
+export function ColorPanel({ clip, clips, locked }: { clip: Clip; clips?: Clip[]; locked: boolean }) {
+  const targets = targetsOf(clip, clips, inSection('color'));
+  const multi = targets.length > 1;
   const cp = getPipeline();
   const col = cp ? cp.normalizeColor(clip.color || {}) : (clip.color || {});
   const isIdentity = cp ? cp.isColorIdentity(col) : !Object.values(col).some(Boolean);
@@ -78,7 +80,7 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
   ];
 
   const setColorOp = (patch: Record<string, unknown>, summary: string) =>
-    commit({ type: 'setColor', clipId: clip.id, ...patch }, summary);
+    commit(targets.map(c => ({ type: 'setColor', clipId: c.id, ...patch })), batchSummary(summary, targets));
 
   const handleImportCube = async (file: File) => {
     if (!state.projectId) return;
@@ -112,36 +114,40 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
   };
 
   const slider100 = (label: string, k: string) => (
-    <AnimRow key={k} clip={clip} prop={`color.${k}`} label={label} disabled={locked || !enabled}
+    <AnimRow key={k} clip={clip} clips={targets} prop={`color.${k}`} label={label} disabled={locked || !enabled}
       spec={{ min: -100, max: 100, step: 1, reset: 0, hardMin: -100, hardMax: 100 }} />
   );
 
   const wheelData = (col[wheelTab] || { r: 0, g: 0, b: 0, y: 0 }) as Record<string, number>;
   const wheelSlider = (label: string, ch: 'y' | 'r' | 'g' | 'b') => (
     <NumRow key={`${wheelTab}.${ch}`} label={label} value={Number(wheelData[ch] || 0)}
+      mixed={multi && isMixedNum(targets, c => Number(((c.color?.[wheelTab] as Record<string, number> | undefined)?.[ch]) || 0))}
       disabled={locked || !enabled}
       spec={{ min: -1, max: 1, step: 0.01, digits: 2, reset: 0, hardMin: -1, hardMax: 1 }}
       onLive={v => {
-        const cur = (clip.color?.[wheelTab] as Record<string, number>) || { r: 0, g: 0, b: 0, y: 0 };
-        clip.color = { ...(clip.color || {}), [wheelTab]: { ...cur, [ch]: v } };
+        for (const c of targets) {
+          const cur = (c.color?.[wheelTab] as Record<string, number>) || { r: 0, g: 0, b: 0, y: 0 };
+          c.color = { ...(c.color || {}), [wheelTab]: { ...cur, [ch]: v } };
+        }
         liveRender(clip);
       }}
-      onSend={(v, final) => send(`${clip.id}:color.${wheelTab}.${ch}`, {
-        type: 'setColor', clipId: clip.id, color: { [wheelTab]: { [ch]: v } }
-      }, `${WHEEL_LABELS[wheelTab]} ${label}`, final)} />
+      onSend={(v, final) => send(batchKey(targets, `color.${wheelTab}.${ch}`), targets.map(c => ({
+        type: 'setColor', clipId: c.id, color: { [wheelTab]: { [ch]: v } }
+      })), batchSummary(`${WHEEL_LABELS[wheelTab]} ${label}`, targets), final)} />
   );
 
   const libraryLut = Boolean(col.lut?.name && !col.lut.id);
   const activeLut = col.lut?.id ? col.lut : null;
   const activeLook = col.lookId ? looks.find(l => l.id === col.lookId) : null;
+  const lookMixed = multi && isMixedVal(targets, c => String(c.color?.lookId || ''));
 
   return (
-    <Section id="insp-color" title="Cor & LUT 3D" defaultOpen={!isIdentity}
-      badge={!isIdentity ? <Badge tone={enabled ? 'accent' : 'neutral'}>{enabled ? (activeLook?.name || (activeLut ? 'LUT' : 'ativo')) : 'desativado'}</Badge> : undefined}
+    <Section id="insp-color" title="Cor & LUT 3D" defaultOpen={true}
+      badge={multi ? <Badge tone="info">{targets.length} clipes</Badge> : !isIdentity ? <Badge tone={enabled ? 'accent' : 'neutral'}>{enabled ? (activeLook?.name || (activeLut ? 'LUT' : 'ativo')) : 'desativado'}</Badge> : undefined}
       actions={<>
         <Toggle checked={enabled} label="" hint="Ativar/desativar correção de cor" disabled={locked}
           onChange={v => void setColorOp({ enabled: v }, v ? 'Ativar cor' : 'Desativar cor')} />
-        <IconButton icon="reset" size="sm" label="Redefinir toda a cor" disabled={locked || (isIdentity && enabled)}
+        <IconButton icon="reset" size="sm" label="Redefinir toda a cor" disabled={locked || (!multi && isIdentity && enabled)}
           onClick={() => void setColorOp({ reset: true }, 'Redefinir cor')} />
       </>}>
 
@@ -159,7 +165,7 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
 
       <ColorMatchRow clip={clip} locked={locked} />
 
-      <SelectRow label="Look" value={col.lookId || ''} options={lookOptions}
+      <SelectRow label="Look" value={col.lookId || ''} mixed={lookMixed} disabled={locked} options={lookOptions}
         hint="Ponto de partida editável — personalize qualquer controle depois"
         onChange={v => {
           if (locked) return;
@@ -204,7 +210,7 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
       {activeLut?.id && <>
         <ToggleRow label="LUT ativa" checked={activeLut.enabled !== false} disabled={locked || !enabled}
           onChange={v => void setColorOp({ lut: { ...activeLut, enabled: v } }, v ? 'Ativar LUT' : 'Desativar LUT')} />
-        <AnimRow label="Intensidade da LUT" clip={clip} prop="color.lutIntensity" disabled={locked || !enabled || activeLut.enabled === false}
+        <AnimRow label="Intensidade da LUT" clip={clip} clips={targets} prop="color.lutIntensity" disabled={locked || !enabled || activeLut.enabled === false}
           spec={{ min: 0, max: 100, step: 1, unit: '%', reset: 100, hardMin: 0, hardMax: 100 }} />
         <SelectRow label="Espaço" value={activeLut.colorSpace || 'srgb'}
           options={[['srgb', 'sRGB'], ['rec709', 'Rec.709']]}
@@ -231,7 +237,7 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
       {slider100('Sombras', 'shadows')}
       {slider100('Brancos', 'whites')}
       {slider100('Pretos', 'blacks')}
-      <AnimRow label="Gamma" clip={clip} prop="color.gamma" disabled={locked || !enabled}
+      <AnimRow label="Gamma" clip={clip} clips={targets} prop="color.gamma" disabled={locked || !enabled}
         spec={{ min: 0.2, max: 3.0, step: 0.02, digits: 2, reset: 1, hardMin: 0.2, hardMax: 3.0 }} />
       {slider100('Brilho', 'brightness')}
 
@@ -260,7 +266,7 @@ export function ColorPanel({ clip, locked }: { clip: Clip; locked: boolean }) {
         )}
       </div>
 
-      <ColorCurves clip={clip} locked={locked} enabled={enabled} />
+      <ColorCurves clip={clip} locked={locked} enabled={enabled} solo={multi} />
 
       <ScopesWidget />
     </Section>

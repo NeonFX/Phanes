@@ -14,7 +14,7 @@ const SERVER_INSTRUCTIONS = `Phanes: centro criativo de vídeo. Você é o edito
 
 Como as ferramentas se organizam
 - Áreas com action: studio, project, media, timeline, captions, audio, graphics, render, qa, plan. As outras são especialistas (edit_brief, speech_edit, creative_composition, motion_scene, sound_design, voice_narration…).
-- Manual sob demanda: studio action=guide. Temas: producao, generos, retencao, visual, movimento, motion, fala, som, entrega, cortes, autonomia, organizacao, publicacao, receitas. topic=<ferramenta> ou <ferramenta>.<ação> traz todos os parâmetros. Leia o tema antes de uma etapa nova.
+- Manual sob demanda: studio action=guide. Temas: producao, generos, retencao, visual, movimento, motion, fala, som, entrega, traducao, cortes, autonomia, organizacao, publicacao, receitas. topic=<ferramenta> ou <ferramenta>.<ação> traz todos os parâmetros. Leia o tema antes de uma etapa nova.
 - Toda mutação da timeline é uma transação com revisão: passe expectedRevision; em conflito, leia de novo. O usuário desfaz pelo editor.
 
 Ordem de trabalho
@@ -298,6 +298,39 @@ audio action=balance nivela cada trecho de voz e põe trilha e efeitos sob ela. 
 - Shorts (botão Shorts do editor e card "Shorts de um vídeo") são os mesmos cortes: a pessoa escolhe na lista de highlight_clips suggest e eles entram na sequência de cortes do projeto.
 - Outros editores: project action=interchange-export (OpenTimelineIO). O pacote completo e editável é project action=export.
 - Sobreposição para outro editor: render format=alpha (ProRes 4444 com fundo transparente) ou pngalpha (quadro sem fundo).`
+  },
+  {
+    id: 'traducao',
+    title: 'Tradução de legendas',
+    body: `# Tradução de legendas
+
+O Phanes não traduz: você traduz e ele aplica. Tradução boa leva o sentido e a intenção da fala, não as palavras.
+
+## Antes de escrever uma linha
+- captions action=translate sem translations devolve as legendas da faixa com clipId, tempo e comfortChars. Leia todas, do começo ao fim, antes de traduzir a primeira: o sentido de uma fala depende do que vem depois (a piada, a retomada, a promessa da abertura).
+- Entenda o vídeo inteiro: assunto, para quem fala, tom (didático, irônico, vendedor, íntimo) e o que a pessoa quer que o público faça. editorial_preferences get traz objetivo e público; speech_edit document traz a fala completa quando a legenda é só um resumo dela.
+- Pergunte ao usuário só o que muda o resultado e ele não disse: a variante do idioma (pt-BR ou pt-PT, es-ES ou es-419, en-US ou en-GB) e o destino (trocar as legendas, faixa bilíngue ou só o arquivo).
+
+## Como traduzir
+- Traduza a intenção de cada fala. Expressão idiomática, gíria, trocadilho e referência cultural viram o equivalente natural no idioma de destino; sem equivalente, diga o sentido com simplicidade em vez de traduzir ao pé da letra.
+- Mantenha a voz de quem fala: registro (formal, coloquial), humor, ritmo e tratamento (você, tu, usted, Sie). Quem fala rápido e informal não vira texto de manual.
+- Monte um glossário antes: termos técnicos, nomes de produto e bordões que se repetem recebem a mesma tradução do começo ao fim. Nome próprio, marca, código e comando não se traduzem; título de obra usa o título oficial no idioma, se existir.
+- Unidade, moeda e data: adapte o formato. Converter o valor só quando ajuda a entender, e sem mudar o que foi dito.
+- Chamada para ação e promessa da abertura levam o mesmo peso do original: são as linhas que mais custam quando saem fracas.
+- Não acrescente informação, não suavize opinião, não corrija o que a pessoa disse. Palavrão e ênfase ficam no nível do original.
+
+## Legenda é para ler no tempo
+- Uma legenda por clipId, no mesmo tempo. A ordem das ideias muda entre idiomas: redistribua o sentido entre legendas vizinhas da mesma frase quando a gramática pedir, sem deixar nenhuma vazia e sem adiantar o final de uma piada ou de uma revelação.
+- comfortChars é quanto se lê com conforto no tempo da legenda (17 caracteres por segundo). Idioma mais longo pede condensar: tire muleta, repetição e conectivo antes de tirar conteúdo. A resposta traz fastReading (acima de 20 por segundo): reescreva essas e aplique de novo.
+- Quebre a linha (\\n) onde a frase respira, sem separar artigo do nome nem verbo do auxiliar. No máximo duas linhas.
+- Em estilo que destaca palavra a palavra (cap-karaoke, cap-pop, cap-viral), o tempo de cada palavra traduzida passa a ser estimado pelo tamanho dela e não coincide mais com a fala. Avise o usuário, ou use um estilo de frase na tradução.
+
+## Aplicar e conferir
+- captions action=translate targetLang=<código> mode=<replace|newTrack|srt> translations=[{clipId,text}] com TODAS as legendas da faixa. Faltou uma ou há clipId errado: nada muda e o erro lista quais.
+- replace troca o texto (o usuário desfaz com Ctrl+Z). newTrack mantém a original e cria a faixa "Legendas (<idioma>)" um pouco acima, para vídeo bilíngue (stack=false deixa na mesma altura); para exportar só a tradução, oculte a faixa original. srt devolve o arquivo (YouTube, plataformas) sem tocar na timeline.
+- Com mais de uma faixa de legendas, informe trackId (o erro lista as faixas).
+- Releia o resultado em sequência como espectador e confira dois ou três quadros com render_frame nas legendas mais longas: texto estourando a tela se resolve encurtando.
+- Conte ao usuário o que decidiu: variante do idioma, glossário, o que foi adaptado e onde condensou.`
   },
   {
     id: 'cortes',

@@ -163,7 +163,8 @@ const AREAS = [
       add: { tool: 'timeline_add_captions', hint: 'legendas prontas' },
       style: { tool: 'timeline_style_captions' },
       'import-srt': { tool: 'captions_import_srt', hint: 'SRT, VTT ou ASS' },
-      'export-srt': { tool: 'captions_export_srt', hint: 'format: srt, vtt ou ass' }
+      'export-srt': { tool: 'captions_export_srt', hint: 'format: srt, vtt ou ass' },
+      translate: { tool: 'captions_translate', hint: 'você traduz, o Phanes aplica; sem translations, lê. Antes: guide topic=traducao' }
     }
   },
   {

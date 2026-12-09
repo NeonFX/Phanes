@@ -1052,6 +1052,15 @@ async function main() {
         ...headers, Origin: 'http://localhost:' + activePort
       });
       record('Desktop account route rejects the wrong local origin', crossOrigin.status === 403, 'HTTP ' + crossOrigin.status);
+      const profile = await httpRequest(activePort, 'POST', '/api/brand/kits', {
+        name: 'Perfil local QA', isDefault: false, logoOnVideos: false,
+        shorts: { address: '@qa-local', look: 'clean', musicVolume: 0.18 }
+      });
+      const saved = profile.json?.id && await httpRequest(activePort, 'GET', `/api/brand/kits/${profile.json.id}`);
+      const reviewModule = await httpRequest(activePort, 'GET', '/editor/js/shorts-review.js');
+      record('Installed Shorts review is served and channel profiles persist locally',
+        profile.status === 201 && saved?.json?.shorts?.address === '@qa-local' &&
+        saved.json.shorts.musicVolume === 0.18 && saved.json.isDefault === false && reviewModule.status === 200);
     }
     const depsRes = await httpRequest(activePort, 'GET', '/api/system/dependencies');
     const diagRes = await httpRequest(activePort, 'POST', '/api/system/dependencies/diagnose', {});

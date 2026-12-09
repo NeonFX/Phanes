@@ -5,7 +5,7 @@ const S = { type: 'string' }, N = { type: 'number' }, B = { type: 'boolean' }, O
 const SA = { type: 'array', items: S };
 // revisão base: o id ("revision-N") ou o número, como a timeline devolve
 const REV = { type: ['string', 'number'] };
-const def = (name, description, actions, properties, project = true) => ({ name, description, inputSchema: { type: 'object', required: ['action'], properties: { projectId: { type: 'string', description: project ? 'ID do projeto (obrigatório exceto em ações de catálogo)' : 'ID do projeto' }, action: { type: 'string', enum: actions }, ...properties } } });
+const def = (name, description, actions, properties, project = true) => ({ name, description, inputSchema: { type: 'object', required: ['action'], properties: { projectId: { type: 'string', description: project ? 'ID do projeto (exceto em ações de catálogo)' : 'ID do projeto' }, action: { type: 'string', enum: actions }, ...properties } } });
 
 const EFFECTS = ['keyword', 'text-behind', 'depth-orbit', 'hand-carousel', 'photo-reveal', 'cutout-freeze', 'screen-composition', 'background-replace'];
 const MODES = ['natural', 'dynamic', 'motion', 'cinematic'];

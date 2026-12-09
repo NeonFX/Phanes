@@ -5,6 +5,7 @@
 // Referência é um lugar só no app: esta seção (medir um vídeo, ver as fichas que o agente escreveu, aplicar à produção).
 import { state, h, api, apiUrl, toast, on, fmtTime, setPlayhead, selectedClips, fmtNum } from './store.js';
 import { openModal, chip, field, hint, moreButton, ago } from './ui.js';
+import { openConfirmModal } from './home.js';
 
 const call = (tool, args = {}) => api(`/creative/${tool}`, { json: { projectId: state.projectId, ...args } });
 const prod = (action, args = {}) => call('creative_production', { action, ...args });
@@ -168,8 +169,9 @@ function journey(st, refs, live) {
       h('span', { class: 'prod-step-dot', 'aria-hidden': 'true' }, s === 'done' ? '✓' : String(i + 1)),
       h('span', { class: 'prod-step-text' }, h('span', { class: 'prod-step-label' }, label), h('span', { class: 'pn-meta faint' }, meta))))),
     last ? h('div', { class: 'pn-row prod-now' }, recent ? chip('agora', 'info', { busy: true }) : null, h('span', { class: 'grow pn-meta prod-now-text', title: last.change || '' }, last.change || ''), last.at ? h('span', { class: 'pn-meta faint', title: last.at }, ago(last.at)) : null) : null,
-    h('details', { class: 'prod-phase-details' }, h('summary', { class: 'pn-meta faint' }, `Etapas ${cDone + pDone}/${CONCEIVE.length + PRODUCE.length}${st.next?.length && live ? ' · próximo do agente' : ''}`),
-      phaseStrip(ph), st.next?.length && live ? h('p', { class: 'pn-meta faint' }, st.next.slice(0, 3).join(' · ')) : null));
+    h('details', { class: 'prod-phase-details' }, h('summary', { class: 'pn-meta faint' }, `Etapas ${cDone + pDone}/${CONCEIVE.length + PRODUCE.length}`),
+      // st.next é texto para o agente (nomes de ferramentas e ações); a pessoa vê só as etapas
+      phaseStrip(ph)));
 }
 
 /** Trecho padrão do pedido: clipes selecionados ou o cursor. As palavras (frase citada, tempos, começo/final) têm prioridade no servidor só quando não há seleção. */
@@ -340,7 +342,13 @@ async function showBlueprint(id) {
       (d.interpretations || []).map(i => h('p', { class: 'pn-meta' }, chip(`interpretação ${Math.round((i.confidence || 0) * 100)}%`, 'warn', { plain: true }), ' ', i.claim)),
       (d.techniques || []).map(t => h('p', { class: 'pn-meta' }, chip('técnica', 'accent', { plain: true }), ' ', t.principle, h('span', { class: 'pn-meta faint' }, ` — ${t.purpose}`))))),
     h('p', { class: 'pn-meta faint' }, 'Não copiar: ', (b.rights?.doNotCopy || []).join(', '))),
-  footer: [h('button', { class: 'btn', onclick: async () => { if (!confirm('Excluir esta ficha? O vídeo de referência não é afetado.')) return; try { await call('creative_reference', { action: 'blueprint-delete', blueprintId: id }); m.close(); load(); } catch (e) { toast(e.message, 'error'); } } }, 'Excluir')] });
+  footer: [h('button', { class: 'btn danger', onclick: () => openConfirmModal({
+    title: 'Excluir esta ficha?',
+    message: 'A ficha de referência será removida. O vídeo de referência não é afetado.',
+    danger: true,
+    confirmLabel: 'Excluir',
+    onConfirm: async () => { await call('creative_reference', { action: 'blueprint-delete', blueprintId: id }); m.close(); load(); }
+  }) }, 'Excluir')] });
 }
 
 function reviewSection(st) {

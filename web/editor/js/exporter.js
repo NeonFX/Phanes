@@ -101,7 +101,7 @@ function sanitizeFileStem(raw) {
 // Formatos de saída (espelha src/core/export/export-formats.js). kind decide o que o diálogo mostra.
 const FORMATS = {
   mp4: { ext: 'mp4', kind: 'video', label: 'H.264', hint: 'Abre em qualquer lugar' },
-  hevc: { ext: 'mp4', kind: 'video', label: 'HEVC', hint: 'Metade do tamanho, mesma qualidade' },
+  hevc: { ext: 'mp4', kind: 'video', label: 'HEVC', hint: 'Direto em passada única · metade do tamanho, mesma qualidade' },
   prores: { ext: 'mov', kind: 'video', label: 'ProRes', hint: 'ProRes 422 HQ para continuar editando em outro programa' },
   alpha: { ext: 'mov', kind: 'video', label: 'Sem fundo', hint: 'ProRes 4444 com fundo transparente, para sobrepor em outro vídeo', alpha: true },
   mp3: { ext: 'mp3', kind: 'audio', label: 'MP3', hint: 'Podcast e redes' },
@@ -770,7 +770,7 @@ export function openExport({ format, cuts } = {}) {
       ['1080p', '1080p', `Full HD · ${dims1080[0]}×${dims1080[1]}`],
       ['4k', '4K', `UHD · ${dims4k[0]}×${dims4k[1]}`]
     ], v => onVideoSettingChange('resolution', v)));
-    const loudnessLabel = `Normalizar sonoridade (${state.timeline?.settings?.loudnessTarget ?? -16} LUFS)`;
+    const loudnessLabel = `Normalizar sonoridade (${state.timeline?.settings?.loudnessTarget ?? -14} LUFS)`;
     const sampleRateField = disabled => field('Amostragem', selectEl(opts.audioSampleRate, [
       [48000, '48 kHz'],
       [44100, '44,1 kHz']
@@ -825,7 +825,7 @@ export function openExport({ format, cuts } = {}) {
               ].filter(Boolean), setFormat))
             );
 
-    const encoderSummary = opts.encoder === 'auto' ? 'Encoder automático' : (opts.encoder === 'h264_nvenc' ? 'GPU NVENC' : 'CPU x264');
+    const encoderSummary = opts.encoder === 'auto' ? 'Encoder automático' : (opts.encoder === 'h264_nvenc' ? 'GPU NVENC' : (opts.format === 'hevc' ? 'CPU x265' : 'CPU x264'));
     const audioSummary = opts.includeAudio ? `Áudio ${isPcmVideo(opts.format) ? 'PCM' : `${parseInt(opts.audioBitrate, 10) || 192} kbps`}` : 'Sem áudio';
     const rangeSummary = batch ? `${picked.length} ${picked.length === 1 ? 'arquivo' : 'arquivos'}` : opts.rangeMode === 'custom' ? 'Intervalo personalizado' : 'Projeto inteiro';
     const advSummary = kind === 'video' ? `${encoderSummary} · ${audioSummary} · ${rangeSummary}` : rangeSummary;
@@ -842,7 +842,7 @@ export function openExport({ format, cuts } = {}) {
           field('Codificador', selectEl(opts.encoder, [
             ['auto', `Automático (${hasNvenc ? 'GPU NVENC' : 'CPU / GPU'})`],
             ['h264_nvenc', nvencText],
-            ['libx264', 'CPU x264 (libx264 compatível)']
+            ['libx264', opts.format === 'hevc' ? 'CPU x265 (libx265 compatível)' : 'CPU x264 (libx264 compatível)']
           ], v => { opts.encoder = v; renderConfig(); })),
           field('Bitrate de vídeo (Mbps)', h('input', {
             type: 'number',

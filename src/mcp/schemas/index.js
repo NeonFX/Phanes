@@ -1146,6 +1146,6 @@ TOOL_DEFINITIONS.push(...require('./visual').VISUAL_TOOL_DEFINITIONS);
 // includeTimeline=true pede o JSON completo, como antes.
 for (const t of TOOL_DEFINITIONS) {
   if (t.name !== 'timeline_get' && /^(timeline|audio|motion|captions|graphics|sound|style|tracking)_/.test(t.name) && t.inputSchema?.properties?.projectId && !t.inputSchema.properties.includeTimeline) {
-    t.inputSchema.properties.includeTimeline = { type: 'boolean', description: 'Devolver a timeline completa na resposta (padrão: resumo com clipes criados/removidos)' };
+    t.inputSchema.properties.includeTimeline = { type: 'boolean', description: 'Devolve a timeline completa (padrão: resumo)' };
   }
 }

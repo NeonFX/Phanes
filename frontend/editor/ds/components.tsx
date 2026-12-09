@@ -90,21 +90,27 @@ export function Select({ options, className, ...rest }: SelectHTMLAttributes<HTM
 
 /**
  * Slider com fases distintas: `onStart` (início do arraste), `onChange` (valor temporário, sem persistir)
- * e `onCommit` (soltar o ponteiro ou a tecla — confirma uma única vez).
+ * e `onCommit` (soltar o ponteiro ou a tecla — confirma uma única vez). Gesto que termina sem mudar o valor
+ * (clique no botão do slider sem arrastar) não confirma nada: chama `onCancel`.
  */
-export function Slider({ value, min = 0, max = 100, step = 1, onChange, onCommit, onStart, label, disabled }: {
+export function Slider({ value, min = 0, max = 100, step = 1, onChange, onCommit, onStart, onCancel, label, disabled }: {
   value: number; min?: number; max?: number; step?: number; label: string; disabled?: boolean;
-  onChange: (v: number) => void; onCommit?: (v: number) => void; onStart?: () => void;
+  onChange: (v: number) => void; onCommit?: (v: number) => void; onStart?: () => void; onCancel?: () => void;
 }) {
   const pct = ((Math.min(max, Math.max(min, value)) - min) / (max - min || 1)) * 100;
+  const moved = useRef(false); // o valor mudou desde a última confirmação?
+  const finish = (el: HTMLInputElement) => {
+    const changed = moved.current; moved.current = false;
+    if (changed) onCommit?.(Number(el.value)); else onCancel?.();
+  };
   return (
     <input type="range" className="cs-slider" aria-label={label} value={Number.isFinite(value) ? value : 0} min={min} max={max} step={step} disabled={disabled}
       style={{ ['--cs-fill' as string]: `${pct}%` }}
       onPointerDown={() => onStart?.()}
       onKeyDown={e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) onStart?.(); }}
-      onChange={e => onChange(Number(e.target.value))}
-      onPointerUp={e => onCommit?.(Number((e.target as HTMLInputElement).value))}
-      onKeyUp={e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) onCommit?.(Number((e.target as HTMLInputElement).value)); }} />
+      onChange={e => { moved.current = true; onChange(Number(e.target.value)); }}
+      onPointerUp={e => finish(e.target as HTMLInputElement)}
+      onKeyUp={e => { if (/^(Arrow|Home|End|Page)/.test(e.key)) finish(e.target as HTMLInputElement); }} />
   );
 }
 
@@ -114,9 +120,11 @@ export function Slider({ value, min = 0, max = 100, step = 1, onChange, onCommit
  *  - Enquanto o usuário digita, valores vindos de fora (MCP/outra janela) NÃO sobrescrevem o texto: o campo
  *    marca o conflito e mostra o valor externo no tooltip; Esc descarta a digitação.
  *  - Valores fora da faixa são limitados e sinalizados; texto inválido é rejeitado sem alterar nada.
+ *  - Só confirma o que o usuário mudou: clique na alça sem arrastar chama `onCancel`; digitar o mesmo valor não
+ *    envia nada. Em campo `mixed` (valores diferentes na seleção), todo valor digitado ou arrastado confirma.
  */
-export function NumberField({ value, onChange, onCommit, onStart, onReset, min = -Infinity, max = Infinity, step = 1, precision = 2, unit, label, disabled, mixed }: {
-  value: number; onChange: (v: number) => void; onCommit?: (v: number) => void; onStart?: () => void; onReset?: () => void;
+export function NumberField({ value, onChange, onCommit, onStart, onCancel, onReset, min = -Infinity, max = Infinity, step = 1, precision = 2, unit, label, disabled, mixed }: {
+  value: number; onChange: (v: number) => void; onCommit?: (v: number) => void; onStart?: () => void; onCancel?: () => void; onReset?: () => void;
   min?: number; max?: number; step?: number; precision?: number; unit?: string; label: string; disabled?: boolean; mixed?: boolean;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -134,7 +142,7 @@ export function NumberField({ value, onChange, onCommit, onStart, onReset, min =
     if (raw.trim() === '' || !Number.isFinite(n)) { setFlag('invalid'); return; }
     const c = clamp(n);
     if (c !== n) setFlag('clamped');
-    commit(c);
+    if (mixed || c !== value) commit(c);
   };
   const startScrub = (ev: React.PointerEvent) => {
     if (ev.button !== 0 || disabled) return;
@@ -145,10 +153,15 @@ export function NumberField({ value, onChange, onCommit, onStart, onReset, min =
     onStart?.();
     const move = (e: PointerEvent) => {
       const fine = e.altKey ? 0.1 : e.shiftKey ? 10 : 1;
-      last = clamp(Number((v0 + Math.round((e.clientX - x0) / 2) * step * fine).toFixed(Math.max(precision, 3))));
+      const steps = Math.round((e.clientX - x0) / 2);
+      if (!steps && !moved) return; // tremor do clique: ainda não é um arraste
+      last = clamp(Number((v0 + steps * step * fine).toFixed(Math.max(precision, 3))));
       moved = true; onChange(last);
     };
-    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); el.classList.remove('is-scrubbing'); commit(moved ? last : v0); };
+    const up = () => {
+      el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); el.classList.remove('is-scrubbing');
+      if (moved) commit(last); else onCancel?.();
+    };
     el.classList.add('is-scrubbing');
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
@@ -175,7 +188,8 @@ export function NumberField({ value, onChange, onCommit, onStart, onReset, min =
             e.preventDefault(); e.stopPropagation();
             const base = draft !== null ? Number(draft.replace(',', '.')) : value;
             const next = clamp((Number.isFinite(base) ? base : value) + (e.key === 'ArrowUp' ? 1 : -1) * step * (e.altKey ? 0.1 : e.shiftKey ? 10 : 1));
-            origin.current = null; setDraft(null); onChange(next); commit(next);
+            origin.current = null; setDraft(null);
+            if (mixed || next !== value) { onChange(next); commit(next); }
           }
         }} />
       {unit && <span className="cs-number__unit">{unit}</span>}
@@ -195,17 +209,23 @@ export function Toggle({ checked, onChange, label, disabled, hint }: { checked: 
 }
 
 const HEX6 = /^#[0-9a-f]{6}$/i;
-/** Cor: amostra (seletor nativo) + hexadecimal editável. `onChange` contínuo, `onCommit` ao confirmar. */
-export function ColorField({ value, onChange, onCommit, label }: { value: string; onChange: (v: string) => void; onCommit?: (v: string) => void; label: string }) {
+/**
+ * Cor: amostra (seletor nativo) + hexadecimal editável. `onChange` contínuo, `onCommit` ao confirmar.
+ * Só confirma o que o usuário mudou: sair da amostra sem escolher cor (Tab) não envia nada. `mixed` = valores
+ * diferentes na seleção (o hexadecimal fica vazio até o usuário escolher uma cor).
+ */
+export function ColorField({ value, onChange, onCommit, label, mixed }: { value: string; onChange: (v: string) => void; onCommit?: (v: string) => void; label: string; mixed?: boolean }) {
   const safe = HEX6.test(value || '') ? value : '#ffffff';
   const [draft, setDraft] = useState<string | null>(null);
+  const picked = useRef(false); // a amostra mudou desde a última confirmação?
   const done = onCommit || onChange;
   return (
     <span className="cs-color">
-      <input type="color" aria-label={label} value={safe} onChange={e => onChange(e.target.value)} onBlur={e => done(e.target.value)} />
-      <input className="cs-color__hex" aria-label={`${label} (hexadecimal)`} value={draft ?? safe.toUpperCase()} maxLength={7} spellCheck={false}
+      <input type="color" aria-label={label} value={safe} onChange={e => { picked.current = true; onChange(e.target.value); }}
+        onBlur={e => { if (!picked.current) return; picked.current = false; done(e.target.value); }} />
+      <input className="cs-color__hex" aria-label={`${label} (hexadecimal)`} value={draft ?? (mixed ? '' : safe.toUpperCase())} placeholder={mixed ? '—' : undefined} maxLength={7} spellCheck={false}
         onChange={e => setDraft(e.target.value)}
-        onBlur={() => { if (draft !== null) { const v = draft.startsWith('#') ? draft : `#${draft}`; if (HEX6.test(v)) done(v.toLowerCase()); setDraft(null); } }}
+        onBlur={() => { if (draft !== null) { const v = (draft.startsWith('#') ? draft : `#${draft}`).toLowerCase(); if (HEX6.test(v) && (mixed || v !== String(value || '').toLowerCase())) done(v); setDraft(null); } }}
         onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') { setDraft(null); (e.target as HTMLInputElement).blur(); } }} />
     </span>
   );

@@ -1,10 +1,9 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, apiUrl, refreshMedias, reloadTimeline, state, toast } from 'legacy:store';
 import { useEditorState } from '../bridge/store';
-import { Button, Input, Select, SegmentedTabs, Spinner } from '../ds/components';
+import { Button, Input, Select, SegmentedTabs } from '../ds/components';
 import { Modal } from '../ds/overlays';
-
-const ContinuousReframe = lazy(() => import('./ContinuousReframe').then(m => ({ default: m.ContinuousReframe })));
+import { ContinuousReframe } from './ContinuousReframe';
 
 type Backend = 'software' | 'auto' | 'hardware';
 type ShaderSpec = { id: string; name: string; sourceHash: string; duration: number; parameters: Record<string, unknown>; proceduralShader?: {
@@ -31,16 +30,17 @@ function advancedCall<T>(tool: string, projectId: string, args: Record<string, u
 // A gravação de tela saiu daqui: tem o próprio botão "Gravar" na barra (RecordButton). Shorts também: o único fluxo é o
 // botão "Shorts" da barra (web/editor/js/vertical-cuts.js), que cria cortes no projeto com o highlight_clips do MCP.
 export function AdvancedToolsDialog({ projectId, close }: { projectId: string; close: () => void }) {
-  const [tab, setTab] = useState<'shader' | 'reframe'>('reframe');
+  const [tab, setTab] = useState<'shader' | 'reframe'>('shader');
   return <Modal open onOpenChange={o => { if (!o) close(); }} title="Ferramentas avançadas" width={800}>
     <div className="cs-advanced">
       <SegmentedTabs label="Ferramentas avançadas" value={tab} onChange={setTab} items={[
-        { value: 'reframe', label: 'Reenquadrar clipe' }, { value: 'shader', label: 'Efeito GLSL' }
+        { value: 'shader', label: 'Efeito GLSL (código)' }, { value: 'reframe', label: 'Reenquadrar clipe' }
       ]} />
-      <Suspense fallback={<Spinner />}>
-        {tab === 'shader' && <ShaderPanel projectId={projectId} />}
-        {tab === 'reframe' && <ContinuousReframe projectId={projectId} close={close} />}
-      </Suspense>
+      {tab === 'shader' && <ShaderPanel projectId={projectId} />}
+      {tab === 'reframe' && <>
+        <p className="cs-note">Dica: o Reenquadramento automático também está disponível direto na aba <b>Vídeo</b> do Inspetor do clipe.</p>
+        <ContinuousReframe projectId={projectId} close={close} />
+      </>}
     </div>
   </Modal>;
 }
@@ -101,7 +101,7 @@ function ShaderPanel({ projectId }: { projectId: string }) {
   async function attach() {
     if (!result || !comp || !result.renderedMediaName || !state.timeline) return;
     const revision = state.timeline.revision, start = state.playhead;
-    await call({ action: 'review', compositionId: comp.id, approved: true, notes, sourceHash: result.sourceHash, evidenceId: result.evidenceId });
+    await call({ action: 'review', compositionId: comp.id, approved: true, notes: notes.trim() || 'Aprovado visualmente na interface.', sourceHash: result.sourceHash, evidenceId: result.evidenceId });
     await call({ action: 'attach', compositionId: comp.id, expectedRevision: revision, start });
     await Promise.all([refreshMedias(), reloadTimeline(true)]);
     setResult(undefined);
@@ -151,8 +151,8 @@ function ShaderPanel({ projectId }: { projectId: string }) {
       {result.renderedMediaName && <>
         <video className="cs-advanced__comparison" controls playsInline
           src={apiUrl(`/media/file?project=${encodeURIComponent(projectId)}&name=${encodeURIComponent(result.renderedMediaName)}`)} />
-        <label>Observações da revisão<Input value={notes} disabled={busy} onChange={e => setNotes(e.target.value)} /></label>
-        <Button disabled={busy || !notes.trim()} onClick={() => void action(attach)}>Aprovar e inserir no playhead</Button>
+        <label>Observações (opcional)<Input value={notes} placeholder="Opcional: observação sobre a prévia…" disabled={busy} onChange={e => setNotes(e.target.value)} /></label>
+        <Button variant="primary" disabled={busy} onClick={() => void action(attach)}>Aprovar e inserir no playhead</Button>
       </>}
     </div>}
   </div>;

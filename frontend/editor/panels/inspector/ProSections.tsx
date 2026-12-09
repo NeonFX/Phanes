@@ -7,7 +7,7 @@ import { Popover } from '../../ds/overlays';
 import { state, api, toast, type Clip, fmtDecimal } from 'legacy:store';
 import { stabState, retryStabilize } from 'legacy:stabilize';
 import { NumRow, Row, Seg, ToggleRow, SelectRow, Note, Actions } from './controls';
-import { liveRender, send, setClip, useTick } from './edit';
+import { batchKey, batchSummary, inSection, isMixedNum, isMixedVal, liveRender, send, setClip, targetsOf, useTick } from './edit';
 
 /* ══════════════ Curva de interpolação ══════════════ */
 
@@ -168,7 +168,9 @@ type LutItem = { name: string; title?: string | null; size?: number; inLibrary?:
 const grade = <T,>(args: Record<string, unknown>) => api<T>('/finishing', { json: { tool: 'color_grade', projectId: state.projectId, ...args } });
 let lutCache: { projectId: string; luts: LutItem[]; at: number } | null = null;
 
-export function LookSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+export function LookSection({ clip, clips, locked }: { clip: Clip; clips?: Clip[]; locked: boolean }) {
+  const targets = targetsOf(clip, clips, c => Boolean(c.mediaName) && inSection('media')(c));
+  const multi = targets.length > 1;
   const lut = clip.color?.lut?.id ? undefined : clip.color?.lut as { name: string; intensity: number } | undefined;
   const [luts, setLuts] = useState<LutItem[]>(() => (lutCache?.projectId === state.projectId ? lutCache.luts : []));
   const [busy, setBusy] = useState<'' | 'import'>('');
@@ -179,8 +181,9 @@ export function LookSection({ clip, locked }: { clip: Clip; locked: boolean }) {
   };
   useEffect(() => { void load(); }, [clip.id]);
   const apply = async (name: string) => {
-    if (!name) { await grade({ action: 'remove', clipIds: [clip.id] }); toast('LUT removida'); return; }
-    await grade({ action: 'apply', clipIds: [clip.id], name, intensity: lut?.intensity ?? 1 }); toast(`LUT ${name}`);
+    const ids = targets.map(c => c.id);
+    if (!name) { await grade({ action: 'remove', clipIds: ids }); toast(multi ? `LUT removida (${ids.length} clipes)` : 'LUT removida'); return; }
+    await grade({ action: 'apply', clipIds: ids, name, intensity: lut?.intensity ?? 1 }); toast(multi ? `LUT ${name} (${ids.length} clipes)` : `LUT ${name}`);
   };
   const onFile = async (f: File | undefined) => {
     if (!f) return;
@@ -191,14 +194,17 @@ export function LookSection({ clip, locked }: { clip: Clip; locked: boolean }) {
   };
   const options: Array<[string, string]> = [['', 'Sem LUT'], ...luts.map(l => [l.name, l.name.replace(/\.cube$/i, '')] as [string, string])];
   if (lut && !luts.some(l => l.name === lut.name)) options.push([lut.name, lut.name.replace(/\.cube$/i, '')]);
+  const mixedLut = multi && isMixedVal(targets, c => String((c.color?.lut?.id ? '' : c.color?.lut?.name) || ''));
   return (
-    <Section id="insp-look" title="LUT da biblioteca" defaultOpen={Boolean(lut)} badge={lut ? <Badge tone="accent">LUT</Badge> : undefined}
+    <Section id="insp-look" title="LUT da biblioteca" defaultOpen={Boolean(lut)} badge={multi ? <Badge tone="info">{targets.length} clipes</Badge> : lut ? <Badge tone="accent">LUT</Badge> : undefined}
       actions={<IconButton icon="plus" size="sm" label="Importar LUT .cube" disabled={locked || busy !== ''} onClick={() => file.current?.click()} />}>
       <input ref={file} type="file" accept=".cube" hidden onChange={e => void onFile(e.target.files?.[0])} />
-      <SelectRow label="LUT" value={lut?.name || ''} options={options} onChange={v => void apply(v)} />
-      {lut && <NumRow label="Intensidade" value={lut.intensity ?? 1} disabled={locked} spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 1 }}
-        onLive={v => { (clip.color as any).lut = { ...lut, intensity: v }; liveRender(clip); }}
-        onSend={(v, final) => send(`${clip.id}:lut`, { type: 'setClip', clipId: clip.id, color: { ...(clip.color || {}), lut: { name: lut.name, intensity: v } } }, 'Intensidade da LUT', final)} />}
+      <SelectRow label="LUT" value={lut?.name || ''} mixed={mixedLut} disabled={locked} options={options} onChange={v => void apply(v)} />
+      {lut && !mixedLut && <NumRow label="Intensidade" value={lut.intensity ?? 1} disabled={locked}
+        mixed={multi && isMixedNum(targets, c => Number((c.color?.lut as any)?.intensity ?? 1))}
+        spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 1 }}
+        onLive={v => { for (const c of targets) { if (c.color) (c.color as any).lut = { ...((c.color as any).lut || lut), intensity: v }; } liveRender(clip); }}
+        onSend={(v, final) => send(batchKey(targets, 'lut'), targets.map(c => ({ type: 'setClip', clipId: c.id, color: { ...(c.color || {}), lut: { name: lut.name, intensity: v } } })), batchSummary('Intensidade da LUT', targets), final)} />}
       {busy === 'import' && <ProgressBar indeterminate label="Importando LUT" />}
     </Section>
   );

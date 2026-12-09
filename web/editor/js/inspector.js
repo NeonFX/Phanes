@@ -8,6 +8,7 @@ import { VOICE_FX, cleanState, derivedSpec } from './clean-audio.js';
 import { graphicSections } from './director.js';
 import { compositionSection } from './creative.js';
 import { depthSourceSection, depthLayerSection } from './depth.js';
+import { openConfirmModal } from './home.js';
 
 const KIND_LABEL = { video: 'Vídeo', image: 'Imagem', text: 'Texto', caption: 'Legenda', audio: 'Áudio', music: 'Música', graphic: 'Gráfico', motion: 'Motion' };
 const KIND_COLOR = { video: 'var(--c-video)', image: 'var(--c-image)', text: 'var(--c-text)', caption: 'var(--c-caption)', audio: 'var(--c-audio)', music: 'var(--c-music)', graphic: 'var(--c-graphic)', motion: 'var(--c-graphic)' };
@@ -206,7 +207,10 @@ function speedSection(clip, kind, section = sectionDetails) {
     children.push(h('div', { class: 'row', style: { flexWrap: 'wrap' } }, [0.25, 0.5, 1, 1.5, 2, 4].map(s => h('button', { class: 'btn sm', onclick: () => commit({ type: 'setSpeed', clipId: clip.id, speed: s }, `Velocidade ${s}x`) }, `${s}x`))));
   }
   if (clip.mediaName && !clip.freeze && (kind === 'video' || kind === 'audio')) children.push(reverseButton(clip));
-  if (isVideo && clip.mediaName && !clip.freeze && !ramp && (clip.smoothFrom || (clip.speed || 1) < 0.999)) children.push(smoothButton(clip));
+  if (isVideo && clip.mediaName && !clip.freeze && !ramp) {
+    if (clip.smoothFrom || (clip.speed || 1) < 0.999) children.push(smoothButton(clip));
+    else children.push(h('div', { class: 'note' }, 'Câmera lenta suave: reduza a velocidade abaixo de 1× para interpolar quadros por fluxo óptico ou mesclagem.'));
+  }
   // repetir: o clipe recomeça quando a mídia acaba (animações Lottie, GIFs, fundos em loop); a borda passa a esticar sem limite
   if (isVideo && clip.mediaName && !clip.freeze && !clip.compound && !clip.multicam) children.push(h('div', { class: 'row' }, toggleEl('Repetir em loop', clip.audio?.loop, v => commit({ type: 'setAudio', clipId: clip.id, loop: v }, v ? 'Repetir em loop' : 'Parar de repetir'), { title: 'Quando a mídia chega ao fim, recomeça do início. Estique a borda do clipe para repetir quantas vezes quiser.' })));
   if (isVideo && !clip.freeze) {
@@ -256,7 +260,7 @@ function speedSection(clip, kind, section = sectionDetails) {
       children.push(h('div', { class: 'row' }, toggleEl('Preservar áudio na rampa (time-stretch)', !clip.audio?.muteOnSpeedRamp, on => commit({ type: 'setAudio', clipId: clip.id, muteOnSpeedRamp: !on }, 'Áudio na rampa'))));
     }
   }
-  return section('speed', 'Velocidade', children, { open: Boolean(ramp || clip.freeze || clip.reversedFrom || clip.smoothFrom || (isVideo && clip.audio?.loop)) || Math.abs((clip.speed || 1) - 1) > 0.01 });
+  return section('speed', 'Velocidade', children, { open: true });
 }
 
 /** Curvas prontas em miniatura: a forma da curva diz mais que o nome. */
@@ -300,18 +304,27 @@ function deriveBar(clip, text, onEnd) {
   return el;
 }
 
-/** Câmera lenta suave: os quadros do meio são calculados pelo movimento, em vez de repetidos. */
+/** Câmera lenta suave: interpola quadros por fluxo óptico (MCI) ou mesclagem rápida. */
 function smoothButton(clip) {
   const on = Boolean(clip.smoothFrom);
+  let mode = clip.smoothFrom?.mode === 'blend' ? 'blend' : 'optical';
   const box = h('div', { class: 'drv-box' });
   const draw = () => {
-    if (deriveJob(clip.id)?.kind === 'smooth') return box.replaceChildren(deriveBar(clip, on ? 'Voltando…' : 'Calculando os quadros…', draw));
-    box.replaceChildren(h('button', {
-      class: 'btn sm rev-btn smooth-btn' + (on ? ' on' : ''), html: `${icon('sparkle', 13)}<span>${on ? `Movimento suave · ${clip.smoothFrom.speed}x` : 'Movimento suave'}</span>`,
-      disabled: Boolean(deriveJob(clip.id)),
-      title: on ? 'Voltar aos quadros originais' : 'Calcula os quadros que faltam na câmera lenta, para o movimento não engasgar. Leva um tempo.',
-      onclick: () => { const p = smoothSlow(clip); draw(); p.then(ok => { if (!ok && box.isConnected) draw(); }); }
-    }));
+    if (deriveJob(clip.id)?.kind === 'smooth') return box.replaceChildren(deriveBar(clip, on ? 'Voltando…' : (mode === 'blend' ? 'Mesclando quadros…' : 'Calculando fluxo óptico…'), draw));
+    const busy = Boolean(deriveJob(clip.id));
+    const modeRow = !on ? h('div', { class: 'row', style: { marginBottom: '6px' } },
+      h('span', { class: 'lbl' }, 'Interpolação'),
+      seg([['optical', 'Óptico', 'Fluxo óptico: calcula movimento entre quadros (qualidade máxima, mais lento)'], ['blend', 'Mesclar', 'Mesclagem: mistura quadros vizinhos (mais rápido)']], mode, v => { mode = v; draw(); })) : null;
+    const modeLabel = clip.smoothFrom?.mode === 'blend' ? 'Mesclar quadros' : 'Fluxo óptico';
+    box.replaceChildren(
+      ...(modeRow ? [modeRow] : []),
+      h('button', {
+        class: 'btn sm rev-btn smooth-btn' + (on ? ' on' : ''),
+        html: `${icon('sparkle', 13)}<span>${on ? `${modeLabel} · ${clip.smoothFrom.speed}x` : (mode === 'blend' ? 'Aplicar mesclagem de quadros' : 'Aplicar fluxo óptico (suave)')}</span>`,
+        disabled: busy,
+        title: on ? 'Voltar aos quadros originais' : 'Calcula os quadros intermediários da câmera lenta para o movimento não engasgar.',
+        onclick: () => { const p = smoothSlow(clip, !on, { mode }); draw(); p.then(ok => { if (!ok && box.isConnected) draw(); }); }
+      }));
   };
   draw();
   return box;
@@ -812,7 +825,7 @@ function projectPanel() {
       ...audioTracks.map(t => ctl(t.name, { min: 0, max: 2, step: 0.01, scale: 100, digits: 0, reset: 1, get: () => t.volume ?? 1, set: v => { t.volume = v; requestRender(); commitSoon(`trk:${t.id}`, { type: 'updateTrack', trackId: t.id, volume: v }, 'Volume da faixa'); } })),
       h('div', { class: 'row' }, toggleEl('Abaixar a música quando houver narração (preview e exportação)', Boolean(duck.enabled), on => commit({ type: 'configureDucking', enabled: on }, 'Ducking'))),
       ...[['thresholdDb', 'Limiar dB', -60, -1], ['reductionDb', 'Redução dB', -40, 0], ['minGainDb', 'Ganho mínimo dB', -60, 0], ['attackMs', 'Attack ms', 1, 2000], ['releaseMs', 'Release ms', 20, 9000]].map(([key, label, min, max]) => row2(label, h('input', { class: 'field', type: 'number', min, max, value: duck[key] ?? ({thresholdDb:-24,reductionDb:-15,minGainDb:-15,attackMs:80,releaseMs:500})[key], onchange: e => commit({type:'configureDucking', [key]: Number(e.target.value)}, label) }))),
-      h('div', { class: 'row' }, toggleEl(`Normalizar loudness na exportação (${st.loudnessTarget ?? -16} LUFS)`, Boolean(st.audioNormalize), on => commit({ type: 'setSettings', audioNormalize: on }, 'Normalizar loudness'))),
+      h('div', { class: 'row' }, toggleEl(`Normalizar loudness na exportação (${st.loudnessTarget ?? -14} LUFS)`, Boolean(st.audioNormalize), on => commit({ type: 'setSettings', audioNormalize: on }, 'Normalizar loudness'))),
       h('div', { class: 'row' }, toggleEl('Proteção contra clipping (limiter)', st.clippingProtection !== false, on => commit({ type: 'setSettings', clippingProtection: on }, 'Proteção contra clipping')))
     ]),
     section('history', 'Histórico de Revisões', (historyCache?.items || []).slice(0, 40).map(r => {
@@ -824,14 +837,18 @@ function projectPanel() {
         ),
         isCur ? h('span', { class: 'chip', style: { background: 'var(--panel-2)', color: 'var(--muted)' } }, 'Atual') : h('button', {
           class: 'btn sm',
-          onclick: async () => {
-            if (!confirm(`Restaurar a timeline para "${r.summary || r.revision}"?`)) return;
-            try {
-              await api(`/projects/${state.projectId}/timeline/restore`, { json: { targetRevision: r.revision, expectedRevision: tl.revision } });
-              await reloadTimeline(true);
-              loadHistory();
-              toast('Revisão restaurada');
-            } catch (err) { toast(err.message, true); }
+          onclick: () => {
+            openConfirmModal({
+              title: 'Restaurar revisão?',
+              message: `A timeline voltará para "${r.summary || r.revision}".`,
+              confirmLabel: 'Restaurar',
+              onConfirm: async () => {
+                await api(`/projects/${state.projectId}/timeline/restore`, { json: { targetRevision: r.revision, expectedRevision: tl.revision } });
+                await reloadTimeline(true);
+                loadHistory();
+                toast('Revisão restaurada');
+              }
+            });
           }
         }, 'Restaurar')
       );

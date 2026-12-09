@@ -18,10 +18,54 @@ import subprocess
 import sys
 
 
+_CUDA_DLL_HANDLES = []
+
+
+def register_extra_cuda_dll_dirs():
+    """Registra pastas opcionais de DLLs CUDA gerenciadas pelo Phanes antes de carregar cuBLAS/CTranslate2."""
+    if sys.platform != 'win32':
+        return []
+    candidates = []
+    raw_env = os.environ.get('CREATIVE_STUDIO_CUDA_DLL_DIRS') or ''
+    for item in raw_env.split(';'):
+        item = item.strip()
+        if item and os.path.isdir(item):
+            candidates.append(item)
+    app_data = os.environ.get('CREATIVE_STUDIO_APPDATA_DIR') or (
+        os.path.join(os.environ.get('LOCALAPPDATA', ''), 'CreativeStudio') if os.environ.get('LOCALAPPDATA') else ''
+    )
+    if app_data:
+        managed = os.path.join(app_data, 'addons', 'whisper-cuda')
+        if os.path.isdir(managed):
+            for root, _dirs, files in os.walk(managed):
+                if any(f.lower().endswith('.dll') for f in files):
+                    candidates.append(root)
+    added = []
+    seen = set()
+    cur_path = os.environ.get('PATH', '')
+    for d in candidates:
+        norm = os.path.normcase(os.path.abspath(d))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        try:
+            if hasattr(os, 'add_dll_directory'):
+                _CUDA_DLL_HANDLES.append(os.add_dll_directory(d))
+            if norm not in os.path.normcase(cur_path):
+                cur_path = d + ';' + cur_path
+            added.append(d)
+        except OSError:
+            continue
+    if added:
+        os.environ['PATH'] = cur_path
+    return added
+
+
 def check_cuda_runtime_dlls():
     """Verifica no Windows se as DLLs CUDA essenciais (cuBLAS) carregam antes da inferência."""
     if sys.platform != 'win32':
         return True, None
+    register_extra_cuda_dll_dirs()
     for dll_name in ('cublas64_12.dll', 'cublas64_11.dll'):
         try:
             ctypes.WinDLL(dll_name)
@@ -138,6 +182,7 @@ def parse_args():
 
 
 def main():
+    register_extra_cuda_dll_dirs()
     args = parse_args()
     env_model_dir = os.environ.get('CREATIVE_STUDIO_WHISPER_MODEL_DIR') or None
     model_dir = args.model_dir or env_model_dir

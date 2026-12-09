@@ -1,6 +1,6 @@
 // Biblioteca: mídia, áudio, textos, legendas, transições e efeitos.
-import { state, C, on, emit, h, toast, api, apiUrl, fmtDur, snapFrame, thumbUrl, mediaUrl, uploadFiles, MEDIA_ACCEPT, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
-import { openRelinkModal } from './home.js';
+import { state, C, on, emit, h, put, toast, api, apiUrl, copyText, fmtDur, snapFrame, thumbUrl, mediaUrl, uploadFiles, MEDIA_ACCEPT, refreshMedias, reloadTimeline, commit, commitSoon, primaryClip, selectedClips, select, setPlayhead, clipKind, sortedTracks, desktopIcon, desktopOpenPath, desktopPickPath, openDesktopSettings } from './store.js';
+import { openRelinkModal, openConfirmModal } from './home.js';
 import { icon } from './icons.js';
 import { openModal, openMenu, field, hint, chip, tile, glyph, moreButton } from './ui.js';
 import * as A from './actions.js';
@@ -56,6 +56,7 @@ const CAMERA_MOVES = [['push-in', 'Aproximar'], ['pull-out', 'Afastar'], ['crash
 let tabsEl, subEl, bodyEl, openTab;
 let importMsg = null;
 let capJob = null;
+let capChecking = false;
 let whisper = null;
 let transDur = 0.5;
 const motionDraft = {
@@ -108,9 +109,18 @@ async function removeMedia(m) {
     await api('/media/delete', { json: { projectId: state.projectId, name: m.name } });
   } catch (err) {
     if (err.status !== 409) return toast(err.message, true);
-    if (!confirm(`${err.message}. Remover a mídia e esses clipes?`)) return;
-    await api('/media/delete', { json: { projectId: state.projectId, name: m.name, force: true } });
-    await reloadTimeline(true);
+    openConfirmModal({
+      title: `Remover “${m.displayName || m.name}”?`,
+      message: `${err.message}. Remover a mídia e esses clipes da timeline?`,
+      danger: true,
+      confirmLabel: 'Remover',
+      onConfirm: async () => {
+        await api('/media/delete', { json: { projectId: state.projectId, name: m.name, force: true } });
+        await reloadTimeline(true);
+        refreshMedias();
+      }
+    });
+    return;
   }
   refreshMedias();
 }
@@ -350,14 +360,49 @@ function updateJobUi() {
   if (step && capJob) step.textContent = `${capJob.step} — ${capJob.progress}%`;
 }
 
+function confirmCaptionOverlay() {
+  return new Promise(resolve => {
+    const dlg = openModal({
+      title: 'O vídeo parece já ter legendas',
+      body: h('p', {}, 'O texto faz parte da imagem. Se você gerar legendas agora, as duas poderão aparecer juntas.'),
+      footer: [
+        h('button', { class: 'btn primary', type: 'button', onclick: () => dlg.close() }, 'Manter como está'),
+        h('button', { class: 'btn', type: 'button', onclick: () => { resolve(true); dlg.close(); } }, 'Gerar mesmo assim')
+      ],
+      onClose: () => resolve(false)
+    });
+  });
+}
+
 async function generateCaptions(opts) {
+  if (capChecking || capJob) return;
+  const sel = selectedClips().filter(c => c.mediaName && c.type !== 'text' && c.type !== 'caption' && clipKind(c) !== 'image');
+  if (opts.onlySelected && !sel.length) {
+    toast('Selecione pelo menos um clipe com fala para gerar legendas.', true);
+    return;
+  }
+  const projectId = state.projectId;
+  const sequence = state.sequences?.active;
+  const selection = { clipIds: opts.onlySelected ? sel.map(c => c.id) : undefined, sequence, expectedRevision: state.timeline?.revision };
+  const current = () => state.projectId === projectId && state.sequences?.active === sequence;
+  capChecking = true;
+  render();
   try {
-    const sel = selectedClips().filter(c => c.mediaName && c.type !== 'text' && c.type !== 'caption' && clipKind(c) !== 'image');
-    const { job } = await api(`/projects/${state.projectId}/captions/generate`, { json: { ...opts, clipIds: opts.onlySelected ? sel.map(c => c.id) : undefined } });
+    const preflight = await api(`/projects/${projectId}/captions/preflight`, { json: selection });
+    if (!current()) return;
+    if (preflight.detected && !await confirmCaptionOverlay()) return;
+    if (!current()) return;
+    const { job } = await api(`/projects/${projectId}/captions/generate`, { json: { ...opts, ...selection } });
+    if (!current()) return;
+    capRedo = false;
     capJob = job;
-    render();
     pollCaptionJob();
-  } catch (err) { toast(err.message, true); }
+  } catch (err) {
+    if (current()) toast(err.message, true);
+  } finally {
+    capChecking = false;
+    if (state.libraryTab === 'captions') render();
+  }
 }
 
 function importSrt() {
@@ -419,6 +464,16 @@ const capOpts = { language: 'auto', model: 'small', stylePreset: null, onlySelec
 /** com legendas já na timeline, o gerador fica recolhido atrás de "Refazer da fala" */
 let capRedo = false;
 
+// O Phanes não tem tradutor: quem traduz é o agente conectado, que lê o vídeo inteiro e traduz pelo sentido
+// (guia "traducao" do MCP). Aqui a pessoa escolhe o idioma e leva o pedido pronto para colar no agente.
+const TRANSLATE_TO = ['inglês', 'espanhol', 'francês', 'alemão', 'italiano', 'japonês'];
+const translateAsk = lang => `Traduza as legendas do vídeo aberto no Phanes para ${lang}. Leia o vídeo inteiro antes e traduza pelo sentido e pelo tom de quem fala, não ao pé da letra. Antes de aplicar, me pergunte se troco as legendas, crio uma faixa bilíngue ou só gero o arquivo SRT.`;
+const translateItems = () => [
+  ...TRANSLATE_TO.map(lang => ({ label: `Para ${lang}`, icon: 'copy', action: () => copyText(translateAsk(lang), 'Pedido copiado: cole no seu agente') })),
+  { label: 'Outro idioma', icon: 'copy', action: () => copyText(translateAsk('[idioma]'), 'Pedido copiado: troque [idioma] e cole no seu agente') }
+];
+const openTranslateMenu = e => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, translateItems()); };
+
 function captionsTab() {
   const caps = state.timeline.clips.filter(c => c.type === 'caption').sort((a, b) => a.start - b.start);
   if (whisper === null) { whisper = false; api(`/projects/${state.projectId}/captions/status`).then(s => { whisper = s; if (state.libraryTab === 'captions') render(); }).catch(() => { whisper = { available: false }; }); }
@@ -426,7 +481,13 @@ function captionsTab() {
   const addManual = () => commit({ type: 'addText', asCaption: true, preset: 'caption', text: 'Nova legenda', start: state.playhead, duration: 3 }, 'Adicionar legenda');
   const exportAs = format => () => { const a = h('a', { href: apiUrl(`/projects/${encodeURIComponent(state.projectId)}/captions/export?format=${format}`), download: `legendas.${format}` }); document.body.append(a); a.click(); a.remove(); };
   const hasText = caps.length || state.timeline.clips.some(c => c.type === 'text');
-  const clearAll = () => { if (confirm('Remover todas as legendas?')) commit({ type: 'deleteClips', clipIds: caps.map(c => c.id) }, 'Remover legendas'); };
+  const clearAll = () => openConfirmModal({
+    title: 'Remover todas as legendas?',
+    message: `Todas as ${caps.length} legendas da timeline serão removidas. Ctrl+Z desfaz.`,
+    danger: true,
+    confirmLabel: 'Remover todas',
+    onConfirm: () => commit({ type: 'deleteClips', clipIds: caps.map(c => c.id) }, 'Remover legendas')
+  });
   const menu = () => [
     { label: 'Localizar e substituir', icon: 'search', kbd: 'Ctrl+F', disabled: !hasText, action: openFind },
     '-',
@@ -450,7 +511,9 @@ function captionsTab() {
       h('div', { class: 'pn-progress progress' }, h('i', { style: { width: `${capJob.progress}%` } })),
       h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm', onclick: () => api(`/projects/${state.projectId}/captions/jobs/${capJob.id}`, { method: 'DELETE' }).catch(() => {}) }, 'Cancelar')))));
   } else if (caps.length && !capRedo) {
-    out.push(h('div', { class: 'pn-row' }, h('button', { class: 'btn sm ghost', title: 'Gera de novo a partir da fala, substituindo as legendas atuais', onclick: () => { capRedo = true; render(); } }, h('span', { html: icon('refresh', 13) }), 'Refazer da fala')));
+    out.push(h('div', { class: 'pn-row wrap' },
+      h('button', { class: 'btn sm ghost grow', title: 'Gera de novo a partir da fala, substituindo as legendas atuais', onclick: () => { capRedo = true; render(); } }, h('span', { html: icon('refresh', 13) }), 'Refazer'),
+      h('button', { class: 'btn sm grow', title: 'A tradução é feita pelo seu agente conectado: escolha o idioma e cole o pedido nele', onclick: openTranslateMenu }, h('span', { html: icon('sparkle', 13) }), 'Traduzir…')));
   } else {
     const ready = Boolean(whisper?.available);
     // fala da timeline já transcrita (a importação transcreve sozinha): não pergunta modelo nem idioma de novo
@@ -466,7 +529,8 @@ function captionsTab() {
         whisper && !ready ? h('div', { class: 'pn-banner warn' }, h('div', { class: 'grow' }, h('b', {}, 'Transcrição ainda não instalada'),
           h('div', { class: 'pn-actions' }, h('button', { class: 'btn sm primary', onclick: () => openDesktopSettings('whisper') }, 'Abrir configurações')))) : null,
         h('div', { class: 'pn-row' },
-          h('button', { class: 'btn primary grow', disabled: !ready, onclick: () => { capRedo = false; generateCaptions(transcribed ? { ...capOpts, model: undefined } : capOpts); } }, caps.length ? 'Gerar de novo' : 'Gerar legendas'),
+          h('button', { class: 'btn primary grow', disabled: !ready || capChecking, onclick: () => generateCaptions(transcribed ? { ...capOpts, model: undefined } : capOpts) },
+            capChecking ? 'Conferindo o vídeo…' : caps.length ? 'Gerar de novo' : 'Gerar legendas'),
           h('button', { class: 'btn icon', title: 'Modelos de transcrição', 'aria-label': 'Modelos de transcrição', onclick: () => openDesktopSettings('whisper'), html: icon('gear', 14) })))));
   }
 
@@ -503,6 +567,7 @@ function captionsTab() {
 /* ---------- Prévia ao passar o mouse: o efeito aparece no vídeo do usuário, no monitor, sem aplicar ---------- */
 let hoverRaf = 0, hoverOn = false;
 function endHoverPreview() {
+  stopStageAnim();
   if (!hoverOn) return;
   hoverOn = false;
   cancelAnimationFrame(hoverRaf);
@@ -541,8 +606,7 @@ function hoverPreview(el, clip, make, span = null) {
   return el;
 }
 
-/* ---------- Miniaturas vivas: a grade mostra o que cada transição e efeito faz, sem depender do nome ---------- */
-// Imagem: o quadro do clipe selecionado (e do anterior na faixa) quando existe; senão duas cenas desenhadas.
+/* ---------- Miniaturas vivas: cada transição e efeito mostra seu quadro-assinatura parado e anima ao passar o mouse ---------- */
 const SW = 160, SH = 90;
 const sampleScenes = {};
 function sampleScene(kind) {
@@ -550,15 +614,34 @@ function sampleScene(kind) {
   const cv = document.createElement('canvas'); cv.width = SW; cv.height = SH;
   const c = cv.getContext('2d');
   if (kind === 'a') {
-    const g = c.createLinearGradient(0, 0, 0, SH); g.addColorStop(0, '#22386c'); g.addColorStop(0.55, '#e37d50'); g.addColorStop(1, '#f6cf8f');
+    // Cena A: noite índigo + sol âmbar + montanha nítida + etiqueta "A"
+    const g = c.createLinearGradient(0, 0, SW, SH); g.addColorStop(0, '#121c38'); g.addColorStop(0.55, '#3b2c5c'); g.addColorStop(1, '#d96f48');
     c.fillStyle = g; c.fillRect(0, 0, SW, SH);
-    c.fillStyle = '#fff4d6'; c.beginPath(); c.arc(SW * 0.69, SH * 0.5, 11, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#241c33'; c.beginPath(); c.moveTo(0, SH); c.lineTo(0, SH * 0.72); c.lineTo(SW * 0.24, SH * 0.48); c.lineTo(SW * 0.44, SH * 0.75); c.lineTo(SW * 0.62, SH * 0.6); c.lineTo(SW, SH * 0.8); c.lineTo(SW, SH); c.fill();
+    c.fillStyle = '#ffe9b8'; c.beginPath(); c.arc(SW * 0.68, SH * 0.36, 13, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#151226'; c.beginPath(); c.moveTo(0, SH); c.lineTo(0, SH * 0.72); c.lineTo(SW * 0.28, SH * 0.44); c.lineTo(SW * 0.5, SH * 0.72); c.lineTo(SW * 0.72, SH * 0.56); c.lineTo(SW, SH * 0.76); c.lineTo(SW, SH); c.fill();
+    c.fillStyle = 'rgba(0,0,0,.55)'; c.fillRect(6, 6, 18, 16);
+    c.fillStyle = '#f3ead8'; c.font = '700 10px Inter, "Segoe UI", sans-serif'; c.fillText('A', 11.5, 17.5);
+  } else if (kind === 'b') {
+    // Cena B: turquesa vibrante + arquitetura gráfica + círculo marfim + etiqueta "B" (contraste imediato com A)
+    const g = c.createLinearGradient(0, 0, SW, SH); g.addColorStop(0, '#0a4d50'); g.addColorStop(0.6, '#239e8c'); g.addColorStop(1, '#b6f0a5');
+    c.fillStyle = g; c.fillRect(0, 0, SW, SH);
+    for (let i = 0; i < 6; i++) { c.fillStyle = i % 2 ? '#082c36' : '#f4f8d0'; c.fillRect(18 + i * 22, 24 + (i % 3) * 9, 13, 54 - (i % 3) * 9); }
+    c.fillStyle = '#fff9d6'; c.beginPath(); c.arc(SW * 0.84, SH * 0.24, 9, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(0,0,0,.55)'; c.fillRect(SW - 24, 6, 18, 16);
+    c.fillStyle = '#b6f0a5'; c.font = '700 10px Inter, "Segoe UI", sans-serif'; c.fillText('B', SW - 18.5, 17.5);
   } else {
-    const g = c.createLinearGradient(0, 0, SW, SH); g.addColorStop(0, '#0e4f52'); g.addColorStop(1, '#7fe0b0');
+    // Cena FX: alto contraste com faixas de cor, brilho pontual e grade para evidenciar blur, cor, vinheta, glitch e estilos
+    const g = c.createLinearGradient(0, 0, SW, SH); g.addColorStop(0, '#131b30'); g.addColorStop(0.55, '#2b395c'); g.addColorStop(1, '#191426');
     c.fillStyle = g; c.fillRect(0, 0, SW, SH);
-    for (let i = 0; i < 7; i++) { c.fillStyle = i % 2 ? '#0a2f3d' : '#f2f7c4'; c.fillRect(16 + i * 19, 28 + (i % 3) * 8, 12, 46 - (i % 3) * 8); }
-    c.fillStyle = '#f2f7c4'; c.beginPath(); c.arc(SW * 0.86, SH * 0.22, 6, 0, Math.PI * 2); c.fill();
+    c.strokeStyle = 'rgba(255,255,255,.1)'; c.lineWidth = 1;
+    for (let x = 20; x < SW; x += 20) { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, SH); c.stroke(); }
+    for (let y = 18; y < SH; y += 18) { c.beginPath(); c.moveTo(0, y); c.lineTo(SW, y); c.stroke(); }
+    const bars = ['#ec6b5f', '#eeb879', '#6cc070', '#4fb3a9', '#5b8def', '#c792ea'];
+    bars.forEach((col, i) => { c.fillStyle = col; c.fillRect(14 + i * 11, 56 - (i % 3) * 9, 8, 26 + (i % 3) * 9); });
+    const rg = c.createRadialGradient(SW * 0.72, SH * 0.36, 3, SW * 0.72, SH * 0.36, 28);
+    rg.addColorStop(0, '#fff7e0'); rg.addColorStop(0.45, '#f29f58'); rg.addColorStop(1, 'rgba(242,159,88,0)');
+    c.fillStyle = rg; c.beginPath(); c.arc(SW * 0.72, SH * 0.36, 28, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#ffffff'; c.font = '800 18px Inter, "Segoe UI", sans-serif'; c.fillText('FX', 18, 30);
   }
   return (sampleScenes[kind] = cv);
 }
@@ -583,68 +666,86 @@ function drawCover(c, src, x, y, w, h2) {
   c.drawImage(src, x + (w - sw * k) / 2, y + (h2 - sh * k) / 2, sw * k, sh * k);
 }
 
-// Um relógio só para todas as miniaturas: desenha as que estão à vista, a ~20 quadros por segundo.
-// Com "reduzir movimento" ligado elas ficam paradas num quadro que já explica o efeito.
+// Miniaturas desenhadas no quadro-assinatura quando paradas (distintas de imediato, sem custo de CPU) e animadas no hover.
 const stages = new Set();
 const calmMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-const stageSeen = typeof IntersectionObserver === 'function' ? new IntersectionObserver(es => { for (const e of es) e.target._seen = e.isIntersecting; }) : null;
-let stageRaf = 0, stageLast = 0;
-function stageTick(now) {
-  stageRaf = 0;
-  for (const cv of stages) if (!cv.isConnected && now - cv._born > 3000) { stages.delete(cv); if (stageSeen) stageSeen.unobserve(cv); }
-  if (!stages.size) return;
-  if (now - stageLast >= 48 && !document.hidden && !(calmMotion && calmMotion.matches)) {
-    stageLast = now;
-    for (const cv of stages) if (cv._seen && cv.isConnected) { try { cv._draw(now / 1000); } catch { /* imagem de outra origem: fica o quadro parado */ } }
-  }
-  stageRaf = requestAnimationFrame(stageTick);
+let hoveredStage = null, hoverStageRaf = 0, hoverStageT0 = 0;
+function stopStageAnim() {
+  if (hoverStageRaf) { cancelAnimationFrame(hoverStageRaf); hoverStageRaf = 0; }
+  if (hoveredStage) { try { hoveredStage._draw(null); } catch {} hoveredStage = null; }
+}
+function startStageAnim(cv) {
+  if (calmMotion?.matches) return;
+  stopStageAnim();
+  hoveredStage = cv;
+  hoverStageT0 = performance.now();
+  const step = now => {
+    if (hoveredStage !== cv || !cv.isConnected) { hoverStageRaf = 0; return; }
+    try { cv._draw((now - hoverStageT0) / 1000); } catch {}
+    hoverStageRaf = requestAnimationFrame(step);
+  };
+  hoverStageRaf = requestAnimationFrame(step);
 }
 function redrawStages() {
-  const t = calmMotion && calmMotion.matches ? null : performance.now() / 1000;
-  for (const cv of stages) { try { cv._draw(t); } catch {} }
+  for (const cv of stages) {
+    if (!cv.isConnected) { stages.delete(cv); continue; }
+    if (cv !== hoveredStage) { try { cv._draw(null); } catch {} }
+  }
+}
+function bindStageHover(tileEl, cv) {
+  tileEl.addEventListener('mouseenter', () => startStageAnim(cv));
+  tileEl.addEventListener('mouseleave', () => { if (hoveredStage === cv) stopStageAnim(); });
+  return tileEl;
 }
 function liveStage(cv, draw) {
-  cv._draw = draw; cv._born = performance.now(); cv._seen = !stageSeen;
+  cv._draw = draw;
   stages.add(cv);
-  if (stageSeen) stageSeen.observe(cv);
   try { draw(null); } catch {}
-  if (!stageRaf) stageRaf = requestAnimationFrame(stageTick);
   return cv;
 }
 
-/** Miniatura de uma transição: sai a imagem A, entra a B, com a mesma conta do preview e da exportação. */
+const TX_REST_P = { flash: 0.28, fade: 0.36, fadewhite: 0.38, dissolve: 0.5, blur: 0.5 };
+/** Miniatura de uma transição: mostra o pico característico A→B parada e reproduz a transição ao passar o mouse. */
 function txStage(type, clipA, clipB) {
   const C = window.CSCompositor, W = SW, H = SH, meta = TRANSITIONS.find(t => t.id === type);
   const cv = h('canvas', { class: 'tx', width: W, height: H });
-  const c = cv.getContext('2d', { willReadFrequently: true }); // lido a cada quadro nas transições com efeito de pixel
+  const c = cv.getContext('2d', { willReadFrequently: true });
   const side = (src, pose, time) => {
     if (pose.alpha <= 0) return;
     c.save();
     if (pose.wipe) { C.wipePath(c, pose.wipe, W, H); c.clip(); }
     c.globalAlpha = Math.min(1, pose.alpha);
-    c.filter = pose.blur ? `blur(${(pose.blur * W / 1280).toFixed(2)}px)` : 'none';
+    c.filter = pose.blur ? `blur(${Math.max(1.5, pose.blur * W / 960).toFixed(2)}px)` : 'none';
     c.translate(W / 2 + pose.dx, H / 2 + pose.dy); c.rotate(pose.rot * Math.PI / 180); c.scale(pose.sm, pose.sm);
     drawCover(c, src, -W / 2, -H / 2, W, H);
     c.restore();
     C.transitionOverlay(c, pose, W, H);
     if (pose.fx && window.CSOpticalFx) {
       const img = c.getImageData(0, 0, W, H);
-      window.CSOpticalFx.applyEffectsToImageData(img, pose.fx, { frameTime: time, fps: 30, scale: W / 1280 });
+      window.CSOpticalFx.applyEffectsToImageData(img, pose.fx, { frameTime: time, fps: 30, scale: W / 720 });
       c.putImageData(img, 0, 0);
     }
   };
   const still = { alpha: 1, dx: 0, dy: 0, sm: 1, rot: 0, blur: 0, wipe: null };
   return liveStage(cv, t => {
-    // parada: o meio da transição; em movimento: 0,6 s em A, 1,3 s de transição, 0,7 s em B
-    const p = t == null ? (type === 'flash' ? 0.25 : 0.5) : Math.min(1, Math.max(0, ((t % 2.6) - 0.6) / 1.3));
-    const a = clipPicture(clipA, 'a'), b = clipPicture(clipB, 'b'), time = t == null ? 0.2 : t;
-    c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = 'none'; c.fillStyle = '#000'; c.fillRect(0, 0, W, H);
-    // fade: o clipe anterior some no preto e só então o novo aparece; flash: corte seco com clarão
+    const restP = TX_REST_P[type] ?? 0.52;
+    const p = t == null ? restP : Math.min(1, Math.max(0, ((t % 1.9) - 0.25) / 1.15));
+    // sem par de clipes diferentes, usa cenas sintéticas A/B de alto contraste para distinguir cada transição na hora
+    const usePair = Boolean(clipA && clipB && clipA.mediaName && clipB.mediaName && clipA.mediaName !== clipB.mediaName);
+    const a = usePair ? clipPicture(clipA, 'a') : sampleScene('a');
+    const b = usePair ? clipPicture(clipB, 'b') : sampleScene('b');
+    const time = t == null ? 0.35 : t;
+    c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.filter = 'none'; c.fillStyle = '#07070a'; c.fillRect(0, 0, W, H);
     const pIn = type === 'fade' ? Math.max(0, p * 2 - 1) : p;
     if (meta.overlap) side(a, C.transitionPose(type, p, W, H, true), time);
     else if (type === 'fade') side(a, { ...still, alpha: 1 - Math.min(1, p * 2) }, time);
     else if (p <= 0) side(a, still, time);
     side(b, C.transitionPose(type, pIn, W, H, false), time);
+    // destaque sutil para transições de fade/dissolve no estado parado
+    if (t == null && (type === 'fade' || type === 'dissolve')) {
+      c.fillStyle = type === 'fade' ? 'rgba(0,0,0,.45)' : 'rgba(238,184,121,.22)';
+      c.fillRect(0, H - 3, W * p, 3);
+    }
   });
 }
 
@@ -657,12 +758,12 @@ function transitionsTab() {
   const num = h('input', { type: 'number', min: 0.1, max: 3, step: 0.05, value: dur, 'aria-label': 'Duração em segundos', onchange: e => { transDur = Math.max(0.1, +e.target.value || 0.5); apply(); } });
   const curLabel = TRANSITIONS.find(t => t.id === cur)?.label;
   const groups = [...new Set(TRANSITIONS.map(t => t.group))];
-  // as miniaturas usam o corte de verdade: o clipe que termina onde este começa (se for outra mídia) e este
   const prev = canApply ? state.timeline.clips.find(o => o !== clip && o.trackId === clip.trackId && o.type !== 'audio' && Math.abs(o.start + o.duration - clip.start) < 0.05) : null;
   const before = prev && prev.mediaName && prev.mediaName !== clip.mediaName ? prev : null;
   const one = ({ id: type, label }) => {
     const stage = txStage(type, before, canApply ? clip : null);
-    const el = tile({ stage, name: label, on: Boolean(canApply) && cur === type, title: 'Passe o mouse para ver no seu vídeo · clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) });
+    const el = tile({ stage, name: label, on: Boolean(canApply) && cur === type, title: 'Passe o mouse para animar · clique para aplicar na entrada do clipe · arraste até um corte na timeline', onclick: () => A.applyTransition(type, transDur) });
+    bindStageHover(el, stage);
     return draggable(hoverPreview(el, canApply ? clip : null,
       c => ({ ...c, transitionIn: { ...(c.transitionIn || {}), type, duration: Math.min(transDur, c.duration) } }),
       c => [c.start, Math.min(transDur, c.duration) + 0.3]), { kind: 'transition', type });
@@ -677,10 +778,10 @@ function transitionsTab() {
     h('div', { class: 'tile-grid c3' }, groups.flatMap(g => [h('div', { class: 'tile-group' }, g), ...TRANSITIONS.filter(t => t.group === g).map(one)])));
 }
 
-// filtros clássicos: o mesmo filtro CSS que o compositor aplica
-const CLASSIC_FILTER = { blur: 'blur(3px)', grayscale: 'grayscale(1)', sepia: 'sepia(0.9)', invert: 'invert(1)', hue: 'hue-rotate(150deg)' };
+// filtros clássicos amplificados para leitura imediata em miniaturas 160×90
+const CLASSIC_FILTER = { blur: 'blur(4.5px)', grayscale: 'grayscale(1) contrast(1.12)', sepia: 'sepia(1) saturate(1.2)', invert: 'invert(1)', hue: 'hue-rotate(155deg) saturate(1.4)' };
 const MOVING_FX = ['glitch', 'shake', 'strobe'];
-/** Miniatura de um efeito: uma linha varre o quadro e troca a imagem original pela tratada (antes → depois). */
+/** Miniatura de um efeito: mostra Antes (esq.) | Depois (dir., 68%) parada e varre o quadro ao passar o mouse. */
 function fxStage(type, clip) {
   const W = SW, H = SH, cv = h('canvas', { class: 'tx', width: W, height: H });
   const c = cv.getContext('2d');
@@ -696,28 +797,35 @@ function fxStage(type, clip) {
       oc.filter = 'none';
     } else if (type === 'vignette') {
       drawCover(oc, src, 0, 0, W, H);
-      const g = oc.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, Math.hypot(W, H) / 2);
-      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.9)');
+      const g = oc.createRadialGradient(W / 2, H / 2, H * 0.16, W / 2, H / 2, Math.hypot(W, H) * 0.48);
+      g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.6, 'rgba(0,0,0,.35)'); g.addColorStop(1, 'rgba(0,0,0,.96)');
       oc.fillStyle = g; oc.fillRect(0, 0, W, H);
     } else {
       drawCover(oc, src, 0, 0, W, H);
       if (fxApi && fxApi.EFFECT_DEFS[type]) {
         const img = oc.getImageData(0, 0, W, H);
-        fxApi.applyEffectsToImageData(img, fxApi.normalizeEffects([{ type, amount: Math.max(80, fxApi.EFFECT_DEFS[type].defaults.amount || 0) }]), { frameTime: time, fps: 30, scale: 0.45 });
+        fxApi.applyEffectsToImageData(img, fxApi.normalizeEffects([{ type, amount: Math.max(88, fxApi.EFFECT_DEFS[type].defaults.amount || 0) }]), { frameTime: time, fps: 30, scale: 0.7 });
         oc.putImageData(img, 0, 0);
       }
     }
   };
   return liveStage(cv, t => {
-    const src = clipPicture(clip, 'a');
-    if (made !== src || (t != null && MOVING_FX.includes(type))) { render(src, t == null ? 0.05 : t); made = src; }
-    // ciclo de 3,4 s: original, a linha entra, efeito, a linha volta
-    let d = 0.5;
-    if (t != null) { const u = t % 3.4; d = u < 0.5 ? 0 : u < 1.3 ? (u - 0.5) / 0.8 : u < 2.7 ? 1 : 1 - (u - 2.7) / 0.7; d = d * d * (3 - 2 * d); }
+    const src = clipPicture(clip, 'fx');
+    if (made !== src || (t != null && MOVING_FX.includes(type))) { render(src, t == null ? 0.35 : t); made = src; }
+    // parada: 32% original (esq.) + 68% efeito (dir.); no hover, a linha varre o quadro
+    let split = 0.32;
+    if (t != null) {
+      const u = (t % 2.2) / 2.2;
+      split = 0.5 - 0.45 * Math.cos(u * Math.PI * 2);
+    }
     c.setTransform(1, 0, 0, 1, 0, 0);
     drawCover(c, src, 0, 0, W, H);
-    if (d > 0) { c.save(); c.beginPath(); c.rect(0, 0, W * d, H); c.clip(); c.drawImage(off, 0, 0); c.restore(); }
-    if (d > 0.005 && d < 0.995) { c.fillStyle = 'rgba(255,255,255,.9)'; c.fillRect(Math.round(W * d) - 1, 0, 1.5, H); }
+    const sx = Math.round(W * split);
+    c.save(); c.beginPath(); c.rect(sx, 0, W - sx, H); c.clip(); c.drawImage(off, 0, 0); c.restore();
+    if (sx > 2 && sx < W - 2) {
+      c.fillStyle = 'rgba(238,184,121,.92)';
+      c.fillRect(sx - 1, 0, 1.5, H);
+    }
   });
 }
 
@@ -777,18 +885,19 @@ function effectsTab() {
     h('div', { class: 'pn-head' }, h('b', {}, 'Efeitos'), hint('Clique para aplicar; clique de novo para remover. Intensidade, máscara, chroma key e modos de mesclagem ficam nas propriedades do clipe.')),
     targetLine(clip, 'Selecione um clipe na timeline', applied ? chip(`${applied} efeito${applied > 1 ? 's' : ''}`, 'accent', { plain: true }) : null),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Filtros'),
-      h('div', { class: 'tile-grid c3' }, EFFECTS.map(([type, label, amount]) =>
-        hoverPreview(
-          tile({ stage: fxStage(type, clip), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
-          clip,
-          // já aplicado: a prévia mostra o clipe sem ele (é o que o clique faz)
-          c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }))))),
+      h('div', { class: 'tile-grid c3' }, EFFECTS.map(([type, label, amount]) => {
+        const stage = fxStage(type, clip);
+        const el = bindStageHover(tile({ stage, name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para comparar antes e depois · clique para aplicar ou remover', onclick: () => toggleFx(type, amount) }), stage);
+        return hoverPreview(el, clip,
+          c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }));
+      }))),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Estilo'),
-      h('div', { class: 'tile-grid c3' }, STYLE.map(([type, label, amount]) =>
-        hoverPreview(
-          tile({ stage: fxStage(type, clip), name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para ver no seu vídeo · clique para aplicar; clique de novo para remover', onclick: () => toggleFx(type, amount) }),
-          clip,
-          c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }))))),
+      h('div', { class: 'tile-grid c3' }, STYLE.map(([type, label, amount]) => {
+        const stage = fxStage(type, clip);
+        const el = bindStageHover(tile({ stage, name: label, on: Boolean(clip?.effects?.some(e => e.type === type)), title: 'Passe o mouse para comparar antes e depois · clique para aplicar ou remover', onclick: () => toggleFx(type, amount) }), stage);
+        return hoverPreview(el, clip,
+          c => ({ ...c, effects: (c.effects || []).some(e => e.type === type) ? c.effects.filter(e => e.type !== type) : [...(c.effects || []), { type, amount, enabled: true }] }));
+      }))),
     rig ? h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Zoom e câmera'), camGrid()) : null,
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Entrada'), animGrid('in')),
     h('div', { class: 'pn-section' }, h('div', { class: 'pn-title' }, 'Saída'), animGrid('out')),

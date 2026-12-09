@@ -147,7 +147,8 @@ function HslBands({ clip, disabled }: { clip: Clip; disabled: boolean }) {
   );
 }
 
-export function ColorCurves({ clip, locked, enabled }: { clip: Clip; locked: boolean; enabled: boolean }) {
+/** `solo`: há um lote selecionado, mas curvas e HSL editam só o clipe principal (o título avisa). */
+export function ColorCurves({ clip, locked, enabled, solo }: { clip: Clip; locked: boolean; enabled: boolean; solo?: boolean }) {
   const col = (clip.color || {}) as any;
   const hasCurves = Boolean(col.curves && Object.keys(col.curves).length);
   const hasHsl = Boolean(col.hsl && Object.keys(col.hsl).length);
@@ -157,7 +158,7 @@ export function ColorCurves({ clip, locked, enabled }: { clip: Clip; locked: boo
     <div className="cs-subpanel">
       <div className="cs-subpanel__head">
         <button type="button" className="cs-subpanel__toggle" onClick={() => setOpen(o => ({ ...o, [key]: !o[key] }))}>
-          {open[key] ? '▾' : '▸'} {title}{has ? ' •' : ''}
+          {open[key] ? '▾' : '▸'} {title}{has ? ' •' : ''}{solo ? ' · só o clipe principal' : ''}
         </button>
         {open[key] && has && (
           <IconButton icon="reset" size="sm" label={`Redefinir ${title}`} disabled={disabled}

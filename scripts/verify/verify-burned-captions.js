@@ -16,6 +16,7 @@ const path = require('node:path');
 const { makeTempDir } = require('./lib/temp-dir');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { once } = require('node:events');
 
 const OUT = makeTempDir('cs-burned-');
 process.env.CREATIVE_STUDIO_STORAGE = path.join(OUT, 'workspace');
@@ -86,10 +87,10 @@ const check = async (name, fn) => { const t0 = Date.now(); await fn(); passed++;
 (async () => {
   console.log('verify-burned-captions: legenda gravada na imagem e faixa desfocada');
   const tf = Date.now();
-  const pos = video('legenda.mp4');
+  const pos = video('legenda.mp4', { audio: true });
   const fixed = video('fixo.mp4', { changing: false, lines: ['Phanes ao vivo · episódio 12'] });
   const top = video('topo.mp4', { y: 0.06 });
-  const plain = video('limpo.mp4', { lines: null });
+  const plain = video('limpo.mp4', { lines: null, audio: true });
   const vertical = video('vertical.mp4', { w: 540, h: 960, y: 0.64, size: 0.034, lines: LINES.map(l => l.split(' ').slice(0, 4).join(' ')) });
   console.log(`  (vídeos de teste: ${Date.now() - tf} ms)`);
 
@@ -155,6 +156,25 @@ const check = async (name, fn) => { const t0 = Date.now(); await fn(); passed++;
   const band = found.band;
   const rb = { mediaName: 'live.mp4', amount: 70, regions: [{ x: band.x0, y: band.y0, w: band.x1 - band.x0, h: band.y1 - band.y0 }] };
   te.applyOperations(p.id, [{ type: 'addMedia', clipId: 'v', mediaName: 'live.mp4', trackId: 'v1', start: 0, duration: 6 }], { client: 'test' });
+  await check('aviso usa a seleção e não altera a revisão nem cria legendas', async () => {
+    te.applyOperations(p.id, [{ type: 'addMedia', clipId: 'sem-legenda', mediaName: 'outra.mp4', trackId: 'v1', start: 6, duration: 6 }]);
+    const expectedRevision = te.getTimeline(p.id).revision;
+    const server = require('../../server').createHttpServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const preflight = async body => {
+      const endpoint = `http://127.0.0.1:${server.address().port}/api/projects/${p.id}/captions/preflight`;
+      const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    try {
+      assert.deepEqual(await preflight({ expectedRevision }), { detected: true });
+      assert.deepEqual(await preflight({ expectedRevision, clipIds: ['sem-legenda'] }), { detected: false });
+      assert.equal(te.getTimeline(p.id).revision, expectedRevision);
+      assert.ok(!te.getTimeline(p.id).clips.some(c => c.type === 'caption'));
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  });
   const before = await pixels(p.id, 1.5);
   await check('compositor: só a faixa perde detalhe; acima dela fica igual', async () => {
     te.applyOperations(p.id, [{ type: 'setClip', clipId: 'v', props: { regionBlur: rb } }], { client: 'test' });

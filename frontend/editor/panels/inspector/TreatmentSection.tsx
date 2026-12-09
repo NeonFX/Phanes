@@ -12,11 +12,11 @@ import { NumRow, Row, Seg, Note, type NumSpec } from './controls';
 import { send, useTick } from './edit';
 
 type Measured = { noiseFloorDb: number; speechDb: number; snrDb: number; humExcessDb?: number };
-type Cleanup = { enabled?: boolean; denoise?: number; noiseFloorDb?: number; hum?: number; declick?: boolean; declip?: boolean; gate?: number; profile?: { start: number; end: number } | null; measured?: Measured; [k: string]: unknown };
+type Cleanup = { enabled?: boolean; denoise?: number; deReverb?: number; noiseFloorDb?: number; hum?: number; declick?: boolean; declip?: boolean; gate?: number; profile?: { start: number; end: number } | null; measured?: Measured; [k: string]: unknown };
 type Voice = { enabled?: boolean; preset?: string; [k: string]: unknown };
 type Analysis = {
   available: boolean; reason?: string; noiseFloorDb: number; speechDb: number; snrDb: number; level: string;
-  hum: { freq: number; excessDb: number } | null; clipping: { frames: number; ratio: number }; profile: { start: number; end: number } | null;
+  hum: { freq: number; excessDb: number } | null; clipping: { frames: number; ratio: number }; reverb?: { detected: boolean; medianDecayDb: number | null; samples: number }; profile: { start: number; end: number } | null;
   recommended: Cleanup; reasons: Record<string, string>;
   after: { key: string; noiseFloorDb: number; speechDb: number; snrDb: number; level: string } | null;
 };
@@ -165,6 +165,7 @@ export function TreatmentSection({ clip, locked }: { clip: Clip; locked: boolean
           <div className="cs-diag__tags">
             {level && <Badge tone={LEVEL[level]?.[1] || 'neutral'}>{LEVEL[level]?.[0] || level}</Badge>}
             {analysis?.hum && <Badge tone="warn" title={analysis.reasons?.hum}>zumbido {analysis.hum.freq} Hz</Badge>}
+            {analysis?.reverb?.detected && <Badge tone="warn" title={analysis.reasons?.deReverb}>eco de sala</Badge>}
             {analysis?.clipping && analysis.clipping.ratio > 0.002 && <Badge tone="danger" title={analysis.reasons?.declip}>saturação</Badge>}
             <span className="cs-diag__spacer" />
             {recDiffers && <Button size="sm" variant="primary" disabled={locked} onClick={() => void applySuggestion()}>Aplicar sugestão</Button>}
@@ -181,12 +182,15 @@ export function TreatmentSection({ clip, locked }: { clip: Clip; locked: boolean
 
       {/* limpeza */}
       <div className="cs-treat__head">
-        <Toggle label="Limpeza" checked={cleanOn} disabled={locked || busy === 'analyze'} onChange={v => void toggleCleanup(v)} hint="Tira ruído, zumbido, estalos e saturação" />
+        <Toggle label="Limpeza" checked={cleanOn} disabled={locked || busy === 'analyze'} onChange={v => void toggleCleanup(v)} hint="Tira ruído, eco de sala (de-reverb), zumbido, estalos e saturação" />
       </div>
       {cleanOn && <>
         <NumRow label="Ruído" value={Number(cleanup?.denoise) || 0} disabled={locked} hint={analysis?.reasons?.denoise || 'Quanto do ruído de fundo constante sai'}
           spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 0.5, hardMin: 0, hardMax: 1 }}
           onLive={() => {}} onSend={(v, final) => { if (final) setCleanup({ denoise: v }, 'Redução de ruído'); }} />
+        <NumRow label="Eco / sala" value={Number(cleanup?.deReverb) || 0} disabled={locked} hint={analysis?.reasons?.deReverb || 'Remove eco e reverberação de ambientes sem tratamento acústico (WPE local)'}
+          spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 0, hardMin: 0, hardMax: 1 }}
+          onLive={() => {}} onSend={(v, final) => { if (final) setCleanup({ deReverb: v }, 'Remover eco (de-reverb)'); }} />
         <NumRow label="Entre frases" value={Number(cleanup?.gate) || 0} disabled={locked} hint={analysis?.reasons?.gate || 'Abaixa o fundo nas pausas da fala'}
           spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 0, hardMin: 0, hardMax: 1 }}
           onLive={() => {}} onSend={(v, final) => { if (final) setCleanup({ gate: v }, 'Fundo entre frases'); }} />
@@ -226,7 +230,7 @@ export function TreatmentSection({ clip, locked }: { clip: Clip; locked: boolean
 /** Só os campos que mudam o som (para comparar a sugestão com o que está aplicado). */
 function pick(c: Cleanup | null | undefined) {
   if (!c || c.enabled === false) return null;
-  return [c.denoise, c.hum, Boolean(c.declick), Boolean(c.declip), c.gate];
+  return [c.denoise, c.deReverb || 0, c.hum, Boolean(c.declick), Boolean(c.declip), c.gate];
 }
 
 function Stat({ label, value, unit, hint }: { label: string; value: string; unit: string; hint?: string }) {

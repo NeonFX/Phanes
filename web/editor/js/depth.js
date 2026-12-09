@@ -4,6 +4,7 @@
 // sound_design); para quem edita, o check-up e as correções automáticas moram no Revisar.
 import { state, h, api, toast, reloadTimeline, commit, commitSoon, valueNow, setLocal, hasKeyframes, select, setPlayhead, emit, fmtDecimal } from './store.js';
 import { openModal } from './ui.js';
+import { openConfirmModal } from './home.js';
 import { requestRender } from './player.js';
 
 const call = (tool, args = {}) => api(`/creative/${tool}`, { json: { projectId: state.projectId, ...args } });
@@ -60,8 +61,12 @@ export function depthSourceSection(clip, section, rerender) {
   if (status && !status.ready) {
     children.push(note(status.note || 'Modelos de segmentação ainda não instalados.', true));
     children.push(btn('Instalar modelos (~16 MB)', () => {
-      if (!confirm('Baixar os modelos MediaPipe (Apache-2.0, ~16 MB, verificados por sha256) para a pasta de dados do Phanes?')) return;
-      run('Baixando modelos', async () => { await call('presenter_depth', { action: 'install-models', confirm: true }); status = null; statusFor = null; }, rerender);
+      openConfirmModal({
+        title: 'Instalar modelos de profundidade?',
+        message: 'Baixar os modelos MediaPipe (Apache-2.0, ~16 MB, verificados por sha256) para a pasta de dados do Phanes?',
+        confirmLabel: 'Baixar e instalar',
+        onConfirm: () => { run('Baixando modelos', async () => { await call('presenter_depth', { action: 'install-models', confirm: true }); status = null; statusFor = null; }, rerender); }
+      });
     }, { primary: true }));
   }
   const imgs = state.medias.filter(m => m.kind === 'image' && !/^bgplate_/i.test(m.name)).map(m => m.name);
@@ -97,7 +102,13 @@ export function depthSourceSection(clip, section, rerender) {
         h('div', { class: 'row', style: { gap: '4px' } },
           btn(off ? 'Ativar' : 'Desativar', () => run(off ? 'Ativando' : 'Desativando', () => call('presenter_fx', { action: 'toggle', group: g.fx.group, enabled: off }), rerender)),
           btn('Máscara', async () => { try { const r = await call('presenter_depth', { action: 'review-mask', segmentId: g.subject?.segmentId, count: 6 }); openModal({ title: 'Revisão do recorte (fundo magenta)', width: 860, body: h('div', {}, images(r), note('Bordas de cabelo e mãos devem estar limpas; o magenta não deve aparecer dentro do apresentador.')) }); } catch (e) { toast(e.message, true); } }),
-          btn('Remover', () => { if (confirm(`Remover o efeito "${label}" (${members.length} camadas)?`)) run('Removendo', () => call('presenter_fx', { action: 'remove', group: g.fx.group }), rerender); })
+          btn('Remover', () => openConfirmModal({
+            title: `Remover o efeito “${label}”?`,
+            message: `As ${members.length} camadas deste efeito serão removidas da timeline.`,
+            danger: true,
+            confirmLabel: 'Remover',
+            onConfirm: () => { run('Removendo', () => call('presenter_fx', { action: 'remove', group: g.fx.group }), rerender); }
+          }))
         )));
     }
   }

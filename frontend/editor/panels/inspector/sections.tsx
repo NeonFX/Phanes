@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react';
 import { TimbreMatchRow } from './TimbreMatch';
 import { Section, Button, AsyncButton, IconButton, Badge } from '../../ds/components';
 import {
-  state, C, commit, subscribe, toast, api, reloadTimeline, localTime, setPlayhead, trackById, clipKind, mediaByName, type Clip
+  state, C, commit, subscribe, toast, api, reloadTimeline, localTime, setPlayhead, select, trackById, clipKind, mediaByName, type Clip
 } from 'legacy:store';
 import { startPick } from 'legacy:player';
 import { pasteKeyframeAtPlayhead } from 'legacy:timeline';
 import { AnimRow, PlainRow, NumRow, Row, SelectRow, Seg, ToggleRow, ColorRow, Actions, Note } from './controls';
-import { liveRender, send, setClip, num } from './edit';
+import { liveRender, send, setClip, setClips, targetsOf, inSection, isMixedVal, isMixedNum, batchKey, batchSummary, num } from './edit';
+import { FontPicker } from './FontPicker';
 import { EasingButton } from './ProSections';
 import { VOICE_FX, derivedSpec, cleanState } from 'legacy:clean-audio';
 import { stemsJob, separateClip } from 'legacy:stems';
@@ -71,45 +72,51 @@ export function barsOf(clip: Clip, W: number, H: number): 'tall' | 'wide' | null
 }
 
 /* ---------- Transformação / posição / escala / rotação / opacidade ---------- */
-export function TransformSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
+export function TransformSection({ clip, clips, kind, locked }: { clip: Clip; clips?: Clip[]; kind: string; locked: boolean }) {
+  const targets = targetsOf(clip, clips, inSection('transform'));
+  const multi = targets.length > 1;
+  const mediaTargets = targets.filter(inSection('media'));
   const W = state.timeline!.settings.width, H = state.timeline!.settings.height;
   const isMedia = kind === 'video' || kind === 'image';
-  const animated = ['x', 'y', 'scale', 'rotation', 'opacity'].some(p => clip.keyframes?.[p]?.length);
-  const barsKind = isMedia ? barsOf(clip, W, H) : null;
+  const animated = !multi && ['x', 'y', 'scale', 'rotation', 'opacity'].some(p => clip.keyframes?.[p]?.length);
+  const barsKind = !multi && isMedia ? barsOf(clip, W, H) : null;
   const bars = Boolean(barsKind), tall = barsKind === 'tall';
+  const fitMixed = mediaTargets.length > 1 && isMixedVal(mediaTargets, c => String(c.transform?.fit || 'contain'));
   return (
-    <Section id="insp-transform" title="Transformação" badge={animated ? <Badge tone="accent" title="Possui keyframes">animado</Badge> : undefined}
-      actions={<IconButton icon="reset" size="sm" label="Redefinir transformação" disabled={locked}
-        onClick={() => commit([{ type: 'clearKeyframes', clipId: clip.id, properties: ['x', 'y', 'scale', 'rotation'] }, { type: 'setClip', clipId: clip.id, transform: { x: 0, y: 0, scale: 1, rotation: 0 } }], 'Redefinir transformação')} />}>
+    <Section id="insp-transform" title="Transformação" badge={multi ? <Badge tone="info" title={`Aplicando a ${targets.length} clipes selecionados`}>{targets.length} clipes</Badge> : animated ? <Badge tone="accent" title="Possui keyframes">animado</Badge> : undefined}
+      actions={<IconButton icon="reset" size="sm" label={multi ? `Redefinir transformação (${targets.length} clipes)` : 'Redefinir transformação'} disabled={locked}
+        onClick={() => commit(targets.flatMap(c => [{ type: 'clearKeyframes', clipId: c.id, properties: ['x', 'y', 'scale', 'rotation'] }, { type: 'setClip', clipId: c.id, transform: { x: 0, y: 0, scale: 1, rotation: 0 } }]), batchSummary('Redefinir transformação', targets))} />}>
       {bars && <Note tone="warn">{tall ? 'Vídeo em pé: sobram barras dos lados.' : 'Vídeo deitado: sobram barras em cima e embaixo.'} <button type="button" className="cs-link" disabled={locked} title="Amplia até cobrir o quadro; o que passar das bordas é cortado" onClick={() => void setClip(clip, { transform: { fit: 'cover' } }, 'Preencher o quadro')}>Preencher o quadro</button> · <button type="button" className="cs-link" disabled={locked} title="Mostra o vídeo inteiro e põe o próprio vídeo desfocado no lugar das barras" onClick={() => void setClip(clip, { fill: true }, 'Fundo desfocado')}>Fundo desfocado</button></Note>}
-      {isMedia && <SelectRow label="Enquadrar" value="" options={LAYOUTS} onChange={v => { if (v) void commit({ type: 'applyLayout', clipId: clip.id, layout: v }, 'Enquadramento'); }} />}
+      {isMedia && <SelectRow label="Enquadrar" value="" options={LAYOUTS} disabled={locked} onChange={v => { if (v) void commit(mediaTargets.map(c => ({ type: 'applyLayout', clipId: c.id, layout: v })), batchSummary('Enquadramento', mediaTargets)); }} />}
       <div className="cs-group-label">Posição</div>
-      <AnimRow clip={clip} prop="x" label="X" disabled={locked} spec={{ min: -W, max: W, step: 1, unit: 'px', reset: 0 }} />
-      <AnimRow clip={clip} prop="y" label="Y" disabled={locked} spec={{ min: -H, max: H, step: 1, unit: 'px', reset: 0 }} />
+      <AnimRow clip={clip} clips={targets} prop="x" label="X" disabled={locked} spec={{ min: -W, max: W, step: 1, unit: 'px', reset: 0 }} />
+      <AnimRow clip={clip} clips={targets} prop="y" label="Y" disabled={locked} spec={{ min: -H, max: H, step: 1, unit: 'px', reset: 0 }} />
       <div className="cs-group-label">Escala e rotação</div>
-      <AnimRow clip={clip} prop="scale" label="Escala" disabled={locked} spec={{ min: 0.05, max: 4, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0.01, hardMax: 20 }} />
-      <AnimRow clip={clip} prop="rotation" label="Rotação" disabled={locked} spec={{ min: -180, max: 180, step: 0.5, digits: 1, unit: '°', reset: 0 }} />
+      <AnimRow clip={clip} clips={targets} prop="scale" label="Escala" disabled={locked} spec={{ min: 0.05, max: 4, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0.01, hardMax: 20 }} />
+      <AnimRow clip={clip} clips={targets} prop="rotation" label="Rotação" disabled={locked} spec={{ min: -180, max: 180, step: 0.5, digits: 1, unit: '°', reset: 0 }} />
       <div className="cs-group-label">Opacidade</div>
-      <AnimRow clip={clip} prop="opacity" label="Opacidade" disabled={locked} spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 1 }} />
+      <AnimRow clip={clip} clips={targets} prop="opacity" label="Opacidade" disabled={locked} spec={{ min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 1 }} />
       {isMedia && <>
         <div className="cs-group-label">Aparência</div>
-        <Row label="Ajuste"><Seg label="Ajuste do quadro" value={String(clip.transform?.fit || 'contain')} options={[['contain', 'Conter'], ['cover', 'Preencher'], ['fill', 'Esticar']]} onPick={v => void setClip(clip, { transform: { fit: v } }, 'Ajuste de quadro')} /></Row>
+        <Row label="Ajuste"><Seg label="Ajuste do quadro" value={fitMixed ? '' : String(clip.transform?.fit || 'contain')} options={[['contain', 'Conter'], ['cover', 'Preencher'], ['fill', 'Esticar']]} onPick={v => void setClips(mediaTargets, { transform: { fit: v } }, 'Ajuste de quadro')} /></Row>
         <ToggleRow label="Fundo desfocado" hint="Onde a imagem não cobre o formato, o próprio vídeo desfocado no lugar das barras" checked={Boolean(clip.fill)} disabled={locked}
-          onChange={v => void setClip(clip, { fill: v ? true : null }, v ? 'Fundo desfocado' : 'Sem fundo desfocado')} />
-        <PlainRow clip={clip} sec="video" k="radius" label="Cantos" disabled={locked} spec={{ min: 0, max: 200, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
-        <PlainRow clip={clip} sec="video" k="borderWidth" label="Borda" disabled={locked} spec={{ min: 0, max: 40, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
-        <PlainRow clip={clip} sec="video" k="shadow" label="Sombra" disabled={locked} spec={{ min: 0, max: 100, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
+          mixed={mediaTargets.length > 1 && isMixedVal(mediaTargets, c => Boolean(c.fill))}
+          onChange={v => void setClips(mediaTargets, { fill: v ? true : null }, v ? 'Fundo desfocado' : 'Sem fundo desfocado')} />
+        <PlainRow clip={clip} clips={mediaTargets} sec="video" k="radius" label="Cantos" disabled={locked} spec={{ min: 0, max: 200, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
+        <PlainRow clip={clip} clips={mediaTargets} sec="video" k="borderWidth" label="Borda" disabled={locked} spec={{ min: 0, max: 40, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
+        <PlainRow clip={clip} clips={mediaTargets} sec="video" k="shadow" label="Sombra" disabled={locked} spec={{ min: 0, max: 100, step: 1, unit: 'px', reset: 0, hardMin: 0 }} />
       </>}
     </Section>
   );
 }
 
 /* ---------- Enquadramento: recorte ---------- */
-export function CropSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+export function CropSection({ clip, clips, locked }: { clip: Clip; clips?: Clip[]; locked: boolean }) {
+  const targets = targetsOf(clip, clips, inSection('media'));
   const used = ['cropTop', 'cropBottom', 'cropLeft', 'cropRight'].some(k => Number(clip.transform?.[k]));
-  const c = (label: string, k: string) => <PlainRow clip={clip} sec="transform" k={k} label={label} disabled={locked} spec={{ min: 0, max: 0.9, step: 0.005, scale: 100, digits: 1, unit: '%', reset: 0, hardMin: 0, hardMax: 0.95 }} />;
+  const c = (label: string, k: string) => <PlainRow clip={clip} clips={targets} sec="transform" k={k} label={label} disabled={locked} spec={{ min: 0, max: 0.9, step: 0.005, scale: 100, digits: 1, unit: '%', reset: 0, hardMin: 0, hardMax: 0.95 }} />;
   return (
-    <Section id="insp-crop" title="Recorte" defaultOpen={used}>
+    <Section id="insp-crop" title="Recorte" defaultOpen={used} badge={targets.length > 1 ? <Badge tone="info">{targets.length} clipes</Badge> : undefined}>
       {c('Topo', 'cropTop')}{c('Base', 'cropBottom')}{c('Esquerda', 'cropLeft')}{c('Direita', 'cropRight')}
     </Section>
   );
@@ -181,33 +188,77 @@ function MusicFitRow({ clip, locked }: { clip: Clip; locked: boolean }) {
   );
 }
 
-export function AudioSection({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
-  const muted = Boolean(clip.audio?.muted);
-  const maxFade = Math.min(10, clip.duration);
+/** Clipe com som próprio: áudio, música ou vídeo cuja mídia tem trilha de áudio (os alvos da seção de áudio). */
+export const hasSound = (c: Clip) => {
+  const k = clipKind(c);
+  if (k === 'audio' || k === 'music') return true;
+  if (k !== 'video') return false;
+  const m = c.mediaName ? state.medias.find(x => x.name === c.mediaName) : null;
+  return m?.audio !== false;
+};
+/** Clipe de áudio ligado que leva o som de um vídeo (J/L-cut, multicam): o vídeo fica mudo de propósito. */
+const linkedAudioOf = (c: Clip) => {
+  const id = (c as any).linkedAudioId as string | undefined;
+  return id ? (state.timeline?.clips || []).find(x => x.id === id) || null : null;
+};
+
+export function AudioSection({ clip, clips, kind, locked }: { clip: Clip; clips?: Clip[]; kind: string; locked: boolean }) {
+  const targets = targetsOf(clip, clips, hasSound);
+  const multi = targets.length > 1;
+  const muted = multi ? targets.every(c => Boolean(c.audio?.muted)) : Boolean(clip.audio?.muted);
+  const linked = !multi && kind === 'video' ? linkedAudioOf(clip) : null;
+  const detachedClip = linked || (!multi && kind === 'video' && muted
+    ? (state.timeline?.clips || []).find(c => c.id !== clip.id && c.mediaName && c.mediaName === clip.mediaName && trackById(c.trackId)?.type === 'audio' && !c.audio?.muted && Math.abs(c.start - clip.start) < 0.25) || null
+    : null);
+  // som num clipe de áudio ligado: reativar o som do vídeo tocaria o mesmo áudio duas vezes
+  const unmutable = targets.filter(c => !linkedAudioOf(c));
+  const toggleTargets = muted ? unmutable : targets;
+  // o J/L-cut separa o áudio e silencia o vídeo: os controles do corte continuam valendo nesse estado
+  const jl = !multi && kind === 'video' && (!muted || Boolean(linked));
+  const audioOff = locked || muted;
+  const maxFade = Math.min(10, ...targets.map(c => c.duration));
+  // no lote cada clipe recebe no máximo a própria duração (o campo aceita até a do clipe mais longo)
+  const fadeCap = (c: Clip) => c.duration;
+  const hardFade = Math.max(...targets.map(fadeCap));
   return (
     <Section id="insp-audio" title={kind === 'video' ? 'Áudio do clipe' : 'Áudio'}
-      actions={<IconButton icon={muted ? 'mute' : 'vol'} size="sm" active={muted} label={muted ? 'Ativar som' : 'Silenciar clipe'} disabled={locked}
-        onClick={() => void setClip(clip, { audio: { muted: !muted } }, muted ? 'Ativar som' : 'Silenciar clipe')} />}>
-      <AnimRow clip={clip} prop="volume" label="Volume" disabled={locked} spec={{ min: 0, max: 2, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 4 }} />
-      <PlainRow clip={clip} sec="audio" k="pan" label="Balanço" disabled={locked} spec={{ min: -1, max: 1, step: 0.05, digits: 2, reset: 0, hardMin: -1, hardMax: 1 }} />
-      <PlainRow clip={clip} sec="audio" k="fadeIn" label="Fade in" disabled={locked} spec={{ min: 0, max: maxFade, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax: clip.duration }} />
-      <PlainRow clip={clip} sec="audio" k="fadeOut" label="Fade out" disabled={locked} spec={{ min: 0, max: maxFade, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax: clip.duration }} />
-      {kind === 'video' && <SelectRow label="Corte J/L" value="" options={[['', 'Escolher…'], ['J', 'J-cut · entrada antecipada'], ['L', 'L-cut · saída prolongada'], ['NONE', 'Realinhar']]}
+      badge={multi ? <Badge tone="info">{targets.length} clipes</Badge> : undefined}
+      actions={<IconButton icon={muted ? 'mute' : 'vol'} size="sm" active={muted} label={muted && linked ? 'Som em outra faixa' : muted ? 'Ativar som' : 'Silenciar clipe'} disabled={locked || !toggleTargets.length}
+        onClick={() => void setClips(toggleTargets, { audio: { muted: !muted } }, muted ? 'Ativar som' : 'Silenciar clipe')} />}>
+      {muted && (
+        <Note tone="warn">
+          {detachedClip
+            ? 'O som deste vídeo está em outra faixa.'
+            : multi
+              ? 'Os clipes selecionados estão silenciados. Reative o som para ajustar volume e fades.'
+              : 'Este clipe está silenciado. Reative o som para ajustar volume e efeitos.'}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+            {detachedClip && <Button size="sm" variant="primary" onClick={() => select(detachedClip.id)}>Ir para o áudio</Button>}
+            {unmutable.length > 0 && <Button size="sm" disabled={locked} onClick={() => void setClips(unmutable, { audio: { muted: false } }, 'Ativar som')}>Ativar som</Button>}
+          </div>
+        </Note>
+      )}
+      <AnimRow clip={clip} clips={targets} prop="volume" label="Volume" disabled={audioOff} spec={{ min: 0, max: 2, step: 0.01, scale: 100, digits: 0, unit: '%', reset: 1, hardMin: 0, hardMax: 4 }} />
+      <PlainRow clip={clip} clips={targets} sec="audio" k="pan" label="Balanço" disabled={audioOff} spec={{ min: -1, max: 1, step: 0.05, digits: 2, reset: 0, hardMin: -1, hardMax: 1 }} />
+      <PlainRow clip={clip} clips={targets} sec="audio" k="fadeIn" label="Fade in" disabled={audioOff} cap={fadeCap} spec={{ min: 0, max: maxFade, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax: hardFade }} />
+      <PlainRow clip={clip} clips={targets} sec="audio" k="fadeOut" label="Fade out" disabled={audioOff} cap={fadeCap} spec={{ min: 0, max: maxFade, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax: hardFade }} />
+      {jl && <SelectRow label="Corte J/L" value="" disabled={locked} options={[['', 'Escolher…'], ['J', 'J-cut · entrada antecipada'], ['L', 'L-cut · saída prolongada'], ['NONE', 'Realinhar']]}
         onChange={v => { if (v) void commit({ type: 'jlCut', clipId: clip.id, mode: v, offset: 0.4 }, `${v}-cut 0,4s`); }} />}
-      {kind === 'video' && clip.jlCut && (
-        <NumRow label="Sobreposição" value={clip.jlCut.offset} spec={{ min: 0.04, max: 3, step: 0.01, digits: 2, unit: 's', hardMin: 0.04, hardMax: 3 }}
+      {jl && clip.jlCut && (
+        <NumRow label="Sobreposição" value={clip.jlCut.offset} disabled={locked} spec={{ min: 0.04, max: 3, step: 0.01, digits: 2, unit: 's', hardMin: 0.04, hardMax: 3 }}
           onLive={() => {}} onSend={(v, final) => send(`${clip.id}:jl`, { type: 'jlCut', clipId: clip.id, mode: clip.jlCut!.mode, offset: v }, 'Sobreposição de áudio', final)} />
       )}
-      <ToggleRow label="Preservar pitch" checked={clip.audio?.preservePitch !== false} disabled={locked}
-        onChange={v => void commit({ type: 'setAudio', clipId: clip.id, preservePitch: v }, 'Preservar pitch')} />
-      {kind === 'audio' && <ToggleRow label="Repetir até o fim da produção" checked={Boolean(clip.audio?.fitToVideo)} disabled={locked}
+      <ToggleRow label="Preservar pitch" checked={clip.audio?.preservePitch !== false} disabled={audioOff}
+        mixed={multi && isMixedVal(targets, c => c.audio?.preservePitch !== false)}
+        onChange={v => void commit(targets.map(c => ({ type: 'setAudio', clipId: c.id, preservePitch: v })), batchSummary('Preservar pitch', targets))} />
+      {!multi && kind === 'audio' && <ToggleRow label="Repetir até o fim da produção" checked={Boolean(clip.audio?.fitToVideo)} disabled={audioOff}
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, fitToVideo: v, loop: v }, 'Trilha até o fim')} />}
-      {(kind === 'audio' || kind === 'music') && clip.mediaName && !clip.freeze && <MusicFitRow clip={clip} locked={locked} />}
-      {clip.freeze && <ToggleRow label="Manter áudio durante quadro congelado" checked={Boolean(clip.audio?.playDuringFreeze)}
+      {!multi && (kind === 'audio' || kind === 'music') && clip.mediaName && !clip.freeze && <MusicFitRow clip={clip} locked={audioOff} />}
+      {!multi && clip.freeze && <ToggleRow label="Manter áudio durante quadro congelado" checked={Boolean(clip.audio?.playDuringFreeze)} disabled={locked}
         onChange={v => void commit({ type: 'setAudio', clipId: clip.id, playDuringFreeze: v }, 'Áudio no quadro congelado')} />}
-      {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <VoiceFxRow clip={clip} locked={locked} />}
-      {(kind === 'audio' || kind === 'video' || kind === 'music') && clip.mediaName && !clip.freeze && <StemsRow clip={clip} locked={locked} />}
-      {(kind === 'audio' || kind === 'video') && <TimbreMatchRow clip={clip} locked={locked} />}
+      {!multi && (kind === 'audio' || kind === 'video' || kind === 'music') && !muted && clip.mediaName && !clip.freeze && <VoiceFxRow clip={clip} locked={audioOff} />}
+      {!multi && (kind === 'audio' || kind === 'video' || kind === 'music') && !muted && clip.mediaName && !clip.freeze && <StemsRow clip={clip} locked={audioOff} />}
+      {!multi && (kind === 'audio' || kind === 'video') && !muted && <TimbreMatchRow clip={clip} locked={audioOff} />}
     </Section>
   );
 }
@@ -226,59 +277,91 @@ export function ColorSection({ clip, locked }: { clip: Clip; locked: boolean }) 
 }
 
 /* ---------- Timing: fades, transição e animação ---------- */
-export function FadeSection({ clip, locked }: { clip: Clip; locked: boolean }) {
-  const max = Math.min(5, clip.duration);
+export function FadeSection({ clip, clips, locked }: { clip: Clip; clips?: Clip[]; locked: boolean }) {
+  const targets = targetsOf(clip, clips, inSection('fade'));
+  const max = Math.min(5, ...targets.map(c => c.duration));
+  // no lote cada clipe recebe no máximo a própria duração (o campo aceita até a do clipe mais longo)
+  const cap = (c: Clip) => c.duration;
+  const hardMax = Math.max(...targets.map(cap));
   return (
-    <Section id="insp-fades" title="Fade de vídeo" defaultOpen={Boolean(clip.video?.fadeIn || clip.video?.fadeOut)}>
-      <PlainRow clip={clip} sec="video" k="fadeIn" label="Fade in" disabled={locked} spec={{ min: 0, max, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax: clip.duration }} />
-      <PlainRow clip={clip} sec="video" k="fadeOut" label="Fade out" disabled={locked} spec={{ min: 0, max, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax: clip.duration }} />
+    <Section id="insp-fades" title="Fade de vídeo" defaultOpen={Boolean(clip.video?.fadeIn || clip.video?.fadeOut)}
+      badge={targets.length > 1 ? <Badge tone="info">{targets.length} clipes</Badge> : undefined}>
+      <PlainRow clip={clip} clips={targets} sec="video" k="fadeIn" label="Fade in" disabled={locked} cap={cap} spec={{ min: 0, max, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax }} />
+      <PlainRow clip={clip} clips={targets} sec="video" k="fadeOut" label="Fade out" disabled={locked} cap={cap} spec={{ min: 0, max, step: 0.05, digits: 2, unit: 's', reset: 0, hardMin: 0, hardMax }} />
     </Section>
   );
 }
 
-export function TransitionSection({ clip, locked }: { clip: Clip; locked: boolean }) {
+export function TransitionSection({ clip, clips, locked }: { clip: Clip; clips?: Clip[]; locked: boolean }) {
+  const targets = targetsOf(clip, clips, inSection('transition'));
   const tr = clip.transitionIn || { type: 'none', duration: 0.5 };
+  const mixedType = isMixedVal(targets, c => c.transitionIn?.type || 'none');
   const apply = (type: string, duration: number) => type === 'none'
-    ? commit({ type: 'removeTransition', clipId: clip.id }, 'Corte seco')
-    : commit({ type: 'addTransition', clipId: clip.id, transitionType: type, duration }, 'Transição');
-  const active = Boolean(tr.type && tr.type !== 'none');
+    ? commit(targets.map(c => ({ type: 'removeTransition', clipId: c.id })), batchSummary('Corte seco', targets))
+    : commit(targets.map(c => ({ type: 'addTransition', clipId: c.id, transitionType: type, duration: Math.min(duration, c.duration) })), batchSummary('Transição', targets));
+  const active = Boolean(tr.type && tr.type !== 'none') && !mixedType;
   return (
-    <Section id="insp-transition" title="Transição de entrada" defaultOpen={active}>
-      <SelectRow label="Tipo" value={tr.type || 'none'} options={TRANSITIONS} onChange={v => void apply(v, tr.duration || 0.5)} />
+    <Section id="insp-transition" title="Transição de entrada" defaultOpen={active || mixedType}
+      badge={targets.length > 1 ? <Badge tone="info">{targets.length} clipes</Badge> : undefined}>
+      <SelectRow label="Tipo" value={tr.type || 'none'} mixed={mixedType} disabled={locked} options={TRANSITIONS} onChange={v => void apply(v, tr.duration || 0.5)} />
       {active && <NumRow label="Duração" value={clip.transitionIn?.duration || 0.5} disabled={locked}
+        mixed={isMixedNum(targets, c => c.transitionIn?.duration || 0.5)}
         spec={{ min: 0.1, max: 2, step: 0.05, digits: 2, unit: 's', hardMin: 0.04, hardMax: Math.max(0.1, clip.duration) }}
-        onLive={() => {}} onSend={(v, final) => send(`${clip.id}:trans`, { type: 'addTransition', clipId: clip.id, transitionType: tr.type, duration: v }, 'Duração da transição', final)} />}
+        onLive={() => {}} onSend={(v, final) => send(batchKey(targets, 'trans'), targets.map(c => ({ type: 'addTransition', clipId: c.id, transitionType: tr.type, duration: Math.min(v, c.duration) })), batchSummary('Duração da transição', targets), final)} />}
     </Section>
   );
 }
 
-export function AnimationSection({ clip, locked }: { clip: Clip; locked: boolean }) {
-  const isText = clip.type === 'text';
+export function AnimationSection({ clip, clips, locked }: { clip: Clip; clips?: Clip[]; locked: boolean }) {
+  const targets = targetsOf(clip, clips, inSection('animation'));
+  const isText = targets.every(c => c.type === 'text');
   const side = (key: 'in' | 'out', label: string) => {
     const a = clip.animation?.[key] || { type: 'none', duration: 0.5 };
-    const sendSide = (patch: Record<string, unknown>) => setClip(clip, { animation: { ...(clip.animation || {}), [key]: { ...a, ...patch } } }, 'Animação');
+    const mixedType = isMixedVal(targets, c => c.animation?.[key]?.type || 'none');
+    const sendSide = (patch: Record<string, unknown>) => commit(
+      targets.map(c => {
+        const prev = c.animation?.[key] || { type: 'none', duration: 0.5 };
+        const nextPatch = isUnitAnim(patch.type as string) && targets.length > 1
+          ? { ...patch, duration: unitAnimDuration(String(patch.type), c.text) }
+          : patch;
+        return { type: 'setClip', clipId: c.id, animation: { ...(c.animation || {}), [key]: { ...prev, ...nextPatch } } };
+      }),
+      batchSummary('Animação', targets)
+    );
     return (
       <div key={key}>
-        <SelectRow label={label} value={a.type || 'none'} options={isText ? [...ANIMS, ...TEXT_ANIMS] : ANIMS}
+        <SelectRow label={label} value={a.type || 'none'} mixed={mixedType} disabled={locked} options={isText ? [...ANIMS, ...TEXT_ANIMS] : ANIMS}
           onChange={v => void sendSide(isUnitAnim(v) ? { type: v, duration: unitAnimDuration(v, clip.text) } : { type: v })} />
-        {a.type && a.type !== 'none' && <NumRow label="Duração" value={a.duration || 0.5} disabled={locked}
+        {!mixedType && a.type && a.type !== 'none' && <NumRow label="Duração" value={a.duration || 0.5} disabled={locked}
+          mixed={isMixedNum(targets, c => c.animation?.[key]?.duration || 0.5)}
           spec={{ min: 0.1, max: isUnitAnim(a.type) ? 6 : 3, step: 0.05, digits: 2, unit: 's', hardMin: 0.04, hardMax: clip.duration }}
-          onLive={v => { clip.animation = { ...(clip.animation || {}), [key]: { ...a, duration: v } }; liveRender(clip); }}
-          onSend={(_v, final) => send(`${clip.id}:anim.${key}`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação', final)} />}
+          onLive={v => {
+            for (const c of targets) c.animation = { ...(c.animation || {}), [key]: { ...(c.animation?.[key] || a), duration: targets.length > 1 ? Math.min(v, c.duration) : v } };
+            liveRender(clip);
+          }}
+          onSend={(_v, final) => send(batchKey(targets, `anim.${key}`), targets.map(c => ({ type: 'setClip', clipId: c.id, animation: c.animation })), batchSummary('Animação', targets), final)} />}
       </div>
     );
   };
-  const has = (['in', 'out', 'loop'] as const).some(k => clip.animation?.[k]?.type && clip.animation[k].type !== 'none');
   const loop = clip.animation?.loop || { type: 'none', speed: 1, duration: 0 };
-  const setLoop = (patch: Record<string, unknown>) => setClip(clip, { animation: { ...(clip.animation || {}), loop: { ...loop, ...patch } } }, 'Animação contínua');
+  const mixedLoop = isMixedVal(targets, c => c.animation?.loop?.type || 'none');
+  const setLoop = (patch: Record<string, unknown>) => commit(
+    targets.map(c => ({ type: 'setClip', clipId: c.id, animation: { ...(c.animation || {}), loop: { ...(c.animation?.loop || { type: 'none', speed: 1, duration: 0 }), ...patch } } })),
+    batchSummary('Animação contínua', targets)
+  );
   return (
-    <Section id="insp-animation" title="Animação" defaultOpen={has}>
+    <Section id="insp-animation" title="Animação" defaultOpen={true}
+      badge={targets.length > 1 ? <Badge tone="info">{targets.length} clipes</Badge> : undefined}>
       {side('in', 'Entrada')}{side('out', 'Saída')}
-      <SelectRow label="Contínua" value={loop.type || 'none'} options={LOOPS} onChange={v => void setLoop({ type: v })} />
-      {loop.type && loop.type !== 'none' && <NumRow label="Velocidade" value={loop.speed || 1} disabled={locked}
+      <SelectRow label="Contínua" value={loop.type || 'none'} mixed={mixedLoop} disabled={locked} options={LOOPS} onChange={v => void setLoop({ type: v })} />
+      {!mixedLoop && loop.type && loop.type !== 'none' && <NumRow label="Velocidade" value={loop.speed || 1} disabled={locked}
+        mixed={isMixedNum(targets, c => c.animation?.loop?.speed || 1)}
         spec={{ min: 0.1, max: 4, step: 0.05, digits: 2, unit: '×', hardMin: 0.1, hardMax: 8 }}
-        onLive={v => { clip.animation = { ...(clip.animation || {}), loop: { ...loop, speed: v } }; liveRender(clip); }}
-        onSend={(_v, final) => send(`${clip.id}:anim.loop`, { type: 'setClip', clipId: clip.id, animation: clip.animation }, 'Animação contínua', final)} />}
+        onLive={v => {
+          for (const c of targets) c.animation = { ...(c.animation || {}), loop: { ...(c.animation?.loop || loop), speed: v } };
+          liveRender(clip);
+        }}
+        onSend={(_v, final) => send(batchKey(targets, 'anim.loop'), targets.map(c => ({ type: 'setClip', clipId: c.id, animation: c.animation })), batchSummary('Animação contínua', targets), final)} />}
     </Section>
   );
 }
@@ -446,46 +529,76 @@ function KfNumber({ label, value, onCommit, min = -Infinity, max = Infinity, ste
 }
 
 /* ---------- Texto e tipografia ---------- */
-export function TextSections({ clip, kind, locked }: { clip: Clip; kind: string; locked: boolean }) {
+export function TextSections({ clip, clips, kind, locked }: { clip: Clip; clips?: Clip[]; kind: string; locked: boolean }) {
+  const targets = targetsOf(clip, clips, c => c.type === 'text' || c.type === 'caption');
+  const multi = targets.length > 1;
   const s = clip.style || {};
-  const styleSet = (k: string, v: unknown, final = true) => {
-    clip.style = { ...clip.style, [k]: v }; liveRender(clip);
-    send(`${clip.id}:style.${k}`, { type: 'setClip', clipId: clip.id, style: { [k]: v } }, 'Estilo do texto', final);
+  const styleLive = (k: string, v: unknown) => {
+    for (const c of targets) c.style = { ...(c.style || {}), [k]: v };
+    liveRender(clip);
   };
-  const sNum = (label: string, k: string, spec: Parameters<typeof NumRow>[0]['spec']) => (
-    <NumRow label={label} value={Number(s[k]) || 0} spec={spec} disabled={locked}
-      onLive={v => { clip.style = { ...clip.style, [k]: v }; liveRender(clip); }} onSend={(v, final) => styleSet(k, v, final)} />
-  );
-  const fonts = [...new Set([s.fontFamily, ...state.fonts].filter(Boolean))] as string[];
+  const styleSet = (k: string, v: unknown, final = true) => {
+    styleLive(k, v);
+    send(batchKey(targets, `style.${k}`), targets.map(c => ({ type: 'setClip', clipId: c.id, style: { [k]: v } })), batchSummary('Estilo do texto', targets), final);
+  };
+  const styleNumOf = (c: Clip, k: string, def: number) => {
+    const raw = c.style?.[k];
+    return raw !== undefined && raw !== null && Number.isFinite(Number(raw)) ? Number(raw) : def;
+  };
+  const sNum = (label: string, k: string, spec: Parameters<typeof NumRow>[0]['spec'], def = 0) => {
+    const val = styleNumOf(clip, k, def);
+    const mixed = multi && isMixedNum(targets, c => styleNumOf(c, k, def));
+    return (
+      <NumRow label={label} value={val} spec={spec} disabled={locked} mixed={mixed}
+        onLive={v => styleLive(k, v)} onSend={(v, final) => styleSet(k, v, final)} />
+    );
+  };
+  const defLineHeight = kind === 'caption' ? 1.18 : 1.22;
+  const defMaxWidth = kind === 'caption' ? 0.86 : 0.9;
+  const defFontSize = kind === 'caption' ? 50 : 64;
+  const fontMixed = multi && isMixedVal(targets, c => String(c.style?.fontFamily || ''));
+  const presetMixed = multi && isMixedVal(targets, c => String(c.style?.preset || ''));
+  const alignMixed = multi && isMixedVal(targets, c => String(c.style?.align || 'center'));
   const toggles = ['bold', 'italic', 'uppercase'].filter(k => s[k]);
+  const togglesMixed = multi ? ['bold', 'italic', 'uppercase'].filter(k => isMixedVal(targets, c => Boolean(c.style?.[k]))) : undefined;
+  const sColor = (label: string, k: string, def: string) => (
+    <ColorRow label={label} value={s[k] || def} mixed={multi && isMixedVal(targets, c => String(c.style?.[k] || def).toLowerCase())}
+      onLive={v => styleLive(k, v)} onCommit={v => styleSet(k, v)} />
+  );
+  const batchBadge = multi ? <Badge tone="info">{targets.length} clipes</Badge> : undefined;
   return (
     <>
-      <Section id="insp-text" title={kind === 'caption' ? 'Legenda' : 'Texto e tipografia'}>
-        <TextDraft clip={clip} disabled={locked} />
-        <SelectRow label="Predefinição" value={s.preset || ''} options={[['', '—'], ...Object.entries(C.TEXT_PRESETS).map(([k, p]) => [k, p.label] as [string, string])]}
-          onChange={v => { if (v) void setClip(clip, { style: { ...C.TEXT_PRESETS[v].style, preset: v }, animation: C.TEXT_PRESETS[v].animation || undefined }, 'Predefinição de texto'); }} />
-        <SelectRow label="Fonte" value={s.fontFamily || ''} options={fonts.map(f => [f, f])} onChange={v => styleSet('fontFamily', v)} />
-        {sNum('Tamanho', 'fontSize', { min: 12, max: 300, step: 1, unit: 'px', hardMin: 8, hardMax: 400 })}
-        <Row label="Estilo"><Seg multi label="Estilo do texto" value={toggles} options={[['bold', 'B', 'Negrito'], ['italic', 'I', 'Itálico'], ['uppercase', 'AA', 'Maiúsculas']]} onPick={k => styleSet(k, !s[k])} /></Row>
-        <ColorRow label="Cor" value={s.color || '#ffffff'} onLive={v => { clip.style = { ...clip.style, color: v }; liveRender(clip); }} onCommit={v => styleSet('color', v)} />
-        <Row label="Alinhar"><Seg label="Alinhamento" value={s.align || 'center'} options={[['left', 'Esq.'], ['center', 'Centro'], ['right', 'Dir.']]} onPick={v => styleSet('align', v)} /></Row>
-        {sNum('Espaçamento', 'letterSpacing', { min: -5, max: 40, step: 0.5, digits: 1, unit: 'px' })}
-        {sNum('Entrelinha', 'lineHeight', { min: 0.8, max: 2.5, step: 0.05, digits: 2, hardMin: 0.5, hardMax: 4 })}
-        {sNum('Largura máx.', 'maxWidth', { min: 0.1, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', hardMin: 0.05, hardMax: 1 })}
+      <Section id="insp-text" title={kind === 'caption' ? 'Legenda' : 'Texto e tipografia'}
+        badge={batchBadge}>
+        {multi
+          ? <Note>Editando estilo de {targets.length} {kind === 'caption' ? 'legendas' : 'textos'} de uma vez. Para alterar as palavras, selecione um clipe por vez.</Note>
+          : <TextDraft clip={clip} disabled={locked} />}
+        <SelectRow label="Predefinição" value={s.preset || ''} mixed={presetMixed} disabled={locked} options={[['', '—'], ...Object.entries(C.TEXT_PRESETS).map(([k, p]) => [k, p.label] as [string, string])]}
+          onChange={v => { if (v) void setClips(targets, { style: { ...C.TEXT_PRESETS[v].style, preset: v }, animation: C.TEXT_PRESETS[v].animation || undefined }, 'Predefinição de texto'); }} />
+        <Row label="Fonte">
+          <FontPicker value={String(s.fontFamily || '')} mixed={fontMixed} disabled={locked} onChange={v => styleSet('fontFamily', v)} />
+        </Row>
+        {sNum('Tamanho', 'fontSize', { min: 12, max: 300, step: 1, unit: 'px', hardMin: 8, hardMax: 400, reset: defFontSize }, defFontSize)}
+        <Row label="Estilo"><Seg multi label="Estilo do texto" value={toggles} mixed={togglesMixed} options={[['bold', 'B', 'Negrito'], ['italic', 'I', 'Itálico'], ['uppercase', 'AA', 'Maiúsculas']]} onPick={k => styleSet(k, !s[k])} /></Row>
+        {sColor('Cor', 'color', '#ffffff')}
+        <Row label="Alinhar"><Seg label="Alinhamento" value={alignMixed ? '' : (s.align || 'center')} options={[['left', 'Esq.'], ['center', 'Centro'], ['right', 'Dir.']]} onPick={v => styleSet('align', v)} /></Row>
+        {sNum('Espaçamento', 'letterSpacing', { min: -5, max: 40, step: 0.5, digits: 1, unit: 'px', reset: 0 }, 0)}
+        {sNum('Entrelinha', 'lineHeight', { min: 0.8, max: 2.5, step: 0.05, digits: 2, hardMin: 0.5, hardMax: 4, reset: defLineHeight }, defLineHeight)}
+        {sNum('Largura máx.', 'maxWidth', { min: 0.1, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', hardMin: 0.05, hardMax: 1, reset: defMaxWidth }, defMaxWidth)}
         {kind === 'caption' && <Actions><Button size="sm" variant="primary" disabled={locked} onClick={() => void commit({ type: 'styleAllCaptions', style: clip.style, transform: { x: clip.transform.x, y: clip.transform.y, scale: clip.transform.scale }, animation: clip.animation }, 'Estilo aplicado a todas as legendas')}>Aplicar a todas as legendas</Button></Actions>}
       </Section>
-      <Section id="insp-textbg" title="Fundo e contorno" defaultOpen={Boolean(s.bgOpacity || s.strokeWidth)}>
-        <ColorRow label="Fundo" value={s.bgColor || '#000000'} onLive={v => { clip.style = { ...clip.style, bgColor: v }; liveRender(clip); }} onCommit={v => styleSet('bgColor', v)} />
+      <Section id="insp-textbg" title="Fundo e contorno" defaultOpen={Boolean(s.bgOpacity || s.strokeWidth)} badge={batchBadge}>
+        {sColor('Fundo', 'bgColor', '#000000')}
         {sNum('Opac. fundo', 'bgOpacity', { min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', hardMin: 0, hardMax: 1 })}
         {sNum('Margem', 'bgPadding', { min: 0, max: 80, step: 1, unit: 'px', hardMin: 0 })}
         {sNum('Raio', 'bgRadius', { min: 0, max: 80, step: 1, unit: 'px', hardMin: 0 })}
-        <ColorRow label="Contorno" value={s.strokeColor || '#000000'} onLive={v => { clip.style = { ...clip.style, strokeColor: v }; liveRender(clip); }} onCommit={v => styleSet('strokeColor', v)} />
+        {sColor('Contorno', 'strokeColor', '#000000')}
         {sNum('Espessura', 'strokeWidth', { min: 0, max: 20, step: 0.5, digits: 1, unit: 'px', hardMin: 0 })}
-        <ToggleRow label="Barra lateral" checked={Boolean(s.accentBar)} disabled={locked} onChange={v => styleSet('accentBar', v)} />
-        {s.accentBar && <ColorRow label="Cor da barra" value={s.accentColor || '#eeb879'} onLive={v => { clip.style = { ...clip.style, accentColor: v }; liveRender(clip); }} onCommit={v => styleSet('accentColor', v)} />}
+        <ToggleRow label="Barra lateral" checked={Boolean(s.accentBar)} disabled={locked} mixed={multi && isMixedVal(targets, c => Boolean(c.style?.accentBar))} onChange={v => styleSet('accentBar', v)} />
+        {s.accentBar && sColor('Cor da barra', 'accentColor', '#eeb879')}
       </Section>
-      <Section id="insp-textshadow" title="Sombra do texto" defaultOpen={Boolean(s.shadowOpacity)}>
-        <ColorRow label="Cor" value={s.shadowColor || '#000000'} onLive={v => { clip.style = { ...clip.style, shadowColor: v }; liveRender(clip); }} onCommit={v => styleSet('shadowColor', v)} />
+      <Section id="insp-textshadow" title="Sombra do texto" defaultOpen={Boolean(s.shadowOpacity)} badge={batchBadge}>
+        {sColor('Cor', 'shadowColor', '#000000')}
         {sNum('Opacidade', 'shadowOpacity', { min: 0, max: 1, step: 0.01, scale: 100, digits: 0, unit: '%', hardMin: 0, hardMax: 1 })}
         {sNum('Desfoque', 'shadowBlur', { min: 0, max: 60, step: 1, unit: 'px', hardMin: 0 })}
         {sNum('Desloc. X', 'shadowX', { min: -40, max: 40, step: 1, unit: 'px' })}

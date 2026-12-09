@@ -395,7 +395,25 @@ function normRegionBlur(v, prev = null) {
 function normFill(v) {
   if (v === true) v = {};
   if (!v || typeof v !== 'object') return null;
-  return { blur: clamp(fin(v.blur, 0.6), 0, 1), dim: clamp(fin(v.dim, 0.35), 0, 1) };
+  const mode = ['blur', 'gradient', 'solid'].includes(v.mode) ? v.mode : 'blur';
+  if (mode === 'blur') {
+    const out = { blur: clamp(fin(v.blur, 0.6), 0, 1), dim: clamp(fin(v.dim, 0.35), 0, 1) };
+    if (v.preset) out.preset = String(v.preset).slice(0, 40);
+    return out;
+  }
+  const out = {
+    mode,
+    colorA: color(v.colorA, '#0d0e14')
+  };
+  if (mode === 'gradient') {
+    out.colorB = color(v.colorB, '#1d1928');
+    if (v.colorC) out.colorC = color(v.colorC, null) || undefined;
+    out.angle = Math.round(clamp(fin(v.angle, 135), 0, 360));
+    out.glow = clamp(fin(v.glow, 0), 0, 1);
+    if (v.glowColor) out.glowColor = color(v.glowColor, null) || undefined;
+  }
+  if (v.preset) out.preset = String(v.preset).slice(0, 40);
+  return out;
 }
 
 function applyClipPatch(clip, p = {}) {
@@ -1580,7 +1598,7 @@ function executeExtendedOperation(engine, timeline, op) {
         // câmera lenta suave (clip-derive.js): a mídia nova já está na velocidade final; a duração na timeline não muda
         const v = op.smoothFrom;
         if (Number.isFinite(+op.speed) && +op.speed > 0) clip.speed = Math.max(0.1, Math.min(8, round(+op.speed)));
-        if (v?.mediaName) clip.smoothFrom = { mediaName: String(v.mediaName).replace(/[\/]/g, '').slice(0, 200), inPoint: round(v.inPoint || 0), span: round(v.span || 0), speed: round(+v.speed || 1), ...(Number.isFinite(+v.mediaDuration) && +v.mediaDuration > 0 ? { mediaDuration: round(+v.mediaDuration) } : {}) };
+        if (v?.mediaName) clip.smoothFrom = { mediaName: String(v.mediaName).replace(/[\/]/g, '').slice(0, 200), inPoint: round(v.inPoint || 0), span: round(v.span || 0), speed: round(+v.speed || 1), ...(v.mode === 'blend' || v.mode === 'optical' ? { mode: v.mode } : {}), ...(Number.isFinite(+v.mediaDuration) && +v.mediaDuration > 0 ? { mediaDuration: round(+v.mediaDuration) } : {}) };
         else delete clip.smoothFrom;
         return clip.smoothFrom ? `"${clip.id}" em câmera lenta suave` : `"${clip.id}" sem o movimento suave`;
       }

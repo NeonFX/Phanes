@@ -11,14 +11,16 @@ import { MulticamSection } from './MulticamSection';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { TabbedSections, type Entry, type TabId } from './InspectorTabs';
 import { Badge, EmptyState, IconButton, Spinner } from '../../ds/components';
-import { state, subscribe, primaryClip, clipKind, select, type Clip } from 'legacy:store';
+import { state, subscribe, primaryClip, selectedClips, clipKind, select, type Clip } from 'legacy:store';
 import { refreshLegacySlots } from 'legacy:inspector';
 import { useEditorState } from '../../bridge/store';
-import { useTick } from './edit';
+import { useTick, inSection } from './edit';
 import { LegacySlot } from './LegacySlot';
 import { CompositionSection } from './CompositionSection';
 import { ColorPanel } from './ColorPanel';
 import { CameraSection } from './CameraSection';
+import { ReframeSection } from './ReframeSection';
+import { ScreenPolishSection, screenPresets } from './ScreenPolishSection';
 import { OpticalFxSection } from './OpticalFxSection';
 import { ProjectPanel } from './ProjectPanel';
 import { TreatmentSection } from './TreatmentSection';
@@ -26,7 +28,7 @@ import { MotionSceneSection } from './MotionSceneSection';
 import { MotionSection, LookSection, StabilizeSection } from './ProSections';
 import {
   KIND_LABEL, TransformSection, CropSection, AudioSection, FadeSection, TransitionSection,
-  AnimationSection, MaskSection, CutoutSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked
+  AnimationSection, MaskSection, CutoutSection, ChromaSection, KeyframesSection, TextSections, AdjustmentSection, OriginSection, isLocked, hasSound
 } from './sections';
 
 const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def)', image: 'var(--cs-clip-image, #4fb3a9)', text: 'var(--cs-clip-text, #c792ea)', caption: 'var(--cs-clip-caption, #e3b341)', audio: 'var(--cs-clip-audio, #6cc070)', music: 'var(--cs-clip-music, #3fb6c6)', graphic: 'var(--cs-clip-graphic, #ef8f5b)', motion: 'var(--cs-clip-graphic, #ef8f5b)', adjustment: '#a78bfa' };
@@ -34,11 +36,13 @@ const KIND_TONE: Record<string, string> = { video: 'var(--cs-clip-video, #5b8def
 export function Inspector() {
   const view = useEditorState(['selection', 'timeline', 'project', 'medias'], s => ({
     clip: s.timeline ? primaryClip() : null,
+    selKey: [...s.selection].join(','),
     count: s.selection.size,
     revision: s.timeline?.revision || '',
     projectId: s.projectId
   }));
   const clip = view.clip;
+  const clips = clip && state.timeline ? selectedClips() : [];
   useTick(['livechange']);
   const animated = Boolean(clip && Object.values(clip.keyframes || {}).some(l => Array.isArray(l) && l.length));
   useTick(animated ? ['playhead', 'playstate'] : [], () => !state.playing);
@@ -92,16 +96,43 @@ export function Inspector() {
         </>}
       </header>
       {external && <div className="cs-inspector__external" role="status">Atualizado por {external.by === 'mcp-client' ? 'agente MCP' : external.by}{external.summary ? ` · ${external.summary}` : ''}</div>}
+      {clip && clips.length > 1 && <div className="cs-inspector__batch" role="status"><span>{batchNote(clip, clips, locked)}</span></div>}
       <div className="cs-inspector__body" ref={body}>
-        {clip ? <ClipPanel clip={clip} kind={kind!} locked={locked} revision={view.revision} /> : <ProjectPanel revision={view.revision} />}
+        {clip ? <ClipPanel clip={clip} clips={clips} kind={kind!} locked={locked} revision={view.revision} /> : <ProjectPanel revision={view.revision} />}
       </div>
     </div>
   );
 }
 
-function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string; locked: boolean; revision: string }) {
+/**
+ * Uma linha sobre o lote: só as seções que de fato gravam em todos os clipes (as que mostram o selo "N clipes");
+ * as outras editam só o clipe principal. Vale a mesma regra das seções: o principal precisa ser do tipo e é
+ * preciso haver 2+ clipes desbloqueados desse tipo.
+ */
+function batchNote(clip: Clip, clips: Clip[], locked: boolean): string {
+  if (locked) return 'Clipe principal em faixa bloqueada: nada é editado.';
+  const open = clips.filter(c => !isLocked(c));
+  const many = (pred: (c: Clip) => boolean) => pred(clip) && open.filter(pred).length > 1;
+  const media = many(inSection('media'));
+  const parts = [
+    many(inSection('text')) && 'estilo de texto',
+    many(inSection('transform')) && 'transformação',
+    media && screenPresets().length > 0 && 'acabamento de tela',
+    media && 'recorte',
+    many(hasSound) && 'áudio',
+    many(inSection('color')) && 'cor',
+    many(inSection('fade')) && 'fades',
+    many(inSection('transition')) && 'transição',
+    many(inSection('animation')) && 'animação'
+  ].filter(Boolean) as string[];
+  if (!parts.length) return 'Os ajustes editam só o clipe principal.';
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} e ${parts[parts.length - 1]}` : parts[0];
+  return `Em lote: ${list}. O resto edita só o clipe principal.`;
+}
+
+function ClipPanel({ clip, clips, kind, locked, revision }: { clip: Clip; clips: Clip[]; kind: string; locked: boolean; revision: string }) {
   const v = `${clip.id}:${revision}`;
-  const common = { clip, locked };
+  const common = { clip, clips, locked };
   // cada seção declara a aba onde mora e as palavras pelas quais a busca a encontra
   const e = (tab: TabId, words: string, node: ReactNode): Entry | null => (node ? { tab, words, node } : null);
   const depthLayer = clip.fx?.group ? e('fx', 'profundidade camada efeito 2.5D', <LegacySlot name="depth-layer" clip={clip} version={v} />) : null;
@@ -132,7 +163,7 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
   ]} />;
   if (kind === 'audio' || kind === 'music') return <TabbedSections kind={kind} entries={[
     depthLayer, e('main', 'áudio volume fade pan mudo loop', <AudioSection {...common} kind={kind} />),
-    kind === 'audio' && clip.mediaName ? e('main', 'tratamento voz ruído studio sound limpar efeito de voz', <TreatmentSection {...common} />) : null,
+    kind === 'audio' && clip.mediaName ? e('main', 'tratamento voz ruído eco reverberação dereverb de-reverb sala studio sound limpar efeito de voz', <TreatmentSection {...common} />) : null,
     speed, keyframes, origin
   ]} />;
   if (kind === 'text' || kind === 'caption') return <TabbedSections kind={kind} entries={[
@@ -152,14 +183,16 @@ function ClipPanel({ clip, kind, locked, revision }: { clip: Clip; kind: string;
     (clip as any).multicam ? e('main', 'multicam câmera ângulo som sincronia trocar', <MulticamSection key={`mc-${clip.id}`} {...common} />) : null,
     clip.compositionId ? e('main', 'composição cena', <CompositionSection clip={clip} />) : null,
     transform, camera, motion,
+    e('main', 'acabamento de tela screen studio moldura fundo gradiente papel de parede cantos sombra apresentação', <ScreenPolishSection {...common} />),
     e('main', 'recorte cortar bordas crop', <CropSection {...common} />),
+    src && clip.mediaName ? e('main', 'reenquadramento automático auto reframe vertical 9:16 seguir sujeito enquadrar', <ReframeSection key={`rf-${clip.id}`} clip={clip} locked={locked} />) : null,
     src && clip.mediaName ? e('main', 'estabilizar tremor', <StabilizeSection {...common} />) : null,
     src ? speed : null,
     src ? e('fx', 'profundidade 2.5D paralaxe apresentador', <LegacySlot name="depth-source" clip={clip} version={v} />) : null,
     sound ? e('audio', 'áudio volume fade pan mudo igualar som timbre microfone', <AudioSection {...common} kind={kind} />) : null,
     file && src && !(clip as any).multicam ? e('color', 'limpeza de imagem ruído granulado grão tremulação flicker piscando faixas de cor banding', <LegacySlot name="image-clean" clip={clip} version={v} />) : null,
     color,
-    sound && clip.mediaName ? e('audio', 'tratamento voz ruído studio sound limpar efeito de voz separar música', <TreatmentSection {...common} />) : null,
+    sound && clip.mediaName && !clip.audio?.muted && !(clip as any).linkedAudioId ? e('audio', 'tratamento voz ruído eco reverberação dereverb de-reverb sala studio sound limpar efeito de voz separar música', <TreatmentSection {...common} />) : null,
     clip.mediaName ? e('color', 'look filtro LUT estilo de cor', <LookSection {...common} />) : null,
     fade, transition, animation, optical,
     file ? e('fx', 'recorte de fundo remover fundo', <CutoutSection {...common} />) : null,

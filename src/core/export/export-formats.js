@@ -1,6 +1,7 @@
 'use strict';
-// Formatos de saída da exportação. O MP4 H.264 é o caminho direto do exportador; os outros saem de uma etapa final:
-// - hevc / gif: o exportador grava um MP4 mestre (qualidade máxima) e o FFmpeg converte;
+// Formatos de saída da exportação. MP4 H.264 e MP4 HEVC saem direto do exportador em passada única:
+// - mp4 / hevc: o compositor entrega os quadros diretamente ao codificador H.264 ou HEVC (NVENC ou CPU);
+// - gif: o exportador grava um MP4 mestre (qualidade máxima) e o FFmpeg gera a paleta otimizada;
 // - prores: o compositor entrega os quadros diretamente ao codificador ProRes 422 HQ;
 // - mp3 / wav: só a mixagem da timeline, sem compor quadros;
 // - png: um único quadro da timeline;
@@ -8,7 +9,7 @@
 
 const FORMATS = {
   mp4: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · H.264' },
-  hevc: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · HEVC', transcode: true },
+  hevc: { ext: 'mp4', kind: 'video', mime: 'video/mp4', label: 'MP4 · HEVC' },
   prores: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 422 HQ' },
   // fundo transparente: codificado direto dos quadros RGBA (o mestre H.264 perderia o alfa)
   alpha: { ext: 'mov', kind: 'video', mime: 'video/quicktime', label: 'MOV · ProRes 4444 · transparente', alpha: true },

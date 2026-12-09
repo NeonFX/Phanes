@@ -52,7 +52,7 @@ export function CompositionSection({ clip }: { clip: Clip }) {
 
   return (
     <Section id="insp-composition" title="Composição criativa"
-      badge={<Badge tone={approved ? 'ok' : 'warn'} title={approved ? 'Render revisado para a versão atual' : 'A versão atual ainda não foi revisada'}>{approved ? 'revisada' : 'a revisar'}</Badge>}>
+      badge={<Badge tone={approved ? 'ok' : 'warn'} title={approved ? 'O render da versão atual está aprovado' : 'A versão atual ainda não foi renderizada e aplicada'}>{approved ? 'pronta' : 'pendente'}</Badge>}>
       <div className="cs-comp-head">
         <b title={c.name}>{c.name}</b>
         <span>{c.mode} · {c.duration}s · versão {c.sourceHash.slice(0, 8)}{author ? ` · ${author}` : ''}</span>
@@ -86,7 +86,7 @@ export function CompositionSection({ clip }: { clip: Clip }) {
       </Actions>
       <Actions>
         <AsyncButton size="sm" disabled={job?.active} onRun={() => compositionApi.draft(c)}>Rascunho</AsyncButton>
-        <AsyncButton size="sm" disabled={job?.active} onRun={() => compositionApi.render(c)}>Renderizar e revisar</AsyncButton>
+        <AsyncButton size="sm" disabled={job?.active} onRun={() => compositionApi.render(c)}>Renderizar</AsyncButton>
         <AsyncButton size="sm" onRun={() => compositionApi.versions(c)}>Versões</AsyncButton>
         {outdated && <AsyncButton size="sm" variant="primary" onRun={() => compositionApi.refreshClips(c)}>Atualizar clipe</AsyncButton>}
         <AsyncButton size="sm" variant="ghost" icon="external" onRun={() => compositionApi.openInEngine(c)}>Código</AsyncButton>
@@ -186,7 +186,7 @@ function JobCard({ compId, comp, job: j }: { compId: string; comp: Composition; 
       <div className="cs-jobcard is-done">
         <div className="cs-jobcard__head"><b>{title}</b><span>{job.cached ? 'do cache' : 'concluído'}</span></div>
         <Actions>
-          {j.quality !== 'draft' && <AsyncButton size="sm" variant="primary" onRun={() => compositionApi.review(comp)}>Revisar resultado</AsyncButton>}
+          {j.quality !== 'draft' && <AsyncButton size="sm" variant="primary" onRun={() => compositionApi.review(comp)}>Ver resultado</AsyncButton>}
           <Button size="sm" variant="ghost" onClick={() => compositionApi.dismissJob(compId)}>Fechar</Button>
         </Actions>
       </div>

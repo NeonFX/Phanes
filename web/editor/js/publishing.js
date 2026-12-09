@@ -27,14 +27,14 @@ async function readyToPublish() {
 }
 
 const EDITABLE = ['draft', 'awaiting_approval', 'ready', 'failed', 'canceled'];
-const TONE = { draft: '', awaiting_approval: 'warn', ready: 'info', uploading: 'info', scheduled: 'info', published: 'ok', failed: 'danger', canceled: '' };
+const TONE = { draft: '', awaiting_approval: 'warn', ready: 'info', uploading: 'info', processing: 'info', scheduled: 'info', published: 'ok', failed: 'danger', canceled: '' };
 const PRIVACY = { public: 'Público', unlisted: 'Não listado', private: 'Privado', draft: 'Rascunho no app', friends: 'Amigos', followers: 'Seguidores' };
 const NET_ICON = { youtube: 'media', instagram: 'lens', tiktok: 'audio' };
 const VIDEO_EXT = ['mp4', 'mov', 'm4v', 'webm', 'mkv'];
 
 /** Selo da rede (cor e desenho próprios; rede sem desenho usa o genérico). */
 export const netBadge = (provider, small = false) => h('span', { class: `pb-net ${provider}${small ? ' sm' : ''}`, html: icon(NET_ICON[provider] || 'send', small ? 12 : 15) });
-export const stateChip = pub => chip(pub.state === 'uploading' && pub.upload ? `Enviando ${pub.upload.percent}%` : pub.stateLabel, TONE[pub.state] || '', { busy: pub.state === 'uploading' });
+export const stateChip = pub => chip(pub.state === 'uploading' && pub.upload ? `Enviando ${pub.upload.percent}%` : pub.stateLabel, TONE[pub.state] || '', { busy: pub.state === 'uploading' || pub.state === 'processing' });
 export const pubTitle = pub => pub.metadata?.title || pub.title || pub.source?.fileName || 'Sem título';
 
 const pad2 = n => String(n).padStart(2, '0');
@@ -184,25 +184,35 @@ export function openConnectDialog(network, { onDone, onChange } = {}) {
       return;
     }
     const setup = network.setup || {};
+    const useAssisted = () => { dlg.close(); openPublishDialog({ onChange: onDone || onChange }); };
+    const devBlock = h('details', { class: 'pg-more pb-dev-oauth', open: Boolean(network.client?.configured || error) },
+      h('summary', {}, 'Avançado: usar credencial própria de API'),
+      h('div', { class: 'pb-dev-oauth-body' },
+        h('label', { class: 'pn-field' }, h('span', { class: 'pb-label' }, setup.clientLabel || 'Client ID', network.setup ? hint(setupHelp(network), 'Onde consigo isso') : null), idInput),
+        h('label', { class: 'pn-field' }, h('span', {}, setup.secretLabel || 'Chave do cliente'), secretInput),
+        // TikTok e Meta só devolvem a autorização para o endereço cadastrado no app
+        setup.redirectUri ? h('div', { class: 'pn-field' }, h('span', { class: 'pb-label' }, 'Endereço de retorno', hint('Cadastre este endereço no app da rede, exatamente assim.', 'Endereço de retorno')),
+          h('div', { class: 'row' }, h('code', { class: 'pb-code grow' }, setup.redirectUri), btn('', () => copyText(setup.redirectUri, 'Endereço copiado'), { cls: 'icon ghost', ic: 'copy', title: 'Copiar' }))) : null,
+        setup.permissions === false ? null : h('div', { class: 'pb-checks' },
+          h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: manage, onchange: e => { manage = e.target.checked; } }), h('span', {}, 'Gerenciar os vídeos por aqui'),
+            hint('Com esta permissão o programa também envia as legendas, coloca o vídeo nas playlists e tira ou muda a data de um vídeo que ele agendou. Sem ela, só envia o vídeo; o resto fica no site da rede.', 'Permissão de gerenciar')),
+          h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: metrics, onchange: e => { metrics = e.target.checked; } }), h('span', {}, 'Ver o desempenho do canal'),
+            hint('Leitura das visualizações, do tempo assistido e da retenção dos seus vídeos, para a aba Desempenho e para a curva de retenção na timeline. Só leitura; os números ficam neste computador.', 'Permissão de métricas')))));
     put(body,
-      h('label', { class: 'pn-field' }, h('span', { class: 'pb-label' }, setup.clientLabel || 'Client ID', network.setup ? hint(setupHelp(network), 'Onde consigo isso') : null), idInput),
-      h('label', { class: 'pn-field' }, h('span', {}, setup.secretLabel || 'Chave do cliente'), secretInput),
-      // TikTok e Meta só devolvem a autorização para o endereço cadastrado no app
-      setup.redirectUri ? h('div', { class: 'pn-field' }, h('span', { class: 'pb-label' }, 'Endereço de retorno', hint('Cadastre este endereço no app da rede, exatamente assim.', 'Endereço de retorno')),
-        h('div', { class: 'row' }, h('code', { class: 'pb-code grow' }, setup.redirectUri), btn('', () => copyText(setup.redirectUri, 'Endereço copiado'), { cls: 'icon ghost', ic: 'copy', title: 'Copiar' }))) : null,
-      setup.permissions === false ? null : h('div', { class: 'pb-checks' },
-        h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: manage, onchange: e => { manage = e.target.checked; } }), h('span', {}, 'Gerenciar os vídeos por aqui'),
-          hint('Com esta permissão o programa também envia as legendas, coloca o vídeo nas playlists e tira ou muda a data de um vídeo que ele agendou. Sem ela, só envia o vídeo; o resto fica no site da rede.', 'Permissão de gerenciar')),
-        h('label', { class: 'pb-check' }, h('input', { type: 'checkbox', checked: metrics, onchange: e => { metrics = e.target.checked; } }), h('span', {}, 'Ver o desempenho do canal'),
-          hint('Leitura das visualizações, do tempo assistido e da retenção dos seus vídeos, para a aba Desempenho e para a curva de retenção na timeline. Só leitura; os números ficam neste computador.', 'Permissão de métricas'))),
+      h('div', { class: 'pb-assist-banner' },
+        h('div', { class: 'grow' },
+          h('b', {}, 'Modo imediato: Envio assistido (sem configurar API)'),
+          h('p', {}, `Você não precisa criar chaves no ${setup.consoleLabel || 'console de desenvolvedor'} para publicar. O Envio assistido já prepara título, descrição, capítulos, hashtags e abre a página do ${network.label} pronta. A conexão direta abaixo usa sua própria credencial OAuth enquanto o app verificado do Phanes não entra no ar.`)),
+        btn('Usar envio assistido agora', useAssisted, { cls: 'primary sm', ic: 'send' })),
+      devBlock,
       error ? h('div', { class: 'pn-banner danger', role: 'alert' }, h('div', { class: 'grow' }, error)) : null);
     put(footer, network.setup?.console ? btn(setup.consoleLabel || 'Google Cloud', () => desktopOpenExternal(network.setup.console), { cls: 'ghost', ic: 'external' }) : null,
       network.client?.configured && !network.connected ? btn('Esquecer', forget, { cls: 'ghost', ic: 'trash', disabled: busy }) : null, h('span', { class: 'sp' }),
-      btn('Cancelar', () => dlg.close()), btn(busy ? 'Abrindo…' : 'Conectar', start, { cls: 'primary', disabled: busy }));
+      btn('Cancelar', () => dlg.close()), btn(busy ? 'Abrindo…' : 'Conectar via API', start, { cls: network.client?.configured ? 'primary' : '', disabled: busy }));
   }
   draw();
-  // o primeiro foco do diálogo cairia no "?" da ajuda; quem abre para conectar quer digitar
-  setTimeout(() => { if (!closed && step === 'client') (idInput.value ? secretInput : idInput).focus(); }, 60);
+  // quando já há Client ID configurado (seção aberta), foca o campo seguinte
+  setTimeout(() => { if (!closed && step === 'client' && network.client?.configured) (idInput.value ? secretInput : idInput).focus(); }, 60);
   return dlg;
 }
 
@@ -903,7 +913,7 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
     put(footer, btn('Editar', () => { editing = true; render(); }, { cls: 'ghost', ic: 'edit' }), h('span', { class: 'sp' }), btn('Fechar', () => dlg.close()));
   }
 
-  /* ── já foi para a rede: enviando, agendada ou publicada ── */
+  /* ── status do envio pela rede ── */
   function renderStatus() {
     const acc = pub.account ? over.accounts.find(a => a.id === pub.account.id) : null, manage = acc?.capabilities?.manage === true;
     const remote = pub.remote || {};
@@ -922,6 +932,8 @@ export function openPublishDialog({ id = null, jobId = null, projectId = null, c
       const up = pub.upload || { percent: 0, bytesSent: 0, bytesTotal: pub.source?.bytes || 0 };
       main = h('div', { class: 'pb-status' }, h('b', {}, `Enviando · ${up.percent}%`), h('div', { class: `progress${up.bytesSent ? '' : ' is-wait'}` }, h('i', { style: { width: `${up.percent}%` } })),
         h('span', {}, `${fmtBytes(up.bytesSent)} de ${fmtBytes(up.bytesTotal)}`));
+    } else if (pub.state === 'processing') {
+      main = h('div', { class: 'pb-status' }, h('b', {}, 'Em processamento'), h('span', {}, 'O vídeo já foi enviado. O TikTok ainda precisa confirmar o resultado. Use Atualizar para consultar.'));
     } else if (pub.unconfirmed) {
       main = h('div', { class: 'pb-status' }, h('b', {}, 'Aguardando confirmação'), h('span', {}, 'O horário agendado passou. Atualize para consultar o estado na rede.'));
     } else if (pub.state === 'scheduled') {
@@ -980,7 +992,7 @@ const HELP = 'Conecte sua conta uma vez e publique o vídeo exportado daqui, na 
 const FILTERS = [
   ['all', 'Todas', () => true],
   ['approve', 'Para aprovar', p => p.state === 'awaiting_approval'],
-  ['sending', 'Enviando', p => p.state === 'uploading'],
+  ['sending', 'Em andamento', p => p.state === 'uploading' || p.state === 'processing'],
   ['scheduled', 'Agendadas', p => p.state === 'scheduled'],
   ['published', 'Publicadas', p => p.state === 'published'],
   ['drafts', 'Rascunhos', p => p.state === 'draft' || p.state === 'ready'],
@@ -1036,7 +1048,7 @@ export function publishingPage({ go, onAttention } = {}) {
         rows.push(h('div', { class: 'row-item' }, netBadge(net.id), h('div', { class: 'grow' }, h('b', {}, net.label), h('span', {}, 'Texto pronto e página da rede; você posta')), chip('Envio manual', '', { plain: true }), net.note ? hint(net.note, net.label) : null));
         continue;
       }
-      if (!accounts.length) rows.push(h('div', { class: 'row-item' }, netBadge(net.id), h('div', { class: 'grow' }, h('b', {}, net.label), h('span', {}, 'Nenhuma conta conectada')), btn('Conectar', () => connect(net), { cls: 'sm', ic: 'link' })));
+      if (!accounts.length) rows.push(h('div', { class: 'row-item' }, netBadge(net.id), h('div', { class: 'grow' }, h('b', {}, net.label, chip('Envio assistido pronto', 'ok', { plain: true })), h('span', {}, 'Publique agora sem API, ou conecte com credencial própria')), btn('Conectar API', () => connect(net), { cls: 'sm ghost', ic: 'link' })));
       for (const a of accounts) {
         const expired = a.status === 'expired';
         const avatar = a.hasAvatar ? h('img', { class: 'pb-avatar', alt: '', src: `${apiUrl(`/publishing/avatar?account=${encodeURIComponent(a.id)}`)}&v=${encodeURIComponent(a.connectedAt || '')}` }) : h('span', { class: 'pb-avatar' }, (a.title || '?').charAt(0).toUpperCase());

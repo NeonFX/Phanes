@@ -160,9 +160,16 @@ async function importRecording(pid, args) {
       { type: 'addTrack', trackId: mainTrack, kind: 'video', name: 'Captura de tela', index: 3 },
       ...(hasCamera ? [{ type: 'addTrack', trackId: camTrack, kind: 'video', name: 'Webcam', index: 2 }] : [])
     ];
+    const polishKey = args.polishPreset && compositor.SCREEN_STUDIO_PRESETS?.[args.polishPreset] ? args.polishPreset : null;
+    const polish = polishKey ? compositor.SCREEN_STUDIO_PRESETS[polishKey] : null;
     for (const s of segments) {
       ops.push({ type: 'addMedia', trackId: mainTrack, clipId: s.screenClipId, mediaName: s.mediaName, start: s.start, duration: s.duration,
-        transform: { fit: 'contain' }, label: `Tela · trecho ${s.number}` });
+        transform: polish ? { fit: 'contain', scale: polish.scale } : { fit: 'contain' },
+        ...(polish ? {
+          fill: polish.fill,
+          video: { radius: polish.radius, shadow: polish.shadow, borderWidth: polish.borderWidth, borderColor: polish.borderColor }
+        } : {}),
+        label: `Tela · trecho ${s.number}` });
       if (s.webcam) {
         const settings = before.settings;
         const pip = (args.webcamPip ?? loc.manifest.webcamPip) !== false;
@@ -247,15 +254,16 @@ async function zoom(pid, args, who) {
     if (motions.length >= (mode === 'follow' ? 165 : 44)) break;
   }
   if (!motions.length) fail('SCREEN_EVENTS', 'Não há eventos utilizáveis neste trecho.');
-  const neutral = local => ({ u: clamp(local / clip.duration), x: 0, y: 0, zoom: 1, easing: 'ease-in-out' });
+  const easingName = args.zoomCurve === 'snappy' ? 'ease-out' : args.zoomCurve === 'spring' ? 'back-out' : 'ease-in-out';
+  const neutral = local => ({ u: clamp(local / clip.duration), x: 0, y: 0, zoom: 1, easing: easingName });
   const poses = [neutral(0)];
   for (const { event, local } of motions) {
-    if (mode === 'follow') poses.push(pose(clip, timeline, event, local, amount));
+    if (mode === 'follow') poses.push({ ...pose(clip, timeline, event, local, amount), easing: easingName });
     else {
-      const begin = Math.max(0, local - .26), settle = Math.min(clip.duration, local + .12);
-      poses.push(neutral(begin), pose(clip, timeline, event, settle, amount),
-        pose(clip, timeline, event, Math.min(clip.duration, settle + .52), amount),
-        neutral(Math.min(clip.duration, settle + .86)));
+      const begin = Math.max(0, local - .30), settle = Math.min(clip.duration, local + .14);
+      poses.push(neutral(begin), { ...pose(clip, timeline, event, settle, amount), easing: easingName },
+        { ...pose(clip, timeline, event, Math.min(clip.duration, settle + .58), amount), easing: easingName },
+        neutral(Math.min(clip.duration, settle + .98)));
     }
   }
   poses.push(neutral(clip.duration));

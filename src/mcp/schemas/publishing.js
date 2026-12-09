@@ -1,7 +1,7 @@
 'use strict';
 // Publicação nas redes do usuário. O agente prepara e propõe; aprovar e enviar é do usuário, na página Publicação.
 const S = { type: 'string' }, B = { type: 'boolean' };
-const STATES = ['draft', 'awaiting_approval', 'ready', 'uploading', 'scheduled', 'published', 'failed', 'canceled'];
+const STATES = ['draft', 'awaiting_approval', 'ready', 'uploading', 'processing', 'scheduled', 'published', 'failed', 'canceled'];
 
 const PUBLISHING_TOOL_DEFINITIONS = [{
   name: 'publishing',
@@ -15,7 +15,7 @@ const PUBLISHING_TOOL_DEFINITIONS = [{
     'playlists lista as playlists do canal; playlistIds põe o vídeo nelas depois do envio. captions=true envia as legendas do projeto como faixa de legendas (das legendas da timeline ou, sem elas, da transcrição); captionLanguage é o idioma (pt-BR, en…). ' +
     'check passa o arquivo pela inspeção técnica (quadros pretos, áudio ausente, silêncio, volume, pico) e guarda o resultado na proposta para o usuário ver (quality); não impede o envio. ' +
     'update altera uma proposta que ainda não foi enviada; schedule muda só a data (publishAt, ou null para publicar assim que for aprovada). ' +
-    'list e status consultam; status com refresh=true pergunta à rede. Estados: draft, awaiting_approval, ready (assistida e aprovada, ou rascunho do TikTok no app, esperando o usuário postar), uploading, scheduled, published, failed (error.message diz o motivo: cota, limite do canal, conexão expirada), canceled. validation traz erros que impedem o envio e avisos. ' +
+    'list e status consultam; status com refresh=true pergunta à rede. Estados: draft, awaiting_approval, ready (assistida e aprovada, ou rascunho do TikTok no app, esperando o usuário postar), uploading, processing (enviado, aguardando confirmação do TikTok), scheduled, published, failed (error.message diz o motivo: cota, limite do canal, conexão expirada), canceled. validation traz erros que impedem o envio e avisos. ' +
     'cancel desiste de uma proposta; em envio em andamento ou vídeo já agendado exige confirm=true (o vídeo agendado perde a data e fica privado na rede; nada é apagado). ' +
     'performance traz os números reais do canal no período (days: 7, 28, 90 ou 365): visualizações, tempo assistido, duração e porcentagem médias, inscritos, comparação com o período anterior, vídeos mais vistos e fontes de tráfego; com publication ou videoId, os números de um vídeo e a curva de retenção. ' +
     'retention (projectId ou publication) devolve a retenção real do vídeo publicado em segundos do vídeo, com as maiores quedas, os trechos revistos e o que se fala em cada ponto: use para aprender o que segurou ou perdeu o público antes de editar o próximo. A API não informa impressões nem taxa de cliques da miniatura. Sem a permissão de métricas, a resposta diz que o usuário precisa conectar de novo. ' +

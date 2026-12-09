@@ -58,7 +58,7 @@ function specFor(audio) {
   const c = audio.cleanup && audio.cleanup.enabled !== false ? audio.cleanup : null;
   const fx = VOICE_FX[audio.fx] ? audio.fx : null;
   if (!fx) return c;
-  return { ...(c || { enabled: true, denoise: 0, noiseFloorDb: -50, hum: 0, declick: false, declip: false, gate: 0 }), fx };
+  return { ...(c || { enabled: true, denoise: 0, deReverb: 0, noiseFloorDb: -50, hum: 0, declick: false, declip: false, gate: 0 }), fx };
 }
 
 function normalize(v) {
@@ -67,6 +67,7 @@ function normalize(v) {
   const out = {
     enabled: true,
     denoise: r2(clamp(fin(v.denoise, 0.5), 0, 1)),
+    deReverb: r2(clamp(fin(v.deReverb ?? v.dereverb, 0), 0, 1)),
     noiseFloorDb: Math.round(clamp(fin(v.noiseFloorDb, -50), -80, -20)),
     hum: [50, 60].includes(+v.hum) ? +v.hum : 0,
     declick: Boolean(v.declick),
@@ -84,7 +85,20 @@ function normalize(v) {
   return out;
 }
 
-const active = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01 || VOICE_FX[spec.fx]));
+const active = spec => Boolean(spec && spec.enabled !== false && (spec.denoise > 0.01 || spec.deReverb > 0.01 || spec.hum || spec.declick || spec.declip || spec.gate > 0.01 || VOICE_FX[spec.fx]));
+
+/** Fallback FFmpeg para de-reverb quando Python/NumPy não está disponível: atenua ressonância de sala e caudas. */
+function deReverbFallbackFilters(amount) {
+  const a = clamp(fin(amount, 0), 0, 1);
+  if (a <= 0.01) return [];
+  const boxCut = (-2.6 * a).toFixed(2);
+  const thr = Math.round(-44 + a * 10);
+  const drop = Math.round(thr - (7 + a * 12));
+  return [
+    `equalizer=f=280:t=q:w=1.4:g=${boxCut}`,
+    `compand=attacks=0.008:decays=${(0.16 - 0.06 * a).toFixed(3)}:points=-80/-80|${thr - 12}/${drop - 8}|${thr}/${drop}|-18/-18|0/0:soft-knee=4`
+  ];
+}
 
 /** Filtros FFmpeg da limpeza, na ordem documentada no topo (cadeia linear, sem a amostra do ruído). */
 function filters(raw) {
@@ -279,6 +293,17 @@ function summarize(full, byBand) {
   const humExcessDb = humFreq ? Math.max(hum50, hum60) : null;
   const clippedFrames = frames.filter(r => r.peak >= -0.1).length;
   const clipRatio = clippedFrames / frames.length;
+  // estimativa leve de eco/reverberação de sala: mede a cauda de decaimento logo após picos de fala
+  let tailDrops = [], tailCount = 0;
+  for (let i = 1; i + 2 < all.length; i++) {
+    if (all[i].rms >= speechDb - 6 && all[i + 1].rms < all[i].rms - 1.5 && all[i + 2].rms < all[i + 1].rms) {
+      const drop = all[i].rms - all[i + 2].rms; // queda em 200 ms: sala seca cai rápido (>14 dB), eco cai devagar
+      if (drop > 2 && all[i + 2].rms > noiseFloorDb + 5) { tailDrops.push(drop); tailCount++; }
+    }
+  }
+  const medianDecayDb = tailDrops.length >= 4 ? r1(pct(tailDrops.sort((a, b) => a - b), 0.5)) : null;
+  const reverbDetected = Boolean(medianDecayDb !== null && medianDecayDb < 10.5 && snrDb >= 18);
+  const reverb = { detected: reverbDetected, medianDecayDb, samples: tailCount };
   const reasons = {};
   let denoise = 0;
   if (noiseFloorDb <= -80) denoise = 0;
@@ -292,8 +317,9 @@ function summarize(full, byBand) {
   // fundo alto: o afftdn sozinho tira ~9 dB; uma redução suave entre as frases (−12 dB) completa sem tocar na fala
   const gate = noiseFloorDb > -80 && snrDb < 32 ? 0.35 : 0;
   reasons.gate = gate ? `diferença fala/fundo de ${snrDb} dB → reduzir o fundo entre as frases em 12 dB` : 'sem redução entre frases';
-  const recommended = normalize({ enabled: Boolean(denoise || humFreq || clipRatio > 0.002), denoise, noiseFloorDb: clamp(Math.round(noiseFloorDb), -80, -20), hum: humFreq, declip: clipRatio > 0.002, declick: false, gate, profile, measured: { noiseFloorDb, speechDb, snrDb, humExcessDb }, analyzedAt: new Date().toISOString() });
-  return { available: true, seconds, noiseFloorDb, speechDb, snrDb, level, hum: humFreq ? { freq: humFreq, excessDb: humExcessDb } : null, humBands: { hz50: hum50, hz60: hum60 }, clipping: { frames: clippedFrames, ratio: Math.round(clipRatio * 10000) / 10000 }, profile, recommended, reasons };
+  reasons.deReverb = reverbDetected ? `cauda após a fala cai devagar (${medianDecayDb} dB em 200 ms) → sugerido remover eco de sala` : 'sem eco excessivo detectado';
+  const recommended = normalize({ enabled: Boolean(denoise || humFreq || clipRatio > 0.002), denoise, deReverb: 0, noiseFloorDb: clamp(Math.round(noiseFloorDb), -80, -20), hum: humFreq, declip: clipRatio > 0.002, declick: false, gate, profile, measured: { noiseFloorDb, speechDb, snrDb, humExcessDb }, analyzedAt: new Date().toISOString() });
+  return { available: true, seconds, noiseFloorDb, speechDb, snrDb, level, hum: humFreq ? { freq: humFreq, excessDb: humExcessDb } : null, humBands: { hz50: hum50, hz60: hum60 }, clipping: { frames: clippedFrames, ratio: Math.round(clipRatio * 10000) / 10000 }, reverb, profile, recommended, reasons };
 }
 
 /* ── arquivo limpo (derivado) ───────────────────────────────────────────────────────────── */
@@ -311,7 +337,10 @@ function sourceFile(projectId, mediaName) { return require('../media/media-servi
 /** Chave do derivado: versão, impressão rápida do arquivo de origem e filtros efetivos. */
 function keyFor(projectId, mediaName, spec) {
   const st = fs.statSync(sourceFile(projectId, mediaName));
-  return crypto.createHash('sha1').update(JSON.stringify({ v: VERSION, m: mediaName, s: st.size, t: Math.round(st.mtimeMs), g: graph(spec) })).digest('hex').slice(0, 16);
+  const norm = normalize(spec);
+  const payload = { v: VERSION, m: mediaName, s: st.size, t: Math.round(st.mtimeMs), g: graph(norm) };
+  if (norm && norm.deReverb > 0.01) payload.dr = norm.deReverb;
+  return crypto.createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 16);
 }
 function fileFor(projectId, mediaName, key) { return path.join(cacheDir(projectId), `${path.basename(mediaName).replace(/[^\w.-]+/g, '_')}.${key}.flac`); }
 
@@ -346,21 +375,59 @@ async function render(projectId, mediaName, spec, key, job, signal) {
   const src = sourceFile(projectId, mediaName);
   const out = fileFor(projectId, mediaName, key);
   const tmp = `${out}.part`;
+  const tmpPre = `${out}.pre.part`;
+  const norm = normalize(spec);
+  const wantDeReverb = Boolean(norm && norm.deReverb > 0.01);
   job.status = 'rendering';
   try {
     const { lead, duration } = await audioTiming(src);
     const pre = lead > 0.0005 ? [`adelay=${Math.round(lead * 1000)}:all=1`] : lead < -0.0005 ? [`atrim=start=${(-lead).toFixed(4)}`, 'asetpts=PTS-STARTPTS'] : [];
-    const latency = await measureLatencies(filters(spec));
-    await run(['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-y', '-i', src, '-filter_complex', graph(spec, { pre, latency, duration }), '-map', '[out]', '-vn', '-c:a', 'flac', '-compression_level', '3', '-f', 'flac', tmp], {
+    const caps = require('../../integrations/tool-locator').getToolCapabilities();
+    const canWpe = wantDeReverb && Boolean(caps.python?.available && caps.python?.numpyAvailable);
+    const baseFilters = filters(norm);
+    const fallbackDr = wantDeReverb && !canWpe ? deReverbFallbackFilters(norm.deReverb) : [];
+    const latency = await measureLatencies([...baseFilters, ...fallbackDr]);
+    let g = graph(norm, { pre, latency, duration });
+    if (fallbackDr.length) {
+      g = g.replace(/\[out\]$/, `,${fallbackDr.join(',')}[out]`);
+    }
+    const stage1Out = canWpe ? tmpPre : tmp;
+    const share1 = canWpe ? 0.65 : 1;
+    await run(['-hide_banner', '-loglevel', 'error', '-nostats', '-progress', 'pipe:1', '-y', '-i', src, '-filter_complex', g, '-map', '[out]', '-vn', '-c:a', 'flac', '-compression_level', '3', '-f', 'flac', stage1Out], {
       timeout: 2 * 60 * 60 * 1000, signal,
-      onStdoutLine: line => { const m = /^out_time_us=(\d+)/.exec(line.trim()); if (m && duration > 0) job.progress = Math.min(0.99, +m[1] / 1e6 / duration); }
+      onStdoutLine: line => { const m = /^out_time_us=(\d+)/.exec(line.trim()); if (m && duration > 0) job.progress = Math.min(0.99 * share1, (+m[1] / 1e6 / duration) * share1); }
     });
+    if (canWpe) {
+      job.progress = 0.66;
+      const script = path.join(__dirname, 'dereverb_wpe.py');
+      try {
+        await require('../../integrations/tool-locator').runExecutable(
+          caps.python.path,
+          [script, '--ffmpeg', ffmpeg(), '--total', String(Math.max(0, duration || 0).toFixed(3)), stage1Out, tmp, String(norm.deReverb)],
+          {
+            // o WPE roda a cerca de 0,3× a duração por canal: o limite acompanha o tamanho do arquivo
+            timeout: Math.max(20 * 60 * 1000, Math.round((duration || 0) * 2000)), signal,
+            env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+            onStdoutLine: line => { const m = /^progress=([\d.]+)/.exec(line.trim()); if (m) job.progress = Math.min(0.99, 0.66 + 0.33 * (+m[1] || 0)); }
+          }
+        );
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        // o worker WPE falhou (arquivo corrompido, pouca memória): cai na atenuação simples e deixa o motivo no job
+        job.deReverbFallback = String(err?.message || err).slice(0, 200);
+        const fb = deReverbFallbackFilters(norm.deReverb);
+        await run(['-hide_banner', '-loglevel', 'error', '-nostats', '-y', '-i', stage1Out, '-af', fb.join(','), '-vn', '-c:a', 'flac', '-compression_level', '3', '-f', 'flac', tmp], { timeout: 10 * 60 * 1000, signal });
+      } finally {
+        fsp.rm(stage1Out, { force: true }).catch(() => {});
+      }
+    }
     await fsp.rename(tmp, out);
     job.status = 'ready'; job.progress = 1;
     prune(projectId, mediaName).catch(() => {});
   } catch (err) {
     job.status = 'failed'; job.error = String(err.message || err).slice(0, 300);
     fsp.rm(tmp, { force: true }).catch(() => {});
+    fsp.rm(tmpPre, { force: true }).catch(() => {});
   } finally {
     setTimeout(() => { if (jobs.get(key) === job && job.status === 'ready') jobs.delete(key); }, 60000).unref?.();
   }

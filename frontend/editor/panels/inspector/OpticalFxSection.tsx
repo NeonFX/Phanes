@@ -118,7 +118,7 @@ export function OpticalFxSection({ clip, locked }: { clip: Clip; locked: boolean
     <Section
       id="insp-effects"
       title="Efeitos ópticos e mesclagem"
-      defaultOpen={fx.length > 0 || Boolean(clip.blendMode && clip.blendMode !== 'normal') || clip.type === 'adjustment'}
+      defaultOpen={true}
       badge={fx.length ? <Badge tone="accent">{fx.length}</Badge> : undefined}>
 
       <SelectRow label="Mesclagem" value={clip.blendMode || 'normal'}

@@ -81,7 +81,7 @@ function fakeNetworks() {
         if (route.includes('/inbox/') ? !n.tt.scope.includes('video.upload') : !n.tt.scope.includes('video.publish')) return ttErr(403, 'scope_not_authorized');
         if (!route.includes('/inbox/') && b.post_info?.privacy_level !== 'SELF_ONLY' && n.tt.privacyOptions.length === 1) return ttErr(403, 'unaudited_client_can_only_post_to_private_accounts');
         const id = `v_pub_${++n.seq}`;
-        n.tt.uploads.set(id, { info, post: b.post_info || null, inbox: route.includes('/inbox/'), got: [], bytes: Buffer.alloc(0) });
+        n.tt.uploads.set(id, { info, post: b.post_info || null, inbox: route.includes('/inbox/'), got: [], bytes: Buffer.alloc(0), status: n.tt.initialStatus });
         return ttOk({ publish_id: id, upload_url: `${n.base}/tt/upload/${id}` });
       }
       if (route === '/post/publish/status/fetch/') {
@@ -89,6 +89,7 @@ function fakeNetworks() {
         if (!up) return ttErr(400, 'invalid_params');
         const complete = up.bytes.length === up.info.video_size;
         if (!complete) return ttOk({ status: 'PROCESSING_UPLOAD' });
+        if (up.status) return ttOk({ status: up.status });
         if (up.inbox) return ttOk(up.postedByUser ? { status: 'PUBLISH_COMPLETE', publicaly_available_post_id: ['7000000000000000001'] } : { status: 'SEND_TO_USER_INBOX' });
         return ttOk({ status: 'PUBLISH_COMPLETE', publicaly_available_post_id: ['7000000000000000002'] });
       }
@@ -205,6 +206,7 @@ async function browserConsent(authUrl) {
     const publishing = require(path.join(ROOT, 'src/core/publishing/publishing'));
     const vault = require(path.join(ROOT, 'src/core/publishing/publishing-vault'));
     const { storage } = require(path.join(ROOT, 'src/core'));
+    const organizer = require(path.join(ROOT, 'src/core/project/organizer'));
     const HUMAN = publishing.HUMAN, AGENT = { kind: 'agent', name: 'agente-teste' };
     const project = storage.createProject({ title: 'Reel dos atalhos' });
     const paths = storage.projectPaths(project.id);
@@ -295,6 +297,61 @@ async function browserConsent(authUrl) {
       const draft = await send({ provider: 'tiktok' }, { expectState: 'ready' });
       const marked = publishing.markPublished(draft.id, { url: 'https://www.tiktok.com/@caua.edita/video/1' }, HUMAN);
       assert.equal(marked.publication.state, 'published'); assert.equal(marked.publication.remote.url, 'https://www.tiktok.com/@caua.edita/video/1');
+    });
+
+    await check('TikTok: envio em processamento aguarda confirmação, inclusive quando salvo pela versão anterior', async () => {
+      const card = organizer.addCard({ title: 'Vídeo em processamento', projectId: project.id }).card;
+      const cardDone = () => organizer.getBoard().columns.some(col => col.done && col.cards.some(c => c.id === card.id));
+      net.tt.initialStatus = 'PROCESSING_UPLOAD';
+      const pending = await send({ provider: 'tiktok', privacy: 'private', cardId: card.id }, { expectState: 'processing' });
+      net.tt.initialStatus = null;
+      const id = pending.id, providerUpload = net.tt.uploads.get(pending.remote.id);
+      assert.equal(pending.stateLabel, 'Em processamento');
+      assert.equal(pending.remote.processing, 'processing');
+      assert.equal(pending.remote.url, null);
+      assert.equal(cardDone(), false);
+      assert.ok(!publishing.listPublications({ state: 'published' }).publications.some(pub => pub.id === id));
+      await rejectsCode(publishing.approve(id, { fingerprint: pending.fingerprint }, HUMAN), 'INVALID_STATE');
+      await rejectsCode(publishing.cancel(id, {}, HUMAN), 'REMOTE_CONFIRMATION_PENDING');
+
+      const stateFile = path.join(tmp, 'publishing', 'state.json');
+      const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      const legacy = saved.publications.find(pub => pub.id === id);
+      legacy.state = 'published';
+      legacy.publishedAt = new Date().toISOString();
+      fs.writeFileSync(stateFile, JSON.stringify(saved));
+      assert.equal(publishing.recoverInterrupted().recovered, 0);
+      assert.equal(publishing.getPublication(id).state, 'processing');
+      assert.equal((await publishing.refresh({ id }, HUMAN)).publication.state, 'processing');
+      assert.equal(cardDone(), false);
+
+      providerUpload.status = null;
+      await publishing.refresh({ force: true }, HUMAN);
+      const confirmed = publishing.getPublication(id);
+      assert.equal(confirmed.state, 'published');
+      assert.equal(confirmed.remote.processing, 'succeeded');
+      assert.equal(confirmed.remote.url, 'https://www.tiktok.com/@caua.edita/video/7000000000000000002');
+      assert.ok(confirmed.when);
+      assert.equal(cardDone(), true);
+    });
+
+    await check('TikTok: rascunho só fica pronto quando a caixa de entrada confirma; falha posterior fica visível', async () => {
+      net.tt.initialStatus = 'PROCESSING_DOWNLOAD';
+      const draft = await send({ provider: 'tiktok' }, { expectState: 'processing' });
+      const direct = await send({ provider: 'tiktok', privacy: 'private' }, { expectState: 'processing' });
+      net.tt.initialStatus = null;
+
+      net.tt.uploads.get(draft.remote.id).status = 'SEND_TO_USER_INBOX';
+      const inbox = (await publishing.refresh({ id: draft.id }, HUMAN)).publication;
+      assert.equal(inbox.state, 'ready');
+      assert.equal(inbox.remote.inbox, true);
+      assert.equal(inbox.when, null);
+
+      net.tt.uploads.get(direct.remote.id).status = 'FAILED';
+      const rejected = (await publishing.refresh({ id: direct.id }, HUMAN)).publication;
+      assert.equal(rejected.state, 'failed');
+      assert.equal(rejected.error.code, 'REMOTE_REJECTED');
+      assert.equal(rejected.remote.id, direct.remote.id);
     });
 
     await check('TikTok: sem agendamento pela API, a checagem barra antes de enviar', async () => {

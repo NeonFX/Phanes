@@ -222,7 +222,7 @@ async function uploadChunks(ctx, uploadUrl, { file, total }, plan) {
 /** Estado remoto a partir de status/fetch. */
 function remoteOf(pub, data, { publishId, inbox, handle }) {
   const status = String(data?.status || 'PROCESSING_UPLOAD');
-  const postId = Array.isArray(data?.publicaly_available_post_id) ? data.publicaly_available_post_id[0] : data?.publicly_available_post_id?.[0];
+  const postId = status === 'PUBLISH_COMPLETE' ? (data.publicaly_available_post_id || data.publicly_available_post_id)?.[0] : null;
   const user = handle ? String(handle).replace(/^@/, '') : null;
   const remote = {
     id: publishId,
@@ -241,6 +241,12 @@ function remoteOf(pub, data, { publishId, inbox, handle }) {
   return remote;
 }
 
+function stateForRemote(remote) {
+  if (remote.tiktokStatus === 'PUBLISH_COMPLETE') return 'published';
+  if (remote.inbox && remote.tiktokStatus === 'SEND_TO_USER_INBOX') return 'ready';
+  return 'processing';
+}
+
 async function fetchStatus(ctx, publishId) {
   const res = await postJson(ctx, '/post/publish/status/fetch/', { publish_id: publishId });
   if (!ok(res)) throw apiError(res);
@@ -249,7 +255,7 @@ async function fetchStatus(ctx, publishId) {
   return { ...(res.json?.data || {}), ...(raw ? { publicaly_available_post_id: [raw] } : {}) };
 }
 
-/** Envia e devolve { remote, warnings, state? }. Rascunho termina como "pronta para postar" (falta a pessoa postar pelo app). */
+/** Envia e devolve o estado confirmado pelo TikTok. */
 async function send(pub, ctx) {
   const warnings = [], m = pub.metadata;
   const inbox = (m.privacy || 'draft') === 'draft';
@@ -287,23 +293,20 @@ async function send(pub, ctx) {
   const s = settings(), after = { ...ctx, signal: undefined }, handle = ctx.account?.handle || null;
   let data = {};
   for (let i = 0; i < 40; i++) {
-    try { data = await fetchStatus(after, publishId); } catch (err) { if (!err.retryable) throw err; }
+    try { data = await fetchStatus(after, publishId); } catch (err) { if (!err.retryable) break; }
     if (['PUBLISH_COMPLETE', 'SEND_TO_USER_INBOX', 'FAILED'].includes(data.status)) break;
     await S.sleep(s.pollMs || 3000);
   }
   const remote = remoteOf(pub, data, { publishId, inbox, handle });
   if (remote.problem) throw new PublishError('REMOTE_REJECTED', remote.problem, { status: 502 });
-  if (inbox) {
-    warnings.push({ code: 'TIKTOK_DRAFT', field: 'privacy', message: 'O vídeo está no TikTok como rascunho: abra o app no celular (Caixa de entrada) para terminar e postar.' });
-    return { remote, warnings, state: 'ready' };
-  }
-  if (remote.processing !== 'succeeded') warnings.push({ code: 'TIKTOK_PROCESSING', field: 'source', message: 'O TikTok ainda está processando o vídeo. Use Atualizar em instantes para ver o link.' });
-  return { remote, warnings };
+  return { remote, warnings, state: stateForRemote(remote) };
 }
 
 async function check(pub, ctx) {
   const data = await fetchStatus(ctx, pub.remote.id);
-  return { remote: { ...pub.remote, ...remoteOf(pub, data, { publishId: pub.remote.id, inbox: pub.remote.inbox === true, handle: ctx.account?.handle || null }) } };
+  const remote = { ...pub.remote, ...remoteOf(pub, data, { publishId: pub.remote.id, inbox: pub.remote.inbox === true, handle: ctx.account?.handle || null }) };
+  if (remote.posted && !remote.url) remote.url = pub.remote.url;
+  return { remote, state: stateForRemote(remote) };
 }
 
 module.exports = {

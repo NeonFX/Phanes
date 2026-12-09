@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, isTauriDesktop, refreshMedias, reloadTimeline, select, setPlayhead, state, tauriInvoke, toast, fmtDecimal } from 'legacy:store';
+import { api, isTauriDesktop, primaryClip, clipKind, refreshMedias, reloadTimeline, select, setPlayhead, state, tauriInvoke, toast, fmtDecimal } from 'legacy:store';
 import { openTeleprompter } from 'legacy:organizer';
 import { Button, Input, Select } from '../ds/components';
 import { confirmDialog } from '../ds/overlays';
+import { screenPresets, swatchBackground, applyScreenPolish } from './inspector/ScreenPolishSection';
 
 type Source = { id: string; title: string; kind: string; dpi: number; bounds: { x: number; y: number; width: number; height: number } };
 type Device = { id: string; name: string; kind: 'audio' | 'video' };
@@ -45,7 +46,9 @@ export function ScreenStudio({ projectId, status, onStatus }: {
   const [pending, setPending] = useState<Pending[]>([]);
   const [segment, setSegment] = useState('');
   const [zoomMode, setZoomMode] = useState('click');
+  const [zoomCurve, setZoomCurve] = useState('smooth');
   const [zoom, setZoom] = useState(1.32);
+  const [polishPreset, setPolishPreset] = useState('midnight');
   const [highlight, setHighlight] = useState(true);
   const [replace, setReplace] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -123,7 +126,7 @@ export function ScreenStudio({ projectId, status, onStatus }: {
   }
   async function importCapture(id: string) {
     if (!state.timeline || state.projectId !== projectId) return;
-    const data = await apiScreen<Capture>(projectId, { action: 'import', captureId: id, expectedRevision: state.timeline.revision });
+    const data = await apiScreen<Capture>(projectId, { action: 'import', captureId: id, polishPreset: polishPreset || undefined, expectedRevision: state.timeline.revision });
     await Promise.all([refreshMedias(), reloadTimeline(true), listMedia()]);
     const first = data.segments[0];
     if (first) { setSegment(`${data.id}:${first.number}`); select(first.screenClipId); }
@@ -140,7 +143,7 @@ export function ScreenStudio({ projectId, status, onStatus }: {
     if (!selected || !state.timeline) return;
     const out = await api<{ events: number; highlights: number }>('/creative/visual_pipeline', { json: {
       projectId, action: 'screen-zoom', captureId, segment: selected.number, expectedRevision: state.timeline.revision,
-      screenMode: zoomMode, zoom, highlight, replace
+      screenMode: zoomMode, zoomCurve, zoom, highlight, replace
     } });
     await reloadTimeline(true); select(selected.screenClipId);
     const clip = state.timeline?.clips.find(c => c.id === selected.screenClipId);
@@ -152,8 +155,11 @@ export function ScreenStudio({ projectId, status, onStatus }: {
   const cameras = [{ value: '', label: 'Desligada' }, ...devices.filter(d => d.kind === 'video').map(d => ({ value: d.id, label: d.name }))];
   const source = sources.find(s => s.id === sourceId);
   const canRecord = desktop && availability === true && !!sourceId;
+  const presets = screenPresets();
+  const selClip = state.timeline ? primaryClip() : null;
+  const canPolishSelected = Boolean(selClip && ['video', 'image'].includes(clipKind(selClip)));
   return <div className="cs-advanced">
-    {!desktop && <p>Abra o projeto no aplicativo Windows para iniciar a captura.</p>}
+    {!desktop && <p>Abra o projeto no aplicativo Windows para gravar a tela nativamente — ou aplique o acabamento Screen Studio em qualquer clipe da timeline abaixo.</p>}
     {desktop && availability === false && <p>O FFmpeg configurado precisa do filtro Windows Graphics Capture (gfxcapture).</p>}
     {desktop && <div className="cs-advanced__fields">
       <label>Fonte Windows<Select value={sourceId} disabled={locked} options={[{ value: '', label: 'Selecionar fonte' }, ...sources.map(s => ({
@@ -220,12 +226,42 @@ export function ScreenStudio({ projectId, status, onStatus }: {
             label: `${c.sourceKind === 'window' ? 'Janela' : 'Tela'} · ${c.id.slice(-6)} · trecho ${s.number} · ${s.eventCount || 0} eventos` })))
         ]} /></label>
         <label>Movimento<Select value={zoomMode} onChange={e => setZoomMode(e.target.value)} options={[{ value: 'click', label: 'Zoom nos cliques' }, { value: 'follow', label: 'Seguir cursor' }]} /></label>
+        <label>Curva<Select value={zoomCurve} onChange={e => setZoomCurve(e.target.value)} options={[{ value: 'smooth', label: 'Suave (cinema)' }, { value: 'snappy', label: 'Rápida (tutorial)' }, { value: 'spring', label: 'Elástica (Screen Studio)' }]} /></label>
         <label>Zoom {fmtDecimal(zoom, 2)}×<input type="range" min={1.05} max={2.5} step={.05} value={zoom} onChange={e => setZoom(Number(e.target.value))} /></label>
       </div>
       <div className="cs-advanced__actions">
         <label><input type="checkbox" checked={highlight} disabled={zoomMode === 'follow'} onChange={e => setHighlight(e.target.checked)} /> Destacar cliques</label>
         <label><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} /> Substituir câmera existente</label>
         <Button disabled={busy || !segment} onClick={() => void run(camera)}>Aplicar Camera Rig</Button>
+      </div>
+    </details>}
+    {presets.length > 0 && <details open={!desktop || undefined}><summary>Acabamento visual (Screen Studio)</summary>
+      <div className="cs-screen-presets" role="group" aria-label="Estilo visual do Screen Studio">
+        {presets.map(([key, preset]) => (
+          <button
+            key={key}
+            type="button"
+            className={`cs-screen-swatch${polishPreset === key ? ' is-on' : ''}`}
+            aria-pressed={polishPreset === key}
+            onClick={() => setPolishPreset(key)}
+          >
+            <span className="cs-screen-swatch__bg" style={{ background: swatchBackground(preset) }}>
+              <span className="cs-screen-swatch__frame" />
+            </span>
+            <span className="cs-screen-swatch__lbl">{preset.label}</span>
+          </button>
+        ))}
+      </div>
+      <div className="cs-advanced__actions">
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || !canPolishSelected || !polishPreset}
+          title={canPolishSelected ? 'Aplica fundo estúdio, cantos arredondados e sombra no clipe selecionado' : 'Selecione um clipe de vídeo ou imagem na timeline'}
+          onClick={() => { if (selClip && polishPreset) { applyScreenPolish([selClip], polishPreset); setResult('Acabamento visual aplicado ao clipe selecionado.'); } }}
+        >
+          Aplicar no clipe selecionado
+        </Button>
       </div>
     </details>}
   </div>;

@@ -44,8 +44,8 @@ const CAPTION_DIR = path.join(ROOT_DIR, 'captions');
 /** Redes conhecidas, na ordem em que aparecem. Todas com API (app do próprio usuário); sem conta, o envio é manual. */
 const PROVIDERS = new Map([youtube, instagram, tiktok].map(p => [p.id, p]));
 
-const STATES = ['draft', 'awaiting_approval', 'ready', 'uploading', 'scheduled', 'published', 'failed', 'canceled'];
-const STATE_LABEL = { draft: 'Rascunho', awaiting_approval: 'Aguardando aprovação', ready: 'Pronta para postar', uploading: 'Enviando', scheduled: 'Agendada', published: 'Publicada', failed: 'Falhou', canceled: 'Cancelada' };
+const STATES = ['draft', 'awaiting_approval', 'ready', 'uploading', 'processing', 'scheduled', 'published', 'failed', 'canceled'];
+const STATE_LABEL = { draft: 'Rascunho', awaiting_approval: 'Aguardando aprovação', ready: 'Pronta para postar', uploading: 'Enviando', processing: 'Em processamento', scheduled: 'Agendada', published: 'Publicada', failed: 'Falhou', canceled: 'Cancelada' };
 /** Estados em que ainda dá para mudar os dados (nada foi para a rede). */
 const EDITABLE = ['draft', 'awaiting_approval', 'ready', 'failed', 'canceled'];
 const LIMITS = { title: 300, description: 20000, tags: 100, tag: 100, publications: 2000, history: 40, footer: 2000, playlists: 10, captionBytes: 5 * 1024 * 1024 };
@@ -88,6 +88,13 @@ function sanitizeState(raw) {
     p.approval = p.approval && typeof p.approval === 'object' ? p.approval : { status: 'none' };
     p.history = Array.isArray(p.history) ? p.history : [];
     if (p.variants && (typeof p.variants !== 'object' || !Array.isArray(p.variants.list) || !p.variants.list.length)) delete p.variants;
+    // O TikTok podia gravar como concluído um envio que ainda aguardava resposta da rede.
+    if (p.provider === 'tiktok' && p.mode === 'api' && p.remote?.id && p.remote.processing === 'processing' && !p.remote.posted && (p.state === 'published' || p.state === 'ready')) {
+      p.state = 'processing';
+      p.publishedAt = null;
+      p.remote.url = null;
+      p.warnings = p.warnings?.filter(w => w.code !== 'TIKTOK_PROCESSING' && w.code !== 'TIKTOK_DRAFT');
+    }
   }
   return s;
 }
@@ -779,7 +786,7 @@ function pubView(pub, state, look, { full = false } = {}) {
     fingerprint: fingerprintOf(pub),
     ...(pub.state === 'uploading' || (pub.state === 'failed' && done) ? { upload: { bytesSent: done, bytesTotal: total, percent: total ? Math.min(100, Math.round(done / total * 100)) : 0 } } : {}),
     ...(pub.remote ? { remote: { id: pub.remote.id || null, url: pub.remote.url || null, studioUrl: pub.remote.studioUrl || null, privacy: pub.remote.privacy || null, publishAt: pub.remote.publishAt || null, uploadStatus: pub.remote.uploadStatus || null,
-      processing: pub.remote.processing || null, checkedAt: pub.remote.checkedAt || null, ...(pub.remote.problem ? { problem: pub.remote.problem } : {}), ...(pub.remote.manual ? { manual: true } : {}), ...(pub.remote.missing ? { missing: true } : {}),
+      processing: pub.remote.processing || null, checkedAt: pub.remote.checkedAt || null, ...(pub.remote.inbox ? { inbox: true } : {}), ...(pub.remote.problem ? { problem: pub.remote.problem } : {}), ...(pub.remote.manual ? { manual: true } : {}), ...(pub.remote.missing ? { missing: true } : {}),
       ...(pub.remote.stats ? { stats: pub.remote.stats } : {}), ...(pub.remote.thumbnailSet ? { thumbnailSet: true } : {}), ...(pub.remote.captionsSet ? { captionsSet: true } : {}), ...(pub.remote.playlistsAdded?.length ? { playlistsAdded: pub.remote.playlistsAdded.length } : {}) } } : {}),
     ...(pub.error ? { error: pub.error } : {}),
     ...(pub.warnings?.length ? { warnings: pub.warnings } : {}),
@@ -806,7 +813,7 @@ function networkView(state, p, { full = false } = {}) {
 /** Tudo de que a página Publicação precisa, de uma vez. */
 function overview() {
   const state = readState(), look = lookups();
-  const order = pub => (pub.state === 'uploading' ? 0 : pub.state === 'awaiting_approval' ? 1 : 2);
+  const order = pub => (['uploading', 'processing'].includes(pub.state) ? 0 : pub.state === 'awaiting_approval' ? 1 : 2);
   const publications = [...state.publications].sort((a, b) => order(a) - order(b) || String(b.updatedAt).localeCompare(String(a.updatedAt))).map(pub => pubView(pub, state, look, { full: true }));
   return { revision: state.revision, lastChange: state.lastChange, settings: { ...state.settings }, vault: { protection: vault.info().protection || vault.info().expected },
     networks: [...PROVIDERS.values()].map(p => networkView(state, p, { full: true })), accounts: state.accounts.map(accountView), publications };
@@ -1073,15 +1080,14 @@ async function runUpload(id, job) {
       const cur = findPub(state, id);
       cur.remote = remote; cur.warnings = warnings; cur.error = null; cur.cancelRequested = false;
       cur.upload = { ...(cur.upload || {}), bytesSent: cur.source.bytes, bytesTotal: cur.source.bytes, finishedAt: iso() };
-      // 'ready': foi como rascunho para o app da rede (TikTok); falta a pessoa postar por lá
-      cur.state = landed === 'ready' ? 'ready' : remote.publishAt && remote.privacy === 'private' && Date.parse(remote.publishAt) > Date.now() ? 'scheduled' : 'published';
+      cur.state = landed ?? (remote.publishAt && remote.privacy === 'private' && Date.parse(remote.publishAt) > Date.now() ? 'scheduled' : 'published');
       if (cur.state === 'published') cur.publishedAt = iso();
       note(cur, { name: 'sistema' }, cur.state, cur.state === 'scheduled' ? remote.publishAt : remote.url);
       sent = cur;
       return { summary: cur.state === 'scheduled' ? `Vídeo agendado no ${p.label}: “${cur.metadata.title}”` : cur.state === 'ready' ? `Rascunho no ${p.label}: “${cur.metadata.title}” (termine pelo app)` : `Vídeo enviado ao ${p.label}: “${cur.metadata.title}”`, state: cur.state, projectId: cur.projectId, url: remote.url, when: whenOf(cur) };
     });
     followCard(sent);
-    if (done.projectId) { try { storage.updateProject(done.projectId, { publishUrl: done.url, publishDate: done.when ? dayKey(new Date(done.when)) : dayKey(new Date()) }); } catch {} }
+    if (done.projectId && done.state !== 'processing') { try { storage.updateProject(done.projectId, { publishUrl: done.url, publishDate: done.when ? dayKey(new Date(done.when)) : dayKey(new Date()) }); } catch {} }
     try { storage.recordAudit({ client: 'creative-studio', tool: 'publishing', projectId: done.projectId || null, summary: done.summary }); } catch {}
   } catch (err) {
     const canceled = err.code === 'CANCELED' || err.name === 'AbortError';
@@ -1221,15 +1227,16 @@ function remoteContext(pub, state) {
   return { p, account, ctx: { token: opts => tokenFor(account.id, opts), account } };
 }
 /** Atualiza o estado local a partir do que a rede diz. */
-function absorbRemote(pub, remote, actor) {
+function absorbRemote(pub, remote, actor, landed) {
   pub.remote = remote;
   if (remote.missing) {
     pub.state = 'failed'; pub.error = { code: 'REMOTE_NOT_FOUND', message: 'O vídeo não está mais na rede (foi apagado por lá).', retryable: false, at: iso() };
   } else if (remote.problem) {
     pub.state = 'failed'; pub.error = { code: remote.problemCode || 'REMOTE_REJECTED', message: remote.problem, retryable: false, at: iso() };
-  } else if (pub.state === 'ready' && remote.inbox && remote.posted) {
-    // o rascunho mandado ao app foi postado por lá
-    pub.state = 'published'; pub.publishedAt = pub.publishedAt || iso(); note(pub, actor, 'published', 'postado pelo app');
+  } else if (landed && landed !== pub.state && (pub.state === 'processing' || (pub.state === 'ready' && landed === 'published'))) {
+    pub.state = landed;
+    if (landed === 'published') pub.publishedAt = iso();
+    note(pub, actor, landed, remote.url);
   } else if (remote.privacy === 'private' && remote.publishAt && Date.parse(remote.publishAt) > Date.now()) {
     pub.state = 'scheduled';
   } else if (pub.state === 'scheduled') {
@@ -1244,7 +1251,7 @@ function absorbRemote(pub, remote, actor) {
 /** Consulta a rede. Sem `id`, confere as que precisam (agendadas com a data vencida, vídeos ainda em processamento). */
 async function refresh({ id, force = false } = {}, actor) {
   const state = readState();
-  const due = pub => pub.mode === 'api' && pub.remote?.id && findAccount(state, pub.accountId)?.status === 'connected' && (['scheduled', 'published'].includes(pub.state) || (pub.state === 'ready' && pub.remote.inbox)) && !pub.remote.missing
+  const due = pub => pub.mode === 'api' && pub.remote?.id && findAccount(state, pub.accountId)?.status === 'connected' && (['processing', 'scheduled', 'published'].includes(pub.state) || (pub.state === 'ready' && pub.remote.inbox)) && !pub.remote.missing
     && (force || !pub.remote.checkedAt || Date.now() - Date.parse(pub.remote.checkedAt) > 5 * 60 * 1000)
     && (force || awaitingRemoteConfirmation(pub) || (pub.remote.processing && pub.remote.processing !== 'succeeded' && pub.remote.processing !== 'terminated') || (!pub.remote.processing && pub.remote.uploadStatus === 'uploaded'));
   const targets = id ? [findPub(state, id)] : state.publications.filter(due).slice(0, 8);
@@ -1253,17 +1260,23 @@ async function refresh({ id, force = false } = {}, actor) {
     if (id && (pub.mode !== 'api' || !pub.remote?.id)) continue;
     try {
       const { p, ctx } = remoteContext(pub, state);
-      const { remote } = await p.check(pub, ctx);
-      let after = null;
+      const { remote, state: landed } = await p.check(pub, ctx);
+      let after = null, confirmedTikTok = false;
       mutate(actorName(actor), st => {
         const cur = findPub(st, pub.id), was = cur.state;
-        absorbRemote(cur, remote, actor);
+        // Uma consulta do TikTok pode terminar depois de outra já ter confirmado o mesmo envio.
+        if (landed && (cur.remote?.id !== pub.remote.id || was !== pub.state)) return { quiet: true };
+        absorbRemote(cur, remote, actor, landed);
         after = cur;
+        confirmedTikTok = landed === 'published' && was !== cur.state && cur.state === 'published';
         // só a virada de estado vira "última mudança" (é ela que a interface avisa); consulta sem novidade passa em silêncio
         if (was === cur.state) return { quiet: true };
         return { quiet: false, summary: cur.state === 'published' ? `“${cur.metadata.title}” está no ar no ${p.label}` : `“${cur.metadata.title}”: ${STATE_LABEL[cur.state].toLowerCase()}` };
       });
       followCard(after);
+      if (confirmedTikTok && after.projectId) {
+        try { storage.updateProject(after.projectId, { publishUrl: remote.url, publishDate: dayKey(new Date(after.publishedAt)) }); } catch {}
+      }
       results.push({ id: pub.id, ok: true });
     } catch (err) {
       if (id) throw err;
@@ -1281,6 +1294,7 @@ async function cancel(id, { confirm = false } = {}, actor) {
   const state = readState(), pub = findPub(state, id);
   const st = pub.state;
   if (st === 'canceled') return { summary: '', publication: pubView(pub, state, lookups(), { full: isHuman(actor) }), already: true };
+  if (st === 'processing') fail('REMOTE_CONFIRMATION_PENDING', 'O vídeo já foi enviado e está em processamento. Consulte o estado na rede.', 409);
   if (awaitingRemoteConfirmation(pub)) fail('REMOTE_CONFIRMATION_PENDING', 'O horário agendado passou. Atualize o estado na rede antes de alterar a publicação.', 409);
   if (st === 'published') fail('ALREADY_PUBLISHED', 'O vídeo já está publicado. Para tirar do ar, use o site da rede.', 409);
   if (!isHuman(actor) && (st === 'uploading' || st === 'scheduled') && confirm !== true) {
@@ -1298,6 +1312,7 @@ async function cancel(id, { confirm = false } = {}, actor) {
   }
   const result = mutate(actorName(actor), s => {
     const cur = findPub(s, id);
+    if (cur.state === 'processing') fail('REMOTE_CONFIRMATION_PENDING', 'O vídeo já foi enviado e está em processamento. Consulte o estado na rede.', 409);
     if (cur.state === 'uploading') {
       cur.cancelRequested = true; cur.cancelBy = actorName(actor);
       // sem envio vivo neste processo e sem servidor rodando, a marca resolve na próxima abertura; aqui já fica como cancelada
@@ -1422,15 +1437,14 @@ async function checkQuality(id, actor, { wait = false } = {}) {
 
 let background = null;
 /**
- * Enquanto o programa está aberto: quando a data de um vídeo agendado passa, confirma na rede que ele foi ao ar
- * (uma consulta barata, no máximo a cada 5 minutos por vídeo). É isso que move o cartão e dispara o aviso.
+ * Enquanto o programa está aberto, confirma envios em processamento e agendamentos vencidos.
+ * A consulta respeita o intervalo de cinco minutos por vídeo.
  */
 function startBackground() {
   if (background) return;
   const tick = async () => {
     try {
-      const now = Date.now();
-      if (readState().publications.some(pub => pub.state === 'scheduled' && pub.mode === 'api' && pub.remote?.publishAt && Date.parse(pub.remote.publishAt) <= now)) await refresh({}, { kind: 'system', name: 'sistema' });
+      if (readState().publications.some(pub => pub.state === 'processing' || awaitingRemoteConfirmation(pub))) await refresh({}, { kind: 'system', name: 'sistema' });
     } catch { /* tenta de novo no próximo minuto */ }
   };
   background = setInterval(tick, 60 * 1000);

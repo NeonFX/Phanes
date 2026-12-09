@@ -198,12 +198,16 @@ async function smoothSlow(projectId, clipId, opts = {}, { client = 'editor', onP
   const src = path.join(raw, path.basename(clip.mediaName));
   if (!fs.existsSync(src)) throw fail('MEDIA_NOT_FOUND', `Mídia não encontrada: ${clip.mediaName}`);
   const fps = Math.max(12, Math.min(60, Number(tl.settings?.fps) || 30));
-  const name = derivedName(clip.mediaName, 'suave', `${clip.mediaName}|${r3(inPoint)}|${span}|${r3(speed)}|${fps}|v1`);
+  const mode = opts.mode === 'blend' ? 'blend' : 'optical';
+  const name = derivedName(clip.mediaName, 'suave', `${clip.mediaName}|${r3(inPoint)}|${span}|${r3(speed)}|${fps}|${mode}|v2`);
   const dest = path.join(raw, name);
   let cached = true;
   if (!fs.existsSync(dest) || !fs.statSync(dest).size) {
     cached = false;
-    const vf = `setpts=PTS/${r3(speed)},minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`;
+    const interp = mode === 'blend'
+      ? `minterpolate=fps=${fps}:mi_mode=blend`
+      : `minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`;
+    const vf = `setpts=PTS/${r3(speed)},${interp}`;
     const args = ['-ss', String(r3(inPoint)), '-t', String(span), '-i', src, '-map', '0:v:0', '-vf', vf, '-t', String(r3(duration)), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-pix_fmt', 'yuv420p'];
     if (info.audio !== false) args.push('-map', '0:a:0?', '-af', tempoChain(speed), '-c:a', 'aac', '-b:a', '256k');
     await render(dest, args, { total: duration, onProgress, ctl });
@@ -212,9 +216,9 @@ async function smoothSlow(projectId, clipId, opts = {}, { client = 'editor', onP
   const made = mediaService.lookupMediaSync(projectId, name) || {};
   timelineEngine.applyOperations(projectId, [{
     type: 'replaceClipSource', clipId, mediaName: name, inPoint: 0, speed: 1, ...(Number(made.duration) > 0 ? { mediaDuration: r3(Number(made.duration)) } : {}),
-    smoothFrom: { mediaName: clip.mediaName, inPoint: r3(inPoint), span, speed: r3(speed), ...(Number(clip.mediaDuration) > 0 ? { mediaDuration: Number(clip.mediaDuration) } : {}) }
-  }], { client, summary: 'Movimento suave na câmera lenta', expectedRevision: opts.expectedRevision });
-  return { smooth: true, changed: true, cached, mediaName: name, speed: r3(speed), fps };
+    smoothFrom: { mediaName: clip.mediaName, inPoint: r3(inPoint), span, speed: r3(speed), mode, ...(Number(clip.mediaDuration) > 0 ? { mediaDuration: Number(clip.mediaDuration) } : {}) }
+  }], { client, summary: mode === 'blend' ? 'Mesclar quadros na câmera lenta' : 'Fluxo óptico na câmera lenta', expectedRevision: opts.expectedRevision });
+  return { smooth: true, changed: true, cached, mediaName: name, speed: r3(speed), fps, mode };
 }
 
 /* ---- em segundo plano, com progresso e cancelar (interface). Uma tarefa por clipe. ---- */

@@ -259,7 +259,15 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
       p.candidates.filter(c => !c.alreadyCut && !c.channelPromotion && !c.needsEditorialReview).sort((a, b) => (a.rank || 99) - (b.rank || 99)).slice(0, 3).forEach(c => sel.add(c.id));
     } catch (err) {
       data = null;
-      error = noSpeech(err) ? { title: 'Sem fala transcrita', message: 'Os cortes saem da fala do vídeo.', transcribe: true }
+      const capCount = state.projectId === projectId ? (state.timeline?.clips || []).filter(c => c.type === 'caption').length : 0;
+      error = noSpeech(err)
+        ? {
+            title: capCount ? 'Falta a transcrição por palavra' : 'Sem fala transcrita',
+            message: capCount
+              ? `${capCount === 1 ? 'A legenda da timeline não guarda' : `As ${capCount} legendas da timeline não guardam`} o tempo de cada palavra. Transcreva uma vez para achar os cortes.`
+              : 'Os cortes saem da fala do vídeo.',
+            transcribe: true
+          }
         : err?.code === 'MEDIA_NOT_FOUND' ? { title: 'Nenhum vídeo no projeto', message: 'Importe o vídeo longo primeiro.' }
         : { title: 'Não deu para ler o vídeo', message: cleanUiErrorMessage(err) };
       if (error.transcribe && autoTranscribe && !transcribing) { loading = false; return transcribe(); }
@@ -316,7 +324,8 @@ export function openVerticalCutsDialog({ projectId, autoTranscribe = false } = {
       if (closed) toast(`${plural(madeBy.size, 'corte criado', 'cortes criados')} · ${built.cards ? 'no Calendário' : 'na sequência de cortes'}`);
     } catch (err) {
       phase = 'pick';
-      toast(cleanUiErrorMessage(err, 'Não deu para montar os cortes.'), true);
+      // a mensagem do servidor para este caso fala com o agente (cita a ação da ferramenta)
+      toast(err?.code === 'BUILD_BUSY' ? 'Já há uma montagem de cortes em andamento neste projeto. Espere terminar.' : cleanUiErrorMessage(err, 'Não deu para montar os cortes.'), true);
     }
     paint();
   }

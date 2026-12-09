@@ -1453,7 +1453,6 @@
     const ry = Math.max(0, Math.floor(vp.oy));
     const rw = Math.max(1, Math.min(env.width - rx, Math.ceil(vp.W * vp.S)));
     const rh = Math.max(1, Math.min(env.height - ry, Math.ceil(vp.H * vp.S)));
-    const img = tc.getImageData(rx, ry, rw, rh);
     const lutId = effectiveColor.lut?.id;
     const lut = lutId ? (env.getLut?.(lutId) || cp.getBuiltInLut(lutId)) : null;
     if (env.qualityReport) {
@@ -1461,6 +1460,10 @@
       if (lutId && effectiveColor.lut.enabled !== false && !lut) env.qualityReport.lutPending = true;
     }
     const splitX = env.compareSplitClipId === clip.id && Number.isFinite(env.compareSplitX) ? env.compareSplitX : null;
+    if (env.gpuColorPass && env.gpuColorPass(tc, effectiveColor, lut, { rx, ry, rw, rh }, { interactive: Boolean(env.interactive), splitX })) {
+      return;
+    }
+    const img = tc.getImageData(rx, ry, rw, rh);
     cp.applyColorToImageData(img, effectiveColor, {
       lut,
       interactive: Boolean(env.interactive),
@@ -1522,6 +1525,9 @@
     const ry = Math.max(0, Math.floor(vp.oy));
     const rw = Math.max(1, Math.min(env.width - rx, Math.ceil(vp.W * vp.S)));
     const rh = Math.max(1, Math.min(env.height - ry, Math.ceil(vp.H * vp.S)));
+    if (env.gpuOpticalPass && env.gpuOpticalPass(tc, evaluatedEffects, { rx, ry, rw, rh }, { scale: vp.S, interactive: Boolean(env.interactive) })) {
+      return;
+    }
     const img = tc.getImageData(rx, ry, rw, rh);
 
     const mb = evaluatedEffects.find(f => f && f.enabled !== false && f.type === 'motion-blur' && num(f.amount, 50) > 0.01);
@@ -1602,6 +1608,10 @@
   }
 
   function applyChromaKey(env, frame, key) {
+    if (env.gpuChromaKey) {
+      const gpuOut = env.gpuChromaKey(frame, key, env.maxKeySize || 1280);
+      if (gpuOut) return gpuOut;
+    }
     const maxSide = env.maxKeySize || 1920;
     const k = Math.min(1, maxSide / Math.max(frame.width, frame.height));
     const w = Math.max(2, Math.round(frame.width * k));
@@ -1830,15 +1840,102 @@
     ctx.restore();
   }
 
+  /** Predefinições de acabamento de tela (Screen Studio): fundo estúdio + cantos + sombra + margem. */
+  const SCREEN_STUDIO_PRESETS = {
+    obsidian: {
+      label: 'Obsidiana',
+      fill: { mode: 'gradient', preset: 'obsidian', colorA: '#0d0e14', colorB: '#1d1928', colorC: '#2b211b', angle: 135, glow: 0.32, glowColor: '#e0a95b' },
+      scale: 0.88, radius: 22, shadow: 48, borderWidth: 1.5, borderColor: '#f3e7d3'
+    },
+    midnight: {
+      label: 'Meia-Noite',
+      fill: { mode: 'gradient', preset: 'midnight', colorA: '#090e24', colorB: '#162756', colorC: '#1f1645', angle: 130, glow: 0.38, glowColor: '#5b8cff' },
+      scale: 0.88, radius: 22, shadow: 50, borderWidth: 1.5, borderColor: '#c9dcff'
+    },
+    aurora: {
+      label: 'Aurora',
+      fill: { mode: 'gradient', preset: 'aurora', colorA: '#0d2229', colorB: '#1c3b47', colorC: '#3a1c6b', angle: 125, glow: 0.42, glowColor: '#56e0c8' },
+      scale: 0.88, radius: 24, shadow: 52, borderWidth: 1.5, borderColor: '#c8f8ef'
+    },
+    sunset: {
+      label: 'Pôr do Sol',
+      fill: { mode: 'gradient', preset: 'sunset', colorA: '#2a1230', colorB: '#a83c59', colorC: '#f0935b', angle: 140, glow: 0.35, glowColor: '#ffd08a' },
+      scale: 0.88, radius: 24, shadow: 46, borderWidth: 1.5, borderColor: '#fff0dc'
+    },
+    nordic: {
+      label: 'Nórdico',
+      fill: { mode: 'gradient', preset: 'nordic', colorA: '#171c24', colorB: '#28313f', colorC: '#1d242e', angle: 145, glow: 0.22, glowColor: '#9fb4d1' },
+      scale: 0.90, radius: 18, shadow: 42, borderWidth: 1.5, borderColor: '#d4dce8'
+    },
+    porcelain: {
+      label: 'Claro',
+      fill: { mode: 'gradient', preset: 'porcelain', colorA: '#f2f4f8', colorB: '#dde4ef', colorC: '#cfd8e8', angle: 150, glow: 0.28, glowColor: '#ffffff' },
+      scale: 0.88, radius: 22, shadow: 44, borderWidth: 1.5, borderColor: '#ffffff'
+    },
+    'blur-glass': {
+      label: 'Espelho',
+      fill: { mode: 'blur', preset: 'blur-glass', blur: 0.72, dim: 0.28 },
+      scale: 0.88, radius: 22, shadow: 48, borderWidth: 1.5, borderColor: '#ffffff'
+    }
+  };
+
   /**
-   * Fundo desfocado (clip.fill { blur, dim }): o próprio quadro do clipe, cobrindo a tela, desfocado e escurecido,
-   * atrás da mídia que não cobre o formato (vídeo 16:9 contido em 9:16). Substitui as tarjas pretas.
-   * O desfoque roda num canvas pequeno (1/12 da tela) e sobe esticado: barato no preview e na exportação.
+   * Fundo de preenchimento (clip.fill):
+   * - mode 'blur' (padrão): próprio quadro desfocado atrás da mídia (substitui tarjas pretas);
+   * - mode 'gradient' / 'solid': papel de parede de estúdio (Screen Studio), idêntico no preview e na exportação.
    */
   function drawFill(ctx, env, vp, fill, frame, alpha) {
-    const img = frame && frame.image;
-    if (!img || !env.createCanvas || alpha <= 0.003) return;
+    if (alpha <= 0.003) return;
     const { W, H, S, ox, oy } = vp;
+    const vw = W * S, vh = H * S;
+    const mode = fill.mode || 'blur';
+    if (mode === 'solid' || mode === 'gradient') {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      ctx.beginPath();
+      ctx.rect(ox, oy, vw, vh);
+      ctx.clip();
+      ctx.globalAlpha = alpha;
+      if (mode === 'solid') {
+        ctx.fillStyle = fill.colorA || '#12141a';
+        ctx.fillRect(ox, oy, vw, vh);
+      } else {
+        const ang = ((num(fill.angle, 135) - 90) * Math.PI) / 180;
+        const cx = ox + vw / 2, cy = oy + vh / 2;
+        const r = (Math.abs(Math.cos(ang)) * vw + Math.abs(Math.sin(ang)) * vh) * 0.52;
+        const dx = Math.cos(ang) * r, dy = Math.sin(ang) * r;
+        const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+        grad.addColorStop(0, fill.colorA || '#0d0e14');
+        if (fill.colorC) {
+          grad.addColorStop(0.55, fill.colorB || '#1d1928');
+          grad.addColorStop(1, fill.colorC);
+        } else {
+          grad.addColorStop(1, fill.colorB || '#1d1928');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(ox, oy, vw, vh);
+        const glow = clamp(num(fill.glow, 0), 0, 1);
+        if (glow > 0.01) {
+          const gc = fill.glowColor || fill.colorC || fill.colorB || '#ffffff';
+          const g1 = ctx.createRadialGradient(ox + vw * 0.18, oy + vh * 0.16, 0, ox + vw * 0.18, oy + vh * 0.16, Math.max(vw, vh) * 0.65);
+          g1.addColorStop(0, hexToRgba(gc, glow * 0.42));
+          g1.addColorStop(1, hexToRgba(gc, 0));
+          ctx.fillStyle = g1;
+          ctx.fillRect(ox, oy, vw, vh);
+          const g2 = ctx.createRadialGradient(ox + vw * 0.85, oy + vh * 0.88, 0, ox + vw * 0.85, oy + vh * 0.88, Math.max(vw, vh) * 0.55);
+          g2.addColorStop(0, hexToRgba(fill.colorC || gc, glow * 0.28));
+          g2.addColorStop(1, hexToRgba(fill.colorC || gc, 0));
+          ctx.fillStyle = g2;
+          ctx.fillRect(ox, oy, vw, vh);
+        }
+      }
+      ctx.restore();
+      return;
+    }
+    const img = frame && frame.image;
+    if (!img || !env.createCanvas) return;
     // no navegador a imagem pode ser um <video> (width/height = 0; o tamanho vem em frame.width/height);
     // com region (exportação) a imagem já é só a janela recortada, medida pela própria imagem
     const fw = frame.width || img.videoWidth || img.width, fh = frame.height || img.videoHeight || img.height;
@@ -1847,7 +1944,7 @@
     const rg = frame.region || { x: 0, y: 0, w: 1, h: 1 };
     const iw = frame.region ? img.width : fw, ih = frame.region ? img.height : fh;
     const blur = clamp(num(fill.blur, 0.6)), dim = clamp(num(fill.dim, 0.35));
-    const u = Math.max(8, Math.round((W * S) / 12)) / W; // unidade da timeline → pixel do canvas pequeno
+    const u = Math.max(8, Math.round(vw / 12)) / W; // unidade da timeline → pixel do canvas pequeno
     const r = 0.6 + blur * 3.4, pad = Math.ceil(r * 2.5);
     const sw = Math.round(W * u) + 2 * pad, sh = Math.round(H * u) + 2 * pad;
     const sc = scratchCanvas(env, 'fill', sw, sh), c2 = sc.getContext('2d');
@@ -1863,12 +1960,12 @@
     c2.filter = 'none';
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
-    ctx.beginPath(); ctx.rect(ox, oy, W * S, H * S); ctx.clip();
+    ctx.beginPath(); ctx.rect(ox, oy, vw, vh); ctx.clip();
     ctx.globalAlpha = alpha;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = env.smoothing || 'high';
-    ctx.drawImage(sc, pad, pad, sw - 2 * pad, sh - 2 * pad, ox, oy, W * S, H * S);
-    if (dim > 0.003) { ctx.globalAlpha = alpha * dim; ctx.fillStyle = '#000000'; ctx.fillRect(ox, oy, W * S, H * S); }
+    ctx.drawImage(sc, pad, pad, sw - 2 * pad, sh - 2 * pad, ox, oy, vw, vh);
+    if (dim > 0.003) { ctx.globalAlpha = alpha * dim; ctx.fillStyle = '#000000'; ctx.fillRect(ox, oy, vw, vh); }
     ctx.restore();
   }
 
@@ -2004,7 +2101,7 @@
       frame = applyChromaKey(env, frame, clip.chromaKey);
     }
 
-    if (clip.fill && !isText && !isGraphic && !coversFrame(clip, box, W, H)) drawFill(ctx, env, vp, clip.fill, frame, st.alpha);
+    if (clip.fill && !isText && !isGraphic && (!coversFrame(clip, box, W, H) || num(clip.video?.radius) > 0)) drawFill(ctx, env, vp, clip.fill, frame, st.alpha);
 
     const L = { timeline, layer, clip, isText, isGraphic, frame, textLayout, bw, bh };
     const samples = motionSamples(ctx, timeline, layer, env, vp, st, L);
@@ -2416,6 +2513,7 @@
       const deco = clip.video || {};
       const outline = () => { dc.beginPath(); dc.roundRect(rx, ry, rw, rh, Math.min(num(deco.radius) / sc, rw / 2, rh / 2)); };
       if (deco.shadow > 0) {
+        // mesma sombra de sempre: mudar cor ou deslocamento aqui altera a exportação de todo projeto que já usa sombra
         dc.save(); dc.shadowColor = '#000000aa'; dc.shadowBlur = deco.shadow * S; dc.shadowOffsetY = 4 * S;
         outline(); dc.fillStyle = '#000000'; dc.fill(); dc.restore();
       }
@@ -2750,7 +2848,7 @@
   }
 
   return {
-    VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, transitionOverlay, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATIONS, LOOP_ANIMATIONS, LOOP_ANIMATION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
+    VISUAL_TRACK_TYPES, TRANSITIONS, transitionPose, transitionOverlay, wipePath, OVERLAP_TRANSITIONS, TRANSITION_TYPES, ANIMATIONS, LOOP_ANIMATIONS, LOOP_ANIMATION_TYPES, ANIMATION_TYPES, TEXT_UNIT_ANIMS, KINETIC_MODES, SCREEN_STUDIO_PRESETS, graphics, colorPipeline, opticalFx, BLEND_MODES, KEYFRAME_PROPS, EFFECT_TYPES, TEXT_PRESETS, CAPTION_PRESETS,
     isAnimatableProp, keyframeBounds,
     clamp, interpolateKeyframes, baseValue, prop, position, motion, speedAt, instantSpeed, sourceOffset, sourceTime, sourceSpan,
     productionDuration, cutRanges, audioBus, localTimeForSource, collectLayers, collectDecodeLayers, hasDepth, collectAudible, audioSourcesAt, audioGain, evalState, layoutText, layoutClipText, viewport, mediaBox, renderFrame,

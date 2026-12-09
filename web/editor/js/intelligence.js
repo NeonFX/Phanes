@@ -24,6 +24,7 @@ import {
 } from './store.js';
 import { directorPanel } from './director.js';
 import { productionRunView } from './production-run.js';
+import { openModal } from './ui.js';
 
 const EDITORIAL_TAGS = [
   { id: 'hook', label: 'Hook', tone: 'hook' },
@@ -1021,15 +1022,39 @@ function renderIntelDynamic() {
                   ),
                   intel.selectedMedia === 'all' ? h('span', { class: 'intel-tx-media' }, e.media) : null,
                   lineText,
-                  h('button', {class:'btn sm', title:'Corrigir palavras preservando os tempos', onclick: async () => {
-                    const find = prompt('Palavra ou expressão a corrigir:', e.text); if (!find) return;
-                    const replace = prompt('Texto correto:', find); if (!replace || replace === find) return;
-                    try {
-                      const result = await api(`/projects/${state.projectId}/intelligence/correct-transcript`, {json:{mediaName:e.media,corrections:[{find,replace,near:e.start}],expectedRevision:state.timeline.revision}});
-                      if (!result.ok) throw new Error((result.errors || []).map(e=>e.message).join('; ') || 'Correção não aplicada');
-                      await reloadTimeline(true); await loadIntel(true); toast(`Transcrição corrigida; ${result.captions?.updated || 0} legenda(s) atualizada(s)`);
-                    } catch (err) { toast(err.message, true); }
-                  }}, 'Corrigir'),
+                  h('button', { class: 'btn sm', title: 'Corrigir palavras preservando os tempos', onclick: () => {
+                    const findIn = h('input', { type: 'text', class: 'field', value: e.text });
+                    const replIn = h('input', { type: 'text', class: 'field', value: e.text });
+                    let busyFix = false;
+                    const errEl = h('div', { class: 'pn-banner danger inline', hidden: true });
+                    const submitFix = async () => {
+                      if (busyFix) return;
+                      const find = findIn.value.trim(), replace = replIn.value.trim();
+                      if (!find || !replace || replace === find) { errEl.textContent = 'Informe o trecho original e o texto corrigido diferente.'; errEl.hidden = false; return; }
+                      busyFix = true; errEl.hidden = true;
+                      try {
+                        const result = await api(`/projects/${state.projectId}/intelligence/correct-transcript`, { json: { mediaName: e.media, corrections: [{ find, replace, near: e.start }], expectedRevision: state.timeline.revision } });
+                        if (!result.ok) throw new Error((result.errors || []).map(x => x.message).join('; ') || 'Correção não aplicada');
+                        dlg.close();
+                        await reloadTimeline(true); await loadIntel(true);
+                        toast(`Transcrição corrigida; ${result.captions?.updated || 0} legenda(s) atualizada(s)`);
+                      } catch (err) { busyFix = false; errEl.textContent = cleanUiErrorMessage(err); errEl.hidden = false; }
+                    };
+                    replIn.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); submitFix(); } });
+                    const dlg = openModal({
+                      title: 'Corrigir transcrição',
+                      width: 'min(460px, 92vw)',
+                      body: h('div', { class: 'stack' },
+                        h('label', { class: 'pn-field' }, h('span', {}, 'Palavra ou expressão a corrigir'), findIn),
+                        h('label', { class: 'pn-field' }, h('span', {}, 'Texto correto'), replIn),
+                        errEl),
+                      footer: [
+                        h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancelar'),
+                        h('button', { type: 'button', class: 'btn primary', onclick: submitFix }, 'Corrigir')
+                      ]
+                    });
+                    setTimeout(() => { replIn.focus(); replIn.select(); }, 30);
+                  } }, 'Corrigir'),
                 );
               })
             : [h('div', { class: 'intel-empty' }, allEntries.length ? 'Nenhuma fala corresponde à busca.' : 'Nenhuma transcrição disponível ainda.')]),

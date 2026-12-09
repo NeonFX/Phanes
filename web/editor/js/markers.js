@@ -1,6 +1,7 @@
 // Marcadores: editor de um marcador (nome, cor, nota, capítulo) e a lista com os capítulos do YouTube.
-import { state, subscribe, h, fps, fmtTime, setPlayhead, commit, copyText, snapFrame } from './store.js';
+import { state, subscribe, h, fps, fmtTime, setPlayhead, commit, copyText, snapFrame, api, toast, reloadTimeline, cleanUiErrorMessage } from './store.js';
 import { icon } from './icons.js';
+import { openModal } from './ui.js';
 
 export const MARKER_COLORS = [
   ['#eeb879', 'Dourado'],
@@ -128,7 +129,42 @@ export function openMarkerEditor(markerId, at) {
   unsub = subscribe('timeline', () => { if (pop?.kind === 'editor' && !el.contains(document.activeElement)) render(); else if (!markerById(markerId)) closePop(); });
 }
 
-/** Lista de marcadores (ancorada num botão): ir para, editar, e copiar os capítulos do YouTube. */
+/** Cola comentários com tempo ("0:32 troca a música") e cada um vira um marcador naquele instante. */
+export function openImportCommentsModal() {
+  const body = h('div', { class: 'stack', style: { gap: '10px' } });
+  const foot = h('div', { class: 'row', style: { width: '100%', gap: '8px' } });
+  const dlg = openModal({ title: 'Comentários com tempo', width: 'min(540px, 94vw)', body, footer: foot });
+  const ta = h('textarea', {
+    class: 'field', rows: 8, 'aria-label': 'Comentários com tempo',
+    placeholder: '0:12 cortar essa pausa\n1:05 baixar a música\n2:30 [Texto] trocar o título'
+  });
+  const fileIn = h('input', { type: 'file', accept: '.txt,text/plain', hidden: true, onchange: async e => { const f = e.target.files?.[0]; if (f) ta.value = await f.text(); } });
+  const importBtn = h('button', { type: 'button', class: 'btn primary', onclick: async () => {
+    const text = ta.value.trim();
+    if (!text) return toast('Cole os comentários com o tempo na frente.', true);
+    importBtn.disabled = true;
+    try {
+      const res = await api(`/projects/${encodeURIComponent(state.projectId)}/markers/import-comments`, { json: { text, expectedRevision: state.timeline?.revision } });
+      await reloadTimeline(true);
+      const left = [res.outOfRange ? `${res.outOfRange} depois do fim do vídeo` : '', res.skipped ? `${res.skipped} sem tempo` : ''].filter(Boolean).join(', ');
+      toast(`${res.imported} marcador${res.imported === 1 ? '' : 'es'} criado${res.imported === 1 ? '' : 's'}${left ? ` · ficaram de fora: ${left}` : ''}`);
+      dlg.close();
+    } catch (err) {
+      toast(cleanUiErrorMessage(err, 'Não foi possível criar os marcadores.'), true);
+      importBtn.disabled = false;
+    }
+  } }, 'Criar marcadores');
+  body.replaceChildren(ta, fileIn);
+  foot.replaceChildren(
+    h('button', { type: 'button', class: 'btn ghost', title: 'Arquivo de texto ou conversa exportada', onclick: () => fileIn.click() }, 'Abrir arquivo…'),
+    h('span', { style: { flex: 1 } }),
+    h('button', { type: 'button', class: 'btn', onclick: dlg.close }, 'Cancelar'),
+    importBtn
+  );
+  setTimeout(() => ta.focus(), 0);
+}
+
+/** Lista de marcadores (ancorada num botão): ir para, editar, colar comentários com tempo e copiar os capítulos do YouTube. */
 export function openMarkerList(anchor) {
   if (pop?.kind === 'list') { closePop(); return; }
   closePop();
@@ -148,11 +184,17 @@ export function openMarkerList(anchor) {
         type: 'button', class: 'ib', title: 'Editar', html: icon('edit', 13),
         onclick: e => { const r = e.currentTarget.getBoundingClientRect(); openMarkerEditor(m.id, { x: r.left - 200, y: r.bottom }); }
       })));
-    el.replaceChildren(
+    // replaceChildren escreve "null" na tela se receber null: por isso o filtro no fim
+    el.replaceChildren(...[
       h('div', { class: 'mk-head' },
         h('b', {}, 'Marcadores'),
         markers.length ? h('span', { class: 'mk-count' }, String(markers.length)) : null,
         h('span', { class: 'grow' }),
+        h('button', {
+          type: 'button', class: 'ib', title: 'Colar comentários com tempo (0:32 trocar a música): cada um vira um marcador', 'aria-label': 'Colar comentários com tempo',
+          html: icon('download', 14),
+          onclick: () => { closePop(); openImportCommentsModal(); }
+        }),
         h('button', {
           type: 'button', class: 'ib', title: 'Adicionar na agulha (M)', html: icon('plus', 14),
           onclick: () => commit({ type: 'addMarker', time: snapFrame(state.playhead), label: `Marcador ${(state.timeline?.markers || []).length + 1}` }, 'Marcador')
@@ -168,7 +210,7 @@ export function openMarkerList(anchor) {
               ch.valid ? h('button', { type: 'button', class: 'btn sm', onclick: () => copyText(ch.text, 'Capítulos copiados') }, 'Copiar') : null),
             ch.tooClose ? h('div', { class: 'mk-ch-sub' }, `${ch.tooClose} a menos de 10 s do anterior ${ch.tooClose === 1 ? 'fica' : 'ficam'} de fora`) : null)
         : null
-    );
+    ].filter(Boolean));
   };
   render();
   const r = anchor.getBoundingClientRect();
