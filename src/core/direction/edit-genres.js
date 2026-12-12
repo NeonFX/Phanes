@@ -121,6 +121,18 @@ const GENRES = {
     avoid: ['cena parada por mais de ~2 s', 'afirmar número não medido', 'trocar de paleta no meio'],
     approaches: [['prova-primeiro', 'Abre no resultado e volta para explicar como'], ['problema-solucao', 'Dor em 3 s, objeção derrubada, solução em passos'], ['demonstracao', 'A própria interface/objeto faz a peça: cursor, clique, resultado']]
   }),
+  'motion-piece': G({
+    label: 'Peça motion sem locução (texto, desenho e movimento)', base: 'ad', family: 'motion', speech: 'none', minLevel: 'produced', defaultLevel: 'produced', captions: 'none',
+    when: 'Peça de 5–60 s feita só de composições, sem gravação e sem voz: explicação curta, dado, convite, abertura, título, anúncio mudo.',
+    staysFor: 'Uma ideia desenhada que se transforma do começo ao fim: cada trecho muda alguma coisa que importa, e o quadro final contém a ideia inteira.',
+    words: ['motion graphics', 'motion design', 'animacao', 'peca animada', 'infografico', 'sem locucao', 'sem narracao', 'sem voz', 'so texto', 'vinheta animada', 'convite animado', 'title card'],
+    targets: { hook: { firstVisualMax: 1, minEvents: 2 }, pace: { openingPerMin: 30, bodyPerMin: 20, maxStaticBase: 3 }, scenes: { medianMax: 5, max: 12 } },
+    skip: ['HOOK_SPEECH_START', 'HOOK_OPENER', 'HOOK_PROMISE', 'CTA', 'CTA_SHORT', 'DEAD_TAIL', 'SPEECH_PACE', 'DEAD_AIR', 'OPEN_LOOP_UNPAID', 'WORD_SYNC'],
+    sound: { mode: 'motion', music: 'bed', sfx: 'per-beat' }, direction: 'motion', profiles: ['shorts-vertical', 'youtube-dynamic'],
+    moves: ['studio action=guide topic=peca e topic=desenho antes do código', 'um objeto desenhado atravessa a peça e vira o seguinte', 'o texto fica o tempo de leitura e o herói ocupa o quadro', 'transição com causa visível, que cobre o quadro inteiro', 'som nos movimentos visíveis (sound_design), salvo pedido de peça muda'],
+    avoid: ['cartões e pílulas de interface no lugar de desenho', 'trecho de mais de ~1 s sem nada mudar', 'texto de apoio miúdo', 'afirmar número que a fonte não deu'],
+    approaches: [['objeto-que-vira', 'Um objeto central se transforma a cada ato e carrega a ideia'], ['tipografia', 'As palavras são o desenho: escala, máscara e ritmo por palavra'], ['dado-em-cena', 'O número vira coisa: barra que é estrada, moeda que empilha, área que enche']]
+  }),
   short: G({
     label: 'Short vertical com apresentador', base: 'short', family: 'presenter', defaultLevel: 'produced', captions: 'selective',
     when: 'Vídeo vertical de até ~90 s com uma pessoa falando para a câmera.',
@@ -301,8 +313,8 @@ const GENRES = {
 };
 const GENRE_IDS = Object.keys(GENRES);
 // nome curto para listas e menus (o label completo descreve o gênero)
-const GENRE_NAMES = { explainer: 'Explicação', 'motion-ad': 'Anúncio motion', short: 'Short vertical', tutorial: 'Tutorial de tela', 'course-lesson': 'Aula', podcast: 'Podcast', 'podcast-clip': 'Corte de podcast', testimonial: 'Depoimento', vlog: 'Vlog', documentary: 'Documentário', montage: 'Montagem musical', trailer: 'Trailer', 'product-demo': 'Demo de produto', gameplay: 'Gameplay', commentary: 'Comentário', corporate: 'Institucional', 'lyric-video': 'Lyric video' };
-const GENRE_ALIASES = { ad: 'motion-ad', motion: 'motion-ad', longform: 'explainer', youtube: 'explainer', shorts: 'short', reels: 'short', tiktok: 'short', screencast: 'tutorial', 'software-demo': 'tutorial', lesson: 'course-lesson', course: 'course-lesson', interview: 'podcast', clip: 'podcast-clip', case: 'testimonial', travel: 'vlog', 'video-essay': 'documentary', essay: 'documentary', recap: 'montage', highlights: 'montage', teaser: 'trailer', product: 'product-demo', gaming: 'gameplay', react: 'commentary', news: 'commentary', review: 'commentary', institutional: 'corporate', lyric: 'lyric-video' };
+const GENRE_NAMES = { explainer: 'Explicação', 'motion-ad': 'Anúncio motion', 'motion-piece': 'Peça motion', short: 'Short vertical', tutorial: 'Tutorial de tela', 'course-lesson': 'Aula', podcast: 'Podcast', 'podcast-clip': 'Corte de podcast', testimonial: 'Depoimento', vlog: 'Vlog', documentary: 'Documentário', montage: 'Montagem musical', trailer: 'Trailer', 'product-demo': 'Demo de produto', gameplay: 'Gameplay', commentary: 'Comentário', corporate: 'Institucional', 'lyric-video': 'Lyric video' };
+const GENRE_ALIASES = { ad: 'motion-ad', motion: 'motion-ad', longform: 'explainer', youtube: 'explainer', shorts: 'short', reels: 'short', tiktok: 'short', screencast: 'tutorial', 'software-demo': 'tutorial', lesson: 'course-lesson', course: 'course-lesson', interview: 'podcast', clip: 'podcast-clip', case: 'testimonial', travel: 'vlog', 'video-essay': 'documentary', essay: 'documentary', recap: 'montage', highlights: 'montage', teaser: 'trailer', product: 'product-demo', gaming: 'gameplay', react: 'commentary', news: 'commentary', review: 'commentary', institutional: 'corporate', lyric: 'lyric-video', 'motion-graphics': 'motion-piece', animation: 'motion-piece', infographic: 'motion-piece' };
 const genreKey = g => GENRES[g] ? g : GENRE_ALIASES[fold(g)] || null;
 
 /* ------------------------------------------------------------------ estruturas (roteiro/montagem) por gênero */
@@ -395,6 +407,11 @@ const BEATS = {
     ['why', 0.1, 0.35, 'Por quê', 'O motivo, com um dado real.', 'B-roll do lugar/pessoas; número em cartão.', '—'],
     ['how', 0.35, 0.8, 'Como', 'O que será feito, em 2–4 pontos.', 'Um cartão por ponto; pessoas reais.', 'transições discretas'],
     ['close', 0.8, 1, 'Fecho', 'Próximo passo e contato.', 'Assinatura da marca.', 'trilha resolve']
+  ],
+  'motion-piece': [
+    ['tension', 0, 0.2, 'Tensão', '(texto na tela, se houver)', 'A situação de hoje desenhada; o primeiro quadro já tem o objeto central.', 'som do primeiro movimento'],
+    ['turn', 0.2, 0.75, 'Virada', '(texto na tela)', 'O objeto se transforma e mostra a ideia; uma mudança por trecho, o maior momento aqui.', 'um som por movimento'],
+    ['close', 0.75, 1, 'Fecho', '(a frase ou o dado que fica)', 'A ideia inteira num quadro, 1,5–2 s com um movimento secundário.', 'assentamento']
   ],
   'lyric-video': [
     ['intro', 0, 0.08, 'Introdução', '(instrumental)', 'Título e artista; o fundo já pulsa na batida.', '—'],
@@ -493,7 +510,7 @@ function suggest(f = {}) {
   if (req.trim()) for (const id of GENRE_IDS) { const hit = GENRES[id].words.find(w => req.includes(` ${w} `) || (w.includes(' ') && req.includes(w))); if (hit) add(id, 6, `o pedido menciona "${hit}"`); }
   const dur = Number(f.duration) || 0, cov = Number.isFinite(+f.speechCoverage) ? +f.speechCoverage : null;
   const noFootage = f.hasBaseVideo === false && !(f.videoFiles > 0);
-  if (noFootage) { add('motion-ad', dur && dur > 90 ? 1 : 3, 'não há gravação: peça feita de composições'); add('product-demo', 1.5, 'sem gravação'); if (f.audioFiles > 0 && (cov === null || cov < 0.3)) add('lyric-video', 2, 'só áudio/música, sem imagem'); }
+  if (noFootage) { const silent = !(f.audioFiles > 0) && !f.synthetic && (cov === null || cov < 0.05); add('motion-ad', dur && dur > 90 ? 1 : silent ? 2 : 3, 'não há gravação: peça feita de composições'); if (silent) add('motion-piece', 3, 'não há gravação nem voz: peça só de composições'); add('product-demo', 1.5, 'sem gravação'); if (f.audioFiles > 0 && (cov === null || cov < 0.3)) add('lyric-video', 2, 'só áudio/música, sem imagem'); }
   if (f.screenLike) { add('tutorial', 4, 'o material é gravação de tela'); add('gameplay', 1.5, 'gravação de tela'); }
   if (f.speakers >= 2) { add(f.vertical || (dur && dur <= 100) ? 'podcast-clip' : 'podcast', 4, `${f.speakers} pessoas falando`); }
   if (cov !== null && !noFootage) {
@@ -526,7 +543,7 @@ const editBrief = {
     const def = GENRES[genre];
     let level = patch.level !== undefined ? (levelKey(patch.level) || fail('UNKNOWN_LEVEL', 'Profundidade desconhecida.', 400, `level: use ${LEVEL_IDS.join(', ')}`)) : (patch.genre !== undefined && cur.genre !== genre ? def.defaultLevel : cur.level || def.defaultLevel);
     const p = resolve({ genre, level }); level = p.level;
-    let approach = patch.approach !== undefined ? str(patch.approach, 60) : (cur.genre === genre ? cur.approach : null);
+    let approach = patch.approach !== undefined ? str(patch.approach, 240) : (cur.genre === genre ? cur.approach : null);
     const next = { version: 1, genre, level, approach: approach || null, goal: patch.goal !== undefined ? str(patch.goal, 400) : cur.goal || null, audience: patch.audience !== undefined ? str(patch.audience, 300) : cur.audience || null, platform: patch.platform !== undefined ? str(patch.platform, 80) : cur.platform || null, look: patch.look !== undefined ? str(patch.look, 120) : cur.look || null, notes: patch.notes !== undefined ? str(patch.notes, 600) : cur.notes || null, revision: (cur.revision || 0) + 1, updatedAt: new Date().toISOString(), updatedBy: by };
     const keepCal = patch.calibration !== undefined ? patch.calibration : cur.calibration;
     if (keepCal && genreKey(keepCal.genre) === genre) next.calibration = keepCal; // trocar de gênero descarta a calibração do anterior

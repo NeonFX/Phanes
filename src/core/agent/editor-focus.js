@@ -50,6 +50,12 @@ function setLive(patch = {}) {
     : { view, projectId: null };
   if (next.view === 'editor' && !next.projectId) fail('INVALID_ARGUMENTS', 'projectId é obrigatório no editor.');
   next.at = new Date().toISOString();
+  // Saiu de um projeto (outro projeto, tela inicial ou fechou): o que mudou nele até aqui aconteceu na frente do
+  // usuário. Sem marcar, a tela inicial listava em "Precisa de você" a edição do agente que ele acabou de assistir.
+  const prev = live();
+  if (prev?.view === 'editor' && prev.projectId && (next.view !== 'editor' || next.projectId !== prev.projectId)) {
+    try { if (storage.getProject(prev.projectId)) storage.updateProject(prev.projectId, { lastOpenedAt: next.at, _preserveUpdatedAt: true }); } catch { /* aviso a mais na tela inicial, nada se perde */ }
+  }
   const file = focusFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;

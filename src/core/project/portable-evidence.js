@@ -28,14 +28,16 @@ function matchingRenderKey(expected, input, runtime, renderer, renderEvidenceKey
   if (renderer !== undefined) {
     if (!renderer || typeof renderer.mediaFrames !== 'boolean' || !Number.isFinite(renderer.browserBuild) ||
         !RENDER_MODES.some(mode => mode.backend === renderer.backend && mode.choice === renderer.choice)) return false;
-    const { backend, choice, browserBuild, mediaFrames } = renderer;
-    return renderEvidenceKey(input, runtime, { backend, choice, browserBuild, mediaFrames }) === expected;
+    const { backend, choice, browserBuild, mediaFrames, raster } = renderer;
+    // raster (desenho em CPU ou GPU emulada) entrou na chave em 12/2026; evidência anterior não tem o campo
+    if (raster !== undefined && !(backend === 'software' && ['cpu', 'gl'].includes(raster))) return false;
+    return renderEvidenceKey(input, runtime, { backend, choice, browserBuild, mediaFrames, ...(raster ? { raster } : {}) }) === expected;
   }
   // Older evidence either predates the renderer fields or omitted them from the
   // result even though the render key already included them.
   if (renderEvidenceKey(input, runtime) === expected) return true;
   return Number.isFinite(runtime.browserBuild) && RENDER_MODES.some(mode => [false, true].some(mediaFrames =>
-    renderEvidenceKey(input, runtime, { ...mode, browserBuild: runtime.browserBuild, mediaFrames }) === expected));
+    [undefined, 'cpu', 'gl'].some(raster => (!raster || mode.backend === 'software') && renderEvidenceKey(input, runtime, { ...mode, browserBuild: runtime.browserBuild, mediaFrames, ...(raster ? { raster } : {}) }) === expected)));
 }
 
 function verifyReview(projectId, spec, evidence, engine) {

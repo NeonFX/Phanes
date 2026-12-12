@@ -832,10 +832,13 @@ class TimelineEngine {
         }
         start = roundTime(start);
         const inPoint = roundTime(op.inPoint ?? op.mediaStart ?? 0);
-        const duration = Math.max(1/240, roundTime(op.duration ?? 4.0));
         const speed = Math.max(0.1, Math.min(8.0, Number(op.speed) || 1.0));
         const mediaName = op.mediaName || op.file || null;
         const info = mediaName ? this.lookupMedia(timeline.projectId, mediaName) : null;
+        // Sem duration: vídeo e áudio entram do inPoint até o fim da gravação (antes entravam 4 s, e quem pedia
+        // "põe a gravação na timeline" ficava com um pedaço sem aviso); imagem, texto e composição seguem com 4 s.
+        const restOfMedia = info && !info.isImage && Number(info.duration) > 0 ? (Number(info.duration) - inPoint) / speed : 0;
+        const duration = Math.max(1/240, roundTime(op.duration ?? (restOfMedia > 0 ? restOfMedia : 4.0)));
         if (mediaName && track.type === 'audio' && info && !info.audio) throw new Error(`A mídia "${mediaName}" não possui áudio`);
         if (mediaName && track.type !== 'audio' && info && !info.video && !info.isImage) throw new Error(`A mídia "${mediaName}" é somente áudio; use uma faixa de áudio`);
         if (op.text && track.type === 'audio') throw new Error('Texto não pode ser inserido em faixa de áudio');
@@ -1172,7 +1175,12 @@ class TimelineEngine {
         syncLinks(before, working, operations[i]);
         appliedSummaries.push(msg);
       } catch (err) {
-        throw new Error(`Erro transacional na operação #${i + 1} (${operations[i]?.type || 'unknown'}): ${err.message}. Nenhuma alteração foi persistida.`);
+        // o código do erro de dentro segue para fora (antes se perdia e tudo chegava ao agente como erro genérico)
+        const missingClip = /clipe[^.]*não encontrad/i.test(err.message || '');
+        throw Object.assign(new Error(`Erro transacional na operação #${i + 1} (${operations[i]?.type || 'unknown'}): ${err.message}. Nenhuma alteração foi persistida.`), {
+          code: err.code || (missingClip ? 'CLIP_NOT_FOUND' : 'OPERATION_FAILED'), operationIndex: i,
+          ...(err.agentHint || missingClip ? { agentHint: err.agentHint || 'Os ids mudam a cada corte: leia os atuais com timeline_get.' } : {})
+        });
       }
     }
 

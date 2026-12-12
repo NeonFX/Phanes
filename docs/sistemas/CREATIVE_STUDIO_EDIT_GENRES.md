@@ -14,6 +14,7 @@ Cada gênero declara por que o espectador fica, o formato-base da auditoria, alv
 |---|---|---|---|
 | `explainer` | apresentador + inserts | promessa, mapa que volta, explicação vista | (medido na referência) |
 | `motion-ad` | composições + locução | prova em < 1 s, uma cena por oração | (medido na referência) |
+| `motion-piece` | só composições, sem gravação e sem voz | um objeto desenhado que se transforma, uma mudança por trecho | cartões de interface, trecho parado |
 | `short` | apresentador vertical | frase mais forte primeiro, mudança a cada frase | — |
 | `tutorial` | gravação de tela | resultado antes do passo 1, cada ação legível | `FOCUS_ZOOM` |
 | `course-lesson` | professor, slides | objetivo cedo, uma ideia por bloco, recapitulação | — |
@@ -41,7 +42,7 @@ Só `explainer` e `motion-ad` têm alvos **medidos** numa peça de referência. 
 | `produced` (produzido; padrão) | + inserts, B-roll, gráficos, mapa de capítulos, sound design | tudo | trilha e efeitos exigidos |
 | `showcase` (autoral) | + composições 2D/3D, mundo visual, transições que carregam objetos | tudo, densidade 15% acima | trilha e efeitos exigidos |
 
-Regras que não mudam com o nível: corte em palavra inteira, voz nivelada, QA técnico. Gêneros feitos de composições (`motion-ad`, `product-demo`, `lyric-video`) começam em `produced`: não há gravação para "só limpar". Gêneros em que a música conduz (`montage`, `trailer`, `vlog`, `documentary`, `lyric-video`) exigem trilha em qualquer nível. Conversa, aula e institucional nunca são cobrados por efeito a cada beat, nem no nível máximo.
+Regras que não mudam com o nível: corte em palavra inteira, voz nivelada, QA técnico. Gêneros feitos de composições (`motion-ad`, `motion-piece`, `product-demo`, `lyric-video`) começam em `produced`: não há gravação para "só limpar". Gêneros em que a música conduz (`montage`, `trailer`, `vlog`, `documentary`, `lyric-video`) exigem trilha em qualquer nível. Conversa, aula e institucional nunca são cobrados por efeito a cada beat, nem no nível máximo.
 
 ## 3. Como o agente usa
 
@@ -89,7 +90,7 @@ A nota do olheiro é **técnica**: tira o que é ruim, não sabe qual momento im
 
 | Verificação | O que cobre |
 |---|---|
-| `npm run retention:verify` (27 testes, dados sintéticos) | catálogo íntegro (17 gêneros × 4 níveis: mecanismo, caminho, estrutura, checagens conhecidas, enum do MCP em sincronia); a mesma timeline auditada por réguas diferentes; `BEAT_SYNC` com grade, com fase deslocada, com marcadores e sem grade; `SHOT_LENGTH`/`SHOT_VARIETY`; `FOCUS_ZOOM`; `SPEAKER_ID`; brief persistido e aplicado em `retention` e `sound_design`; aviso de repetição; `snap`; **batida medida em PCM sintético** (128 BPM fixo, com contratempo, acelerando 96 → 132 como grade variável, ruído sem batida); **olheiro** (tela preta, plano parado, corte dentro da janela, planos vizinhos quase iguais); **falantes** (agrupamento, turnos, plano por pessoa em 16:9 e 9:16, fonte sem pixels); **calibração** (alvos medidos, régua aplicada, gênero diferente recusado, limpeza) |
+| `npm run retention:verify` (27 testes, dados sintéticos) | catálogo íntegro (18 gêneros × 4 níveis: mecanismo, caminho, estrutura, checagens conhecidas, enum do MCP em sincronia); a mesma timeline auditada por réguas diferentes; `BEAT_SYNC` com grade, com fase deslocada, com marcadores e sem grade; `SHOT_LENGTH`/`SHOT_VARIETY`; `FOCUS_ZOOM`; `SPEAKER_ID`; brief persistido e aplicado em `retention` e `sound_design`; aviso de repetição; `snap`; **batida medida em PCM sintético** (128 BPM fixo, com contratempo, acelerando 96 → 132 como grade variável, ruído sem batida); **olheiro** (tela preta, plano parado, corte dentro da janela, planos vizinhos quase iguais); **falantes** (agrupamento, turnos, plano por pessoa em 16:9 e 9:16, fonte sem pixels); **calibração** (alvos medidos, régua aplicada, gênero diferente recusado, limpeza) |
 | `npm run retention:verify-render` (12 verificações, ffmpeg e render reais) | montagem de ponta a ponta pelo MCP sobre arquivos sintéticos; **andamento medido num arquivo de áudio** (110 BPM), olheiro apontando 12 s de tela preta, `select=best` evitando-a e `select=spread` não; **duas vozes sintéticas alternadas** separadas com os turnos a até 1 s do gabarito, plano por pessoa e `SPEAKER_FRAMING`; fonte de baixa resolução pulada com o motivo; corte de apresentador auditado em `produced` × `clean` |
 | Material real (local, fora do repositório) | montagem de 24 s com trechos do vídeo de referência e trilha da biblioteca, exportada: 18/18 cortes encontrados no arquivo por detecção de cena, batida medida no áudio exportado igual à grade (99,98 BPM), nenhum plano preto com `best` (um com `spread`); fala real transcrita (488 palavras, 195 palavras/min), um falante com rosto, calibração com alvos de fala |
 | Desktop empacotado | o exe real com perfil isolado, dirigido por um cliente MCP via HTTP: 152 ferramentas, `edit_brief` → `montage grid` (124 BPM medido: 123,99) → `scout` → `build` (16 planos, todos os cortes exatamente na grade) → `retention audit` pronto; editor mostrando a montagem e a grade na régua |

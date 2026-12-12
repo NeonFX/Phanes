@@ -14,7 +14,7 @@ const {
 const { executeMcpTool } = require('./tools');
 const { RESOURCE_TEMPLATES, listConcreteResources, readResourceByUri } = require('./resources');
 const { PROMPT_DEFINITIONS, getPromptByName } = require('./prompts');
-const { touchMcpSession, DEFAULT_SCOPES } = require('./security');
+const { touchMcpSession, noteClientInfo, DEFAULT_SCOPES } = require('./security');
 const { SERVER_INSTRUCTIONS } = require('./guide');
 const { PUBLIC_TOOL_DEFINITIONS, resolvePublicCall, toPublicText, runGuide } = require('./surface');
 
@@ -51,6 +51,11 @@ function createMcpServerInstance(sessionMeta = {}) {
     }
   );
 
+  // o cliente se apresentou: a sessão passa a levar o nome dele (no stdio não há cabeçalho de onde tirar)
+  server.oninitialized = () => {
+    if (sessionMeta.sessionId) noteClientInfo(sessionMeta.sessionId, server.getClientVersion?.());
+  };
+
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     if (sessionMeta.sessionId) touchMcpSession(sessionMeta.sessionId);
     return { tools: PUBLIC_TOOL_DEFINITIONS };
@@ -73,7 +78,7 @@ function createMcpServerInstance(sessionMeta = {}) {
 
       // Imagens (quadros, storyboards) seguem como conteúdo de imagem do protocolo, fora do JSON de texto.
       const { _images, _audio, ...payload } = result && typeof result === 'object' && !Array.isArray(result) ? result : { value: result };
-      const content = [{ type: 'text', text: toPublicText(JSON.stringify(result && typeof result === 'object' && !Array.isArray(result) ? payload : result, null, 2)) }];
+      const content = [{ type: 'text', text: toPublicText(JSON.stringify(result && typeof result === 'object' && !Array.isArray(result) ? payload : result)) }];
       for (const img of Array.isArray(_images) ? _images.slice(0, 6) : []) {
         if (img?.data) content.push({ type: 'image', data: img.data, mimeType: img.mimeType || 'image/jpeg' });
       }
@@ -99,7 +104,7 @@ function createMcpServerInstance(sessionMeta = {}) {
         content: [
           {
             type: 'text',
-            text: JSON.stringify(errorPayload, null, 2)
+            text: JSON.stringify(errorPayload)
           }
         ]
       };

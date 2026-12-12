@@ -1,5 +1,6 @@
 // Casa do programa: navegação lateral e as telas fora do editor — Projetos, Agente e Configurações (sistema, motores, armazenamento e conta) —
 // além dos primeiros passos. As mesmas telas abrem em modal quando chamadas de dentro do editor (openDesktopSettings).
+import { focusSent } from './agent-focus.js';
 import {
   state, h, put, toast, api, apiUrl, fmtDur, fmtBytes, copyText, cleanUiErrorMessage,
   isTauriDesktop, desktopIcon, desktopOpenPath, desktopPickPath, desktopRestartBackend,
@@ -493,7 +494,7 @@ function projectsPage({ openEditor }) {
   async function load() {
     const seq = ++loadSeq;
     try {
-      const [data, rec, att] = await Promise.all([api('/editor/projects'), api('/system/recovery').catch(() => null), api('/hub/attention').catch(() => null)]);
+      const [data, rec, att] = await Promise.all([api('/editor/projects'), api('/system/recovery').catch(() => null), focusSent().then(() => api('/hub/attention')).catch(() => null)]);
       if (seq !== loadSeq) return;
       projects = data.projects || []; templates = Array.isArray(data.templates) ? data.templates : []; userTemplates = Array.isArray(data.userTemplates) ? data.userTemplates : []; recovery = rec; attention = att; loaded = true; loadError = null;
       writeListCache();
@@ -655,7 +656,7 @@ function agentView({ compact = false } = {}) {
         h('span', { class: `stat-dot${sessions.length ? ' ok' : ''}` }),
         h('div', { class: 'grow' },
           h('b', {}, sessions.length ? `${sessions.length} agente${sessions.length > 1 ? 's' : ''} conectado${sessions.length > 1 ? 's' : ''}` : 'Pronto para conectar'),
-          h('span', {}, [info.toolCount ? `${info.toolCount} ferramentas` : null, ...sessions.slice(0, 3).map(s => s.clientName || s.client || s.name).filter(Boolean)].filter(Boolean).join(' · '))),
+          h('span', {}, [info.toolCount ? `${info.toolCount} ferramentas` : null, ...sessions.slice(0, 3).map(s => s.label || s.clientName || s.client || s.name).filter(Boolean)].filter(Boolean).join(' · '))),
         test ? chipEl(test.ok ? `Tudo certo${test.latencyMs != null ? ` · ${test.latencyMs} ms` : ''}` : (test.error || test.httpError || 'Falhou'), test.ok ? 'ok' : 'danger') : null,
         btn(testing ? 'Testando…' : 'Testar', async () => {
           testing = true; render();

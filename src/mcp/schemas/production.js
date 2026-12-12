@@ -190,6 +190,8 @@ const PRODUCTION_TOOL_DEFINITIONS = [
   }),
   def('render_preview', 'Renderiza um preview rápido (720p) da timeline atual como job. Use range para avaliar só um trecho curto sem exportar o vídeo inteiro. Acompanhe com render_get_status; inspecione com qa_analyze_export (jobId).', {
     range: { type: 'object', description: '{ start, end } em segundos da timeline', properties: { start: { type: 'number' }, end: { type: 'number' } } },
+    start: { type: 'number', description: 'Atalho: start e end juntos valem como range' },
+    end: { type: 'number' },
     aspectRatio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:5'] },
     fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
     waitSeconds: { type: 'number', description: 'Aguardar até N segundos pela conclusão (0–600)' },
@@ -203,6 +205,8 @@ const PRODUCTION_TOOL_DEFINITIONS = [
     fps: { anyOf: [{ type: 'number', minimum: 1, maximum: 240 }, { type: 'string', pattern: '^[0-9]+/[1-9][0-9]*$' }] },
     quality: { type: 'string', enum: ['low', 'medium', 'high'] },
     range: { type: 'object', description: '{ start, end } para exportar só um trecho', properties: { start: { type: 'number' }, end: { type: 'number' } } },
+    start: { type: 'number', description: 'Atalho: start e end juntos valem como range' },
+    end: { type: 'number' },
     engine: { type: 'string', enum: ['canvas', 'ffmpeg-legacy'], description: 'canvas (padrão): mesmo compositor do preview do editor' },
     waitSeconds: { type: 'number', description: 'Aguardar até N segundos pela conclusão (0–600)' },
     waitForCompletion: { type: 'boolean' }

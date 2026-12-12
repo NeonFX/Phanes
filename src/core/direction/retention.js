@@ -627,7 +627,7 @@ function blueprint({ format = 'ad', genre, level, duration, chapters, wpm } = {}
     const extra = { genre: prof.genre, genreLabel: prof.label, level: prof.level, levelLabel: prof.levelLabel, staysFor: prof.staysFor, moves: info.moves, avoid: info.avoid, approaches: info.approaches, path: info.path, sound: info.sound };
     const own = genres.BEATS[prof.genre];
     if (!own) return { ...blueprint({ format: prof.base, duration, chapters, wpm }), ...extra };
-    const DEF = { tutorial: 480, 'course-lesson': 900, podcast: 2400, 'podcast-clip': 45, testimonial: 75, vlog: 600, documentary: 720, montage: 60, trailer: 45, 'product-demo': 60, gameplay: 600, commentary: 600, corporate: 90, 'lyric-video': 180 };
+    const DEF = { tutorial: 480, 'course-lesson': 900, podcast: 2400, 'podcast-clip': 45, testimonial: 75, vlog: 600, documentary: 720, montage: 60, trailer: 45, 'product-demo': 60, gameplay: 600, commentary: 600, corporate: 90, 'lyric-video': 180, 'motion-piece': 15 };
     const total = clamp(Number(duration) || DEF[prof.genre] || 120, 8, 7200);
     const silent = prof.speech === 'none', range = prof.targets.speech?.wpm || [140, 190];
     const rate = silent ? 0 : clamp(Number(wpm) || Math.round((range[0] + range[1]) / 2), 40, 240);

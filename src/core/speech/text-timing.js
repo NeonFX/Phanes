@@ -52,6 +52,23 @@ function mergeSpans(spans, gap = 0.12) {
       }
     }
   }
+  // número que corre (contador, porcentagem subindo): "11%" → "16%" → … → "91%" é UM texto, visível desde o
+  // primeiro valor; fica com o valor final. Sem isso cada valor de 1 quadro saía como "texto rápido demais".
+  // Mesmo texto fora os dígitos, um logo depois do outro (nunca ao mesmo tempo: dois contadores lado a lado
+  // seguem cada um a sua cadeia).
+  const shape = t => /\d/.test(t) ? t.replace(/\d+(?:[.,]\d+)*/g, '#') : null;
+  for (let i = 0; i < out.length; i++) {
+    const s = out[i]; if (done.has(s)) continue;
+    const k = shape(s.text); if (!k) continue;
+    let tail = s;
+    for (let j = i + 1; j < out.length; j++) {
+      const t = out[j]; if (done.has(t)) continue;
+      if (t.start > tail.end + gap + 0.05) break;
+      if (t.start < tail.end - 0.02 || shape(t.text) !== k) continue;
+      done.add(t); s.text = t.text; s.end = Math.max(s.end, t.end); s.px = Math.max(s.px || 0, t.px || 0); s.counter = true;
+      tail = t;
+    }
+  }
   // fragmentos de 1–2 quadros que são estágios de digitação de outro texto próximo ("lo" → "local") não são leitura
   const kept = out.filter(s => !done.has(s));
   return kept.filter(s => !(s.end - s.start < 0.08 && kept.some(o => o !== s && o.text.length > s.text.length && o.text.includes(s.text) && o.start <= s.end + 0.6 && o.end >= s.start - 0.6)));
@@ -62,7 +79,7 @@ function mergeSpans(spans, gap = 0.12) {
  * Opções: words — palavras faladas [{ text|word, start, end }]; end — fim do vídeo (texto cortado pelo
  * fim é marcado); window — [de, até] para devolver só o que cruza um trecho.
  * Texto que repete a fala é julgado sozinho (legenda cinética acompanha a voz); texto não falado precisa
- * do próprio tempo de leitura + 0,15 s por outro texto não falado que surge junto (≤ 0,3 s), porque o
+ * do próprio tempo de leitura + 0,15 s por outro texto não falado de tamanho parecido que surge junto (≤ 0,3 s), porque o
  * olho precisa achar o principal primeiro.
  */
 function analyze(spans, { words = [], end = null, window = null } = {}) {
@@ -80,19 +97,20 @@ function analyze(spans, { words = [], end = null, window = null } = {}) {
   for (const s of merged) { const g = groups.find(x => s.start >= x.start && s.start - x.start <= 0.3); if (g) g.items.push(s); else groups.push({ start: s.start, items: [s] }); }
   const items = [];
   for (const g of groups) {
-    const unspoken = g.items.filter(x => !x.spoken).length;
     for (const s of g.items) {
       if (window && (s.end < window[0] || s.start > window[1])) continue;
-      const need = s.spoken ? readTime(s.text, { spoken: true }) : Math.min(5, readTime(s.text) + Math.min(1, 0.15 * Math.max(0, unspoken - 1)));
+      // só disputa o olho o texto de tamanho parecido: rótulo miúdo de desenho (horas num tabuleiro, eixo) que surge junto não conta
+      const rivals = s.spoken ? 0 : g.items.filter(x => x !== s && !x.spoken && (!(s.px > 0 && x.px > 0) || x.px >= s.px * 0.6)).length;
+      const need = s.spoken ? readTime(s.text, { spoken: true }) : Math.min(5, readTime(s.text) + Math.min(1, 0.15 * rivals));
       const visible = s.end - s.start;
       const cut = end !== null && s.end >= end - 0.05;
-      items.push({ text: s.text, start: r2(s.start), end: r2(s.end), visible: r2(visible), required: r2(need), spoken: s.spoken, together: g.items.length, cutByVideoEnd: cut || undefined, ok: visible + 0.02 >= need });
+      items.push({ text: s.text, start: r2(s.start), end: r2(s.end), visible: r2(visible), required: r2(need), spoken: s.spoken, together: rivals + 1, counter: s.counter || undefined, cutByVideoEnd: cut || undefined, ok: visible + 0.1 >= need }); // 0,1 s de folga: a passada rápida (10 por segundo) e o render (30) medem o mesmo texto com até isso de diferença
     }
   }
   const tooFast = items.filter(i => !i.ok);
   return {
     checked: items.length, tooFast: tooFast.length, items: tooFast.slice(0, 40),
-    rule: 'Texto não falado: ≥ 0,45 s + palavras/3,3 s (mín. 0,8 s) + 0,15 s por outro texto que surge junto. Texto que repete a fala: ≥ 0,25 s + palavras/5 s (mín. 0,45 s). Medido no render real, com as composições vizinhas costuradas.',
+    rule: 'Texto não falado: ≥ 0,45 s + palavras/3,3 s (mín. 0,8 s) + 0,15 s por outro texto de tamanho parecido (≥ 60% do corpo) que surge junto. Texto que repete a fala: ≥ 0,25 s + palavras/5 s (mín. 0,45 s). Medido no render real, com as composições vizinhas costuradas.',
     issues: tooFast.slice(0, 40).map(i => ({
       severity: i.visible < i.required * 0.6 ? 'warning' : 'info', code: 'TEXT_TOO_FAST', category: 'legibility', timeRange: [i.start, i.end],
       message: `"${i.text.slice(0, 50)}" fica ${i.visible}s legível; precisa de ~${i.required}s${i.spoken ? ' (repete a fala)' : ''}${i.cutByVideoEnd ? ' — cortado pelo fim do vídeo' : ''}. Segure o texto (kit: hold/readTime) ou reduza as palavras.`

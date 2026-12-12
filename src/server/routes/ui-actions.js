@@ -34,6 +34,19 @@ async function handle({ req, res, pathname }) {
     return sendError(res, 404, 'Ação do Screen Studio inválida');
   }
 
+  // Prévia ao vivo de uma composição: devolve o endereço isolado que o painel põe num <iframe> (só da tela; o
+  // agente vê a composição por look/render).
+  if (pathname === '/api/creative-live' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const { creativeEngine } = require('../../core/creative/creative-engine');
+    const { creativeLivePreview } = require('../../core/creative/creative-live-preview');
+    const pid = safeId(body.projectId), id = safeId(body.compositionId);
+    if (!pid || !id) return sendError(res, 400, 'Informe o projeto e a composição.');
+    if (body.close) { creativeLivePreview.close(pid, id, typeof body.token === 'string' ? body.token : undefined); return sendJson(res, 200, { ok: true }); }
+    try { return sendJson(res, 200, await creativeLivePreview.open(creativeEngine, pid, id, { parameters: body.parameters, html: body.html })); }
+    catch (err) { return sendError(res, err.status || 400, err.message, { code: err.code }); }
+  }
+
   // Manual controls and MCP share the same authorization, validation and
   // canonical operations. No arbitrary backend command/tool dispatch.
   if (pathname.startsWith('/api/creative/') && req.method === 'POST') {
@@ -51,7 +64,14 @@ async function handle({ req, res, pathname }) {
     allowed.add('creative_plan_apply'); // aplicar pela tela o plano que o agente montou
     if (!allowed.has(name)) return sendError(res, 404, 'Operação criativa desconhecida');
     const body = await readJsonBody(req);
-    const result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] });
+    let result;
+    try { result = await executeMcpTool(name, body, { clientName: 'desktop-user', transport: 'web', scopes: ['read', 'edit', 'render'] }); }
+    catch (err) {
+      // falha do render de composição: a mensagem diz o que corrigir (erro do script, onde o quadro mudou) e passa
+      // do limite do tratamento geral, que a trocaria por "Erro interno no servidor"
+      if (err?.code === 'COMPOSITION_RENDER_FAILED') return sendError(res, 422, String(err.message || '').slice(0, 900), { code: err.code });
+      throw err;
+    }
     return sendJson(res, 200, result);
   }
 

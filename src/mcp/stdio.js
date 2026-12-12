@@ -14,6 +14,7 @@ async function main() {
   const clientName = process.env.MCP_CLIENT_NAME || 'stdio-mcp-client';
   const session = registerMcpSession({
     clientName,
+    nameFixed: Boolean(process.env.MCP_CLIENT_NAME),
     transport: 'stdio',
     scopes: DEFAULT_SCOPES
   });

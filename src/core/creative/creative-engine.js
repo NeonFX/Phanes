@@ -40,6 +40,18 @@ function renderKeyRuntime(engine) {
   };
 }
 
+/** A peça usa WebGL (three.js, shader, contexto webgl/webgpu)? Então o desenho precisa da GPU emulada. */
+function needsGl(spec, html) {
+  return Boolean(spec.proceduralShader || spec.shader) || /webgl|webgpu|three|shader|OffscreenCanvas|creative\/stage|loadModel/i.test(String(html || ''));
+}
+
+/** Camadas de um documento modular (as que modularDocument gravou em window.__creativeLayers). */
+function modularLayersOf(html) {
+  const m = /window\.__creativeLayers=(\[[\s\S]*\]);window\.__creativeRender=\(\)=>\{\};<\/script>/.exec(html);
+  if (!m) return null;
+  try { const list = JSON.parse(m[1]); return Array.isArray(list) && list.length ? list : null; } catch { return null; }
+}
+
 function renderEvidenceKey(input, runtime, renderer) {
   const { mediaFrames, ...identity } = renderer || {};
   return sha(stable({
@@ -162,7 +174,30 @@ class CreativeEngine {
   get(pid, id) { const comp = readJson(path.join(compDir(pid, id), 'spec.json'), null); if (!comp || comp.engine !== 'open-creative/1') fail('COMPOSITION_NOT_FOUND', 'Open composition not found', 404); return comp; }
   source(pid, id) { this.get(pid, id); return fs.readFileSync(path.join(compDir(pid, id), 'index.html'), 'utf8'); }
   list(pid) { const dir = projectDir(pid).compositions; return fs.readdirSync(dir, { withFileTypes: true }).filter(e => e.isDirectory() && /^[\w-]+$/.test(e.name)).map(e => readJson(path.join(dir, e.name, 'spec.json'), null)).filter(c => c?.engine === 'open-creative/1'); }
+  /**
+   * Vídeo por cenas: `scenes` é a lista de composições em sequência (id, ou { compositionId, duration, parameters }).
+   * Vira um vídeo em camadas com os inícios calculados; duração = soma, tamanho e fps = os da primeira cena.
+   */
+  scenesInput(pid, input) {
+    if (input.scenes.length > 24) fail('INVALID_LAYERS', 'Maximum 24 scenes');
+    let at = 0; const first = this.get(pid, validId(typeof input.scenes[0] === 'string' ? input.scenes[0] : input.scenes[0]?.compositionId));
+    const layers = input.scenes.map((s, i) => {
+      const ref = typeof s === 'string' ? { compositionId: s } : s || {}, child = this.get(pid, validId(ref.compositionId));
+      const duration = number(ref.duration ?? child.duration, .1, child.duration, 'scene duration'), layer = { id: `cena-${i + 1}`, compositionId: child.id, start: +at.toFixed(6), duration, ...(ref.parameters ? { parameters: ref.parameters } : {}) };
+      at += duration; return layer;
+    });
+    const { scenes, ...rest } = input;
+    return { width: first.width, height: first.height, fpsRate: first.fpsRate, fps: first.fps, ...rest, mode: 'modular', layers, duration: +at.toFixed(6) };
+  }
+  /** Vídeos em camadas do projeto que usam esta composição como cena. */
+  usedBy(pid, id) { return this.list(pid).filter(c => c.mode === 'modular' && (c.layers || []).some(l => l.compositionId === id)).map(c => ({ compositionId: c.id, name: c.name })); }
+  /** Cenas de um vídeo em camadas que mudaram depois que ele foi montado (o vídeo guarda a versão de cada uma). */
+  staleScenes(pid, spec) {
+    if (spec?.mode !== 'modular' || !spec.layerHashes) return [];
+    return Object.entries(spec.layerHashes).filter(([id, hash]) => readJson(path.join(compDir(pid, id), 'spec.json'), null)?.sourceHash !== hash).map(([id]) => id);
+  }
   async create(pid, input = {}) {
+    if (Array.isArray(input.scenes) && input.scenes.length) input = this.scenesInput(pid, input);
     if (input.shader) input = shader.compositionInput(input);
     if (input.mode === 'library' && input.componentId === 'studio.signal-to-story') input = require('./professional-components').prepare(input);
     const paths = projectDir(pid), project = storage.getProject(pid);
@@ -232,6 +267,7 @@ class CreativeEngine {
       spec.catalogStatus = component.status;
     } else if (mode === 'modular') {
       spec.layers = clone(input.layers || []);
+      delete spec.layerHashes; // versão de cada cena no momento da montagem (staleScenes)
       html = await this.modularDocument(pid, spec);
     } else html = String(input.html || '');
     if (!html.trim() || Buffer.byteLength(html) > 512 * 1024) fail('INVALID_SOURCE', 'Expected 1–524288 bytes of HTML/CSS/JavaScript');
@@ -242,6 +278,8 @@ class CreativeEngine {
     atomicWriteJsonSync(path.join(dir, 'spec.json'), spec);
     this.syncIndex(pid, spec);
     storage.recordAudit({ tool: 'creative_composition', projectId: pid, summary: `Composição ${mode}: ${spec.name}`, client: input.client || 'mcp-client' });
+    const parents = existing ? this.usedBy(pid, id) : [];
+    if (parents.length) return { ok: true, composition: spec, reviewRequired: true, usedBy: parents, next: `This composition is a scene of ${parents.map(p => p.compositionId).join(', ')}: update that video (action=update with its expectedHash, nothing else) to pick up this version; only the changed scene renders again.` };
     return { ok: true, composition: spec, reviewRequired: true, next: 'Render samples, inspect returned images, approve with sourceHash and evidenceId, then attach.' };
   }
   async modularDocument(pid, spec) {
@@ -254,15 +292,17 @@ class CreativeEngine {
       const l = spec.layers[i], id = validId(l.id || `layer-${i}`); if (seen.has(id)) fail('INVALID_LAYERS', 'Duplicate layer id'); seen.add(id);
       if (l.parent && !seen.has(l.parent)) fail('INVALID_LAYERS', 'Parent must precede child (cycles are forbidden)');
       const start = number(l.start ?? 0, 0, spec.duration, 'layer.start'), duration = number(l.duration ?? spec.duration - start, .01, spec.duration - start, 'layer.duration');
-      let source, width, height;
-      if (l.compositionId) { const child = this.get(pid, l.compositionId); if (child.mode === 'modular') fail('NESTED_COMPOSITION', 'Use parent layer hierarchy instead of recursively nesting modular compositions'); width = child.width; height = child.height; source = this.source(pid, l.compositionId); l.parameters ||= child.parameters; for (const a of child.assets || []) { if (spec.assets.some(s => s.id === a.id && s.mediaName !== a.mediaName)) fail('ASSET_CONFLICT', 'Layer asset ids conflict'); if (!spec.assets.some(s => s.id === a.id)) spec.assets.push(a); } }
+      // inherited: parâmetros atuais da cena, lidos a cada montagem. Antes eram copiados para dentro da camada e
+      // gravados no vídeo: mudar o texto de uma cena não chegava mais ao vídeo que a usava.
+      let source, width, height, base = null, inherited = null;
+      if (l.compositionId) { const child = this.get(pid, l.compositionId); base = child; (spec.layerHashes ||= {})[child.id] = child.sourceHash; if (child.mode === 'modular') fail('NESTED_COMPOSITION', 'Use parent layer hierarchy instead of recursively nesting modular compositions'); width = child.width; height = child.height; source = this.source(pid, l.compositionId); inherited = child.parameters; for (const a of child.assets || []) { if (spec.assets.some(s => s.id === a.id && s.mediaName !== a.mediaName)) fail('ASSET_CONFLICT', 'Layer asset ids conflict'); if (!spec.assets.some(s => s.id === a.id)) spec.assets.push(a); } }
       else { const item = manifest().items.find(c => c.id === l.componentId); if (!item?.sourceFile || item.status === 'blocked-license') fail('COMPONENT_BLOCKED', 'Unknown/blocked layer component'); width = item.width; height = item.height; source = fs.readFileSync(path.join(CATALOG_DIR, item.sourceFile), 'utf8'); }
       // Independent opaque iframes isolate IDs and GSAP globals across layers.
       // Child source is a declared inline document, not code evaluated in Node.
       if (!Array.isArray(l.keyframes || []) || (l.keyframes || []).length > 100) fail('KEYFRAME_LIMIT', 'Maximum 100 keyframes per layer');
       for (const k of l.keyframes || []) { number(k.time, 0, duration, 'keyframe time'); for (const key of ['x', 'y', 'scale', 'opacity']) if (k[key] !== undefined) number(k[key], key === 'scale' ? .01 : key === 'opacity' ? 0 : -3840, key === 'scale' ? 8 : key === 'opacity' ? 1 : 3840, `keyframe ${key}`); }
       const parentWidth = layers.find(p => p.id === l.parent)?.width || spec.width;
-      layers.push({ id, parent: l.parent, width, height, baseScale: parentWidth / width, start, duration, x: number(l.x ?? 0, -3840, 3840, 'x'), y: number(l.y ?? 0, -2160, 2160, 'y'), scale: number(l.scale ?? 1, .01, 8, 'scale'), opacity: number(l.opacity ?? 1, 0, 1, 'opacity'), source, parameters: l.parameters || {}, keyframes: l.keyframes || [] });
+      layers.push({ id, parent: l.parent, width, height, baseScale: parentWidth / width, start, duration, x: number(l.x ?? 0, -3840, 3840, 'x'), y: number(l.y ?? 0, -2160, 2160, 'y'), scale: number(l.scale ?? 1, .01, 8, 'scale'), opacity: number(l.opacity ?? 1, 0, 1, 'opacity'), source, base, parameters: l.parameters || inherited || {}, keyframes: l.keyframes || [] });
     }
     // The modular runtime is trusted data-driven code; layer HTML is loaded by the
     // worker, which flattens its DOM into shadowless prefixed documents below.
@@ -271,13 +311,18 @@ class CreativeEngine {
     let html = '<html><head></head><body>';
     const scripts = [];
     for (const layer of layers) {
-      const doc = parse(await prepareDocument(layer.source, { ...spec, width: layer.width, height: layer.height, parameters: layer.parameters }, { nonce: '__MODULAR_NONCE__', host: '__MODULAR_HOST__' }));
+      // A cena vê o PRÓPRIO contexto (duração, sincronia e semente da composição dela), como quando é renderizada
+      // sozinha; antes via a duração do vídeo inteiro, e mudar o tamanho do vídeo mudava todas as cenas por dentro.
+      // Componente do catálogo não tem composição própria: fica com o do vídeo e a duração da camada.
+      const { base, ...plain } = layer;
+      const own = base ? { ...base, assets: spec.assets } : { ...spec, duration: layer.duration };
+      const doc = parse(await prepareDocument(layer.source, { ...own, width: layer.width, height: layer.height, parameters: layer.parameters }, { nonce: '__MODULAR_NONCE__', host: '__MODULAR_HOST__' }));
       const find = (n, tag) => n.tagName === tag ? n : (n.childNodes || []).map(c => find(c, tag)).find(Boolean);
       const body = find(doc, 'body'), head = find(doc, 'head');
       // A separate HTML document per layer is mounted by the browser worker so
       // complex imported selectors/scripts remain intact. No regex rewriting.
       html += `<div id="${layer.id}" data-parent="${layer.parent || ''}" style="position:absolute;inset:0"></div>`;
-      scripts.push({ ...layer, source: serialize(doc), keyframes: layer.keyframes });
+      scripts.push({ ...plain, source: serialize(doc), keyframes: layer.keyframes });
     }
     html += `<script>window.__creativeLayers=${escaped(scripts)};window.__creativeRender=()=>{};</script></body></html>`;
     return html;
@@ -463,24 +508,83 @@ class CreativeEngine {
     if (!times.length) times = Array.from({ length: n }, (_, i) => spec.duration * (i + .5) / n);
     times = [...new Set(times.map(t => Math.round(Math.max(0, Math.min(last, t)) * spec.fps) / spec.fps))].sort((a, b) => a - b).slice(0, 12);
     const width = Math.round(Math.max(320, Math.min(1920, Number(opts.width) || 960, spec.width)) / 2) * 2;
-    const t0 = Date.now();
+    const t0 = Date.now(), ahead = [...this.jobs.values()].filter(j => j.status === 'queued' || j.status === 'running').length;
     const r = await this.render(pid, id, { stillsOnly: true, times, width });
     const frames = (r.diagnostics?.frames || []).map(f => ({ time: f.time, file: f.file }));
     const { createCanvas, loadImage } = require('@napi-rs/canvas');
-    const cols = Math.min(frames.length, frames.length <= 4 ? frames.length : Math.ceil(frames.length / (frames.length > 8 ? 3 : 2)));
-    const cw = Math.round(Math.min(640, 1920 / cols)), ch = Math.round(cw * spec.height / spec.width), rows = Math.ceil(frames.length / cols), gap = 4;
-    const sheet = createCanvas(cols * cw + (cols - 1) * gap, rows * ch + (rows - 1) * gap), x = sheet.getContext('2d');
-    x.fillStyle = '#111'; x.fillRect(0, 0, sheet.width, sheet.height);
-    for (let i = 0; i < frames.length; i++) {
-      const px = (i % cols) * (cw + gap), py = Math.floor(i / cols) * (ch + gap);
-      x.drawImage(await loadImage(fs.readFileSync(frames[i].file)), px, py, cw, ch);
-      const label = `${frames[i].time.toFixed(2)} s`; x.font = '600 18px sans-serif'; const tw = x.measureText(label).width;
-      x.fillStyle = 'rgba(0,0,0,.72)'; x.fillRect(px, py, tw + 16, 28); x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(label, px + 8, py + 15);
+    // Folhas de até 6 quadros (horizontal) ou 8 (vertical): mais que isso numa imagem só deixa o texto de apoio ilegível.
+    // O instante vai numa faixa embaixo de cada quadro, sem cobrir o canto da imagem.
+    const vertical = spec.height > spec.width, per = vertical ? 8 : 6, band = 26, gap = 4, sheets = [];
+    for (let s = 0; s < frames.length; s += per) {
+      const part = frames.slice(s, s + per), cols = Math.min(part.length, vertical ? 4 : part.length <= 4 ? 2 : 3) || 1;
+      const cw = Math.round(Math.min(vertical ? 480 : 960, 1920 / cols)), ch = Math.round(cw * spec.height / spec.width), rows = Math.ceil(part.length / cols);
+      const sheet = createCanvas(cols * cw + (cols - 1) * gap, rows * (ch + band) + (rows - 1) * gap), x = sheet.getContext('2d');
+      x.fillStyle = '#111'; x.fillRect(0, 0, sheet.width, sheet.height);
+      for (let i = 0; i < part.length; i++) {
+        const px = (i % cols) * (cw + gap), py = Math.floor(i / cols) * (ch + band + gap);
+        x.drawImage(await loadImage(fs.readFileSync(part[i].file)), px, py, cw, ch);
+        x.font = '600 17px sans-serif'; x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(`${part[i].time.toFixed(2)} s`, px + 8, py + ch + band / 2);
+      }
+      const out = path.join(compDir(pid, id), 'cache', r.evidenceId, sheets.length ? `look-${sheets.length + 1}.jpg` : 'look.jpg');
+      fs.writeFileSync(out, sheet.toBuffer('image/jpeg', 88)); sheets.push(out);
     }
-    const file = path.join(compDir(pid, id), 'cache', r.evidenceId, 'look.jpg');
-    fs.writeFileSync(file, sheet.toBuffer('image/jpeg', 88));
-    return { ok: true, times: frames.map(f => f.time), frames, sheet: file, width, cached: Boolean(r.cached), seconds: +((Date.now() - t0) / 1000).toFixed(2), timing: r.timing, deterministic: r.diagnostics?.deterministic, sourceHash: spec.sourceHash,
+    const file = sheets[0];
+    return { ok: true, times: frames.map(f => f.time), frames, sheet: file, sheets, ...(ahead ? { waitedFor: `${ahead} render(s) desta sessão estavam na frente; o look esperou a vez` } : {}), width, cached: Boolean(r.cached), seconds: +((Date.now() - t0) / 1000).toFixed(2), timing: r.timing, deterministic: r.diagnostics?.deterministic, sourceHash: spec.sourceHash,
+      ...layoutChecks(r.diagnostics),
       note: 'Quadros de inspeção, não evidência de aprovação: aprove só um render final. Use at+span para ver o movimento ao redor de um instante.' };
+  }
+  /**
+   * Passada rápida: percorre a peça inteira em quadros pequenos (sem codificar vídeo) e devolve o que o render
+   * final só diria minutos depois (tempo de leitura, contraste, texto cortado/miúdo/sobreposto) e o que nada media
+   * (trecho sem novidade, quadro vazio, quadro mal ocupado). Não é evidência de aprovação.
+   */
+  async scan(pid, id) {
+    const spec = this.get(pid, id), t0 = Date.now();
+    const r = await this.render(pid, id, { stillsOnly: true, scan: true, width: Math.min(960, spec.width) });
+    const sc = r.diagnostics?.scan || { summary: {}, checks: [] }, rd = r.readability;
+    const layout = layoutChecks(r.diagnostics).checks || [];
+    // número que corre (rótulo que acompanha um cursor, contador): vários valores seguidos com a mesma forma não são textos para ler
+    const shapeOf = t => /\d/.test(t) ? t.replace(/\d+(?:[.,]\d+)*/g, '#') : null, shapes = new Map();
+    for (const s of r.diagnostics?.textSpans || []) { const k = shapeOf(s.text); if (k) shapes.set(k, (shapes.get(k) || 0) + 1); }
+    const running = i => i.counter || (shapes.get(shapeOf(i.text)) || 0) >= 4;
+    const slow = rd?.tooFast ? [{ kind: 'text_too_fast', count: rd.tooFast, items: [...rd.items].filter(i => !i.ok && !i.cutByVideoEnd && !running(i)).sort((a, b) => a.visible / a.required - b.visible / b.required).slice(0, 8).map(i => ({ text: i.text.slice(0, 60), start: i.start, end: i.end, visible: i.visible, required: i.required })),
+      fix: 'Esses textos somem antes de dar tempo de ler: cada um precisa de 0,5 s + 0,3 s por palavra parado na tela. Segure mais, ou corte palavras.' }].filter(c => c.items.length) : [];
+    // capa: o primeiro quadro sem texto nenhum quando o título entra logo em seguida
+    const spans = (r.diagnostics?.textSpans || []).filter(s => s.px >= Math.min(spec.width, spec.height) * 0.03), first = spans.length ? Math.min(...spans.map(s => s.start)) : null;
+    const cover = first !== null && first > 0.05 && first <= 1.5 && !sc.checks.some(c => c.kind === 'first_frame_empty') ? [{ kind: 'first_frame_without_title', firstTextAt: first, fix: `O primeiro quadro é a capa do vídeo (miniatura, primeira impressão) e está sem texto: o primeiro texto só aparece em ${first} s. Comece com o título já legível e anime a partir dele (escala, posição, cor), em vez de trazê-lo do vazio.` }] : [];
+    // fim parado × tempo de leitura: o fecho pode segurar o que o último texto pede para ser lido (a régua de leitura manda)
+    const holdOk = c => { if (c.kind !== 'long_final_hold') return false; const { readTime, mergeSpans } = require('../speech/text-timing'), e = Math.max(...c.times.map(t => t[1])), last = mergeSpans(r.diagnostics?.textSpans || []).filter(i => i.end >= e - 0.25 && !running(i)); return last.length > 0 && e <= Math.max(...last.map(i => i.start + readTime(i.text))) + 0.4; };
+    // vertical: resumo do quadro final (data, lugar, preço) menor que 60 px em 1080 de largura não se lê no celular
+    const fin = [];
+    if (spec.height > spec.width) {
+      const floor = spec.width * 0.0556, small = (r.diagnostics?.textSpans || []).filter(s => s.end >= spec.duration - 0.3 && s.end - s.start >= 1 && s.px < floor && !running(s));
+      if (small.length) fin.push({ kind: 'final_card_text_small', floor: Math.round(floor), texts: small.slice(0, 6).map(s => ({ text: s.text.slice(0, 60), px: s.px })),
+        fix: `No quadro final de um vertical, ${small.length} texto(s) ficam abaixo de ${Math.round(floor)} px: é o que a pessoa leva (o quê, quando, onde) e no celular não se lê. Suba tudo para 64 px ou mais e fique em até três linhas além do título; o que não couber ganha um ato próprio antes, ou sai.` });
+    }
+    const checks = [...sc.checks.filter(c => !holdOk(c)), ...cover, ...slow, ...fin, ...layout];
+    return { ok: true, sourceHash: spec.sourceHash, seconds: +((Date.now() - t0) / 1000).toFixed(2), cached: Boolean(r.cached), deterministic: r.diagnostics?.deterministic, measured: sc.summary, texts: rd ? { checked: rd.checked, tooFast: slow.length ? slow[0].items.length : 0 } : undefined,
+      transitions: sc.transitions?.length ? { times: sc.transitions, hint: 'Meio das trocas de cena. Olhe com look times=[…]: é onde ficam texto da cena anterior por cima da nova, sobras nas bordas e quadro partido.' } : undefined,
+      checks, verified: ['nada muda por mais de ~1 s', 'final parado demais', 'primeiro quadro vazio', 'primeiro quadro fraco (capa)', 'tela lisa no meio de uma troca', 'cena que abre vazia', 'desenho por cima de texto', 'primeiro quadro sem título', 'tela vazia no meio', 'quadro mal ocupado', 'lado do quadro nunca usado', 'tempo de leitura', 'texto cortado pelo quadro', 'contraste', 'texto saindo da caixa', 'texto sobre texto', 'texto miúdo', 'resumo miúdo no quadro final (vertical)', 'palavras coladas', 'texto parado dentro da máscara', 'revelação por máscara lenta', 'lista de linhas do mesmo tamanho', 'peça inteira numa cena só', 'mesmo instante igual depois de avançar (determinismo, a cada 0,2 s)'],
+      note: checks.length ? 'Medidas da peça inteira, amostrada. Corrija e rode de novo; depois look nos instantes que mudaram.' : 'Nada apontado nos itens de verified. O que só o olho pega (ideia, desenho, hierarquia) continua com o look.' };
+  }
+  /** Peça muda que é o vídeo inteiro: MP4 (H.264, opaco) do render final, na pasta de exportações do projeto, sem passar pela timeline. */
+  async deliver(pid, id, opts = {}) {
+    const spec = this.get(pid, id), t0 = Date.now();
+    const r = await this.render(pid, id, {});
+    if (!r.videoPath || !fs.existsSync(r.videoPath)) fail('RENDER_REQUIRED', 'Final render not available for this composition', 409);
+    const bg = /^#?[0-9a-f]{6}$/i.test(String(opts.background || '')) ? String(opts.background).replace('#', '') : '000000';
+    const name = String(spec.name || id).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || id;
+    const dir = projectDir(pid).exports; fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${name}-${String(spec.sourceHash).slice(0, 8)}.mp4`);
+    if (!fs.existsSync(file)) {
+      const tmp = file + '.part.mp4';
+      const run = await require('../lib/off-thread-spawn').runTool(getToolCapabilities().ffmpeg.path, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x${bg}:s=${spec.width}x${spec.height}:r=${spec.fps}`, '-c:v', 'libvpx-vp9', '-i', r.videoPath,
+        '-filter_complex', '[0:v][1:v]overlay=shortest=1:format=auto,format=yuv420p', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', '-an', tmp]);
+      if (run.status !== 0 || !fs.existsSync(tmp)) { fs.rmSync(tmp, { force: true }); fail('DELIVER_FAILED', `Could not encode the delivery file: ${String(run.stderr || '').slice(-300)}`, 500); }
+      fs.renameSync(tmp, file);
+    }
+    return { ok: true, file, bytes: fs.statSync(file).size, width: spec.width, height: spec.height, fps: spec.fps, duration: spec.duration, sourceHash: spec.sourceHash, evidenceId: r.evidenceId, seconds: +((Date.now() - t0) / 1000).toFixed(2),
+      note: 'MP4 sem som, fundo opaco: é o arquivo para entregar quando a peça é o vídeo inteiro e o pedido é sem som. Com som ou junto de outras cenas: attach na timeline e export.' };
   }
   async sheet(pid, id, opts = {}) {
     const spec = this.get(pid, id);
@@ -510,7 +614,11 @@ class CreativeEngine {
    * (texto que continua no plano seguinte não conta como "sumiu no corte").
    */
   readability(pid, spec, result) {
-    const own = result?.diagnostics?.textSpans; if (!Array.isArray(own)) return null;
+    let own = result?.diagnostics?.textSpans; if (!Array.isArray(own)) return null;
+    // render de um trecho: texto que encosta na borda do trecho continua fora dele; não dá para julgar o tempo dele aqui
+    const a = Number(result.start), b = Number(result.end);
+    if (a > 0.01) own = own.filter(s => s.start > a + 0.05);
+    if (b < spec.duration - 0.01) own = own.filter(s => s.end < b - 0.05);
     try {
       const tl = timelineEngine.getTimeline(pid);
       const all = []; let win = null;
@@ -522,7 +630,7 @@ class CreativeEngine {
       const near = new Set(tl.clips.filter(x => x.compositionId && x.compositionId !== spec.id && x.start <= win[1] + 0.05 && x.start + x.duration >= win[0] - 0.05).map(x => x.compositionId));
       for (const id of near) for (const c of clipsOf(id)) { const sp = this.boundSpans(pid, id, c.mediaName); if (sp) place(sp, c); }
       const words = require('../review/review-evidence').reviewEvidence.editedWords(tl) || [];
-      return require('../speech/text-timing').analyze(all, { words, end: tl.duration, window: win });
+      return require('../speech/text-timing').analyze(all, { words, end: mine.length ? tl.duration : win[1], window: win }); // fora da timeline, o fim é o da própria peça
     } catch { return null; }
   }
   /** Intervalos de texto do render ligado à timeline (o que vai para o vídeo). */
@@ -593,13 +701,32 @@ class CreativeEngine {
     if (compositionHash(spec, html) !== spec.sourceHash) fail('SOURCE_CHANGED', 'Composition source changed outside the editor. Save a new version and review it before rendering.', 409);
     // look: instantes escolhidos (só com stillsOnly); entram na chave de cache
     const lookTimes = opts.stillsOnly && Array.isArray(opts.times) && opts.times.length ? opts.times.map(Number).filter(Number.isFinite).slice(0, 16) : null;
+    // Desenho no modo software: 'cpu' = rasterizador do próprio Chromium, direto; 'gl' = GPU emulada (SwiftShader),
+    // só para o que precisa de WebGL. A emulada custa ~10× por captura numa peça de DOM/SVG (medido em 11/12/2026).
+    const raster = backend !== 'software' ? undefined : ['cpu', 'gl'].includes(opts.raster) ? opts.raster : needsGl(spec, html) ? 'gl' : 'cpu';
+    // passada rápida (scan): a peça inteira amostrada, só medidas
+    const scan = opts.stillsOnly && opts.scan ? { fps: Math.max(2, Math.min(10, Math.floor(900 / Math.max(1, spec.duration)))) } : null;
     const runtime = renderKeyRuntime(this);
-    const renderer = { backend, choice, browserBuild: runtime.browserBuild, mediaFrames: opts.mediaFrames === true };
+    const renderer = { backend, choice, browserBuild: runtime.browserBuild, mediaFrames: opts.mediaFrames === true, ...(raster ? { raster } : {}) };
     const keyOf = (a, b, stills) => renderEvidenceKey({
       hash: spec.sourceHash, html, assets: assets.map(x => x.hash), width, start: a, end: b,
-      stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {})
+      stillsOnly: Boolean(stills), ...(stills && lookTimes ? { times: lookTimes } : {}), ...(draft ? { draft: true } : {}), ...(stills && scan ? { scan } : {})
     }, runtime, renderer);
     const key = keyOf(start, end, opts.stillsOnly);
+    // Vídeo em camadas (cenas): cada camada é desenhada no próprio tempo local, então um bloco só depende das
+    // camadas que aparecem nele. A chave do bloco usa só essas camadas, com o início relativo ao bloco: mexer
+    // numa cena, ou esticar uma cena anterior, não refaz o render das outras.
+    const sceneLayers = spec.mode === 'modular' ? modularLayersOf(html) : null;
+    const r6 = v => Math.round(v * 1e6) / 1e6;
+    const activeLayers = (a, b) => {
+      const on = new Set(sceneLayers.filter(l => l.start < b - 1e-6 && l.start + l.duration > a + 1e-6).map(l => l.id));
+      for (let grew = true; grew;) { grew = false; for (const l of sceneLayers) if (on.has(l.id) && l.parent && !on.has(l.parent)) { on.add(l.parent); grew = true; } }
+      return sceneLayers.filter(l => on.has(l.id));
+    };
+    const chunkKeyOf = (a, b) => !sceneLayers ? keyOf(a, b, false) : renderEvidenceKey({
+      scenes: sha(stable(activeLayers(a, b).map(l => ({ ...l, start: r6(l.start - a) })))), span: r6(b - a),
+      frame: { width: spec.width, height: spec.height, seed: spec.seed }, assets: assets.map(x => x.hash), width, ...(draft ? { draft: true } : {})
+    }, runtime, renderer);
     const renderSpec = draft ? { ...spec, fps: spec.fps / 2, fpsRate: spec.fpsRate ? { num: spec.fpsRate.num, den: spec.fpsRate.den * 2 } : undefined } : spec;
     const dir = path.join(compDir(pid, id), 'cache', key); fs.mkdirSync(dir, { recursive: true });
     const resultFile = path.join(dir, 'result.json'), outputFile = path.join(dir, 'composition.webm');
@@ -621,7 +748,7 @@ class CreativeEngine {
     // mediaFrames: vídeos das composições decodificados sequencialmente (FFmpeg) em vez de seek por quadro; a
     // equivalência com o seek é conferida em cada bloco e, se falhar, o bloco volta ao seek. Experimental: só com mediaFrames=true (padrão desligado; instável sob o Job de memória, ganho medido insuficiente).
     const tools = getToolCapabilities();
-    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('../lib/desktop-settings').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft, backend };
+    const baseRequest = { spec: renderSpec, html, assets, browserPath: browserPath(), ffmpegPath: tools.ffmpeg.path, ffprobePath: tools.ffprobe?.path || null, mediaIndexDir: path.join(require('../lib/desktop-settings').getDesktopDirectories().cacheDir, 'media-index'), mediaFrames: opts.mediaFrames === true, width, draft, backend, raster };
     // um worker isolado (Job do Windows) por intervalo; o resultado só vale se o processo terminar ok
     const runWorker = (reqFile, resFile) => new Promise((resolve, reject) => {
       if (controller.signal.aborted) { reject(Object.assign(new Error('Composition job cancelled'), { code: 'CANCELLED' })); return; }
@@ -660,21 +787,33 @@ class CreativeEngine {
     // 2 s mediram pior que 4 s com 2 faixas (119 s vs 111 s). Mínimo 4 s; até 8 s para ~2 blocos por faixa. chunkSeconds força.
     const chunkSeconds = Number(opts.chunkSeconds) > 0 ? Math.max(1, Math.min(30, Number(opts.chunkSeconds))) : Math.max(CHUNK_SECONDS, Math.min(8, Math.round((end - start) / (lanes * 2) * 2) / 2));
     const chunkFrames = Math.max(1, Math.round(chunkSeconds * renderSpec.fps));
-    const chunked = backend === 'software' && !opts.stillsOnly && opts.chunked !== false && frameCount > chunkFrames * 1.25 && (opts.chunked === true || lanes > 1 || (end - start) > 20);
-    if (!chunked) atomicWriteJsonSync(requestFile, { ...baseRequest, start, end, outputFile, resultFile, framesDir: dir, stillsOnly: Boolean(opts.stillsOnly), times: lookTimes });
+    // fronteiras das cenas dentro do trecho, em quadros (cenas com menos de 0,5 s de sobra não abrem bloco próprio)
+    const sceneCuts = [];
+    if (sceneLayers) { const minGap = Math.round(renderSpec.fps / 2); for (const x of [...new Set(sceneLayers.flatMap(l => [l.start, l.start + l.duration]))].sort((p, q) => p - q)) { const f = Math.round((x - start) * renderSpec.fps); if (f >= minGap && f <= frameCount - minGap && f - (sceneCuts.at(-1) ?? 0) >= minGap) sceneCuts.push(f); } }
+    const chunked = backend === 'software' && !opts.stillsOnly && opts.chunked !== false && (sceneCuts.length > 0 || frameCount > chunkFrames * 1.25 && (opts.chunked === true || lanes > 1 || (end - start) > 20));
+    if (!chunked) atomicWriteJsonSync(requestFile, { ...baseRequest, start, end, outputFile, resultFile, framesDir: dir, stillsOnly: Boolean(opts.stillsOnly), times: lookTimes, ...(scan ? { scan } : {}) });
     const outH = Math.round(spec.height * width / spec.width / 2) * 2;
     const live = { t0: Date.now(), renderStart: null, phase: 'queued', quality: draft ? 'draft' : 'final', width, height: outH, fps: renderSpec.fps, chunked, parallel: 1, chunks: chunked ? [] : [{ i: 0, a: start, b: end, frames: opts.stillsOnly ? 0 : frameCount, file: path.join(dir, 'progress.json'), state: 'pending' }] };
     this.live.set(jobId, live);
     Object.assign(job, { quality: live.quality, width, height: outH, fps: renderSpec.fps, frames: frameCount, start, end, chunked, chunkSeconds: chunked ? chunkSeconds : null, parallelWanted: wanted, ...(heavyCap < 4 ? { parallelLimitedByCost: lastMs } : {}), ...(memLanes < wanted ? { parallelLimitedByMemory: memLanes } : {}) });
     const runChunks = async () => {
       const wall0 = Date.now(), ranges = [];
-      for (let f = 0; f < frameCount; f += chunkFrames) ranges.push([start + f / renderSpec.fps, f + chunkFrames >= frameCount ? end : start + (f + chunkFrames) / renderSpec.fps]);
-      const chunks = ranges.map(([a, b], i) => { const k = keyOf(a, b, false), d = path.join(compDir(pid, id), 'cache', k); return { i, a, b, key: k, dir: d, resultFile: path.join(d, 'result.json'), outputFile: path.join(d, 'composition.webm') }; });
+      const edges = [0, ...sceneCuts, frameCount], at = f => f >= frameCount ? end : start + f / renderSpec.fps;
+      for (let s = 0; s < edges.length - 1; s++) for (let f = edges[s]; f < edges[s + 1]; f += chunkFrames) ranges.push([at(f), at(Math.min(f + chunkFrames, edges[s + 1]))]);
+      const chunks = ranges.map(([a, b], i) => { const k = chunkKeyOf(a, b), d = path.join(compDir(pid, id), 'cache', k); return { i, a, b, key: k, dir: d, resultFile: path.join(d, 'result.json'), outputFile: path.join(d, 'composition.webm') }; });
       job.progress = { chunks: chunks.length, done: 0, cached: 0, parallel: 0 };
       live.chunks = chunks.map(c => ({ i: c.i, a: c.a, b: c.b, frames: Math.round((c.b - c.a) * renderSpec.fps), file: path.join(c.dir, 'progress.json'), state: 'pending' }));
       const isDone = c => { const r = readJson(c.resultFile, null); return r?.ok && r.diagnostics?.deterministic && r.outputHash && fs.existsSync(c.outputFile) && fileHashSync(c.outputFile) === r.outputHash ? r : null; };
+      // bloco de cena reaproveitado em outra posição do vídeo (a cena andou no tempo): os instantes medidos nele
+      // (amostras, textos, avisos de quadro) andam junto
+      const retimed = (r, a) => {
+        const d = r && sceneLayers ? a - (r.diagnostics.frames?.[0]?.time ?? a) : 0;
+        if (!r || Math.abs(d) < 1e-6) return r;
+        const dg = r.diagnostics, t = v => +(v + d).toFixed(3);
+        return { ...r, diagnostics: { ...dg, frames: dg.frames.map(x => ({ ...x, time: t(x.time) })), rasterNoise: dg.rasterNoise?.map(x => ({ ...x, time: t(x.time) })), layout: dg.layout?.map(x => ({ ...x, times: x.times?.map(t) })), textSpans: dg.textSpans?.map(x => ({ ...x, start: t(x.start), end: t(x.end) })) } };
+      };
       const results = new Array(chunks.length), reused = new Set();
-      for (const c of chunks) { const r = isDone(c); if (r) { results[c.i] = r; reused.add(c.i); job.progress.done++; job.progress.cached++; live.chunks[c.i].state = 'cached'; } }
+      for (const c of chunks) { const r = retimed(isDone(c), c.a); if (r) { results[c.i] = r; reused.add(c.i); job.progress.done++; job.progress.cached++; live.chunks[c.i].state = 'cached'; } }
       const todo = chunks.filter(c => !results[c.i]);
       const parallel = Math.max(1, Math.min(lanes, todo.length || 1));
       job.progress.parallel = parallel; live.parallel = parallel; this.persistJob(job);
@@ -683,7 +822,7 @@ class CreativeEngine {
         while (!firstError && next < todo.length) {
           const c = todo[next++]; fs.mkdirSync(c.dir, { recursive: true });
           const rf = path.join(c.dir, 'request.json');
-          atomicWriteJsonSync(rf, { ...baseRequest, start: c.a, end: c.b, outputFile: c.outputFile, resultFile: c.resultFile, framesDir: c.dir, stillsOnly: false });
+          atomicWriteJsonSync(rf, { ...baseRequest, start: c.a, end: c.b, outputFile: c.outputFile, resultFile: c.resultFile, framesDir: c.dir, stillsOnly: false, ...(sceneLayers ? { layerIds: activeLayers(c.a, c.b).map(l => l.id) } : {}) });
           const lc = live.chunks[c.i]; fs.rmSync(lc.file, { force: true }); lc.state = 'running'; lc.startedAt = Date.now();
           try { results[c.i] = await runWorker(rf, c.resultFile); lc.state = 'done'; job.progress.done++; this.persistJob(job); }
           catch (e) { lc.state = 'failed'; lc.error = e.message.slice(0, 400); firstError ||= Object.assign(e, { message: `Chunk ${c.i + 1}/${chunks.length} [${c.a.toFixed(2)}–${c.b.toFixed(2)} s]: ${e.message}. Rendering again resumes from the cached chunks.`, chunk: { index: c.i, start: c.a, end: c.b } }); }
@@ -701,7 +840,7 @@ class CreativeEngine {
       const sum = k => results.reduce((acc, x) => acc + (x.timing?.[k] || 0), 0);
       const frames = results.flatMap(x => x.diagnostics.frames);
       const merged = { ok: true, chunked: true,
-        diagnostics: { errors: [], deniedRequests: [], backend: results[0].diagnostics.backend, frames: [frames[0], frames[Math.floor(frames.length / 2)], frames[frames.length - 1]].filter(Boolean), deterministic: results.every(x => x.diagnostics.deterministic), rasterNoise: results.flatMap(x => x.diagnostics.rasterNoise || []), checkedSamples: frames.length, textSpans: results.some(x => x.diagnostics.textSpans) ? require('../speech/text-timing').mergeSpans(results.flatMap(x => x.diagnostics.textSpans || []), 2.5 / renderSpec.fps) : undefined },
+        diagnostics: { errors: [], deniedRequests: [], backend: results[0].diagnostics.backend, frames: [frames[0], frames[Math.floor(frames.length / 2)], frames[frames.length - 1]].filter(Boolean), deterministic: results.every(x => x.diagnostics.deterministic), rasterNoise: results.flatMap(x => x.diagnostics.rasterNoise || []), layout: mergeLayout(results.flatMap(x => x.diagnostics.layout || [])), checkedSamples: frames.length, textSpans: results.some(x => x.diagnostics.textSpans) ? require('../speech/text-timing').mergeSpans(results.flatMap(x => x.diagnostics.textSpans || []), 2.5 / renderSpec.fps) : undefined },
         contract: results[0].contract, frameCount: results.reduce((acc, x) => acc + (x.frameCount || 0), 0), bytes: fs.statSync(outputFile).size, outputHash: fileHashSync(outputFile),
         chunks: chunks.map((c, i) => ({ index: i, start: +c.a.toFixed(3), end: +c.b.toFixed(3), evidenceId: c.key, cached: reused.has(i), seconds: results[i].timing ? Math.round(results[i].timing.totalMs / 100) / 10 : null })),
         timing: { parallel, chunks: chunks.length, rendered: todo.length, launchMs: sum('launchMs'), loadMs: sum('loadMs'), seekMs: sum('seekMs'), captureMs: sum('captureMs'), resizeMs: sum('resizeMs'), encodeWaitMs: sum('encodeWaitMs'), frames: sum('frames'), workerMs: sum('totalMs'), wallMs: 0 } };
@@ -836,4 +975,20 @@ class CreativeEngine {
   }
 }
 const creativeEngine = new CreativeEngine();
-module.exports = { creativeEngine, CreativeEngine, validId, projectDir, sha, stable, readJson, fail, compositionHash, fileHashSync, renderKeyRuntime, renderEvidenceKey };
+/** Blocos renderizados à parte acham o mesmo defeito cada um: junta por tipo e texto, somando os instantes. */
+function mergeLayout(items) {
+  const seen = new Map();
+  for (const it of items) {
+    const key = `${it.kind}|${it.text}`, o = seen.get(key);
+    if (o) o.times = [...new Set([...o.times, ...it.times])].sort((a, b) => a - b).slice(0, 6); else seen.set(key, { ...it, times: [...it.times] });
+  }
+  return [...seen.values()].slice(0, 20);
+}
+
+/** Avisos de quadro medidos nos instantes amostrados (texto cortado pela borda, contraste). Não bloqueiam nada. */
+function layoutChecks(diagnostics) {
+  const list = diagnostics?.layout || [];
+  return list.length ? { checks: list, checksNote: `${list.length} aviso(s) de quadro nos instantes amostrados: cada um traz "fix" (texto cortado pelo quadro, contraste, texto saindo da caixa, texto sobre texto, texto miúdo). Só texto do DOM é medido (canvas não); texto em transição (opacidade < 0,9) fica de fora.` } : {};
+}
+
+module.exports = { needsGl, layoutChecks, creativeEngine, CreativeEngine, validId, projectDir, sha, stable, readJson, fail, compositionHash, fileHashSync, renderKeyRuntime, renderEvidenceKey };

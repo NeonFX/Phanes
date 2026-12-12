@@ -153,6 +153,9 @@ const STEPS = [
   ['node', 'scripts/verify/verify-caption-translate.js'],
   // comentários com tempo colados viram marcadores; o pacote de revisão para terceiros foi removido
   ['node', 'scripts/verify/verify-comment-markers.js'],
+  // conexão do agente: add-media sem duration, projeto inexistente, sessões /mcp e stdio, cache de ferramentas
+  ['node', 'scripts/verify/verify-agent-connection.js'],
+  ['node', 'scripts/verify/verify-creative-live.js'],
 ];
 
 async function main() {
@@ -169,7 +172,9 @@ async function main() {
   console.log(`Sintaxe ok: ${files.length} arquivos em ${((Date.now() - started) / 1000).toFixed(1)} s`);
   if (only) return;
 
+  const took = []; // tempo de cada verificador: os mais lentos saem no fim
   for (const [cmd, ...args] of STEPS) {
+    const t0 = Date.now();
     console.log(`\n> ${cmd} ${args.join(' ')}`);
     // npm é um .cmd no Windows e só roda por shell; como uma linha única (os argumentos são fixos, sem entrada externa)
     const r = cmd === 'npm'
@@ -179,7 +184,10 @@ async function main() {
       console.error(`\nFalhou: ${cmd} ${args.join(' ')}`);
       process.exit(r.status || 1);
     }
+    took.push([(Date.now() - t0) / 1000, args[args.length - 1] || cmd]);
   }
+  console.log('\nMais lentos:');
+  for (const [s, name] of [...took].sort((a, b) => b[0] - a[0]).slice(0, 12)) console.log(`  ${String(Math.round(s)).padStart(4)} s  ${name}`);
   console.log(`\nTudo certo: sintaxe de ${files.length} arquivos e ${STEPS.length} verificadores em ${Math.round((Date.now() - started) / 1000)} s`);
 }
 

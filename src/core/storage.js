@@ -1226,7 +1226,7 @@ class StorageManager {
       stage: ['ideia', 'pesquisa', 'roteiro', 'gravacao', 'edicao', 'revisao', 'publicado'].includes(input.stage)
         ? input.stage
         : 'ideia',
-      duration: String(input.duration || (type === 'trailer' || type === 'short' ? '0:45' : '10:00')),
+      duration: String(input.duration || (Number(input.targetDurationSeconds) > 0 ? `${Math.floor(input.targetDurationSeconds / 60)}:${String(Math.round(input.targetDurationSeconds % 60)).padStart(2, '0')}` : type === 'trailer' || type === 'short' ? '0:45' : '10:00')),
       targetDurationSeconds: Number(input.targetDurationSeconds) || (type === 'trailer' || type === 'short' ? 45 : 600),
       scenes: Array.isArray(input.scenes) ? input.scenes : [],
       capture: input.capture || {},

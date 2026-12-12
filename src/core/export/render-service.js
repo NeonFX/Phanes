@@ -325,7 +325,7 @@ class RenderService {
     if (!timeline.clips.length) {
       throw Object.assign(
         new Error('A timeline está vazia. Adicione clipes ou composições antes de renderizar.'),
-        { statusCode: 400 }
+        { statusCode: 400, code: 'EMPTY_TIMELINE', agentHint: 'Monte a timeline antes: timeline_add_media, speech_edit ou creative_plan_apply.' }
       );
     }
 

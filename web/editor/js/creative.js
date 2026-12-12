@@ -1,9 +1,11 @@
 import { state, h, api, apiUrl, toast, refreshMedias, reloadTimeline, snapFrame, mediaUrl, on, emit, fmtDecimal, fmtNum } from './store.js';
 import { openModal, openMenu, chip, hint, searchBox, glyph, moreButton, iconEl, pillBar } from './ui.js';
+import { livePlayer } from './creative-live.js';
 
 let projectId = null, panel = 'catalog', viewMode = 'curated', curatedGroup = 'all', showUnavailable = false;
 let query = '', provider = '', category = '', availability = '', offset = 0;
 let catalog = null, allCatalogItems = null, compositions = [], selected = null, busy = false, mount;
+let live = null; // prévia ao vivo da composição aberta no editor (uma por vez)
 const call = (tool, args = {}) => api(`/creative/${tool}`, { json: { projectId: state.projectId, ...args } });
 // Erros do backend viram frases curtas que dizem o que fazer: o código e o texto em inglês não vão para a tela.
 const ERROR_PT = {
@@ -21,6 +23,11 @@ ERROR_PT.REVIEW_REQUIRED = ERROR_PT.RENDER_REQUIRED;
 function errText(e) {
   const code = e?.data?.code, msg = e?.message || '';
   if (code === 'COMPOSITION_CONFLICT' && /expectedHash|before updating/i.test(msg)) return ERROR_PT.EDIT_CONFLICT;
+  // falhas do render que dizem onde está o problema: em português, com o instante, o elemento e a região
+  const nd = /Non-deterministic composition at ([\d.]+)s(?: in region ([\d,]+ → [\d,]+))?(?: \(element there: (.+?)\)(?=:|\.))?/.exec(msg);
+  if (nd) return `A animação não é determinística: em ${nd[1]} s o mesmo instante saiu diferente${nd[3] ? ` no elemento ${nd[3]}` : ''}${nd[2] ? ` (região ${nd[2]})` : ''}. Algo guarda estado entre os quadros; tudo precisa depender só do tempo.`;
+  const se = /Composition script error \([^)]*\): (.+)/s.exec(msg);
+  if (se) return `Erro no script da composição: ${se[1].slice(0, 300)}`;
   return ERROR_PT[code] || (/allowStaleSync/.test(msg) ? ERROR_PT.SYNC_STALE : msg || 'Não foi possível concluir.');
 }
 const button = (text, action, primary = false) => h('button', { class: `btn sm${primary ? ' primary' : ''}`, onclick: async () => { try { await action(); } catch (e) { toast(errText(e), true); } } }, text);
@@ -471,7 +478,7 @@ function compositionEditor(comp = null) {
   const duration = h('input', { class: 'field', type: 'number', min: .5, max: 120, step: .5, value: comp?.duration || item?.duration?.min || 4 });
   const values = JSON.parse(JSON.stringify(comp?.parameters || {}));
   const parameters = h('textarea', { class: 'field creative-json', rows: 6, value: JSON.stringify(values, null, 2), 'aria-label': 'Parâmetros JSON' });
-  const sync = () => { parameters.value = JSON.stringify(values, null, 2); };
+  const sync = () => { parameters.value = JSON.stringify(values, null, 2); live?.reload(); };
   const slots = item?.slots || [];
   const fields = comp ? paramForm(comp.parameterSchema, values, sync) : slots.filter(s => typeof s === 'string' || ['text', 'richtext'].includes(s.type)).slice(0, 30).map(s => {
     const key = typeof s === 'string' ? s : s.name;
@@ -480,6 +487,12 @@ function compositionEditor(comp = null) {
   const source = h('textarea', { class: 'field creative-code', rows: 13, spellcheck: false, 'aria-label': 'Fonte HTML da composição', value: comp?.html || '<!doctype html><html><body><canvas width="1280" height="720"></canvas><script>\nconst c=document.querySelector("canvas"),x=c.getContext("2d",{willReadFrequently:true});\nwindow.__creativeRender=(t,p)=>{\n x.clearRect(0,0,1280,720);\n x.fillStyle="#16161d";x.fillRect(0,0,1280,720);\n x.fillStyle=p.color||"#eeb879";x.fillRect(96,300,Math.min(1088,t*300),4);\n x.fillStyle="#f3f0e9";x.font="700 72px Inter";x.fillText(p.title||"Uma ideia em movimento",96,250);\n};\n</script></body></html>' });
   const layers = h('textarea', { class: 'field creative-code', rows: 8, 'aria-label': 'Camadas JSON', value: JSON.stringify(comp?.layers || [{ id: 'base', compositionId: compositions[0]?.id || '', start: 0, duration: 4, x: 0, y: 0, scale: 1, opacity: 1, keyframes: [] }], null, 2) });
   const mode = comp?.mode || (item ? 'library' : panel === 'modular' ? 'modular' : 'code');
+  // prévia ao vivo: o que estiver nos campos (parâmetros e código), sem salvar nem renderizar
+  if (comp?.id && mode !== 'modular') {
+    live = livePlayer({ compositionId: comp.id, overrides: () => { let p = values; try { p = JSON.parse(parameters.value || '{}'); } catch { /* JSON pela metade: fica o último válido */ } return { parameters: p, ...(mode === 'code' ? { html: source.value } : {}) }; } });
+    parameters.addEventListener('input', () => live?.reload(600));
+    source.addEventListener('input', () => live?.reload(600));
+  }
   const advanced = h('details', { class: 'cr-advanced' }, h('summary', {}, mode === 'code' ? 'Avançado: parâmetros em JSON e código-fonte' : 'Avançado: parâmetros em JSON'), parameters, mode === 'code' ? source : null);
   const saveComp = async (andRender = false) => {
     const input = { action: comp ? 'update' : 'create', compositionId: comp?.id, expectedHash: comp?.sourceHash, name: name.value, duration: +duration.value, mode, parameters: JSON.parse(parameters.value || '{}'), componentId: comp?.componentId || item?.id };
@@ -500,6 +513,7 @@ function compositionEditor(comp = null) {
     curatedMeta ? h('div', { class: 'cr-editor-hero' }, cardArt(curatedMeta.visual, curatedMeta.accent), h('div', {}, h('b', {}, curatedMeta.title), h('span', {}, curatedMeta.desc)))
       : item ? note(`${ORIGIN_LABEL[item.origin] || item.provider || item.origin} · ${categoryLabel(item.category)}\n${item.description && !BOILERPLATE.test(item.description) ? item.description : (item.reason || '')}`)
       : note(mode === 'modular' ? 'Combine composições do projeto com hierarquia, tempo e keyframes.' : comp ? 'Altere os campos abaixo; os parâmetros brutos ficam em Avançado.' : 'HTML, CSS, Canvas e Three.js. Renderização: window.__creativeRender(t, params).'),
+    live?.el,
     h('label', { class: 'creative-label' }, 'Nome', name), h('label', { class: 'creative-label' }, 'Duração em segundos', duration), ...fields,
     mode === 'modular' ? layers : null,
     advanced,
@@ -731,6 +745,7 @@ function provenance(m) {
 const MAIN_PANELS = [['catalog', 'Biblioteca'], ['project', 'Projeto'], ['code', 'Código']];
 const MORE_PANELS = [['modular', 'Camadas'], ['assets', 'Recursos']];
 function render() {
+  live?.destroy(); live = null;
   if (!mount) return;
   const go = key => { panel = key; selected = null; render(); };
   const more = MORE_PANELS.find(([k]) => k === panel);

@@ -58,9 +58,14 @@ async function push() {
 }
 function schedulePush(ms = 700) { clearTimeout(timer); timer = setTimeout(push, ms); }
 /** A rota mudou (abriu um projeto ou voltou à tela inicial). */
+let homeSent = Promise.resolve();
+/** Resolve quando o aviso de "voltei à tela inicial" chegou ao servidor (ou depois de 1 s, o que vier antes). */
+export const focusSent = () => Promise.race([homeSent, new Promise(r => setTimeout(r, 1000))]);
 export function notifyView() {
   if (rangeFor !== state.projectId) { range = null; emit('range', null); }
-  schedulePush(150);
+  // Voltar à tela inicial avisa na hora: é esse aviso que marca o projeto como visto, e a lista "Precisa de você"
+  // é pedida logo em seguida. Com a folga de sempre ela chegava antes e listava o que a pessoa acabou de assistir.
+  if (!state.projectId) { clearTimeout(timer); homeSent = push(); } else schedulePush(150);
 }
 
 export function initAgentFocus() {

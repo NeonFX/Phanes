@@ -96,6 +96,41 @@ function getStudioCapabilities(forceRefresh = false) {
   };
 }
 
+const jsonSize = v => Buffer.byteLength(JSON.stringify(v) || '');
+
+/** Versão curta de um valor: fica o que é pequeno; o que é grande sai e o nome vai para `omitted`. */
+function brief(value, depth, limit) {
+  if (!value || typeof value !== 'object') return typeof value === 'string' && value.length > limit ? undefined : value;
+  if (jsonSize(value) <= limit) return value;
+  if (Array.isArray(value)) return `${value.length} itens`;
+  if (depth <= 0) return undefined;
+  const out = {};
+  const omitted = [];
+  for (const [k, v] of Object.entries(value)) {
+    const b = brief(v, depth - 1, limit);
+    if (b === undefined) omitted.push(k); else out[k] = b;
+  }
+  if (omitted.length) out.omitted = omitted;
+  return out;
+}
+
+/**
+ * O que o agente recebe em studio_get_capabilities. O retrato inteiro passa de 25 KB (catálogo de vozes, contrato do
+ * motor criativo, caminhos): sem section vai o resumo (o que está instalado e disponível, ~8 KB); section=<nome>
+ * traz a seção completa e section=all, tudo.
+ */
+function capabilitiesForAgent(forceRefresh = false, section = null) {
+  const caps = getStudioCapabilities(forceRefresh);
+  const sections = Object.keys(caps).filter(k => caps[k] && typeof caps[k] === 'object');
+  if (section === 'all') return caps;
+  if (section) {
+    if (!sections.includes(section)) throw Object.assign(new Error(`Seção desconhecida: "${section}". Seções: ${sections.join(', ')}, all`), { code: 'INVALID_ARGUMENTS' });
+    return { section, [section]: caps[section] };
+  }
+  return { ...brief(caps, 3, 120), note: `Resumo: "omitted" lista o que ficou de fora. section=<${sections.join(' | ')}> traz a seção inteira; section=all, tudo.` };
+}
+
 module.exports = {
-  getStudioCapabilities
+  getStudioCapabilities,
+  capabilitiesForAgent
 };

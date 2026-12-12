@@ -1534,6 +1534,20 @@ canvas.tx { position: absolute; inset: 0; width: 100%; height: 100%; }
 .creative-panel .note { margin: 0; font-size: var(--cs-fs-sm); line-height: 1.45; white-space: pre-line; }
 .cr-stale-banner.pn-banner { display: flex; width: 100%; box-sizing: border-box; text-align: left; cursor: pointer; font: inherit; font-size: var(--cs-fs-sm); }
 .creative-form { display: flex; flex-direction: column; gap: 8px; }
+/* Prévia ao vivo da composição: o iframe tem o tamanho real da composição e é reduzido para caber */
+.cr-live { display: flex; flex-direction: column; gap: 6px; }
+.cr-live-stage { position: relative; width: 100%; min-height: 60px; overflow: hidden; border-radius: 6px; background: repeating-conic-gradient(#1c1d22 0 25%, #24262c 0 50%) 0 0 / 16px 16px; }
+.cr-live-frame { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; background: transparent; }
+.cr-live-bar { display: flex; align-items: center; gap: 8px; }
+.cr-live-time { flex: 1; min-width: 0; }
+.cr-live-clock { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cr-live-msg { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.cr-live-msg:empty { display: none; }
+.cr-live-msg.error { color: var(--danger, #cc555c); }
+/* prévia grande: o bloco cobre o monitor do editor (medidas postas pelo script) */
+.cr-live.big { position: fixed; z-index: 60; box-sizing: border-box; padding: 12px; background: #0b0c0f; align-items: center; justify-content: center; }
+.cr-live.big .cr-live-stage { flex: none; }
+.cr-live.big .cr-live-bar, .cr-live.big .cr-live-msg { width: min(100%, 900px); }
 .creative-label { display: flex; flex-direction: column; gap: 5px; font-size: var(--cs-fs-sm); color: var(--cs-text-2); font-weight: 500; }
 
 /* Motion: formulário e composições */

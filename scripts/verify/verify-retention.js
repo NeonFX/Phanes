@@ -436,7 +436,7 @@ ok('apresentador: efeito keyword sem recorte, fundo de destaque (backdrop) e mod
 
 ok('gêneros × níveis: catálogo íntegro, perfis resolvidos, roteiro por gênero e sugestão pelo pedido/material', () => {
   const G = req('src/core/direction/edit-genres.js');
-  assert.equal(G.GENRE_IDS.length, 17); assert.deepEqual(G.LEVEL_IDS, ['clean', 'polished', 'produced', 'showcase']);
+  assert.equal(G.GENRE_IDS.length, 18); assert.deepEqual(G.LEVEL_IDS, ['clean', 'polished', 'produced', 'showcase']);
   const { DEPTH_TOOL_DEFINITIONS } = req('src/mcp/schemas/depth.js');
   const brief = DEPTH_TOOL_DEFINITIONS.find(t => t.name === 'edit_brief');
   assert.deepEqual(brief.inputSchema.properties.genre.enum, G.GENRE_IDS, 'o enum do MCP acompanha o catálogo');
@@ -541,7 +541,7 @@ ok('brief do projeto e montagem na batida: persistência, régua em audit e som,
   assert.deepEqual(DEPTH_EDIT_ACTIONS.edit_brief, ['set', 'clear', 'calibrate']); assert.deepEqual(DEPTH_EDIT_ACTIONS.montage, ['grid', 'build', 'snap']);
   assert.ok(DEPTH_TOOL_DEFINITIONS.find(t => t.name === 'retention').inputSchema.properties.genre.enum.includes('documentary'));
   const cat = await executeDepthTool('edit_brief', { action: 'genres' });
-  assert.equal(cat.genres.length, 17); assert.equal(cat.levels.length, 4);
+  assert.equal(cat.genres.length, 18); assert.equal(cat.levels.length, 4);
   const det = await executeDepthTool('edit_brief', { action: 'genres', genre: 'documentary', level: 'polished' });
   assert.ok(det.path.some(s => s.level === 'polished') && !det.path.some(s => s.level === 'produced') && det.approaches.length === 3 && det.notApplicable.includes('DEAD_AIR'));
   assert.equal((await executeDepthTool('edit_brief', { action: 'suggest', request: 'faz um recap do evento com música' })).candidates[0].genre, 'montage');

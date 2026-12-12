@@ -5,6 +5,8 @@ const {
   registerMcpSession,
   touchMcpSession,
   removeMcpSession,
+  trackMcpStream,
+  localMcpSessions,
   validateHttpOriginAndHost,
   DEFAULT_SCOPES
 } = require('./security');
@@ -49,7 +51,9 @@ async function handleMcpHttpRequest(req, res) {
   }
 
   const sessionIdHeader = req.headers['mcp-session-id'];
-  const clientNameHeader = String(req.headers['x-mcp-client'] || req.headers['user-agent'] || 'http-mcp-client').slice(0, 80);
+  // x-mcp-client é um nome dado de propósito; o user-agent só vale enquanto o cliente não se apresenta no initialize
+  const explicitClientName = req.headers['x-mcp-client'] ? String(req.headers['x-mcp-client']).slice(0, 80) : null;
+  const clientNameHeader = explicitClientName || String(req.headers['user-agent'] || 'http-mcp-client').slice(0, 80);
 
   if (req.method === 'DELETE' && sessionIdHeader) {
     const existing = httpTransports.get(sessionIdHeader);
@@ -76,19 +80,40 @@ async function handleMcpHttpRequest(req, res) {
     }
   }
 
-  if (sessionIdHeader && httpTransports.has(sessionIdHeader)) {
+  if (sessionIdHeader) {
     const entry = httpTransports.get(sessionIdHeader);
-    touchMcpSession(sessionIdHeader, clientNameHeader);
+    if (!entry) {
+      // Sessão que este processo não conhece (o Phanes foi reiniciado, ou ela ficou parada demais): 404 é o sinal
+      // do protocolo para o cliente abrir uma sessão nova sozinho. Antes saía 400 e o cliente ficava preso ao id velho.
+      res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Sessão MCP não encontrada (o Phanes foi reiniciado?). Inicie uma nova sessão.' }, id: null }));
+      return;
+    }
+    touchMcpSession(sessionIdHeader, explicitClientName);
+    if (req.method === 'GET') {
+      trackMcpStream(sessionIdHeader, 1);
+      res.once('close', () => trackMcpStream(sessionIdHeader, -1));
+    }
     await entry.transport.handleRequest(req, res, parsedBody);
     return;
   }
 
-  // Create a new StreamableHTTPServerTransport session
+  // Sem sessão, só o initialize abre uma. Qualquer outro pedido solto registrava um "agente conectado" que nunca saía.
+  const opensSession = req.method === 'POST' && [].concat(parsedBody || []).some(m => m && m.method === 'initialize');
+  if (!opensSession) {
+    res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Bad Request: Server not initialized' }, id: null }));
+    return;
+  }
+
   const { StreamableHTTPServerTransport, createMcpServerInstance } = mcpSdk();
   const newSessionId = crypto.randomUUID();
+  const declared = [].concat(parsedBody || []).find(m => m && m.method === 'initialize')?.params?.clientInfo?.name;
   const sessionMeta = registerMcpSession({
     sessionId: newSessionId,
     clientName: clientNameHeader,
+    clientApp: typeof declared === 'string' ? declared.trim().slice(0, 80) : null,
+    nameFixed: Boolean(explicitClientName),
     transport: 'streamable-http',
     scopes: DEFAULT_SCOPES
   });
@@ -107,9 +132,30 @@ async function handleMcpHttpRequest(req, res) {
 
   const server = createMcpServerInstance(sessionMeta);
   await server.connect(transport);
-  httpTransports.set(newSessionId, { transport, server, sessionMeta });
 
   await transport.handleRequest(req, res, parsedBody);
+  // initialize recusado (versão de protocolo inválida, corpo malformado): a sessão não nasceu, nada fica registrado
+  if (!httpTransports.has(newSessionId)) {
+    removeMcpSession(newSessionId);
+    try { await server.close(); } catch {}
+  }
+  sweepIdleSessions();
+}
+
+// Cliente que fecha sem mandar DELETE deixava transporte e servidor na memória até o Phanes fechar.
+const IDLE_CLOSE_MS = 12 * 60 * 60 * 1000;
+let lastSweepAt = 0;
+function sweepIdleSessions(now = Date.now()) {
+  if (now - lastSweepAt < 10 * 60 * 1000) return;
+  lastSweepAt = now;
+  for (const meta of localMcpSessions()) {
+    if (meta.transport !== 'streamable-http' || meta.streams > 0) continue;
+    if (now - (Date.parse(meta.lastActiveAt) || 0) < IDLE_CLOSE_MS) continue;
+    const entry = httpTransports.get(meta.sessionId);
+    httpTransports.delete(meta.sessionId);
+    removeMcpSession(meta.sessionId);
+    try { entry?.transport.close(); } catch {}
+  }
 }
 
 module.exports = {

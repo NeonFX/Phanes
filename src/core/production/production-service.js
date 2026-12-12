@@ -254,8 +254,11 @@ class ProductionService {
     let next;
     if (!overview.mediaCount) { phase = 'empty'; next = 'Comece com um roteiro: voice_models status → voice_narration generate → insert → align; ou importe gravações com media_import. Nenhuma gravação própria é obrigatória.'; }
     else if (overview.status === 'running') { phase = 'analyzing'; next = 'Acompanhe com media_get_analysis_status até concluir.'; }
-    else if (overview.status !== 'ready') { phase = 'needs_analysis'; next = 'Chame media_analyze_project (o que já foi analisado é reaproveitado).'; }
-    else if (!plans.length) { phase = 'needs_plan'; next = 'Consulte media_list_segments / media_get_storyboard e crie o plano com creative_plan_create.'; }
+    // análise e plano preparam a montagem; com a timeline já montada a etapa é a da timeline (a análise que falta vai como aviso)
+    else if (overview.status !== 'ready' && !timeline.clips.length) { phase = 'needs_analysis'; next = 'Chame media_analyze_project (o que já foi analisado é reaproveitado).'; }
+    // plano é um dos caminhos, não uma etapa obrigatória: quem montou direto (speech_edit, timeline, highlight_clips)
+    // segue para revisão e export. Antes o painel ficava em "Aguardando plano" e o agente era mandado criar um.
+    else if (!plans.length && !timeline.clips.length) { phase = 'needs_plan'; next = 'Monte a timeline: direto (timeline_add_media, speech_edit, highlight_clips) ou por um plano (media_list_segments / media_get_storyboard → creative_plan_create).'; }
     else if (!planCurrent && !timeline.clips.length) { phase = 'needs_apply'; next = `Valide e aplique o plano: creative_plan_validate → creative_plan_apply (planId ${activePlan.id}).`; }
     else if (!timeline.clips.length) { phase = 'needs_apply'; next = 'A timeline está vazia. Aplique o plano com creative_plan_apply.'; }
     else if (activePlan && activePlan.status === 'partial') {
@@ -266,6 +269,8 @@ class ProductionService {
     else if (exportCurrent) { phase = 'exported'; next = 'Vídeo final exportado para a revisão atual da timeline. Opcional: qa_analyze_export para o relatório final.'; }
     else if (!review.cyclesUsed) { phase = 'needs_review'; next = 'Revise: qa_analyze_project, render_frame em pontos-chave e render_preview (use range para trechos curtos).'; }
     else { phase = 'needs_export'; next = review.limitReached ? 'Limite de revisões atingido: exporte com render_export.' : 'Corrija os problemas pendentes ou exporte com render_export.'; }
+
+    if (overview.mediaCount && overview.status !== 'ready' && overview.status !== 'running' && timeline.clips.length) next += ' A mídia ainda não foi analisada: media_analyze_project antes de decidir cortes pelo conteúdo.';
 
     return {
       projectId: id,

@@ -66,6 +66,21 @@ ok('máquina de escrever vira um único texto (desde a primeira letra)', () => {
   const m = tt.mergeSpans(steps);
   assert.equal(m.length, 1); assert.equal(m[0].text, 'um obby de lava'); assert.equal(m[0].start, 1); assert.equal(m[0].end, 3.5);
 });
+ok('número que corre vira um único texto com o valor final (dois contadores lado a lado não se misturam)', () => {
+  const spans = [{ text: 'Vendas', start: 0, end: 4, px: 40 }, { text: '0%', start: 0, end: 2, px: 90 }];
+  for (let i = 0; i < 30; i++) spans.push({ text: `${i * 3 + 1}%`, start: 2 + i / 30, end: 2 + (i + 1) / 30, px: 90 }, { text: `R$ ${1000 + i * 7},50`, start: 2 + i / 30, end: 2 + (i + 1) / 30, px: 60 });
+  spans.push({ text: '91%', start: 3, end: 4, px: 90 }, { text: 'R$ 1.210,50', start: 3, end: 4, px: 60 });
+  const m = tt.mergeSpans(spans);
+  assert.deepEqual(m.map(s => s.text).sort(), ['91%', 'R$ 1.210,50', 'Vendas']);
+  const pct = m.find(s => s.text === '91%'); assert.equal(pct.start, 0); assert.equal(pct.end, 4); assert.equal(pct.counter, true);
+  assert.equal(tt.analyze(spans).tooFast, 0);
+  // rótulo miúdo de desenho que surge junto não disputa o olho: só texto de tamanho parecido (≥ 60% do corpo) soma tempo
+  { const lab = ['19h', '20h', '21h', '22h', '23h'].map((t, i) => ({ text: t, start: 2 + i * 0.05, end: 6, px: 30 })), big = { text: '13 de fevereiro', start: 2, end: 3.5, px: 96 };
+    const one = tt.analyze([big, ...lab]).items.find(i => i.text === big.text); assert.equal(one, undefined, 'rótulos miúdos não somam: ' + JSON.stringify(one));
+    const riv = tt.analyze([big, ...lab.map(l => ({ ...l, px: 80 }))]).items.find(i => i.text === big.text); assert.ok(riv && riv.together === 6 && riv.required > 2, 'textos do mesmo porte somam: ' + JSON.stringify(riv)); }
+  // números diferentes que NÃO se sucedem (dois preços fixos na tela) continuam dois textos
+  assert.equal(tt.mergeSpans([{ text: 'R$ 10', start: 0, end: 2, px: 40 }, { text: 'R$ 20', start: 0, end: 2, px: 40 }]).length, 2);
+});
 ok('fragmento de 1 quadro dentro de outro texto não é leitura', () => {
   const m = tt.mergeSpans([{ text: 'RIS', start: 2, end: 2.03 }, { text: 'LAVA_RISE', start: 1, end: 4 }]);
   assert.deepEqual(m.map(x => x.text), ['LAVA_RISE']);

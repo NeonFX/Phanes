@@ -249,6 +249,15 @@ function saveDesktopSettings(patch = {}) {
     }
   };
 
+  // O que a descoberta de ferramentas lê das configurações. Só quando isto muda o cache de FFmpeg/Python/GPU é
+  // refeito: fechar o "Primeiros passos" ou salvar o vocabulário apagava o cache, e a chamada seguinte do agente
+  // (processo stdio novo) esperava ~11 s pela descoberta inteira.
+  const toolRelevant = s => {
+    const { onboardingCompleted, windowBounds, whisperVocabulary, whisperAliases, updatedAt, ...rest } = s;
+    return JSON.stringify(rest);
+  };
+  const toolsBefore = fs.existsSync(settingsPath) ? toolRelevant(next) : null;
+
   const dirKeys = ['projectsDir', 'assetsDir', 'cacheDir', 'exportsDir'];
   for (const key of dirKeys) {
     if (patch[key] !== undefined) {
@@ -313,7 +322,7 @@ function saveDesktopSettings(patch = {}) {
   const tmp = `${settingsPath}.${process.pid}.${Date.now()}.tmp`;
   writeFileDurableSync(tmp, JSON.stringify(next, null, 2), 'utf8');
   fs.renameSync(tmp, settingsPath);
-  invalidateToolCache();
+  if (toolsBefore !== toolRelevant(next)) invalidateToolCache();
   return getDesktopSettings();
 }
 

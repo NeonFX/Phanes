@@ -16,7 +16,7 @@ const {
   dependencyManager,
   publishAdapter
 } = require('../../core');
-const { getStudioCapabilities } = require('../capabilities');
+const { capabilitiesForAgent } = require('../capabilities');
 const { authorizeToolCall, listActiveMcpSessions } = require('../security');
 const { TOOL_DEFINITIONS } = require('../schemas');
 const { executeEditorTool } = require('./editor');
@@ -43,6 +43,14 @@ function describeResult(result) {
 /** Ponto de entrada das tools MCP: autoriza, executa e registra a operação recebida no projeto. */
 async function executeMcpTool(toolName, args = {}, context = {}) {
   const started = Date.now();
+  // projectId que não existe: antes a timeline nascia vazia em disco e o agente recebia "timeline vazia" de um
+  // projeto que nunca existiu. Recusa aqui, antes do registro de atividade (que também criaria a pasta).
+  if (args && typeof args.projectId === 'string' && args.projectId && !storage.getProject(args.projectId)) {
+    throw Object.assign(new Error(`Projeto não encontrado: ${String(args.projectId).slice(0, 80)}`), {
+      code: 'PROJECT_NOT_FOUND', status: 404,
+      agentHint: 'Confira o id com project_list; para o projeto que o usuário tem aberto, project_get_editor_context sem projectId.'
+    });
+  }
   const scopeOf = () => { try { return require('./autonomy').autonomyActionScope(toolName, args.action) || require('./organizer').organizerActionScope(toolName, args.action) || require('./publishing').publishingActionScope(toolName, args.action) || require('./finishing').finishingActionScope(toolName, args.action) || require('./voice').voiceActionScope(toolName, args.action) || require('./workflow').workflowActionScope(toolName, args) || require('./creative').creativeActionScope(toolName, args.action) || require('./direction').directionActionScope(toolName, args.action) || require('./depth').depthActionScope(toolName, args.action) || require('./motion').motionActionScope(toolName, args.action) || require('./visual').visualActionScope(toolName, args.action) || require('./director').directorActionScope(toolName, args) || TOOL_REQUIRED_SCOPE[toolName] || 'read'; } catch { return 'read'; } };
   const readOnly = !args || typeof args.projectId !== 'string' ? true : scopeOf() === 'read';
   const log = (ok, extra) => {
@@ -127,6 +135,8 @@ function validateToolArgs(toolName, args) {
   throw Object.assign(new Error(`Argumentos inválidos para ${toolName}: ${errors.join('; ')}`), { code: 'INVALID_ARGUMENTS', errors });
 }
 
+const STATE_ONLY_TOOLS = new Set(['studio_get_status', 'workspace_list', 'project_list', 'project_get_editor_context', 'timeline_get', 'timeline_get_selection', 'timeline_get_history']);
+
 async function runMcpTool(toolName, args = {}, context = {}) {
   const clientName = context.clientName || 'mcp-client';
   const transport = context.transport || 'mcp';
@@ -153,8 +163,10 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   if (autonomyResult !== undefined) return autonomyResult;
   const workflowResult = await require('./workflow').executeWorkflowTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (workflowResult !== undefined) return workflowResult;
-  // garante o cache de capacidades sem travar o event loop (o caminho síncrono usa spawnSync)
-  try { await require('../../integrations/tool-locator').getToolCapabilitiesAsync(); } catch {}
+  // garante o cache de capacidades sem travar o event loop (o caminho síncrono usa spawnSync). As leituras de estado
+  // abaixo não usam FFmpeg/Python: num processo novo sem cache em disco, a primeira pergunta do agente ("o que está
+  // aberto?") esperava ~11 s pela descoberta inteira antes de responder.
+  if (!STATE_ONLY_TOOLS.has(toolName)) { try { await require('../../integrations/tool-locator').getToolCapabilitiesAsync(); } catch {} }
 
   const directionTool = await require('./direction').executeDirectionTool(toolName, args, { clientName, transport, scopes: context.scopes });
   if (directionTool !== undefined) return directionTool;
@@ -177,18 +189,20 @@ async function runMcpTool(toolName, args = {}, context = {}) {
   switch (toolName) {
     // 1. Sistema e projetos
     case 'studio_get_capabilities':
-      return getStudioCapabilities(Boolean(args.refresh));
+      return capabilitiesForAgent(Boolean(args.refresh), typeof args.section === 'string' && args.section.trim() ? args.section.trim() : null);
 
     case 'studio_get_status': {
       const state = storage.getState();
+      // o job inteiro tem ~1 KB (caminhos, tempos por fase, logs): aqui vai o que diz em que pé está; o resto em render_get_status
+      const jobLine = j => ({ id: j.id, projectId: j.projectId, kind: j.kind, status: j.status, progress: j.progress, step: j.step, range: j.range || undefined, outputName: j.outputName || undefined, error: j.error || undefined, createdAt: j.createdAt, completedAt: j.completedAt || undefined });
       return {
         status: 'online',
         activeWorkspaceId: state.activeWorkspaceId,
         activeProjectId: state.activeProjectId,
         workspaceCount: state.workspaces.length,
         projectCount: state.projects.length,
-        runningJobs: state.jobs.filter(j => ['running', 'queued'].includes(j.status)),
-        recentJobs: state.jobs.slice(0, 10),
+        runningJobs: state.jobs.filter(j => ['running', 'queued'].includes(j.status)).map(jobLine),
+        recentJobs: state.jobs.slice(0, 10).map(jobLine),
         connectedMcpSessions: listActiveMcpSessions(),
         pendingApprovals: state.pendingApprovals.filter(a => a.status === 'pending'),
         recentAuditLog: state.auditLog.slice(0, 12)
@@ -273,7 +287,7 @@ async function runMcpTool(toolName, args = {}, context = {}) {
       const live = editorFocus.live();
       const state = storage.getState();
       const pid = args.projectId || refs[0]?.projectId || (live?.view === 'editor' && live.projectId) || state.activeProjectId || state.projects[0]?.id;
-      if (!pid) throw new Error('Nenhum projeto ativo encontrado');
+      if (!pid) throw Object.assign(new Error('Nenhum projeto ativo encontrado'), { code: 'NO_ACTIVE_PROJECT', agentHint: 'project_list mostra os projetos; project_create começa um novo.' });
       const project = storage.getProject(pid);
       if (!project) throw Object.assign(new Error(`Projeto "${pid}" não encontrado`), { status: 404, code: 'NOT_FOUND' });
       const timeline = timelineEngine.getTimeline(pid);

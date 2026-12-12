@@ -8,7 +8,8 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {
-        refresh: { type: 'boolean', description: 'Forçar re-inspeção dos binários locais' }
+        refresh: { type: 'boolean', description: 'Forçar re-inspeção dos binários locais' },
+        section: { type: 'string', description: 'Sem ela vem o resumo; nome de uma seção (voiceStudio, creativeEngine, mediaEngine…) ou all traz o detalhe' }
       }
     }
   },
@@ -652,7 +653,7 @@ const TOOL_DEFINITIONS = [
         trackId: { type: 'string', description: 'Ex.: v1 (principal), v2 (B-roll), a1 (voz), a2 (música), a3 (SFX)' },
         start: { type: 'number', description: 'Posição na timeline em segundos (se omitido, adiciona ao final da faixa)' },
         inPoint: { type: 'number', description: 'Instante inicial no arquivo de origem em segundos' },
-        duration: { type: 'number', description: 'Duração do trecho em segundos' },
+        duration: { type: 'number', description: 'Duração do trecho em segundos; sem ela, vídeo e áudio entram até o fim da gravação' },
         label: { type: 'string' },
         volume: { type: 'number' },
         transform: { type: 'object' },

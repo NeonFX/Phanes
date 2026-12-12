@@ -27,7 +27,7 @@ const AREAS = [
     summary: 'O próprio Phanes: o que está instalado, estado, workspaces, armazenamento e o manual sob demanda.',
     actions: {
       guide: { special: 'guide', hint: 'manual: sem topic lista os temas; topic=<tema | ferramenta | ferramenta.ação>' },
-      capabilities: { tool: 'studio_get_capabilities', hint: 'motores, encoders, vozes e componentes disponíveis' },
+      capabilities: { tool: 'studio_get_capabilities', hint: 'resumo do que está instalado (motores, encoders, vozes); section=<seção> detalha' },
       status: { tool: 'studio_get_status', hint: 'projeto ativo, fila de jobs, sessões e aprovações pendentes' },
       workspaces: { tool: 'workspace_list' },
       'workspace-create': { tool: 'workspace_create' },
@@ -260,7 +260,7 @@ const KEPT = {
   creative_production: 'Estado da produção autônoma. start registra pedido, autonomia e orçamento, aplicados no gateway; inventory; plan do vídeo às sequências; decide e link guardam cada decisão com evidência e artefatos; contract e fidelity transformam o pedido em critérios medidos; refine localiza a frase do usuário; resume; deliver com o QA do export; metrics, report, sample. human-review, user-decision e blind-pair são só da interface.',
   media_semantics: 'O que acontece na imagem: objetos, ações, interface, o que deve ficar visível, pontos de insert. pending devolve folhas de quadros para você ler e record grava a leitura; get e search consultam; match liga frases da fala a cenas; track segue uma região no tempo; pin prende um texto, figurinha ou imagem a um objeto do vídeo (posição e tamanho) e unpin solta.',
   creative_reference: 'Referências autorizadas do usuário. inspect, analyze e measure mostram e medem; blueprint-measure, -save, -get, -update e -delete guardam a linguagem medida (observação separada de interpretação); adapt aplica os traços escolhidos à produção; compare mede o resultado; detach remove a influência. Nunca copia cenas, texto ou trilha.',
-  creative_composition: 'Cena autoral em código (HTML, Canvas, SVG, GSAP, Three.js; sandbox isolado) ou por camadas e componentes. create e update (expectedHash; sourceEdits e parametersPatch editam em partes) → look (quadros rápidos, a cada edição) → render → sheet → review (sourceHash + evidenceId) → attach ou refresh na timeline. events declara os beats para o som; sync liga à fala; resync quando os cortes mudam; history, revert.',
+  creative_composition: 'Cena autoral em código (HTML, Canvas, SVG, GSAP, Three.js; sandbox isolado) ou por camadas e componentes. create e update (expectedHash; sourceEdits e parametersPatch editam em partes) → look (quadros rápidos, a cada edição) → scan (a peça inteira medida em segundos: trecho parado, tela vazia, quadro mal usado, tempo de leitura, contraste) → render → sheet → review (sourceHash + evidenceId) → attach ou refresh na timeline; deliver grava o MP4 final de uma peça muda sem passar pela timeline. events declara os beats para o som; sync liga à fala; resync quando os cortes mudam; history, revert.',
   creative_world: 'Mundo visual autoral persistente: uma fonte com relógio próprio e objetos que evoluem, fatiada em planos que viram composições comuns. save, get, list, shot, shot-remove, sync-shots, status, history, revert, anchors (tempos ancorados na fala). Use quando a continuidade entre cenas importa.',
   motion_scene: 'Motion design editável como clipe da timeline: grafo de camadas (texto, formas, SVG, imagem, vídeo, partículas), keyframes, máscaras, mattes, efeitos e câmera 2.5D. components ou create → look → inspect (legibilidade, área segura, sobreposição) → edit → look. undo e redo pela timeline.',
   creative_catalog: 'Catálogo local para a autoria. techniques lista mecanismos do creative/kit com exemplos; resources lista sons, gráficos, fontes, looks e assets CC0 (modelos 3D, personagens, ícones, HDRIs) com folha de pré-visualização; search, workflows, qualifications, qualify.',
@@ -344,13 +344,29 @@ function trimSchema(schema, depth = 0) {
       const d = depth <= 1 ? shortDesc(v) : undefined;
       if (d) out.description = d;
     } else if (k === 'properties' && v && typeof v === 'object') {
-      out.properties = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, trimSchema(pv, depth + 1)]));
+      out.properties = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, depth === 0 ? collapseLarge(trimSchema(pv, depth + 1)) : trimSchema(pv, depth + 1)]));
     } else if (v && typeof v === 'object') {
       out[k] = trimSchema(v, depth);
     } else {
       out[k] = v;
     }
   }
+  return out;
+}
+
+const MAX_NESTED_BYTES = 400;
+
+/**
+ * Parâmetro com estrutura interna grande (o patch de um plano, a lista de cortes): na lista de ferramentas fica o
+ * tipo e a nota; a forma completa vem no manual (studio action=guide topic=<ferramenta>.<ação>).
+ */
+function collapseLarge(prop) {
+  if (!prop || typeof prop !== 'object' || !(prop.properties || prop.items) || Buffer.byteLength(JSON.stringify(prop)) <= MAX_NESTED_BYTES) return prop;
+  const note = 'forma completa no manual (guide)';
+  const out = {};
+  if (prop.type !== undefined) out.type = prop.type;
+  if (prop.enum) out.enum = prop.enum;
+  out.description = prop.description ? `${prop.description.replace(/[.;:]$/, '')}; ${note}` : note[0].toUpperCase() + note.slice(1);
   return out;
 }
 
@@ -374,7 +390,7 @@ function unionProperties(targets, base = {}) {
     for (const [k, v] of Object.entries(src)) {
       if (k === 'action' || k === 'projectId') continue;
       const cur = props[k] || base[k];
-      if (!cur) { props[k] = trimSchema(v); continue; }
+      if (!cur) { props[k] = collapseLarge(trimSchema(v)); continue; }
       if (sameType(cur, v) || cur.anyOf) continue;
       const { description, ...a } = cur;
       const { description: _d, ...b } = trimSchema(v);
@@ -500,13 +516,27 @@ function toPublicText(text) {
 // Manual sob demanda (studio action=guide)
 // ---------------------------------------------------------------------------------------------
 
+/** Forma de um parâmetro composto, em uma linha: { start: number, end: number } · [{ id: string, text: string }] */
+function shapeOf(v, depth = 0) {
+  if (!v || typeof v !== 'object') return '';
+  if (v.enum) return v.enum.join(' | ');
+  if (v.type === 'array') return `[${shapeOf(v.items, depth + 1) || '…'}]`;
+  if (v.properties && depth < 3) {
+    const req = new Set(v.required || []);
+    return `{ ${Object.entries(v.properties).map(([k, p]) => `${k}${req.has(k) ? '*' : ''}: ${shapeOf(p, depth + 1) || 'any'}`).join(', ')} }`;
+  }
+  if (v.anyOf || v.oneOf) return (v.anyOf || v.oneOf).map(a => shapeOf(a, depth + 1) || 'any').join(' | ');
+  return Array.isArray(v.type) ? v.type.join(' | ') : (v.type || '');
+}
+
 function propertyDocs(schema, prefix = '') {
   const lines = [];
   const props = schema?.properties || {};
   for (const [k, v] of Object.entries(props)) {
     if (k === 'action' || k === 'projectId' || k === 'includeTimeline') continue;
     const type = v.enum ? v.enum.join(' | ') : (v.type || (v.anyOf ? 'vários' : ''));
-    lines.push(`- ${prefix}${k}${type ? ` (${type})` : ''}${v.description ? `: ${v.description}` : ''}`);
+    const nested = (v.properties || v.items?.properties || v.items?.items) ? shapeOf(v) : '';
+    lines.push(`- ${prefix}${k}${type ? ` (${type})` : ''}${v.description ? `: ${v.description}` : ''}${nested ? ` Forma (* = obrigatório): ${nested}` : ''}`);
   }
   return lines;
 }

@@ -1,4 +1,22 @@
 'use strict';
+/**
+ * O que o agente precisa do resultado de um render, sem o que só serve ao disco: caminhos dos quadros (as imagens
+ * já vêm na resposta), a ficha da placa de vídeo, os tempos internos e a lista de leitura repetida em dois formatos.
+ * O resultado inteiro continua em result.json, na pasta da evidência.
+ */
+function compactRender(result) {
+  const d = result.diagnostics || {}, t = result.timing, rd = result.readability;
+  const drop = v => (Array.isArray(v) && !v.length ? undefined : v);
+  return {
+    diagnostics: { deterministic: d.deterministic, errors: drop(d.errors), deniedRequests: drop(d.deniedRequests), rasterNoise: d.rasterNoise ? d.rasterNoise.length : undefined,
+      frames: (d.frames || []).map(f => f.time), backend: d.backend && { mode: d.backend.mode, fallback: d.backend.fallback }, media: d.media?.videos?.length ? d.media : undefined, textSpansCount: d.textSpans?.length },
+    timing: t && { totalMs: t.totalMs, msPerFrame: t.msPerFrame, frames: t.frames },
+    renderer: result.renderer && { backend: result.renderer.backend, raster: result.renderer.raster },
+    readability: rd && { checked: rd.checked, tooFast: rd.tooFast,
+      items: rd.tooFast ? [...rd.items].sort((a, b) => a.visible / a.required - b.visible / b.required).slice(0, 8).map(i => ({ text: i.text.slice(0, 60), start: i.start, end: i.end, visible: i.visible, required: i.required, ...(i.spoken ? { spoken: true } : {}), ...(i.cutByVideoEnd ? { cutByVideoEnd: true } : {}) })) : undefined,
+      more: rd.tooFast > 8 ? rd.tooFast - 8 : undefined }
+  };
+}
 const fs = require('node:fs');
 const { creativeEngine: engine, fail } = require('../../core/creative/creative-engine');
 const { creativeAssets: assets } = require('../../core/creative/creative-assets');
@@ -72,12 +90,15 @@ async function executeCreativeTool(name, args, context) {
         if (first.job) { promise.catch(() => {}); return { job: engine.jobStatus(pid, first.job.id), note: 'Poll status by jobId (live: phase, chunks done/cached/running/pending, frames, observed ETA), then retrieve render evidence with render again (cached).' }; }
         result = first.r;
       } else result = await promise;
-      return { ...result, diagnostics: result.diagnostics && { ...result.diagnostics, textSpans: undefined, textSpansCount: result.diagnostics.textSpans?.length }, ...(result.readability?.tooFast ? { readabilityNote: `${result.readability.tooFast} texto(s) somem antes de dar tempo de ler (readability.items). Segure-os com hold/readTime do kit.` } : {}), ...(result.draft ? { note: 'Draft render: inspect motion with action=sheet (evidenceId); approve only a final-quality render.' } : {}), _images: await Promise.all(result.diagnostics.frames.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(f => preview(f.file))) };
+      const stale = engine.staleScenes(pid, engine.get(pid, args.compositionId));
+      return { video: result.videoPath || undefined, evidenceId: result.evidenceId, sourceHash: result.sourceHash, ...result, ...(stale.length ? { staleScenes: stale, staleScenesNote: 'These scenes changed after this video was assembled; this render still shows the old versions. Update the video (action=update with expectedHash) and render again: only changed scenes render.' } : {}), ...require('../../core/creative/creative-engine').layoutChecks(result.diagnostics), ...(context.transport === 'web' ? { diagnostics: result.diagnostics && { ...result.diagnostics, layout: undefined, textSpans: undefined, textSpansCount: result.diagnostics.textSpans?.length } } : compactRender(result)), ...(result.readability?.tooFast ? { readabilityNote: `${result.readability.tooFast} texto(s) somem antes de dar tempo de ler (readability.items, os piores primeiro). Cada texto precisa de 0,5 s + 0,3 s por palavra parado na tela (no kit Canvas: hold/readTime). Item com cutByVideoEnd é o fim do vídeo, não erro.` } : {}), ...(!result.draft ? { delivery: 'Este WebM (com alfa) é a prova para olhar e aprovar, não o arquivo do usuário. Peça muda que é o vídeo inteiro: action=deliver grava o MP4 final e encerra. Peça com som ou que entra num vídeo maior: review → attach → render action=export (tema peca, seção 6).' } : {}), ...(result.draft ? { note: 'Draft render: inspect motion with action=sheet (evidenceId); approve only a final-quality render.' } : {}), _images: await Promise.all(result.diagnostics.frames.slice(0, Math.max(1, Math.min(6, +args.imageLimit || 3))).map(f => preview(f.file))) };
     }
     if (action === 'status') return { job: engine.jobStatus(pid, args.jobId) };
     if (action === 'history') return engine.history(pid, args.compositionId);
     if (action === 'events') { if (args.events !== undefined) edit(); return engine.events(pid, args.compositionId, { events: args.events, expectedHash: args.expectedHash, client: context.clientName }); }
-    if (action === 'look') { render(); const r = await engine.look(pid, args.compositionId, { times: args.times, at: args.at, span: args.span, count: args.count, width: args.width }); return { ...r, _images: [await preview(r.sheet, 1920)] }; }
+    if (action === 'scan') { render(); return engine.scan(pid, args.compositionId); }
+    if (action === 'deliver') { render(); return engine.deliver(pid, args.compositionId, { background: args.background }); }
+    if (action === 'look') { render(); const r = await engine.look(pid, args.compositionId, { times: args.times, at: args.at, span: args.span, count: args.count, width: args.width }); const { frames, sheets, ...rest } = r; return { ...rest, sheet: undefined, sheets: sheets.length, _images: await Promise.all(sheets.map(f => preview(f, 1920))) }; }
     if (action === 'sheet') { const r = await engine.sheet(pid, args.compositionId, { evidenceId: args.evidenceId, start: args.start, end: args.end, fps: args.sheetFps, cols: args.cols }); return { ...r, _images: [await preview(r.file, 1600)] }; }
     if (action === 'resync') { edit(); return engine.resync(pid, args.compositionId, { expectedHash: args.expectedHash, force: args.force === true, client: context.clientName }); }
     if (action === 'revert') { edit(); return engine.revert(pid, args.compositionId, { toHash: args.toHash, expectedHash: args.expectedHash, client: context.clientName }); }

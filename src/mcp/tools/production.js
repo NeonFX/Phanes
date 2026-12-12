@@ -42,6 +42,7 @@ function renderResult({ job, finished }) {
     out.next = 'Inspecione o arquivo com qa_analyze_export (jobId).';
   } else {
     out.statusTool = 'render_get_status';
+    if (!finished) out.next = 'Ainda renderizando: acompanhe com render_get_status (jobId); qa_analyze_export só depois de concluir. (waitSeconds na chamada do render espera aqui mesmo.)';
   }
   return out;
 }
@@ -226,8 +227,12 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     case 'render_preview':
     case 'render_export': {
       const preview = toolName === 'render_preview';
+      // start/end soltos são o palpite natural de quem acabou de usar a timeline: valem como range (antes eram
+      // ignorados e o preview "de um trecho" renderizava o vídeo inteiro)
+      const { start: rs, end: re, ...renderArgs } = args;
+      if (!renderArgs.range && Number.isFinite(+rs) && Number.isFinite(+re) && rs != null && re != null && +re > +rs) renderArgs.range = { start: +rs, end: +re };
       const { job, completionPromise } = renderService.enqueueRenderJob(pid, {
-        ...args,
+        ...renderArgs,
         mode: preview ? 'preview' : 'export',
         resolution: preview ? '720p' : args.resolution || undefined,
         client: clientName
@@ -254,6 +259,12 @@ async function executeProductionTool(toolName, args = {}, { clientName, transpor
     case 'qa_analyze_export': {
       if (args.reviewCycle !== false) {
         productionService.assertReviewAllowed(pid, { maxCycles: args.maxReviewCycles });
+      }
+      // sem jobId nem arquivo, a análise pega o MP4 mais recente em disco: com um render em andamento isso seria o
+      // arquivo anterior (ou nenhum), e o agente julgaria o vídeo errado
+      if (!args.jobId && !args.exportFileName) {
+        const running = renderService.listJobs(pid).find(j => ['running', 'queued'].includes(j.status) && ['export', 'preview'].includes(j.kind));
+        if (running) throw Object.assign(new Error(`Há um render em andamento (${running.id}, ${Math.round(running.progress || 0)}%). Espere terminar antes de inspecionar.`), { code: 'RENDER_IN_PROGRESS', status: 409, agentHint: `render_get_status com jobId=${running.id}; depois qa_analyze_export com esse jobId.` });
       }
       const report = await qaService.analyzeExport(pid, { exportFileName: args.exportFileName || null, jobId: args.jobId || null, frames: args.frames });
       const out = filterSeverity(report, args.severity);

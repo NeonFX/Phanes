@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { storage, uid } = require('../core');
 
 const DEFAULT_SCOPES = ['read', 'edit', 'render', 'capture', 'publish'];
@@ -102,18 +104,89 @@ const TOOL_REQUIRED_SCOPE = {
 
 const activeConnections = new Map();
 
+// Sessão HTTP sem pedido há mais que isto e sem canal de eventos aberto sai da lista de conectados (o cliente
+// fechou sem avisar); a sessão em si continua valendo até IDLE_CLOSE_MS, para quem só ficou parado.
+const HTTP_RECENT_MS = 10 * 60 * 1000;
+// Cada processo stdio grava a própria presença num arquivo pequeno: o aplicativo aberto é outro processo e, sem
+// isso, o agente ligado pelo "Conectar" nunca aparecia como conectado.
+const PRESENCE_BEAT_MS = 20 * 1000;
+const PRESENCE_STALE_MS = 70 * 1000;
+
+const presenceDir = () => path.join(require('../core/storage').getDesktopDirectories().configDir, 'mcp-sessions');
+const presenceFile = () => path.join(presenceDir(), `${process.pid}.json`);
+let presenceTimer = null;
+let presenceWrittenAt = 0;
+
+function publicSession(entry) {
+  let label = null;
+  try { label = require('../core/agent/agent-sessions').agentSessions.displayName({ app: entry.clientApp, client: entry.clientName }); } catch {}
+  return {
+    sessionId: entry.sessionId, clientName: entry.clientName, clientApp: entry.clientApp || null, label,
+    transport: entry.transport, scopes: entry.scopes, connectedAt: entry.connectedAt, lastActiveAt: entry.lastActiveAt,
+    requestCount: entry.requestCount
+  };
+}
+
+function writePresence(entry) {
+  try {
+    fs.mkdirSync(presenceDir(), { recursive: true });
+    const file = presenceFile();
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ ...publicSession(entry), pid: process.pid, at: Date.now() }));
+    fs.renameSync(tmp, file);
+    presenceWrittenAt = Date.now();
+  } catch { /* presença é só indicador: sem pasta gravável, o agente trabalha do mesmo jeito */ }
+}
+
+function startPresence(entry) {
+  writePresence(entry);
+  if (presenceTimer) clearInterval(presenceTimer);
+  presenceTimer = setInterval(() => writePresence(entry), PRESENCE_BEAT_MS);
+  presenceTimer.unref?.();
+}
+
+function stopPresence() {
+  if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
+  try { fs.rmSync(presenceFile(), { force: true }); } catch {}
+}
+
+/** Sessões stdio de outros processos (arquivo com batida recente). Arquivo parado é de um processo que morreu: sai. */
+function readExternalSessions() {
+  let names = [];
+  try { names = fs.readdirSync(presenceDir()).filter(n => /^\d+\.json$/.test(n)); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    if (name === `${process.pid}.json`) continue;
+    const file = path.join(presenceDir(), name);
+    try {
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Date.now() - (Number(entry.at) || 0) > PRESENCE_STALE_MS) { fs.rmSync(file, { force: true }); continue; }
+      const { pid: _pid, at: _at, ...session } = entry;
+      out.push(session);
+    } catch { /* arquivo sendo trocado neste instante: aparece na próxima leitura */ }
+  }
+  return out;
+}
+
 function registerMcpSession(info = {}) {
   const sessionId = info.sessionId || uid('mcp-sess');
   const entry = {
     sessionId,
     clientName: info.clientName || 'mcp-client',
+    // nome que o próprio cliente declara no initialize (claude-ai, claude-code…); o do cabeçalho é só o user-agent
+    clientApp: info.clientApp || null,
+    // nome dado de propósito (cabeçalho x-mcp-client, MCP_CLIENT_NAME): o do initialize não o substitui
+    nameFixed: Boolean(info.nameFixed),
     transport: info.transport || 'stdio',
     scopes: Array.isArray(info.scopes) ? info.scopes : DEFAULT_SCOPES,
     connectedAt: new Date().toISOString(),
     lastActiveAt: new Date().toISOString(),
-    requestCount: 0
+    requestCount: 0,
+    streams: 0
   };
+  if (entry.clientApp && !entry.nameFixed) entry.clientName = entry.clientApp;
   activeConnections.set(sessionId, entry);
+  if (entry.transport === 'stdio') startPresence(entry);
   return entry;
 }
 
@@ -122,16 +195,47 @@ function touchMcpSession(sessionId, clientName = null) {
   if (entry) {
     entry.lastActiveAt = new Date().toISOString();
     entry.requestCount++;
-    if (clientName) entry.clientName = clientName;
+    if (clientName) { entry.clientName = clientName; entry.nameFixed = true; }
+    if (entry.transport === 'stdio' && Date.now() - presenceWrittenAt > 5000) writePresence(entry);
   }
 }
 
-function removeMcpSession(sessionId) {
-  activeConnections.delete(sessionId);
+/** O cliente se apresentou (initialize): guarda o nome dele e, sem nome dado de propósito, passa a usá-lo. */
+function noteClientInfo(sessionId, clientInfo) {
+  const entry = activeConnections.get(sessionId);
+  const name = String(clientInfo?.name || '').trim().slice(0, 80);
+  if (!entry || !name) return;
+  entry.clientApp = name;
+  if (!entry.nameFixed) entry.clientName = name;
+  if (entry.transport === 'stdio') writePresence(entry);
 }
 
-function listActiveMcpSessions() {
+/** Canal de eventos (GET) aberto ou fechado: enquanto houver um, o cliente HTTP está de fato ligado. */
+function trackMcpStream(sessionId, delta) {
+  const entry = activeConnections.get(sessionId);
+  if (entry) entry.streams = Math.max(0, (entry.streams || 0) + delta);
+}
+
+function removeMcpSession(sessionId) {
+  const entry = activeConnections.get(sessionId);
+  activeConnections.delete(sessionId);
+  if (entry?.transport === 'stdio') stopPresence();
+}
+
+/** Sessões deste processo, do jeito que estão guardadas (para a limpeza das paradas). */
+function localMcpSessions() {
   return [...activeConnections.values()];
+}
+
+/**
+ * Agentes conectados agora, para a interface e para studio_get_status: os deste processo que estão de fato ligados
+ * (stdio; HTTP com canal de eventos aberto ou pedido recente) e os stdio de outros processos.
+ */
+function listActiveMcpSessions() {
+  const now = Date.now();
+  const local = [...activeConnections.values()].filter(s =>
+    s.transport === 'stdio' || s.streams > 0 || now - (Date.parse(s.lastActiveAt) || 0) < HTTP_RECENT_MS);
+  return [...local.map(publicSession), ...readExternalSessions()];
 }
 
 function sanitizeForLog(value) {
@@ -211,6 +315,9 @@ module.exports = {
   registerMcpSession,
   touchMcpSession,
   removeMcpSession,
+  noteClientInfo,
+  trackMcpStream,
+  localMcpSessions,
   listActiveMcpSessions,
   validateHttpOriginAndHost,
   isAllowedOrigin,

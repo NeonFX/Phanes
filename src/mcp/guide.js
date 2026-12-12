@@ -14,20 +14,20 @@ const SERVER_INSTRUCTIONS = `Phanes: centro criativo de vídeo. Você é o edito
 
 Como as ferramentas se organizam
 - Áreas com action: studio, project, media, timeline, captions, audio, graphics, render, qa, plan. As outras são especialistas (edit_brief, speech_edit, creative_composition, motion_scene, sound_design, voice_narration…).
-- Manual sob demanda: studio action=guide. Temas: producao, generos, retencao, visual, movimento, motion, fala, som, entrega, traducao, cortes, autonomia, organizacao, publicacao, receitas. topic=<ferramenta> ou <ferramenta>.<ação> traz todos os parâmetros. Leia o tema antes de uma etapa nova.
+- Manual sob demanda: studio action=guide. Temas: producao, generos, retencao, visual, peca, desenho, movimento, motion, fala, som, entrega, traducao, cortes, autonomia, organizacao, publicacao, receitas. topic=<ferramenta> ou <ferramenta>.<ação> traz todos os parâmetros. Leia o tema antes de uma etapa nova.
 - Toda mutação da timeline é uma transação com revisão: passe expectedRevision; em conflito, leia de novo. O usuário desfaz pelo editor.
 
 Ordem de trabalho
 1. Pedido e material: edit_brief suggest → set (gênero e nível); editorial_preferences get; media action=overview → action=analyze.
-2. Estrutura: vídeo longo para cortes (live, podcast) → highlight_clips (tema cortes); gravação falada → speech_edit (pausas, retomadas) e editorial_director ou plan; música conduz → montage build; duas ou mais pessoas → speakers detect → frame; roteiro sem gravação → retention blueprint → script-check → voice_narration → creative_direction.
-3. Visual: cena autoral com creative_composition ou motion_scene; olhe os quadros (action=look) a cada edição, render final só depois.
+2. Estrutura: vídeo longo para cortes (live, podcast) → highlight_clips (tema cortes); gravação falada → speech_edit (pausas, retomadas) e editorial_director ou plan; música conduz → montage build; duas ou mais pessoas → speakers detect → frame; roteiro sem gravação → retention blueprint → script-check → voice_narration → creative_direction; peça motion sem gravação e sem voz → edit_brief genre=motion-piece, temas peca e desenho, creative_composition create → look → scan → render → deliver (peça muda; com som: attach).
+3. Visual: cena autoral com creative_composition ou motion_scene; olhe os quadros (action=look) a cada edição, meça a peça inteira (action=scan), render final só depois.
 4. Som: voz gravada passa por audio_treatment; depois sound_design apply → audio action=balance → sound_design audit = ready.
 5. Verificação e entrega: retention audit, qa action=project, render action=export, qa action=export.
 
 Barras de qualidade
 - O começo decide: sem saudação; prova, dor ou promessa concreta na primeira frase, com a prova na tela cedo.
 - Mostre a coisa, não texto sobre ela: número que cresce, captura real, objeto que se monta. Uma ideia por cena, um elemento dominante, uma cor de ênfase, texto na tela pelo tempo de leitura.
-- produced e showcase não saem sem trilha e efeitos nos beats; clean, conversa e aula pedem só voz limpa. A voz é sempre o elemento mais alto.
+- produced e showcase não saem sem trilha e efeitos nos beats (salvo peça muda pedida pelo usuário); clean, conversa e aula pedem só voz limpa. A voz é sempre o elemento mais alto.
 - Escolha abordagem e look pelo assunto; não repita a peça anterior nem aplique a receita de um gênero em outro.
 - Julgue pelo que viu e ouviu (render action=frame, creative_review packet), não pela lista de efeitos.
 - Nunca afirme na tela número que você não mediu, nem mostre interface ou dado inventado como se fosse real.
@@ -78,6 +78,7 @@ O que prende num gênero estraga outro. edit_brief suggest (request = o pedido d
 |---|---|---|
 | explainer | promessa concreta, mapa que volta, explicação vista em inserts | insert que só repete a fala |
 | motion-ad, product-demo | prova em menos de 1 s, uma cena por oração, um som por beat | cena parada, número não medido |
+| motion-piece | sem gravação e sem voz: um objeto desenhado que se transforma, uma mudança por trecho (tema peca) | cartões de interface, trecho parado, texto miúdo |
 | short, podcast-clip | a frase mais forte primeiro, mudança a cada frase | começar pelo contexto, cauda muda |
 | tutorial, gameplay | resultado antes do passo 1, cada ação legível (zoom), sem tempo morto | tela inteira o tempo todo |
 | course-lesson, corporate | objetivo dito cedo, uma ideia por bloco, sobriedade | ritmo de short, música competindo |
@@ -134,11 +135,12 @@ retention audit confirma se os mecanismos existem na peça; não prevê retenç�
     title: 'Visual',
     body: `# Visual
 
-Cenas prontas são o piso. O que faz a peça parecer de referência é a cena escrita para aquela ideia.
+Cenas prontas são o piso. O que faz a peça parecer de referência é a cena escrita para aquela ideia. Antes de escrever uma peça por código, leia o tema peca.
 
 ## Onde construir
 - motion_scene: motion editável como clipe da timeline (camadas, keyframes, câmera 2.5D), quando o elemento conversa com o vídeo: texto atrás do apresentador, cartão em perspectiva, mapa de conceitos, contador, destaque de interface. Tema motion.
 - creative_composition mode=code: cena autoral em Canvas 2D, DOM/SVG, GSAP ou Three.js, com os kits 'creative/kit' e 'creative/stage'. Também aceita shader.fragment (vec4 effect(vec2 uv)) com texturas do projeto; creative_catalog capabilities lista os backends.
+- Vídeo com várias cenas por código: uma creative_composition por cena e depois create com scenes=[id, id, …], que monta o vídeo em sequência. Para mudar uma cena: update nela e depois update no vídeo (só expectedHash); o render refaz só a cena alterada, mesmo que a duração de uma cena anterior mude. Cada cena vê a própria duração e o próprio contexto.
 - creative_world: quando um objeto atravessa várias cenas e ganha sentido (tema motion).
 - graphics: componentes nativos (títulos, lower-thirds, cartões, gráficos) e perfis de estilo.
 - presenter_fx: efeitos com o apresentador; effect=keyword põe a frase-chave sobre a gravação no tempo da fala, com o fundo escurecido (dim).
@@ -146,7 +148,7 @@ Cenas prontas são o piso. O que faz a peça parecer de referência é a cena es
 - timeline action=reverse toca um clipe ao contrário (de novo: volta ao normal). Imagens e vídeos livres: creative_assets search provider=pexels|openverse allowOnline=true, depois import stockId (autor e licença ficam registrados e entram nos créditos da publicação).
 
 ## Itere olhando
-creative_composition action=look (ou motion_scene look) devolve só os quadros pedidos numa folha rotulada, em segundos: times=[…], ou at+span+count para ver o movimento em volta de um instante. Ciclo: editar → look → corrigir enquadramento, escala, sobreposição e cor → look. Render final só com os quadros certos. Se o estilo ainda não foi aprovado, mostre três quadros-chave ao usuário antes de animar a peça inteira.
+creative_composition action=look (ou motion_scene look) devolve só os quadros pedidos numa folha rotulada, em segundos: times=[…], ou at+span+count para ver o movimento em volta de um instante. Até 12 quadros; mais de 6 (8 no vertical) vêm em duas folhas, para o texto continuar legível. Ciclo: editar → look → corrigir enquadramento, escala, sobreposição e cor → look. Antes do render final, creative_composition action=scan percorre a peça inteira em quadros pequenos (10–15 s para 15 s de peça) e devolve checks com fix: nada muda por mais de ~1 s, final parado demais, primeiro quadro vazio, tela vazia no meio, quadro mal ocupado, lado nunca usado, tempo de leitura, contraste, texto cortado, miúdo ou sobreposto. verified lista o que foi conferido; checks vazio com verified presente quer dizer conferido e limpo. Render final só com os quadros certos e o scan limpo (ou com o motivo de cada aviso que ficou). Se o estilo ainda não foi aprovado, mostre três quadros-chave ao usuário antes de animar a peça inteira.
 
 ## Mostre a coisa
 As referências quase nunca mostram só texto em caixas: mostram o número crescendo, o anúncio real dentro do celular, a linha da tabela acesa, o artigo com o trecho marcado, o cenário 3D sendo montado. Use material real quando houver (capturas, gravações); nunca invente número ou interface como se fossem reais.
@@ -186,6 +188,106 @@ creative_catalog action=techniques traz o detalhe e um exemplo mínimo de cada m
 - Vertical a partir de horizontal: visual_pipeline reframe-analyze → reframe-preview → reframe-apply (expectedRevision); com pessoas falando, speakers frame.
 - Gravações do Screen Studio: visual_pipeline screen-list → screen-events → screen-zoom.
 - Direção por audição: visual_pipeline direction-context → direction-audition (original e proposta renderizados no mesmo tempo) → direction-review (accept ou reject, com o que você viu). Para comparar trechos inteiros, creative_direction take-save e take-compare.`
+  },
+  {
+    id: 'peca',
+    title: 'Peça por código',
+    body: `# Peça por código (lançamento, dado, título, explicação curta)
+
+Vale para toda creative_composition que é um vídeo ou um trecho inteiro, não um enfeite. Decida no papel antes de escrever código. Como desenhar os objetos, tamanhos por formato (vertical) e regras por tipo de peça: tema desenho.
+
+## 1. A história em três frases
+- Quem assiste, o que essa pessoa sente hoje, o que muda. O produto, o número ou a frase entra como resposta a uma tensão, não como primeira imagem: 'faz X, faz Y, faz Z' é lista de funções.
+- Escreva duas ou três histórias realmente diferentes (outro ponto de partida, outro objeto central) e escolha uma. Sem pedido de autonomia, mostre as opções ao usuário em palavras.
+- Um objeto atravessa a peça e se transforma (o ponto do mapa vira o pino da entrega, a fatia do gráfico vira a moeda, a letra vira a porta). Trocar a legenda em cima do mesmo quadro é slide.
+- Explicação mostra o porquê, não só afirma. Escreva o mecanismo em uma frase com causa ("X acontece porque A leva a B") e dê a cada parte dele um objeto que se vê agir: de onde sai, para onde vai, o que muda. Se tirar o texto e a cena não explicar nada, ainda é uma afirmação ilustrada.
+- Cada movimento responde a "o que isso diz?". Movimento que só ocupa o tempo (some e volta, repete o gesto) sai; no lugar, encurte ou avance a história.
+- Dado: só o que a fonte deu. Não derive número que ninguém informou; dado inventado para exemplo aparece marcado como ilustrativo.
+
+## 2. Os números antes do código
+- Tempo por valor: o óbvio em até 1,5 s; a parte que convence fica com mais tempo e mais tamanho. Anote o que acontece em cada trecho e confira se nenhum passa de 1 s sem nada mudar (o final segura 1,5–2 s, com um movimento secundário).
+- Tamanho em 1920×1080: nada que deva ser lido abaixo de 36 px; apoio a partir de 28 px; menor que isso sai da tela. O herói de cada cena ocupa pelo menos 40% do quadro, e a revelação é o maior momento tipográfico dela.
+- Interface desenhada para vídeo não é captura de tela: 3 a 5 linhas grandes, só o que será lido.
+- Quadro inteiro: componha para os quatro cantos. Tudo ancorado em cima e à esquerda, com o terço de baixo vazio, é página web. Gráfico que é a ideia ocupa de metade a dois terços do quadro. Rótulo de barra, de eixo e legenda de gráfico são texto para ler: 36 px ou mais. Comparação de dois números: os dois no mesmo quadro, na mesma régua, e a diferença desenhada e com o número dela escrito; separar em uma cena para cada um perde a comparação.
+- Cor como estrutura: um fundo por ato; a virada do argumento troca o fundo. Decida a paleta para esta peça (fundo escuro com um acento é o padrão que todo mundo usa: só com motivo).
+- Leitura: cada texto fica 0,5 s + 0,3 s por palavra depois de assentar (mínimo 0,8 s), mais 0,15 s para cada outro texto de tamanho parecido que entra junto com ele (até 1 s; rótulo miúdo de desenho não conta). Cada elemento de texto é medido sozinho, e cada linha separada por <br> conta como um texto. O fecho que vai até o fim do vídeo é avisado, não reprovado. Texto assentado fica parado.
+- Liste o que esta peça NÃO vai ter (os seus vícios: três cartões iguais, tudo sobe com fade, brilho em tudo, texto miúdo de painel) e cumpra.
+
+## 3. Movimento
+- Curva pelo papel: quem chega desacelera (expo/power4 out), quem sai acelera (power3 in), fundo e câmera vão de inOut. Varie as entradas: corte por máscara, cor que esfria, palavra a palavra, objeto que vira o próximo.
+- Toda transição tem causa visível: uma cor que toma o quadro a partir de um elemento, um objeto que cresce até virar o fundo, um corte empurrado pelo movimento anterior.
+- Zoom enquadra um elemento inteiro; se corta palavra na borda, recomponha.
+- Tipografia cinética: o tempo é por palavra, com pausa antes da palavra que importa e mudança de escala no meio; o quadro final contém a ideia inteira.
+
+## 4. Código que o render aceita (DOM + GSAP)
+- Uma timeline pausada em window.__timelines = { main: tl }; import gsap from 'gsap'. O motor posiciona o tempo em qualquer ordem: o mesmo instante tem de sair igual.
+- Use fromTo com os dois estados escritos (um to que herda o início grava o valor errado quando o tempo volta). Contador: tween num objeto e escreva o texto no próprio tween (onUpdate lendo valor animado por outro tween não é confiável).
+- Não deixe opacity, filter ou transform começarem a valer no meio da peça num texto que já está na tela: mude a cor, ou declare o estado desde 0.
+- Sem Date.now, Math.random sem semente, timers, repeat: -1. Dois fromTo na mesma propriedade do mesmo elemento: o segundo leva immediateRender:false (ou vire um tween só, com keyframes). O erro de determinismo diz o instante, o elemento e a propriedade que mudou; diferença só de desenho (texto girando ou em escala) não reprova.
+
+## 5. Olhe como um estranho
+- look com times nos instantes das transições e nos estados assentados (não só espalhado). Descreva cada quadro como quem nunca viu o roteiro: o que é isto, o que leio primeiro, o que sobra.
+- Conserte na ordem: quebra a mensagem (texto cortado, sobreposto, ilegível, quadro vazio) → hierarquia (o que importa é pequeno, canto vazio) → acabamento. Os checks do look apontam, nos instantes pedidos, corte pelo quadro, contraste, texto fora da caixa, sobre texto e miúdo.
+- scan antes do render: mede a peça inteira contra os números da seção 2 (trecho sem novidade, tela vazia, herói pequeno, lado vazio, tempo de leitura). Ideia, desenho e hierarquia só o olho pega.
+- Vídeo com mais de uma cena: uma composição por cena e create scenes=[…] (tema visual). Objeto que atravessa cenas: desenhe-o nas duas, parado no mesmo lugar e tamanho no corte.
+
+## 6. Entrega
+- Peça muda que é o vídeo inteiro (o pedido diz sem som): creative_composition action=deliver grava o MP4 final (H.264, opaco, poucos MB) nas exportações do projeto e devolve o caminho. É esse o arquivo do usuário; não precisa de review, attach nem export.
+- Nos outros casos, o render gera a prova (WebM com alfa, pesado) que você olha e aprova; não é o arquivo do usuário. Peça que é o vídeo inteiro com som: attach na timeline → som (sound_design, salvo pedido de peça muda) → render action=export → qa action=export. Peça que é um trecho: attach no ponto do vídeo.`
+  },
+  {
+    id: 'desenho',
+    title: 'Desenho e formato da peça',
+    body: `# Desenho e formato da peça (SVG e CSS, sem imagem pronta)
+
+Complementa o tema peca. Vale quando tudo o que aparece é desenhado por você.
+
+## 1. Desenhe a coisa, não a interface
+- O assunto vira objeto: a cafeteria é a xícara com vapor e o toldo, a economia é o cofre que enche, o trânsito é a fila de carros. Cartão, pílula, selo e ícone de traço são interface: use só quando a peça é sobre uma interface.
+- Um objeto herói por cena, grande (40% do quadro ou mais), feito de partes nomeadas (corpo, roda, janela, alça), cada uma um elemento: é isso que deixa animar a roda girando, a tampa abrindo, o braço acenando.
+- Orçamento de detalhe: o herói leva de 8 a 20 formas; o apoio, de 2 a 5; o fundo, quase nada. Detalhe igual em tudo deixa o quadro sem centro.
+
+## 2. Um material para a peça inteira
+Escolha um e mantenha: papel recortado (formas chapadas, sombra curta e dura, bordas levemente irregulares), traço de caneta (contorno de espessura única, preenchimento que escapa um pouco), cartaz impresso (2 ou 3 tintas, retícula ou textura em pattern), massinha ou brinquedo (formas gordas, brilho pequeno, sombra de contato). Misturar materiais parece banco de ícones.
+- Luz de um lado só: cada volume tem a cor, um tom mais escuro do lado oposto e, se couber, um brilho pequeno. Três tons por objeto bastam.
+- Sombra de contato (elipse escura, achatada, sob o objeto) prende a coisa ao chão; sem ela tudo flutua.
+- Traço: uma espessura para o herói, outra mais fina para detalhe, pontas arredondadas. Não misture objetos com e sem contorno.
+- Paleta: um fundo, uma cor do herói, um acento e os tons de sombra. Cinza puro e preto puro quase nunca; escureça com a própria cor.
+- Textura barata que funciona no render: pattern de pontos ou linhas em SVG com opacidade baixa, ou ruído fixo (feTurbulence com seed) num retângulo por cima. Nada de filtro animado.
+
+## 3. Como construir em SVG
+- Formas com path de poucas curvas, rect com rx e circle; silhueta reconhecível antes do detalhe (preencha tudo de uma cor: ainda dá para saber o que é?).
+- Repetição com variação: 40 bichos são 4 ou 5 desenhos com cor, tamanho e inclinação trocados por índice (sem Math.random).
+- Pessoas e bichos: cabeça grande, corpo simples, olhos como dois pontos; expressão vem da inclinação da cabeça e da sobrancelha, não de detalhe.
+- Para animar um grupo SVG com GSAP, ponha o svg (ou o grupo) dentro de um div e anime o div; transformar um elemento SVG que já tem atributo transform, ou usar transformOrigin em px num g, falha sem aviso.
+- Traço que se desenha: stroke-dasharray igual ao comprimento e stroke-dashoffset animado até 0.
+
+## 4. Por formato
+- Horizontal 1920×1080: texto que se lê a partir de 36 px, apoio a partir de 28 px; margem de 90 px.
+- Vertical 1080×1920: o celular cobre as bordas. Deixe o texto fora do topo (uns 220 px), da base (uns 380 px) e de 60 px nas laterais; isso vale para o texto, o desenho ocupa a altura inteira e sangra pelas bordas (metade de baixo vazia é o defeito mais comum); texto principal a partir de 72 px, apoio a partir de 44 px. Empilhe: um bloco por vez ocupando a largura, não uma coluna estreita num canto. Entende-se sem som: cada informação (o quê, quando, onde) tem o seu momento, grande.
+- Vertical é uma sequência de atos, não um cartaz que vai enchendo. Cada informação tem o seu momento: uma por vez, grande (o dado principal do ato ocupa a largura), com o objeto que a representa (relógio para a hora, pino para o lugar, medalha para o prêmio) e um fundo próprio; a cor troca na virada. Lista de quatro ou cinco linhas do mesmo tamanho empilhadas é o defeito que mais derruba a peça.
+- Vertical de 10 s não comporta tudo pela régua de leitura (0,5 s + 0,3 s por palavra). Prioridade: o quê (nome), quando (dia e hora), onde. O resto (o que levar, o que é grátis, preço) ganha um ato curto próprio: o objeto desenhado grande com uma ou duas palavras grandes ao lado. Não empurre essas informações para o quadro final em letra pequena. Corte palavras antes de cortar tempo de leitura.
+- Vertical, quadro final: todo texto com 64 px ou mais (preço e etiqueta em objeto também), em até três linhas além do título; menor que isso ninguém lê no celular (o scan acusa abaixo de 60 px: final_card_text_small). Se não cabe, tem palavra demais. O fecho pode ficar parado pelo tempo de leitura da última frase; além disso o scan acusa long_final_hold.
+- Vertical, quadro final: no máximo três níveis (o título ou a chamada dominante, uma linha de apoio, um rodapé pequeno com data, hora e lugar resumidos). Nada de fita, raio ou objeto passando por trás ou por cima de texto. A hora do dia que o pedido dá (manhã, noite) aparece na cor do céu.
+- Quadrado 1080×1080: trate como o vertical, com margens de 80 px.
+
+## 5. Por tipo de peça
+- Explicação: um exemplo concreto, com nome e número, carrega a peça inteira; a regra geral só aparece depois que o exemplo mostrou. Uma ideia nova por cena.
+- Dado: um número por vez, e ele vira coisa (a barra é a estrada, a diferença são quadrados que se contam). O número final é o maior elemento do quadro. Eixo e rótulo a partir de 28 px ou fora; rótulo que anda não passa por cima de rótulo fixo. Dado fictício fica marcado na tela.
+- Convite ou anúncio: o nome primeiro e grande; depois quando e onde, um por vez; o último quadro junta tudo e fica legível parado por 2 s.
+- Título ou abertura: uma ação só, bem feita, e o nome assentado no fim.
+
+## 6. Acabamento que o scan não perdoa (e o olho também)
+- Revelação por máscara termina em até 0,4 s e a máscara é mais alta que o texto (letras como g, p, ç e acentos não podem ficar cortados). Com essa folga, esconda o texto em yPercent 135 ou mais: em 100–110 o topo das letras aparece como um traço na fresta.
+- Camada que deve ficar por cima de outra parte da cena: confira o z-index no look; brilho ou reflexo dentro de um objeto pede isolation:isolate no objeto, senão vaza por cima do que passa na frente.
+- Frase dividida em um elemento por palavra mantém o espaço (margin-right de 0.25em em cada palavra).
+- Toda cena abre com o elemento principal já no lugar (a transição o revela) e anima a partir dele; fundo novo com uma legenda sozinha, esperando o desenho entrar, lê como buraco (scan: scene_opens_empty).
+- O primeiro quadro é a capa: elemento principal e título já no lugar e legíveis em t=0; a animação de abertura parte desse quadro (escala, deslocamento curto, cor), não do vazio.
+- Na troca de cena, o que sai some inteiro antes ou por baixo do que entra: nada de resto da cena anterior pela metade atrás do novo. O scan devolve transitions.times (o meio de cada troca): passe esses instantes ao look e confira que não há legenda da cena anterior por cima da nova, sobra nas bordas nem quadro partido. Cortina ou bloco que cobre a tela cobre o quadro inteiro antes de a cena de baixo trocar. O texto da cena que sai some (0,15 s) antes de a cortina ou a varredura passar por ele: título fatiado pela cortina lê como erro.
+- Texto fica sobre área lisa: nenhum desenho encosta nas letras nem passa por trás delas com cor parecida (alavanca, facho de luz, raiz, linha de gráfico). O scan acusa (text_covered_by_shape) quando dura.
+- Texto que entra girado ou em escala (carimbo, selo) cabe no quadro do começo ao fim do movimento, não só no fim.
+- O final segura 1,5 a 2 s, com algo ainda se mexendo (brilho, objeto que respira); mais que isso parado lê como vídeo travado.
+- Rótulos de gráfico: confira o instante final e o de maior aperto com look; valores não encostam na borda nem um no outro.`
   },
   {
     id: 'movimento',
